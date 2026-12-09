@@ -4,7 +4,7 @@
  * 自动补齐缺失的 @tauri-apps/cli 依赖与 ~/.cargo/bin 工具链路径，并透传参数与退出码启动本地 Tauri CLI。
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,6 +55,17 @@ export function runTauri(args = process.argv.slice(2)) {
         '[tauri] 未检测到 Rust / Cargo 工具链，请先安装 Rust：https://rustup.rs/（Windows 可执行 winget install Rustlang.Rustup）。\n'
       );
       return 1;
+    }
+  }
+
+  if (args[0] === 'dev') {
+    const runtimeDir = join(TAURI_ROOT, 'src-tauri', 'resources', 'runtime');
+    for (const candidate of [join(runtimeDir, 'node.exe'), join(runtimeDir, 'node')]) {
+      if (existsSync(candidate) && statSync(candidate).size < 4096) {
+        rmSync(runtimeDir, { recursive: true, force: true });
+        process.stdout.write('[tauri] 已清理测试残留的非可执行 runtime 占位文件。\n');
+        break;
+      }
     }
   }
 

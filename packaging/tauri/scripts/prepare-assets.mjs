@@ -407,21 +407,47 @@ export function prepareTauriAssets(options = {}) {
       user-select: none;
       overflow: hidden;
     }
+    .boot-dragbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding: 0 10px;
+    }
+    .boot-close {
+      width: 30px;
+      height: 30px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 18px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .boot-close:hover {
+      background: rgba(169, 50, 38, 0.12);
+      color: var(--cinnabar);
+    }
     .boot-card {
       text-align: center;
       padding: 40px 48px;
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      box-shadow: 0 8px 28px rgba(42, 33, 20, 0.06);
-      max-width: 460px;
+      border-radius: 20px;
+      box-shadow: 0 10px 30px rgba(42, 33, 20, 0.06);
+      max-width: 560px;
       width: calc(100% - 48px);
     }
     .seal {
       width: 68px;
       height: 68px;
       margin: 0 auto 20px;
-      border-radius: 12px;
+      border-radius: 14px;
       background: var(--cinnabar);
       color: #FCF9F2;
       font-size: 36px;
@@ -462,15 +488,19 @@ export function prepareTauriAssets(options = {}) {
       display: none;
       margin-top: 18px;
       padding: 12px 14px;
-      border-radius: 8px;
+      border-radius: 10px;
       background: rgba(169, 50, 38, 0.08);
       border: 1px solid rgba(169, 50, 38, 0.28);
       color: var(--cinnabar);
-      font-size: 13px;
+      font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+      font-size: 12px;
       text-align: left;
       line-height: 1.6;
       user-select: text;
+      white-space: pre-wrap;
       word-break: break-word;
+      max-height: 240px;
+      overflow-y: auto;
     }
     @keyframes slide {
       0% { transform: translateX(-110%); }
@@ -479,6 +509,9 @@ export function prepareTauriAssets(options = {}) {
   </style>
 </head>
 <body>
+  <div class="boot-dragbar" data-tauri-drag-region>
+    <button id="boot-close-btn" class="boot-close" type="button" title="关闭窗口" aria-label="关闭窗口">&times;</button>
+  </div>
   <main class="boot-card">
     <div class="seal" aria-hidden="true">易</div>
     <h1>易道卷宗</h1>
@@ -498,6 +531,19 @@ export function prepareTauriAssets(options = {}) {
         errEl.textContent = String(message || '未知错误，请确认 Node 24 运行时完整后重试。');
       }
     };
+    if (window.__YIJING_PENDING_BOOT_ERROR__) {
+      window.__yijingShowBootError(window.__YIJING_PENDING_BOOT_ERROR__);
+    }
+    var closeBtn = document.getElementById('boot-close-btn');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', function () {
+        if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+          window.__TAURI__.core.invoke('desktop_window_close');
+        } else {
+          window.close();
+        }
+      });
+    }
   </script>
 </body>
 </html>

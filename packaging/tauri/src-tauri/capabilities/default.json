@@ -1,13 +1,27 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "易道卷宗主窗口默认桌面权限集",
+  "description": "易道卷宗主窗口默认桌面与本地 Sidecar 无边框窗口权限集",
+  "local": true,
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*",
+      "http://localhost:*"
+    ]
+  },
   "windows": [
     "main"
   ],
   "permissions": [
     "core:default",
     "core:window:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-is-maximized",
+    "core:window:allow-is-always-on-top",
     "core:app:default",
     "core:event:default"
   ]

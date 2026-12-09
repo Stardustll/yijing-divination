@@ -5,7 +5,7 @@
  * 支持独立桌面窗口模式与 Tauri 2 `--tauri-sidecar` 握手及 stdin-EOF 防僵尸看门狗模式。
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -223,6 +223,7 @@ export async function launchDesktopApp(options = {}) {
     process.stdin.resume();
     process.stdin.once('end', () => shutdown('STDIN_EOF'));
     process.stdin.once('close', () => shutdown('STDIN_CLOSE'));
+    process.stdin.once('error', () => shutdown('STDIN_ERROR'));
   }
 
   if (openBrowser) {
@@ -232,8 +233,13 @@ export async function launchDesktopApp(options = {}) {
   return { server, host, port: actualPort, url, dbPath };
 }
 
-const isDirectRun = Boolean(process.argv[1]) &&
-  resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
-if (isDirectRun) {
-  launchDesktopApp();
+const currentFile = realpathSync(fileURLToPath(import.meta.url)).toLowerCase();
+const entryFile = process.argv[1] && existsSync(process.argv[1])
+  ? realpathSync(process.argv[1]).toLowerCase()
+  : (process.argv[1] ? resolve(process.argv[1]).toLowerCase() : '');
+if (entryFile === currentFile) {
+  launchDesktopApp().catch((err) => {
+    process.stderr.write(`${err?.stack || err}\n`);
+    process.exit(1);
+  });
 }

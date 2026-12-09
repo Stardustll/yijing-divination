@@ -10,7 +10,23 @@
     "beforeBuildCommand": "node ./scripts/prepare-assets.mjs --preserve-staged"
   },
   "app": {
-    "windows": [],
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "易道卷宗 · 正统易学排盘与典籍研习台",
+        "url": "index.html",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 960,
+        "minHeight": 640,
+        "center": true,
+        "resizable": true,
+        "decorations": false,
+        "shadow": true
+      }
+    ],
     "security": {
       "csp": null
     }
