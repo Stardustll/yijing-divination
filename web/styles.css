@@ -18,6 +18,7 @@
   --cinnabar-border: rgba(169, 50, 38, 0.34);
 
   --indigo: #2B5166;
+  --indigo-hover: #224254;
   --indigo-soft: rgba(43, 81, 102, 0.095);
   --indigo-border: rgba(43, 81, 102, 0.32);
 
@@ -29,6 +30,7 @@
 
   --border-line: #DDD2BE;
   --border-strong: #B8A78D;
+  --backdrop-scrim: rgba(24, 21, 18, 0.42);
   --shadow-subtle: 0 1px 6px rgba(42, 33, 20, 0.045);
   --shadow-popover: 0 12px 32px rgba(29, 28, 26, 0.17);
   --shadow-drawer: -12px 0 36px rgba(24, 21, 17, 0.18);
@@ -57,6 +59,7 @@ html[data-theme="dark"] {
   --cinnabar-border: rgba(214, 96, 80, 0.45);
 
   --indigo: #75ABC7;
+  --indigo-hover: #87B9D3;
   --indigo-soft: rgba(117, 171, 199, 0.15);
   --indigo-border: rgba(117, 171, 199, 0.38);
 
@@ -68,6 +71,7 @@ html[data-theme="dark"] {
 
   --border-line: #342F28;
   --border-strong: #51493E;
+  --backdrop-scrim: rgba(0, 0, 0, 0.58);
   --shadow-subtle: 0 2px 10px rgba(0, 0, 0, 0.28);
   --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.55);
   --shadow-drawer: -14px 0 42px rgba(0, 0, 0, 0.55);
@@ -85,6 +89,16 @@ html[data-theme="dark"] {
 html {
   font-size: 16px;
   scroll-behavior: smooth;
+  scrollbar-gutter: stable;
+}
+
+html.drawer-scroll-lock {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+html.drawer-scroll-lock body {
+  padding-right: var(--drawer-scrollbar-comp, 0px);
 }
 
 body {
@@ -565,7 +579,8 @@ summary:focus-visible {
 }
 
 .btn-secondary:hover {
-  filter: brightness(1.08);
+  background: var(--indigo-hover);
+  border-color: var(--indigo-hover);
 }
 
 .btn-outline {
@@ -819,7 +834,7 @@ summary:focus-visible {
   background: var(--bg-paper);
   color: var(--ink-secondary);
   font-size: 0.8rem;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .cat-chip:hover {
@@ -2632,7 +2647,7 @@ details[open] > .collapsible-summary::after {
   background: var(--bg-card);
   color: var(--ink-secondary);
   font-size: 0.77rem;
-  transition: all 0.13s ease;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
 }
 
 .tag-toggle-chip:hover {
@@ -3089,8 +3104,8 @@ details[open] > .collapsible-summary::after {
   position: fixed;
   inset: 0;
   z-index: 70;
-  background: rgba(20, 18, 15, 0.42);
-  backdrop-filter: blur(2px);
+  background-color: var(--backdrop-scrim);
+  contain: strict;
 }
 
 .ai-drawer {
@@ -3098,33 +3113,46 @@ details[open] > .collapsible-summary::after {
   top: 0;
   right: 0;
   bottom: 0;
+  height: 100vh;
+  height: 100dvh;
   z-index: 80;
   width: min(560px, 95vw);
-  background: var(--bg-card);
+  background-color: var(--bg-card);
   border-left: 2px solid var(--border-strong);
   box-shadow: var(--shadow-drawer);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+  isolation: isolate;
+  contain: layout style;
+  opacity: 0;
   transform: translateX(100%);
   visibility: hidden;
   pointer-events: none;
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.24s ease;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, visibility 0s linear 0.22s;
 }
 
 .ai-drawer.is-open {
+  opacity: 1;
   transform: translateX(0);
   visibility: visible;
   pointer-events: auto;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, visibility 0s;
+}
+
+.ai-drawer.is-open.is-settled {
+  transform: none;
 }
 
 .drawer-header {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 14px 18px;
   border-bottom: 1px solid var(--border-strong);
-  background: var(--bg-paper);
+  background-color: var(--bg-paper);
 }
 
 .drawer-active-sub {
@@ -3146,6 +3174,7 @@ details[open] > .collapsible-summary::after {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .drawer-close-btn:hover {
@@ -3155,8 +3184,15 @@ details[open] > .collapsible-summary::after {
 }
 
 .drawer-body {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  contain: layout paint;
+  background-color: var(--bg-card);
+  scroll-behavior: auto;
   padding: 14px 18px 24px;
   display: flex;
   flex-direction: column;
@@ -3193,7 +3229,7 @@ details[open] > .collapsible-summary::after {
 
 .drawer-cfg-item.is-active-cfg {
   border-color: var(--jade);
-  border-left: 3px solid var(--jade);
+  box-shadow: inset 3px 0 0 var(--jade);
   background: var(--bg-card);
 }
 
@@ -3257,7 +3293,7 @@ details[open] > .collapsible-summary::after {
   background: var(--bg-card);
   color: var(--ink-secondary);
   font-size: 0.79rem;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .preset-chip:hover {
@@ -3311,6 +3347,7 @@ details[open] > .collapsible-summary::after {
   color: var(--ink-secondary);
   font-family: var(--font-mono);
   font-size: 0.73rem;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .model-chip:hover {
@@ -3351,6 +3388,8 @@ details[open] > .collapsible-summary::after {
   gap: 5px;
   max-height: 132px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  background-color: var(--bg-card);
 }
 
 /* 现代参数芯片块（上下文窗口 / 最大输出 / 思考深度） */
@@ -3387,7 +3426,7 @@ details[open] > .collapsible-summary::after {
   font-family: var(--font-mono);
   font-size: 0.8rem;
   font-weight: 600;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .param-chip.is-text-chip {

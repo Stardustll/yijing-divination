@@ -168,6 +168,9 @@ const state = {
     reasoningEffort: 'auto'
   },
   aiDrawerOpen: false,
+  aiConfigsLoaded: false,
+  drawerSettleTimer: null,
+  lastReadingHeaderKey: '',
   aiFormReasoning: 'auto',
   fetchedModels: [],
   fetchedModelsFilter: '',
@@ -486,7 +489,13 @@ export function refreshHeaderStatus() {
     : '未配外部 AI 时可点顶栏「配置 AI」，或自动采用本地策略推演';
 
   updateCastStrategyHint();
-  if (state.currentChart) renderAiReadingPanel();
+  if (state.currentChart) {
+    const stratVer = state.currentChart.strategy?.version || ver;
+    const headerKey = `${state.currentChart.chartId}|${stratVer}|${Boolean(ai.configured)}|${ai.model || ''}|${ctxShort}|${outShort}|${reasoningLabel}`;
+    if (headerKey !== state.lastReadingHeaderKey) {
+      renderAiReadingPanel();
+    }
+  }
 }
 
 /**
@@ -665,12 +674,20 @@ export function syncAiParamChips() {
     .find((p) => (p.id || p.provider) === providerVal);
   const recModels = Array.isArray(preset?.recommendedModels) ? preset.recommendedModels : [];
   const recEl = document.getElementById('ai-recommended-models');
-  recEl.innerHTML = recModels.length
-    ? `<span class="scenario-prefix">推荐模型：</span>`
-      + recModels.map((m) => (
-        `<button type="button" class="model-chip${m === modelVal ? ' is-active' : ''}" data-pick-model="${escapeHtml(m)}">${escapeHtml(m)}</button>`
-      )).join('')
-    : '';
+  const recKey = `${providerVal}|${recModels.join(',')}`;
+  if (recEl.dataset.recKey !== recKey) {
+    recEl.dataset.recKey = recKey;
+    recEl.innerHTML = recModels.length
+      ? `<span class="scenario-prefix">推荐模型：</span>`
+        + recModels.map((m) => (
+          `<button type="button" class="model-chip${m === modelVal ? ' is-active' : ''}" data-pick-model="${escapeHtml(m)}">${escapeHtml(m)}</button>`
+        )).join('')
+      : '';
+  } else {
+    recEl.querySelectorAll('[data-pick-model]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.pickModel === modelVal);
+    });
+  }
 
   document.querySelectorAll('#ai-fetched-models-list [data-pick-model]').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.pickModel === modelVal);
@@ -794,6 +811,11 @@ export function resetAiConfigForm() {
 export function renderAiConfigLists() {
   const drawerList = document.getElementById('ai-drawer-configs-list');
   const strategyList = document.getElementById('strategy-ai-configs-list');
+  const snapshot = JSON.stringify(state.aiConfigs);
+  if (drawerList.dataset.snapshot === snapshot && drawerList.childElementCount > 0 && strategyList.childElementCount > 0) {
+    return;
+  }
+  drawerList.dataset.snapshot = snapshot;
 
   if (!state.aiConfigs.length) {
     drawerList.innerHTML = '<div class="ai-empty-hint">暂无已存档案，点击下方服务商预设即可快速配置。</div>';
@@ -858,6 +880,7 @@ export function renderAiConfigLists() {
 export async function loadAiConfigs() {
   const configsRes = await apiJson('/api/ai/configs');
   state.aiConfigs = Array.isArray(configsRes.items) ? configsRes.items : [];
+  state.aiConfigsLoaded = true;
   if (configsRes.aiStatus) {
     state.aiStatus = configsRes.aiStatus;
   }
@@ -874,18 +897,21 @@ export async function loadAiConfigs() {
  * @returns {Promise<void>}
  */
 export async function openAiDrawer(options = {}) {
+  const wasOpen = state.aiDrawerOpen;
+  const preloaded = state.aiConfigsLoaded;
   state.aiDrawerOpen = true;
+  closeRulePopover();
+
   const drawer = document.getElementById('ai-drawer');
   const backdrop = document.getElementById('ai-drawer-backdrop');
-  backdrop.classList.remove('is-hidden');
-  backdrop.setAttribute('aria-hidden', 'false');
-  drawer.classList.add('is-open');
-  drawer.setAttribute('aria-hidden', 'false');
 
-  try {
-    await loadAiConfigs();
-  } catch (err) {
-    showToast(`读取 AI 配置失败：${err.message}`);
+  if (!preloaded) {
+    try {
+      await loadAiConfigs();
+    } catch (err) {
+      showToast(`读取 AI 配置失败：${err.message}`);
+    }
+    if (!state.aiDrawerOpen) return;
   }
 
   if (options.presetId) {
@@ -903,6 +929,34 @@ export async function openAiDrawer(options = {}) {
       syncAiParamChips();
     }
   }
+
+  if (!document.documentElement.classList.contains('drawer-scroll-lock')) {
+    const beforeWidth = document.body.getBoundingClientRect().width;
+    document.documentElement.classList.add('drawer-scroll-lock');
+    const scrollbarDelta = Math.max(0, Math.round(document.body.getBoundingClientRect().width - beforeWidth));
+    document.documentElement.style.setProperty('--drawer-scrollbar-comp', `${scrollbarDelta}px`);
+  }
+
+  backdrop.classList.remove('is-hidden');
+  backdrop.setAttribute('aria-hidden', 'false');
+  if (!wasOpen) {
+    window.clearTimeout(state.drawerSettleTimer);
+    drawer.classList.remove('is-settled');
+    drawer.classList.add('is-open');
+    drawer.setAttribute('aria-hidden', 'false');
+    state.drawerSettleTimer = window.setTimeout(() => {
+      state.drawerSettleTimer = null;
+      if (state.aiDrawerOpen) drawer.classList.add('is-settled');
+    }, 260);
+  }
+
+  if (preloaded) {
+    try {
+      await loadAiConfigs();
+    } catch (err) {
+      showToast(`读取 AI 配置失败：${err.message}`);
+    }
+  }
 }
 
 /**
@@ -911,12 +965,16 @@ export async function openAiDrawer(options = {}) {
  */
 export function closeAiDrawer() {
   state.aiDrawerOpen = false;
+  window.clearTimeout(state.drawerSettleTimer);
+  state.drawerSettleTimer = null;
   const drawer = document.getElementById('ai-drawer');
   const backdrop = document.getElementById('ai-drawer-backdrop');
-  drawer.classList.remove('is-open');
+  drawer.classList.remove('is-settled', 'is-open');
   drawer.setAttribute('aria-hidden', 'true');
   backdrop.classList.add('is-hidden');
   backdrop.setAttribute('aria-hidden', 'true');
+  document.documentElement.classList.remove('drawer-scroll-lock');
+  document.documentElement.style.removeProperty('--drawer-scrollbar-comp');
 }
 
 /**
@@ -1411,6 +1469,7 @@ export function renderAiReadingPanel() {
   const ctxShort = formatTokenShort(ai.contextWindow || 1048576);
   const outShort = formatTokenShort(ai.maxOutputTokens ?? 8192);
   const reasonLbl = REASONING_LABELS[ai.reasoningEffort || 'auto'] || '自动';
+  state.lastReadingHeaderKey = `${chart.chartId}|${strat.version || 1}|${Boolean(ai.configured)}|${ai.model || ''}|${ctxShort}|${outShort}|${reasonLbl}`;
 
   document.getElementById('ai-reading-badges').innerHTML =
     `<span class="strategy-mini-badge">v${escapeHtml(strat.version || 1)} · ${escapeHtml(strat.name || '基线策略')}</span>`
@@ -2447,6 +2506,7 @@ export async function loadStrategyCenter() {
     ]);
 
     state.aiConfigs = Array.isArray(configsRes.items) ? configsRes.items : [];
+    state.aiConfigsLoaded = true;
     state.analytics = analyticsRes;
     state.activeStrategy = currentRes.strategy || currentRes;
     if (Array.isArray(currentRes.immutableLaws)) state.meta.immutableLaws = currentRes.immutableLaws;
@@ -2851,6 +2911,14 @@ export async function initApp() {
   document.getElementById('btn-ai-status').addEventListener('click', () => openAiDrawer());
   document.getElementById('btn-ai-drawer-close').addEventListener('click', closeAiDrawer);
   document.getElementById('ai-drawer-backdrop').addEventListener('click', closeAiDrawer);
+  const aiDrawerEl = document.getElementById('ai-drawer');
+  aiDrawerEl.addEventListener('transitionend', (evt) => {
+    if (evt.target === aiDrawerEl && evt.propertyName === 'transform' && state.aiDrawerOpen) {
+      window.clearTimeout(state.drawerSettleTimer);
+      state.drawerSettleTimer = null;
+      aiDrawerEl.classList.add('is-settled');
+    }
+  });
   document.getElementById('btn-ai-new-profile').addEventListener('click', resetAiConfigForm);
   document.getElementById('btn-strategy-open-drawer').addEventListener('click', () => openAiDrawer());
   document.getElementById('btn-strategy-add-ai').addEventListener('click', () => openAiDrawer({ fresh: true }));
@@ -3121,6 +3189,7 @@ export async function initApp() {
 
   // 5. 古籍规则浮窗交互
   document.addEventListener('mouseover', (evt) => {
+    if (state.aiDrawerOpen) return;
     const ruleBtn = evt.target.closest('[data-rule]');
     if (ruleBtn && !state.popoverPinned) {
       openRulePopover(ruleBtn, ruleBtn.dataset.rule, false);
@@ -3517,7 +3586,7 @@ export async function initApp() {
 
     renderModernAiControls();
     renderLibraryGrid();
-    refreshHeaderStatus();
+    await loadAiConfigs();
     checkLegacyLocalLedger();
   } catch (err) {
     showToast(`加载元数据失败：${err.message}`);
