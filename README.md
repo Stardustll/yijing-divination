@@ -21,8 +21,11 @@
   <img src="https://img.shields.io/badge/Database-Native_SQLite-2E5266?style=flat-square&logo=sqlite&logoColor=white" alt="Native SQLite" />
   <img src="https://img.shields.io/badge/Mobile-Android_APK_%7C_PWA-2B6B50?style=flat-square&logo=android&logoColor=white" alt="Android APK and PWA" />
   <img src="https://img.shields.io/badge/Deploy-Docker_%26_Nginx-2E5266?style=flat-square&logo=docker&logoColor=white" alt="Docker Ready" />
+  <br />
   <img src="https://img.shields.io/badge/Core-Zero_npm_Dependencies-8B6424?style=flat-square&logo=javascript&logoColor=white" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Selfcheck-15%2F15_Verified-A93226?style=flat-square" alt="Selfcheck 15/15 Verified" />
+  <img src="https://img.shields.io/badge/Tests-45%2F45_PASS-2E5266?style=flat-square" alt="Tests 45/45 PASS" />
+  <img src="https://img.shields.io/badge/Rust-6%2F6_PASS-A93226?style=flat-square&logo=rust&logoColor=white" alt="Rust 6/6 PASS" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1D1C1A?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -95,9 +98,9 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/preview-admin-dashboard.png" alt="Web 管理员后台与选定样本定向决策 Diff" width="100%" />
+      <img src="docs/assets/preview-admin-dashboard.png" alt="企业管理后台：4 格全站 KPI 与 4 大管理子页签（用户治理 / 数据稽核 / 定向决策 / 安全审计日志）" width="100%" />
       <br />
-      <sub><strong>企业管理后台 · 用户治理与选定样本定向决策 Diff</strong><br />RBAC 角色权限 · 数据稽核 · 字段级策略 Diff 审阅与安全审计日志</sub>
+      <sub><strong>企业管理后台 · 全站治理与审计中心</strong><br />4 格全站 KPI · 4 大管理子页签（用户治理 / 数据稽核 / 定向决策 / 安全审计日志）</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/assets/preview-mobile-showcase.png" alt="390px 手机移动端与底部固定导航" width="100%" />
@@ -165,7 +168,7 @@ flowchart LR
 | **天文节气与历法** | 《钦定协纪辨方书》、许剑伟《寿星天文历》、Jean Meeus《Astronomical Algorithms》 | 立春 315° 交节换年、十二节交节换月、1900–2100 农历对照、JDN 日干支与均时差 `EoT` |
 | **起卦数学精确分布** | 《周易·系辞上》、朱熹《筮仪》、《火珠林》三钱古法 | CSPRNG 大衍收敛 `6: 6.25% (1/16) · 7: 31.25% (5/16) · 8: 43.75% (7/16) · 9: 18.75% (3/16)`（老阳:少阴:少阳:老阴 = **`3:7:5:1`**）；三钱收敛 `12.5% : 37.5% : 37.5% : 12.5%` |
 | **经典古例回归测试** | 野鹤老人《增删卜易》、王洪绪《卜筮正宗》、《黄金策》 | **6 大真实历史古例**（飞伏神、化进退神、真空/假空、暗动 vs 日破、三合局、回头生克）端到端自动化断言 |
-| **持续质量门禁** | Node 24 `node:test` + Rust `cargo test` + 脱离仓库便携 Skill 验证 | `npm run selfcheck` **15/15 PASS**、隔离目录便携 Skill **15/15 PASS**、全量服务端/加密/RBAC 单测与 Rust 桌面端测试全绿 |
+| **持续质量门禁** | Node 24 `node:test` + Rust `cargo test` + 脱离仓库便携 Skill 验证 | `npm test` **45/45 PASS**、Rust `cargo test` **6/6 PASS**、`npm run selfcheck` 与便携 Skill 双 **15/15 PASS** |
 
 ---
 
