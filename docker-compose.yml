@@ -1,0 +1,50 @@
+services:
+  yijing-divination:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: yijing-divination:latest
+    container_name: yijing-divination
+    restart: unless-stopped
+    ports:
+      - "${YIJING_PUBLISH_HOST:-127.0.0.1}:${PORT:-3864}:3864"
+    environment:
+      NODE_ENV: production
+      HOST: "0.0.0.0"
+      PORT: "3864"
+      YIJING_SERVER_MODE: "${YIJING_SERVER_MODE:-cloud-server}"
+      YIJING_DB_PATH: "/data/yijing.db"
+      YIJING_TRUST_PROXY: "${YIJING_TRUST_PROXY:-1}"
+      YIJING_CORS_ORIGINS: "${YIJING_CORS_ORIGINS:-}"
+      YIJING_MASTER_KEY: "${YIJING_MASTER_KEY:-}"
+      YIJING_ADMIN_USERNAME: "${YIJING_ADMIN_USERNAME:-admin}"
+      YIJING_ADMIN_PASSWORD: "${YIJING_ADMIN_PASSWORD:-}"
+      YIJING_ADMIN_NAME: "${YIJING_ADMIN_NAME:-系统管理员}"
+      YIJING_RATE_LIMIT_WINDOW_MS: "${YIJING_RATE_LIMIT_WINDOW_MS:-60000}"
+      YIJING_RATE_LIMIT_AUTH_MAX: "${YIJING_RATE_LIMIT_AUTH_MAX:-30}"
+      YIJING_RATE_LIMIT_API_MAX: "${YIJING_RATE_LIMIT_API_MAX:-300}"
+    volumes:
+      - yijing_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3864/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  yijing_data:
+    driver: local

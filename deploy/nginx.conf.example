@@ -1,0 +1,84 @@
+# ==============================================================================
+# Yijing Divination (易道卷宗) - Production Nginx Reverse Proxy Configuration
+# Includes TLS 1.2/1.3 hardening, security headers, 2MB payload alignment, and
+# zero-buffering SSE streaming for POST /api/ai/interpret.
+# ==============================================================================
+
+upstream yijing_backend {
+    server 127.0.0.1:3864;
+    keepalive 32;
+}
+
+# Redirect plain HTTP to HTTPS
+server {
+    listen 80;
+    listen [::]:80;
+    server_name yijing.example.com;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name yijing.example.com;
+
+    # TLS certificates (replace with Let's Encrypt / enterprise PKI paths)
+    ssl_certificate     /etc/letsencrypt/live/yijing.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/yijing.example.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_ciphers         HIGH:!aNULL:!MD5;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache   shared:YijingSSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # Transport security header (enable preload only after verifying all subdomains use HTTPS)
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # Align upload ceiling with application 2MB JSON guard (413 Payload Too Large)
+    client_max_body_size 2m;
+
+    # Common upstream proxy headers
+    proxy_http_version 1.1;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Request-Id      $request_id;
+    proxy_set_header Connection        "";
+
+    # Dedicated SSE streaming route: disable proxy buffering & caching for real-time AI tokens
+    location = /api/ai/interpret {
+        proxy_pass              http://yijing_backend;
+        proxy_buffering         off;
+        proxy_cache             off;
+        proxy_request_buffering on;
+        proxy_read_timeout      300s;
+        proxy_send_timeout      300s;
+        gzip                    off;
+        add_header              X-Accel-Buffering "no" always;
+    }
+
+    # Optional: restrict readiness probe to internal monitoring networks
+    location = /api/ready {
+        # allow 127.0.0.1;
+        # allow 10.0.0.0/8;
+        # deny all;
+        proxy_pass http://yijing_backend;
+    }
+
+    # Standard API and static Web workbench traffic
+    location / {
+        proxy_pass         http://yijing_backend;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout    60s;
+        proxy_send_timeout    60s;
+    }
+}
