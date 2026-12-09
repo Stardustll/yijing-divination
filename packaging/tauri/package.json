@@ -1,0 +1,16 @@
+{
+  "name": "yijing-divination-tauri",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "易道卷宗 Tauri 2 原生跨平台桌面壳工程",
+  "scripts": {
+    "prepare-assets": "node ./scripts/prepare-assets.mjs",
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

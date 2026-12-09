@@ -1,0 +1,21 @@
+[package]
+name = "yijing-divination-desktop"
+version = "1.0.0"
+description = "易道卷宗 · 正统易学排盘与典籍研习桌面端"
+authors = ["Yijing Divination"]
+edition = "2021"
+
+[lib]
+name = "yijing_divination_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"

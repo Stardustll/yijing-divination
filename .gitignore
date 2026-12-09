@@ -22,6 +22,13 @@ packaging/android/local.properties
 packaging/android/*.jks
 packaging/android/*.keystore
 
+# Tauri 2 原生桌面壳构建与运行期中间产物（保留受控的 src-tauri/icons/ 与源码）
+packaging/tauri/node_modules/
+packaging/tauri/dist/
+packaging/tauri/src-tauri/target/
+packaging/tauri/src-tauri/resources/
+packaging/tauri/src-tauri/gen/
+
 # 系统与编辑器缓存
 .DS_Store
 Thumbs.db

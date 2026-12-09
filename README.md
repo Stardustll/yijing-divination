@@ -1,7 +1,7 @@
 # 易经正统占卜排盘引擎与 AI Agent Skill（Yijing Divination / 易道卷宗）
 
 > **“代码管排盘，模型管推演，古籍管依据，验卦促演进。”**  
-> 一套**零外部运行依赖**（纯 Node.js 24 ESM + 原生 `node:sqlite` + 原生 HTML5/CSS3/SVG）、严格考据正统易学典籍的全链路排盘解卦系统，集成 **多服务商 AI 直接流式解卦**、**账号系统与多端双向云同步**、**纯浏览器离线 IndexedDB 模式**、**移动端/PWA 与 Android APK 深度适配**、**本机 AI Harness Skill 一键安装** 以及 **Windows / macOS / Linux / Android 跨平台运行版与 CI 自动发布**。
+> 一套**主程序零外部运行依赖**（纯 Node.js 24 ESM + 原生 `node:sqlite` + 原生 HTML5/CSS3/SVG）、严格考据正统易学典籍的全链路排盘解卦系统，集成 **Tauri 2 原生跨平台桌面壳**（Windows / macOS / Linux）、**多服务商 AI 直接流式解卦**、**账号系统与多端双向云同步**、**纯浏览器离线 IndexedDB 模式**、**移动端/PWA 与 Android APK 深度适配**、**本机 AI Harness Skill 一键安装** 以及 **四端原生安装包 GitHub Actions 自动发布**。
 
 ---
 
@@ -31,7 +31,7 @@
 7. **全端形态与本机 AI Harness Skill 一键安装**：
    - **移动端与 PWA 深度适配**：针对 `360px–480px` 手机竖屏与 `768px` 平板定制底部固定 5 格导航栏、大触控目标、单列流式排盘、手机列表↔详情切换与 Service Worker 离线缓存，严守 0 横向溢出与 0 滚动闪烁；
    - **一键安装本机 AI Harness Skill**：自动扫描本机已安装的 Antigravity（`.agents` / `.gemini/antigravity`）、Claude Code、Codex、Cursor、OpenClaw、Windsurf、Cline 与当前项目目录，支持 Web 界面与 CLI 一键安装/更新/卸载并自动运行独立 `--selfcheck` 验证；
-   - **跨平台发行版与 GitHub Actions CI/CD**：内置 Windows x64、macOS（Apple Silicon / Intel `.app`）、Linux x64（内嵌便携 Node 24 开箱即用）与 Android WebView 原生 APK 工程，推送 `v*.*.*` Tag 或手动触发即可自动构建并发布完整 GitHub Release。
+   - **Tauri 2 原生桌面壳与四端 CI/CD 自动发布**：桌面端基于 **Tauri 2** 构建原生轻量壳（复用系统 WebView2 / WKWebView / WebKitGTK 4.1，内嵌便携 Node 24 与本地 SQLite Sidecar，具备系统托盘、原生中文菜单栏、单实例锁与 `stdin-EOF` 防僵尸退出机制），同时配备 Android WebView 原生 APK 工程与独立便携 Skill；推送 `v*.*.*` Tag 或手动触发 `workflow_dispatch`（支持可选 `cloud_url` 预置）即可自动构建并发布四端原生安装包与 `SHA256SUMS.txt`。
 
 ---
 
@@ -61,10 +61,16 @@ cd yijing-divination
 # 启动标准本地 Web / API 服务（默认 http://127.0.0.1:3864，本地数据存 ./data/yijing.db）
 npm start
 
-# 以跨平台桌面软件模式启动（自动存 OS 标准本地 SQLite、冲突自动换端口、自动弹出独立 App 窗口）
+# 以轻量化本地桌面启动器模式启动（零 Rust 依赖，自动存 OS 标准本地 SQLite、自动弹出独立浏览器窗口）
 npm run desktop
 # 仅启动服务不自动弹浏览器（适合自动化脚本 / 冒烟测试）：
 node packaging/desktop/launcher.mjs --no-browser --port 0
+
+# 启动真正的 Tauri 2 原生桌面壳（需本机安装 Rust stable；首次执行前运行 npm run desktop:tauri:install）
+npm run desktop:tauri:install
+npm run desktop:tauri
+# 本地构建当前平台的 Tauri 2 原生安装包：
+npm run build:tauri
 
 # 部署为远程多用户云端同步服务器（关闭本机 Harness 安装入口，支持浏览器/桌面/Android 跨域同步）
 YIJING_SERVER_MODE=cloud node src/server.mjs --host 0.0.0.0 --port 3864 --db ./data/cloud.db
@@ -78,10 +84,10 @@ YIJING_SERVER_MODE=cloud node src/server.mjs --host 0.0.0.0 --port 3864 --db ./d
    - 直接静态部署 `npm run build:offline` 生成的 `dist/web-offline/`，或在工作台内主动切换为「浏览器本地存储 (IndexedDB)」；
    - 基于浏览器内置 `offline-engine.js` 与静态 `./data/*.json` 完成六爻、梅花、周易古筮排盘、64 卦查经、验卦复盘与离线统计策略优化，**零数据上传服务器**。
 2. **本地软件数据库（SQLite）**：
-   - 桌面运行版默认自动定位系统持久化路径（支持 `YIJING_DB_PATH` 或 `--db` 覆盖）：
-     - **Windows**：`%LOCALAPPDATA%\YijingDivination\yijing.db`
-     - **macOS**：`~/Library/Application Support/YijingDivination/yijing.db`
-     - **Linux**：`${XDG_DATA_HOME:-~/.local/share}/yijing-divination/yijing.db`
+   - **Tauri 2 原生桌面端**默认保存至系统标准应用数据目录（`com.yijing.divination.desktop/yijing.db`，可通过菜单「文件 → 打开本地数据目录」直达，并支持 `YIJING_DB_PATH` 环境变量覆盖）；轻量化 `npm run desktop` 启动器默认路径如下（支持 `YIJING_DB_PATH` 或 `--db` 覆盖）：
+     - **Windows**：`%APPDATA%\com.yijing.divination.desktop\yijing.db`（Tauri 2）/ `%LOCALAPPDATA%\YijingDivination\yijing.db`（桌面启动器）
+     - **macOS**：`~/Library/Application Support/com.yijing.divination.desktop/yijing.db`（Tauri 2）/ `~/Library/Application Support/YijingDivination/yijing.db`（桌面启动器）
+     - **Linux**：`${XDG_DATA_HOME:-~/.local/share}/com.yijing.divination.desktop/yijing.db`（Tauri 2）/ `${XDG_DATA_HOME:-~/.local/share}/yijing-divination/yijing.db`（桌面启动器）
 3. **登录账号与多端双向云同步**：
    - 未登录时所有卦盘安全保存在本地；随时可注册/登录账号（桌面版、Android APK 或纯静态页面可填写自建同步服务器地址，如 `https://your-server.example.com`）；
    - 登录时支持勾选 **「合并当前本地离线数据到账号」**，并支持随时点击 **「立即双向同步」** 执行增量推送/拉取与 Last-Write-Wins 冲突合并（默认关闭「同步 AI API 密钥」，保护本地密钥不外传）。
@@ -144,52 +150,85 @@ node dist/yijing-divination-skill/scripts/divine.mjs --selfcheck
 
 ---
 
-## 五、跨平台运行版打包（Windows / macOS / Linux / Android）与 GitHub Actions CI/CD
+## 五、Tauri 2 原生桌面壳、跨平台打包与 GitHub Actions CI/CD
 
-### 5.1 本地一键构建脚本（`packaging/scripts/build-release.mjs`）
+### 5.1 Tauri 2 原生桌面壳架构（`packaging/tauri/`）
+
+本项目桌面端采用 **Tauri 2（Rust）+ 内嵌本地 Node 24 SQLite Sidecar** 双层原生架构，兼顾轻量化安装包体积与本地数据主权：
+
+- **轻量级系统原生 WebView**：直接复用 Windows WebView2、macOS WKWebView 与 Linux WebKitGTK 4.1，无需捆绑数百 MB Chromium，启动轻快、内存占用低，启动期内置宣纸色过渡页杜绝白屏闪烁。
+- **原生系统托盘与中文菜单栏**：内置原生顶部中文菜单（文件 / 视图 / 工具）与系统托盘右键菜单，一键直达起卦、排盘、六十四卦典籍、卦簿验卦、策略演进、AI 快捷配置、用户中心、本机 Harness Skill 一键安装以及系统资源管理器打开本地数据目录。
+- **单实例锁（Single Instance）**：集成 `tauri-plugin-single-instance`，重复点击桌面图标时自动恢复并聚焦已有主窗口，防止多开争抢本地数据库。
+- **`stdin-EOF` 防僵尸 Sidecar 生命周期**：Rust 主进程以 `packaging/desktop/launcher.mjs --tauri-sidecar` 启动本地排盘与 SQLite 服务（Windows 自动注入 `CREATE_NO_WINDOW` 彻底无黑框），绑定 `127.0.0.1` 随机空闲端口并通过 `YIJING_READY={...}` 完成握手；Sidecar 持续监听 `stdin` 管道断开（EOF/Close），无论应用正常退出还是异常崩溃，子进程均在 3 秒内优雅刷盘 SQLite WAL 并自动退出，零残留僵尸进程。
+- **开箱即用与多端协同**：CI 发布包自动内嵌官方便携 Node 24 运行时，终端用户无需预装 Node.js；支持本地 SQLite 断网可用、登录后与自建/云端服务器双向增量同步（支持发布期预置 `cloud_url`），并支持本机 AI Harness Skill 一键安装。
+
+#### 本地开发与构建 Tauri 2 桌面壳
+
+1. 安装 **Node.js >= 24** 与 **Rust stable**（通过 [rustup.rs](https://rustup.rs/) 安装）；Linux（Ubuntu 24.04）需额外安装 WebKitGTK 4.1 与托盘系统库：
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+   ```
+2. 在 `yijing-divination/` 目录执行：
+   ```bash
+   cd yijing-divination
+
+   # 首次安装 Tauri 2 CLI（独立隔离在 packaging/tauri/，主项目保持零外部依赖）
+   npm run desktop:tauri:install
+
+   # 仅生成全套 PNG/ICO/ICNS 图标、宣纸过渡页与资源包（支持可选 --node-dir 与 --cloud-url）
+   npm run desktop:tauri:prepare
+
+   # 启动 Tauri 2 原生桌面开发窗口
+   npm run desktop:tauri
+
+   # 编译打包当前平台的 Tauri 2 原生安装包（Win: .exe/.msi，macOS: .dmg，Linux: .AppImage/.deb）
+   npm run build:tauri
+   ```
+
+### 5.2 静态离线包、Android 与便携 Skill 构建脚本（`packaging/scripts/build-release.mjs`）
 
 ```bash
 cd yijing-divination
 
-# 1. 构建纯浏览器静态离线包（dist/web-offline/）
+# 1. 构建纯浏览器静态离线包（dist/web-offline/，支持可选 --cloud-url）
 npm run build:offline
 
 # 2. 构建并同步 Android WebView 离线资源（packaging/android/app/src/main/assets/www/）
 npm run build:android-assets
+# 预置云端同步地址：
+node packaging/scripts/build-release.mjs --target android-assets --cloud-url https://your-server.example.com
 
 # 3. 构建独立便携 Skill ZIP 发行包（dist/releases/yijing-divination-skill-v<ver>.zip）
 node packaging/scripts/build-release.mjs --target skill
-
-# 4. 构建各平台桌面运行版（可选传入 --node-dir <便携Node24解压目录> 内嵌零依赖运行时）
-node packaging/scripts/build-release.mjs --target win-x64 [--node-dir /path/to/node-v24-win-x64]
-node packaging/scripts/build-release.mjs --target macos-arm64 [--node-dir /path/to/node-v24-darwin-arm64]
-node packaging/scripts/build-release.mjs --target macos-x64 [--node-dir /path/to/node-v24-darwin-x64]
-node packaging/scripts/build-release.mjs --target linux-x64 [--node-dir /path/to/node-v24-linux-x64]
 ```
 
-各平台桌面运行版特性：
-- **Windows x64**（`.zip`）：内置 `YijingDivination.vbs`（无黑框双击启动）、`启动易道卷宗.cmd`（日志终端启动）与 `install-skill.cmd`（一键安装本机 Skill）；
-- **macOS arm64 / x64**（`.tar.gz`）：标准 `易道卷宗.app` Bundle（`Info.plist` + `MacOS/YijingDivination` + `Resources/`）与 `install-skill.command`；
-- **Linux x64**（`.tar.gz`）：内置 `yijing-divination.sh`、`install-skill.sh`、`yijing-divination.desktop` 与 `install-desktop-entry.sh` 桌面菜单安装脚本；
-- **Android APK**（`packaging/android/`）：Kotlin + AndroidX WebKit（minSdk 24 / targetSdk 35 / compileSdk 35），通过 `WebViewAssetLoader` 映射 `https://appassets.androidplatform.net/assets/www/index.html`，支持离线排盘、IndexedDB 持久保存、明暗主题状态栏联动、物理返回键与局域网/公网自建服务器账号双向同步。
+- **Android APK**（`packaging/android/`）：Kotlin + AndroidX WebKit（minSdk 24 / targetSdk 35 / compileSdk 35），通过 `WebViewAssetLoader` 映射 `https://appassets.androidplatform.net/assets/www/index.html`，支持离线排盘、IndexedDB 持久保存、明暗主题状态栏联动、物理返回键与自建/云端服务器账号双向同步。
 
-### 5.2 GitHub Actions 自动测试与跨平台发布
+### 5.3 GitHub Actions 自动测试与四端原生安装包发布
 
 仓库内置两套开箱即用的 GitHub Actions 工作流：
 
 1. **持续集成（`.github/workflows/ci.yml`）**：
-   - 在 `push` / `pull_request` 时于 `ubuntu-latest`、`windows-latest`、`macos-latest` 三平台矩阵自动运行 Node 24 `npm test`、`npm run selfcheck`、`npm run bundle-skill`、隔离临时目录 `--selfcheck` 验证及 `web-offline` 静态离线包构建检查。
-2. **跨平台自动发布（`.github/workflows/release.yml`）**：
-   - 推送语义化版本标签（如 `git tag v1.0.0 && git push origin v1.0.0`）或在 GitHub Actions 页面手动触发 `workflow_dispatch`；
-   - 自动依次完成全量测试校验、下载官方便携 Node 24（含 SHA-256 校验）打入 4 平台桌面包并执行 `--no-browser` 启动冒烟测试、使用 JDK 17 + Gradle 8.10 编译 Android APK、打包独立 Skill ZIP，最后汇总生成统一 `SHA256SUMS.txt` 并自动发布包含全部 6 项产物的 GitHub Release：
-     - `yijing-divination-v<ver>-win-x64.zip`
-     - `yijing-divination-v<ver>-macos-arm64.tar.gz`
-     - `yijing-divination-v<ver>-macos-x64.tar.gz`
-     - `yijing-divination-v<ver>-linux-x64.tar.gz`
-     - `yijing-divination-v<ver>-android.apk`
-     - `yijing-divination-skill-v<ver>.zip`
-     - `SHA256SUMS.txt`
-   - **可选 Android 正式签名 Secrets**：未配置签名密钥时自动构建并发布可安装的 Debug APK；在仓库 Secrets 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 后自动构建并发布正式签名 Release APK。
+   - `verify` 矩阵（`ubuntu-latest` / `windows-latest` / `macos-latest`）：自动运行 Node 24 `npm test`、`npm run selfcheck`、`npm run bundle-skill`、隔离临时目录 `--selfcheck` 验证及 `web-offline` 静态离线包校验；
+   - `tauri-check` 矩阵（`ubuntu-latest` / `windows-latest` / `macos-latest`）：在三平台自动安装 Rust stable 与系统依赖，运行 `node packaging/tauri/scripts/prepare-assets.mjs` 与 `cargo check --manifest-path packaging/tauri/src-tauri/Cargo.toml`，确保每次提交均通过三端真实 Rust 编译校验。
+2. **四端原生安装包自动发布（`.github/workflows/release.yml`）**：
+   - 推送语义化版本标签（如 `git tag v1.0.0 && git push origin v1.0.0`）或在 GitHub Actions 页面手动触发 `workflow_dispatch`（支持可选 `version`、`cloud_url` 与 `prerelease` 输入参数）；
+   - 自动依次完成全量测试校验、下载对应架构官方便携 Node 24（含 SHA-256 校验）注入 Tauri 2 资源目录、四平台矩阵构建原生安装包、使用 JDK 17 + Gradle 8.10 编译 Android APK（透传 `cloud_url`）、打包独立便携 Skill ZIP，最后汇总生成统一 `SHA256SUMS.txt` 并自动发布完整 GitHub Release：
+
+| 终端平台 | 发行产物文件名 | 核心特性 |
+| :--- | :--- | :--- |
+| **Windows x64（NSIS）** | `yijing-divination-v<ver>-win-x64-setup.exe` | Tauri 2 中文安装向导、系统 WebView2、内置便携 Node 24 与本地 SQLite |
+| **Windows x64（MSI）** | `yijing-divination-v<ver>-win-x64.msi` | Windows Installer 标准企业部署包 |
+| **macOS Apple Silicon** | `yijing-divination-v<ver>-macos-arm64.dmg` | Tauri 2 原生 ARM64 DMG 镜像、系统 WKWebView、内置 `darwin-arm64` Node 24 |
+| **macOS Intel (x64)** | `yijing-divination-v<ver>-macos-x64.dmg` | Tauri 2 原生 x64 DMG 镜像、系统 WKWebView、内置 `darwin-x64` Node 24 |
+| **Linux x64（AppImage）** | `yijing-divination-v<ver>-linux-x64.AppImage` | 便携单文件镜像、系统 WebKitGTK 4.1、内置 `linux-x64` Node 24 |
+| **Linux x64（DEB）** | `yijing-divination-v<ver>-linux-x64.deb` | Debian / Ubuntu 标准安装包 |
+| **Android APK** | `yijing-divination-v<ver>-android.apk` | 原生 WebView 离线运行、IndexedDB 持久保存与云端双向同步 |
+| **独立便携 Agent Skill** | `yijing-divination-skill-v<ver>.zip` | 零外部依赖，适配 9 大主流本机 AI Harness |
+| **SHA-256 校验清单** | `SHA256SUMS.txt` | 全部发行产物的统一完整性摘要 |
+
+- **可选 Android 正式签名 Secrets**：未配置签名密钥时自动构建并发布可安装的 Debug APK；在仓库 Secrets 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 后自动构建并发布正式签名 Release APK。
 
 ---
 
@@ -273,8 +312,8 @@ yijing-divination/
 ├── .gitignore                       # 屏蔽运行态 DB、构建缓存与 Android/发行中间产物
 ├── README.md                        # 本项目总览与全端使用文档
 ├── .github/workflows/
-│   ├── ci.yml                       # 三平台（Ubuntu/Windows/macOS）Node 24 CI 校验
-│   └── release.yml                  # 跨平台桌面（Win/macOS/Linux）+ Android APK + Skill 自动发布
+│   ├── ci.yml                       # 三平台 Node 24 回归测试 + 三平台 Tauri 2 Rust cargo check
+│   └── release.yml                  # Tauri 2 全平台原生安装包（Win/macOS/Linux）+ Android APK + Skill 自动发布
 ├── research/                        # 调研与典籍考据报告
 ├── src/
 │   ├── data/                        # 经过 100% 不变量校验的四大正统静态 JSON 底座
@@ -288,8 +327,9 @@ yijing-divination/
 │   └── server.mjs                   # 零依赖本地/云端 HTTP/SSE API、CORS 与静态托管服务
 ├── web/                             # 宣纸松烟美学交互前端（含 IndexedDB 本地层、离线引擎、移动端适配与 PWA）
 ├── packaging/
-│   ├── desktop/launcher.mjs         # 跨平台桌面启动器（OS 标准 SQLite 路径、端口自愈、独立 App 窗口）
-│   ├── scripts/build-release.mjs    # 统一跨平台打包器（offline / android-assets / skill / win / macos / linux）
+│   ├── desktop/launcher.mjs         # 跨平台桌面启动器与 Tauri 2 Sidecar（--tauri-sidecar 握手 + stdin-EOF 看门狗）
+│   ├── tauri/                       # Tauri 2 原生桌面壳工程（Rust + 图标/资源准备脚本 + 系统托盘与中文菜单）
+│   ├── scripts/build-release.mjs    # 跨平台静态离线包、Android 资源与便携 Skill 打包器
 │   └── android/                     # 原生 Android Gradle Kotlin WebView APK 工程（minSdk 24 / targetSdk 35）
 ├── skill/                           # AI Agent Skill 源码（SKILL.md + 5 册 references + scripts）
 ├── dist/                            # 便携 Skill 包（dist/yijing-divination-skill/）与本地构建发行目录

@@ -2,7 +2,7 @@
 /**
  * 易道卷宗跨平台桌面运行版启动器。
  * 自动定位 OS 标准本地持久化 SQLite 路径，启动内嵌本地 HTTP 服务（端口冲突自动回退随机端口），
- * 并以独立桌面应用窗口打开界面（支持 --no-browser / --port / --db 参数供 CI 冒烟与脚本调用）。
+ * 支持独立桌面窗口模式与 Tauri 2 `--tauri-sidecar` 握手及 stdin-EOF 防僵尸看门狗模式。
  */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -38,10 +38,10 @@ export function resolveDesktopDbPath(overridePath) {
 }
 
 /**
- * 解析桌面启动器命令行参数（支持 --port、--host、--db、--cloud-url、--no-browser）。
+ * 解析桌面启动器命令行参数（支持 --port、--host、--db、--cloud-url、--no-browser、--tauri-sidecar）。
  *
  * @param {string[]} argv 命令行参数切片
- * @returns {{ host: string, port: number, dbPath: string, cloudServerUrl: string, openBrowser: boolean }} 解析后的启动配置
+ * @returns {{ host: string, port: number, dbPath: string, cloudServerUrl: string, openBrowser: boolean, tauriSidecar: boolean }} 解析后的启动配置
  */
 function parseLauncherArgs(argv) {
   let cliPort;
@@ -49,10 +49,12 @@ function parseLauncherArgs(argv) {
   let cliDbPath;
   let cliCloudUrl;
   let openBrowser = true;
+  let tauriSidecar = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--no-browser') openBrowser = false;
+    else if (arg === '--tauri-sidecar') tauriSidecar = true;
     else if (arg === '--port') cliPort = Number(argv[++i]);
     else if (arg.startsWith('--port=')) cliPort = Number(arg.slice(7));
     else if (arg === '--host') cliHost = argv[++i];
@@ -70,12 +72,14 @@ function parseLauncherArgs(argv) {
   }
 
   const envPort = process.env.PORT !== undefined && process.env.PORT !== '' ? Number(process.env.PORT) : undefined;
+  const fallbackPort = tauriSidecar ? 0 : DEFAULT_PORT;
   return {
     host: cliHost || process.env.HOST || DEFAULT_HOST,
-    port: cliPort !== undefined ? cliPort : (envPort !== undefined ? envPort : DEFAULT_PORT),
+    port: cliPort !== undefined ? cliPort : (envPort !== undefined ? envPort : fallbackPort),
     dbPath: resolveDesktopDbPath(cliDbPath),
     cloudServerUrl: String(cliCloudUrl ?? process.env.YIJING_CLOUD_URL ?? bundledCloudUrl).trim().replace(/\/+$/, ''),
-    openBrowser
+    openBrowser: tauriSidecar ? false : openBrowser,
+    tauriSidecar
   };
 }
 
@@ -148,7 +152,8 @@ export function openDesktopWindow(url) {
 }
 
 /**
- * 启动易道卷宗桌面运行版：初始化数据目录、拉起本地服务（runtimeMode: 'desktop'）、注册优雅退出信号并按需弹出桌面窗口。
+ * 启动易道卷宗桌面运行版：初始化数据目录、拉起本地服务（runtimeMode: 'desktop'）、注册优雅退出信号并按需弹出桌面窗口；
+ * 当启用 tauriSidecar 模式时，默认绑定随机端口 0、向 stdout 输出单行 `YIJING_READY={...}` 握手帧，并监听 stdin EOF 自动落盘退出。
  *
  * @param {object} [options] 可选编程启动参数
  * @param {string} [options.host] 监听主机
@@ -156,15 +161,19 @@ export function openDesktopWindow(url) {
  * @param {string} [options.dbPath] SQLite 数据库路径
  * @param {string} [options.cloudServerUrl] 可选部署预配置云端同步服务器基址
  * @param {boolean} [options.openBrowser] 是否自动打开桌面窗口
+ * @param {boolean} [options.tauriSidecar] 是否启用 Tauri 2 Sidecar 握手与 stdin-EOF 看门狗协议
  * @returns {Promise<{ server: import('node:http').Server, host: string, port: number, url: string, dbPath: string }>} 运行句柄
  */
 export async function launchDesktopApp(options = {}) {
   const parsed = parseLauncherArgs(process.argv.slice(2));
+  const tauriSidecar = options.tauriSidecar ?? parsed.tauriSidecar;
   const host = options.host ?? parsed.host;
-  const requestedPort = options.port ?? parsed.port;
+  const requestedPort = options.port !== undefined
+    ? options.port
+    : (tauriSidecar && !parsed.tauriSidecar ? 0 : parsed.port);
   const dbPath = options.dbPath ? resolveDesktopDbPath(options.dbPath) : parsed.dbPath;
   const cloudServerUrl = options.cloudServerUrl ?? parsed.cloudServerUrl;
-  const openBrowser = options.openBrowser ?? parsed.openBrowser;
+  const openBrowser = tauriSidecar ? false : (options.openBrowser ?? parsed.openBrowser);
 
   if (dbPath !== ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true });
@@ -180,24 +189,41 @@ export async function launchDesktopApp(options = {}) {
 
   const actualPort = await listenWithPortFallback(server, host, requestedPort);
   const url = `http://${host}:${actualPort}`;
-  process.stdout.write(`YIJING_DESKTOP_URL=${url}\n`);
-  process.stdout.write(`易道卷宗桌面版已启动：${url}（本地数据库：${dbPath}）\n`);
+  if (tauriSidecar) {
+    process.stdout.write(`YIJING_READY=${JSON.stringify({ url, port: actualPort, dbPath, runtimeMode: 'desktop' })}\n`);
+  } else {
+    process.stdout.write(`YIJING_DESKTOP_URL=${url}\n`);
+    process.stdout.write(`易道卷宗桌面版已启动：${url}（本地数据库：${dbPath}）\n`);
+  }
 
   let shuttingDown = false;
   const shutdown = (signal) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    process.stdout.write(`收到 ${signal}，正在保存并关闭易道卷宗本地服务...\n`);
-    const forceTimer = setTimeout(() => process.exit(0), 3000);
+    if (!tauriSidecar) {
+      process.stdout.write(`收到 ${signal}，正在保存并关闭易道卷宗本地服务...\n`);
+    }
+    const closeAllTimer = setTimeout(() => {
+      server.closeAllConnections();
+    }, 800);
+    closeAllTimer.unref();
+    const forceTimer = setTimeout(() => process.exit(0), 2500);
     forceTimer.unref();
     server.close(() => {
+      clearTimeout(closeAllTimer);
       clearTimeout(forceTimer);
       process.exit(0);
     });
+    server.closeIdleConnections();
   };
 
   process.once('SIGINT', () => shutdown('SIGINT'));
   process.once('SIGTERM', () => shutdown('SIGTERM'));
+  if (tauriSidecar) {
+    process.stdin.resume();
+    process.stdin.once('end', () => shutdown('STDIN_EOF'));
+    process.stdin.once('close', () => shutdown('STDIN_CLOSE'));
+  }
 
   if (openBrowser) {
     openDesktopWindow(url);

@@ -4552,4 +4552,31 @@ export async function initApp() {
   }
 }
 
+/**
+ * 响应 Tauri 2 原生顶部菜单栏与系统托盘派发的快捷动作，零侵入联动主视图切换与侧边抽屉。
+ * @param {'view-cast'|'view-workbench'|'view-library'|'view-ledger'|'view-strategy'|'open-ai'|'open-account'|'open-skill-install'} action - 原生菜单或托盘动作标识。
+ * @returns {boolean|Promise<void>} 动作是否命中处理或异步抽屉打开 Promise。
+ */
+export function handleDesktopAction(action) {
+  if (action === 'open-ai') return openAiDrawer();
+  if (action === 'open-account') return openAccountDrawer();
+
+  const viewMap = {
+    'view-cast': 'cast',
+    'view-workbench': 'workbench',
+    'view-library': 'library',
+    'view-ledger': 'ledger',
+    'view-strategy': 'strategy'
+  };
+  const targetView = action === 'open-skill-install' ? 'strategy' : viewMap[action];
+  if (!targetView) return false;
+
+  if (state.aiDrawerOpen) closeAiDrawer();
+  if (state.accountDrawerOpen) closeAccountDrawer();
+  switchView(targetView, action === 'open-skill-install' ? 'skill' : undefined);
+  return true;
+}
+
+window.__yijingDesktopAction = handleDesktopAction;
+
 initApp();

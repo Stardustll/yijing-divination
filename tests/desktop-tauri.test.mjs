@@ -1,0 +1,384 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = resolve(HERE, '..');
+const WORKSPACE_TEMP_PARENT = resolve(PROJECT_ROOT, '..', 'temp');
+const TAURI_ROOT = join(PROJECT_ROOT, 'packaging', 'tauri');
+const SRC_TAURI_DIR = join(TAURI_ROOT, 'src-tauri');
+const PREPARE_SCRIPT = join(TAURI_ROOT, 'scripts', 'prepare-assets.mjs');
+const LAUNCHER_SCRIPT = join(PROJECT_ROOT, 'packaging', 'desktop', 'launcher.mjs');
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/**
+ * 创建测试专属隔离临时目录（优先落在工作区 temp/tauri-verifier，CI 无上层 temp 时回退系统临时目录）。
+ *
+ * @param {string} prefix 目录前缀
+ * @returns {string} 新建隔离临时目录绝对路径
+ */
+function createVerifierTempDir(prefix) {
+  const baseDir = existsSync(WORKSPACE_TEMP_PARENT)
+    ? join(WORKSPACE_TEMP_PARENT, 'tauri-verifier')
+    : tmpdir();
+  mkdirSync(baseDir, { recursive: true });
+  return mkdtempSync(join(baseDir, `${prefix}-`));
+}
+
+/**
+ * 读取并解析 PNG 文件魔数与 IHDR 宽高尺寸。
+ *
+ * @param {string} filePath PNG 文件路径
+ * @returns {{ width: number, height: number, bitDepth: number, colorType: number }} 解析后的 IHDR 信息
+ */
+function readPngInfo(filePath) {
+  const buf = readFileSync(filePath);
+  assert.ok(buf.length >= 33, `${filePath} 字节长度不足有效 PNG`);
+  assert.ok(buf.subarray(0, 8).equals(PNG_SIGNATURE), `${filePath} 缺少标准 PNG 魔数`);
+  assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR', `${filePath} 首个块必须为 IHDR`);
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+    bitDepth: buf[24],
+    colorType: buf[25]
+  };
+}
+
+/**
+ * 启动 Tauri 2 Sidecar 进程并等待其 stdout 输出单行 `YIJING_READY={...}` 握手载荷。
+ *
+ * @param {string} dbPath 隔离临时 SQLite 数据库路径
+ * @returns {Promise<{ child: import('node:child_process').ChildProcess, ready: { url: string, port: number, dbPath: string, runtimeMode: string }, stderrLines: string[] }>} 运行句柄与握手信息
+ */
+function startTauriSidecar(dbPath) {
+  return new Promise((resolveReady, rejectReady) => {
+    const child = spawn(process.execPath, [LAUNCHER_SCRIPT, '--tauri-sidecar'], {
+      cwd: PROJECT_ROOT,
+      env: { ...process.env, YIJING_DB_PATH: dbPath },
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+
+    let stdoutBuffer = '';
+    const stderrLines = [];
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGKILL');
+      rejectReady(new Error(`等待 YIJING_READY 超时；stderr=${stderrLines.join(' | ')}`));
+    }, 8000);
+
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      stderrLines.push(chunk.trim());
+    });
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdoutBuffer += chunk;
+      const lines = stdoutBuffer.split(/\r?\n/);
+      stdoutBuffer = lines.pop() || '';
+      for (const line of lines) {
+        if (!settled && line.startsWith('YIJING_READY=')) {
+          settled = true;
+          clearTimeout(timer);
+          resolveReady({ child, ready: JSON.parse(line.slice('YIJING_READY='.length)), stderrLines });
+          return;
+        }
+      }
+    });
+
+    child.once('exit', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rejectReady(new Error(`Sidecar 在握手前提前退出（code=${code}, signal=${signal}）；stderr=${stderrLines.join(' | ')}`));
+    });
+  });
+}
+
+test('门禁1A：Tauri 2 工程静态契约、v2 Schema 与 Rust 源码严谨审计', () => {
+  assert.equal(existsSync(join(PROJECT_ROOT, 'packaging', 'electron')), false, '工作区不得残留 packaging/electron 目录');
+
+  const tauriConf = JSON.parse(readFileSync(join(SRC_TAURI_DIR, 'tauri.conf.json'), 'utf8'));
+  assert.equal(tauriConf.$schema, 'https://schema.tauri.app/config/2', '$schema 必须指向 Tauri v2');
+  assert.equal(tauriConf.identifier, 'com.yijing.divination.desktop');
+  assert.equal(tauriConf.mainBinaryName, 'yijing-divination-desktop');
+  assert.equal(tauriConf.build?.frontendDist, '../dist');
+  assert.equal(tauriConf.bundle?.active, true);
+  assert.ok(Array.isArray(tauriConf.bundle?.resources) && tauriConf.bundle.resources.includes('resources/**/*'));
+  for (const icon of ['icons/32x32.png', 'icons/128x128.png', 'icons/128x128@2x.png', 'icons/icon.icns', 'icons/icon.ico']) {
+    assert.ok(tauriConf.bundle?.icon?.includes(icon), `bundle.icon 必须包含 ${icon}`);
+  }
+  assert.ok(tauriConf.bundle?.windows?.nsis?.languages?.includes('SimpChinese'), 'NSIS 必须配置 SimpChinese');
+  assert.equal(tauriConf.tauri, undefined, '严禁包含 Tauri v1 废弃顶层 tauri 字段');
+  assert.equal(tauriConf.package, undefined, '严禁包含 Tauri v1 废弃顶层 package 字段');
+
+  const capability = JSON.parse(readFileSync(join(SRC_TAURI_DIR, 'capabilities', 'default.json'), 'utf8'));
+  assert.equal(capability.identifier, 'default');
+  assert.ok(Array.isArray(capability.windows) && capability.windows.includes('main'));
+  for (const perm of ['core:default', 'core:window:default', 'core:app:default', 'core:event:default']) {
+    assert.ok(capability.permissions?.includes(perm), `capabilities/default.json 缺少 ${perm}`);
+  }
+
+  const cargoToml = readFileSync(join(SRC_TAURI_DIR, 'Cargo.toml'), 'utf8');
+  assert.match(cargoToml, /name\s*=\s*"yijing_divination_desktop_lib"/, 'Cargo.toml [lib] 名称必须与 main.rs 匹配');
+  assert.match(cargoToml, /tauri\s*=\s*\{[^}]*version\s*=\s*"2"[^}]*tray-icon[^}]*image-png/, 'Cargo.toml 必须启用 tauri v2 + tray-icon + image-png');
+  assert.match(cargoToml, /tauri-build\s*=\s*\{[^}]*version\s*=\s*"2"/, 'Cargo.toml 必须声明 tauri-build v2');
+  assert.match(cargoToml, /tauri-plugin-single-instance\s*=\s*"2"/, 'Cargo.toml 必须声明 tauri-plugin-single-instance v2');
+
+  const buildRs = readFileSync(join(SRC_TAURI_DIR, 'build.rs'), 'utf8');
+  assert.match(buildRs, /tauri_build::build\(\)/);
+
+  const mainRs = readFileSync(join(SRC_TAURI_DIR, 'src', 'main.rs'), 'utf8');
+  assert.match(mainRs, /windows_subsystem\s*=\s*"windows"/);
+  assert.match(mainRs, /yijing_divination_desktop_lib::run\(\)/);
+
+  const libRs = readFileSync(join(SRC_TAURI_DIR, 'src', 'lib.rs'), 'utf8');
+  for (const requiredToken of [
+    '#[cfg(target_os = "windows")]',
+    'CommandExt',
+    'CREATE_NO_WINDOW',
+    'tauri_plugin_single_instance::init',
+    'TrayIconBuilder',
+    'MenuBuilder',
+    'SubmenuBuilder',
+    'RunEvent::Exit',
+    'child.stdin.take()',
+    'child.kill()',
+    'child.wait()',
+    'YIJING_READY=',
+    'window.navigate('
+  ]) {
+    assert.ok(libRs.includes(requiredToken), `lib.rs 缺少必需逻辑标识：${requiredToken}`);
+  }
+  assert.doesNotMatch(libRs, /window\.eval\(&script\)/, 'Tauri v2 WebviewWindow::eval 接受 impl Into<String>，禁止传 &String 触发 E0277');
+});
+
+test('门禁1B：prepare-assets.mjs 生成全套多分辨率图标（PNG/ICO/ICNS）与 app-bundle / runtime 资源', (t) => {
+  const tempDir = createVerifierTempDir('assets');
+  const fakeNodeDir = join(tempDir, 'fake-node');
+  const resourcesDir = join(SRC_TAURI_DIR, 'resources');
+  const distDir = join(TAURI_ROOT, 'dist');
+  const hadResources = existsSync(resourcesDir);
+  const hadDist = existsSync(distDir);
+
+  mkdirSync(fakeNodeDir, { recursive: true });
+  const fakeNodeBin = process.platform === 'win32'
+    ? join(fakeNodeDir, 'node.exe')
+    : join(fakeNodeDir, 'bin', 'node');
+  mkdirSync(dirname(fakeNodeBin), { recursive: true });
+  writeFileSync(fakeNodeBin, 'fake-portable-node-binary', 'utf8');
+
+  t.after(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+    if (!hadResources) rmSync(resourcesDir, { recursive: true, force: true });
+    if (!hadDist) rmSync(distDir, { recursive: true, force: true });
+  });
+
+  execFileSync(
+    process.execPath,
+    [PREPARE_SCRIPT, '--cloud-url', 'https://sync.yijing.test/', '--node-dir', fakeNodeDir],
+    { cwd: PROJECT_ROOT, encoding: 'utf8' }
+  );
+
+  const iconsDir = join(SRC_TAURI_DIR, 'icons');
+  const pngSpecs = [
+    ['32x32.png', 32],
+    ['128x128.png', 128],
+    ['128x128@2x.png', 256],
+    ['icon.png', 512]
+  ];
+  for (const [name, expectedSize] of pngSpecs) {
+    const info = readPngInfo(join(iconsDir, name));
+    assert.equal(info.width, expectedSize, `${name} 宽度应为 ${expectedSize}`);
+    assert.equal(info.height, expectedSize, `${name} 高度应为 ${expectedSize}`);
+    assert.equal(info.colorType, 6, `${name} 必须为 RGBA 32-bit PNG`);
+  }
+
+  const icoBuf = readFileSync(join(iconsDir, 'icon.ico'));
+  assert.equal(icoBuf.readUInt16LE(0), 0, 'ICO reserved 必须为 0');
+  assert.equal(icoBuf.readUInt16LE(2), 1, 'ICO type 必须为 1');
+  const icoCount = icoBuf.readUInt16LE(4);
+  assert.ok(icoCount >= 4, `ICO 帧数应 >= 4，实际 ${icoCount}`);
+  for (let i = 0; i < icoCount; i++) {
+    const entryOffset = 6 + i * 16;
+    const sizeBytes = icoBuf.readUInt32LE(entryOffset + 8);
+    const dataOffset = icoBuf.readUInt32LE(entryOffset + 12);
+    assert.ok(icoBuf.subarray(dataOffset, dataOffset + 8).equals(PNG_SIGNATURE), `ICO 第 ${i + 1} 帧必须是有效 PNG`);
+    assert.ok(sizeBytes > 32);
+  }
+
+  const icnsBuf = readFileSync(join(iconsDir, 'icon.icns'));
+  assert.equal(icnsBuf.subarray(0, 4).toString('ascii'), 'icns', 'icon.icns 必须包含标准 icns 魔数');
+  assert.equal(icnsBuf.readUInt32BE(4), icnsBuf.length, 'icon.icns 头长度字段必须等于实际字节数');
+  const foundTypes = new Set();
+  let pos = 8;
+  while (pos + 8 <= icnsBuf.length) {
+    const blockType = icnsBuf.subarray(pos, pos + 4).toString('ascii');
+    const blockLen = icnsBuf.readUInt32BE(pos + 4);
+    assert.ok(blockLen > 16 && pos + blockLen <= icnsBuf.length, `ICNS 块 ${blockType} 长度非法`);
+    assert.ok(icnsBuf.subarray(pos + 8, pos + 16).equals(PNG_SIGNATURE), `ICNS 块 ${blockType} 内载荷必须为有效 PNG`);
+    foundTypes.add(blockType);
+    pos += blockLen;
+  }
+  for (const requiredType of ['ic07', 'ic08', 'ic09']) {
+    assert.ok(foundTypes.has(requiredType), `icon.icns 缺少必需高分块 ${requiredType}`);
+  }
+
+  const bundleDir = join(resourcesDir, 'app-bundle');
+  for (const rel of [
+    'package.json',
+    'src/server.mjs',
+    'web/index.html',
+    'web/app.js',
+    'skill/SKILL.md',
+    'packaging/desktop/launcher.mjs',
+    'web/app-config.json'
+  ]) {
+    assert.ok(existsSync(join(bundleDir, rel)), `app-bundle 缺少 ${rel}`);
+  }
+  const appConfig = JSON.parse(readFileSync(join(bundleDir, 'web', 'app-config.json'), 'utf8'));
+  assert.equal(appConfig.cloudServerUrl, 'https://sync.yijing.test');
+
+  const stagedNode = join(resourcesDir, 'runtime', process.platform === 'win32' ? 'node.exe' : 'node');
+  assert.ok(existsSync(stagedNode), 'runtime 目录应包含复制后的便携 Node 可执行文件');
+
+  const bootHtml = readFileSync(join(distDir, 'index.html'), 'utf8');
+  assert.ok(bootHtml.includes('#F6F1E7') && bootHtml.includes('__yijingShowBootError'), 'dist/index.html 必须含宣纸背景与错误回调');
+
+  // 验证 --preserve-staged 不会误删已注入的 runtime 与 app-config.json
+  execFileSync(process.execPath, [PREPARE_SCRIPT, '--preserve-staged'], { cwd: PROJECT_ROOT, encoding: 'utf8' });
+  assert.ok(existsSync(stagedNode), '--preserve-staged 不应删除已有 runtime');
+  const preservedCfg = JSON.parse(readFileSync(join(bundleDir, 'web', 'app-config.json'), 'utf8'));
+  assert.equal(preservedCfg.cloudServerUrl, 'https://sync.yijing.test');
+});
+
+test('门禁2A：Sidecar YIJING_READY 握手、SQLite 真实落库与 stdin EOF 3 秒内防僵尸退出', async (t) => {
+  const tempDir = createVerifierTempDir('sidecar');
+  const dbPath = join(tempDir, 'sidecar-test.db');
+  const { child, ready } = await startTauriSidecar(dbPath);
+
+  t.after(() => {
+    if (child.exitCode === null && !child.killed) {
+      child.kill('SIGKILL');
+    }
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  assert.match(ready.url, /^http:\/\/127\.0\.0\.1:\d+$/, 'Sidecar 必须绑定 127.0.0.1 随机端口');
+  assert.ok(Number.isInteger(ready.port) && ready.port > 0);
+  assert.equal(ready.runtimeMode, 'desktop');
+  assert.equal(resolve(ready.dbPath), resolve(dbPath));
+
+  const metaRes = await fetch(`${ready.url}/api/meta`);
+  assert.equal(metaRes.status, 200);
+  const meta = await metaRes.json();
+  assert.equal(meta.runtimeMode, 'desktop');
+  assert.equal(meta.supportsLocalHarnessInstall, true);
+
+  const divineRes = await fetch(`${ready.url}/api/divine`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'liuyao',
+      method: 'manual',
+      lines: [8, 6, 7, 7, 7, 7],
+      question: 'Tauri Sidecar 落库验证',
+      category: 'health',
+      ganzhiOverride: { monthBranch: '申', dayGanZhi: '戊午' }
+    })
+  });
+  assert.equal(divineRes.status, 200);
+  const divineData = await divineRes.json();
+  assert.ok(divineData.chartId, '排盘必须生成 chartId');
+  assert.ok(existsSync(dbPath), '排盘落库后必须真实创建临时 SQLite 数据库文件');
+
+  const readingsRes = await fetch(`${ready.url}/api/readings`);
+  assert.equal(readingsRes.status, 200);
+  const readings = await readingsRes.json();
+  assert.ok(
+    Array.isArray(readings.items) && readings.items.some((item) => item.chartId === divineData.chartId),
+    '落库记录必须可从本地 SQLite 查回'
+  );
+
+  // 关闭 stdin 模拟 Tauri 主进程退出/崩溃，断言 3 秒内优雅退出且退出码为 0
+  const startedAt = Date.now();
+  const exitResult = await new Promise((resolveExit, rejectExit) => {
+    const watchdog = setTimeout(() => {
+      child.kill('SIGKILL');
+      rejectExit(new Error('关闭 stdin 后 Sidecar 未在 3000ms 内退出（存在僵尸进程风险）'));
+    }, 3000);
+    child.once('exit', (code, signal) => {
+      clearTimeout(watchdog);
+      resolveExit({ code, signal, elapsedMs: Date.now() - startedAt });
+    });
+    child.stdin.end();
+  });
+
+  assert.equal(exitResult.code, 0, `stdin EOF 后 Sidecar 必须以退出码 0 优雅退出，实际 code=${exitResult.code}, signal=${exitResult.signal}`);
+  assert.ok(exitResult.elapsedMs < 3000, `Sidecar 退出耗时过长：${exitResult.elapsedMs}ms`);
+});
+
+test('门禁3A：CI/CD 流水线、根脚本、.gitignore 与前端原生菜单桥静态契约', () => {
+  const rootPkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8'));
+  const tauriPkg = JSON.parse(readFileSync(join(TAURI_ROOT, 'package.json'), 'utf8'));
+  assert.equal(rootPkg.dependencies, undefined, '主项目 package.json 必须保持零外部运行依赖');
+  assert.equal(rootPkg.devDependencies, undefined, '主项目 package.json 不得引入开发依赖污染');
+  assert.equal(rootPkg.scripts['desktop:tauri:install'], 'npm --prefix packaging/tauri install');
+  assert.equal(rootPkg.scripts['desktop:tauri:prepare'], 'node packaging/tauri/scripts/prepare-assets.mjs');
+  assert.equal(rootPkg.scripts['desktop:tauri'], 'npm --prefix packaging/tauri run dev');
+  assert.equal(rootPkg.scripts['build:tauri'], 'npm --prefix packaging/tauri run build');
+  assert.ok(tauriPkg.scripts?.dev && tauriPkg.scripts?.build && tauriPkg.devDependencies?.['@tauri-apps/cli']);
+
+  const gitignore = readFileSync(join(PROJECT_ROOT, '.gitignore'), 'utf8');
+  for (const rule of [
+    'packaging/tauri/node_modules/',
+    'packaging/tauri/dist/',
+    'packaging/tauri/src-tauri/target/',
+    'packaging/tauri/src-tauri/resources/',
+    'packaging/tauri/src-tauri/gen/'
+  ]) {
+    assert.ok(gitignore.includes(rule), `.gitignore 缺少屏蔽规则 ${rule}`);
+  }
+  assert.ok(!gitignore.includes('packaging/tauri/src-tauri/icons/'), '.gitignore 不应屏蔽受控的 src-tauri/icons/');
+
+  const ciYml = readFileSync(join(PROJECT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  for (const token of [
+    'tauri-check:',
+    'ubuntu-latest',
+    'windows-latest',
+    'macos-latest',
+    'node packaging/tauri/scripts/prepare-assets.mjs',
+    'cargo check --manifest-path packaging/tauri/src-tauri/Cargo.toml'
+  ]) {
+    assert.ok(ciYml.includes(token), `ci.yml 缺少必需步骤/配置：${token}`);
+  }
+
+  const releaseYml = readFileSync(join(PROJECT_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  for (const token of [
+    'bundles: nsis,msi',
+    'target: macos-arm64',
+    'target: macos-x64',
+    'bundles: dmg',
+    'bundles: appimage,deb',
+    'latest-v24.x/SHASUMS256.txt',
+    '--node-dir',
+    'build-android:',
+    'build-skill:',
+    'SHA256SUMS.txt'
+  ]) {
+    assert.ok(releaseYml.includes(token), `release.yml 缺少必需发行配置：${token}`);
+  }
+
+  const appJs = readFileSync(join(PROJECT_ROOT, 'web', 'app.js'), 'utf8');
+  assert.ok(appJs.includes('window.__yijingDesktopAction = handleDesktopAction'), 'web/app.js 必须挂载 window.__yijingDesktopAction');
+  for (const action of ['view-cast', 'view-workbench', 'view-library', 'view-ledger', 'view-strategy', 'open-ai', 'open-account', 'open-skill-install']) {
+    assert.ok(appJs.includes(`'${action}'`), `web/app.js 原生桥缺少动作 ${action}`);
+  }
+});

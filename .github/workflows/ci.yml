@@ -90,3 +90,51 @@ jobs:
           }
           console.log('web-offline assets verified:', required.length);
           EOF
+
+  tauri-check:
+    name: Tauri 2 Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Linux Tauri 2 system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # Ubuntu 24.04 (ubuntu-latest) 使用 libayatana-appindicator3-dev 替代已移除的 libappindicator3-dev
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './packaging/tauri/src-tauri -> target'
+
+      - name: Prepare Tauri 2 icons and resources
+        run: node packaging/tauri/scripts/prepare-assets.mjs
+
+      - name: Run cargo check on Tauri 2 desktop crate
+        run: cargo check --manifest-path packaging/tauri/src-tauri/Cargo.toml
