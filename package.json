@@ -1,0 +1,16 @@
+{
+  "name": "yijing-divination",
+  "version": "1.0.0",
+  "description": "正统易学排盘与解卦引擎（京房纳甲六爻、梅花易数、周易古筮与天文历法）",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "cli": "node src/cli.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "selfcheck": "node src/cli.mjs --selfcheck",
+    "bundle-skill": "node skill/scripts/bundle-skill.mjs"
+  }
+}

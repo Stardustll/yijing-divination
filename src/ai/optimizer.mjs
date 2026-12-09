@@ -1,0 +1,626 @@
+import { callAiCompletion, PROVIDER_PRESETS, resolveActiveAiConfig } from './provider.mjs';
+import {
+  computeStrategyDiff,
+  DEFAULT_STRATEGY_CONFIG,
+  IMMUTABLE_LAWS,
+  STRATEGY_BOUNDS,
+  validateAndClampStrategyPatch
+} from './strategy-schema.mjs';
+
+const MODE_NAMES = {
+  liuyao: '京房纳甲六爻',
+  meihua: '梅花易数',
+  zhouyi: '周易古筮'
+};
+
+/**
+ * 从 AI 返回文本中提取并解析 JSON 对象（兼容 Markdown 代码块包裹）。
+ *
+ * @param {string} rawText 模型原始输出文本
+ * @returns {object|null} 解析成功返回对象，否则返回 null
+ */
+function parseAiJsonObject(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return null;
+
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : text;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start === -1 || end === -1 || end <= start) return null;
+
+  try {
+    const parsed = JSON.parse(candidate.slice(start, end + 1));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 纯确定性统计策略优化器（离线/无 API Key 可独立运行，并可作为 AI 优化参照）。
+ * 依据本地验卦准确率、应期偏差分布、高频用户反馈标签与分占类流派胜率生成安全策略补丁。
+ *
+ * @param {object} currentStrategy 当前激活策略版本对象（含 config）
+ * @param {object} analytics db.getVerificationAnalytics() 输出的统计对象
+ * @param {Array<object>} verifiedCases 具备验卦或反馈信息的历史案例列表
+ * @returns {object} 包含 proposedPatch、proposedConfig、diff、warnings、clampedFields、diagnosisMarkdown、changeSummary、rationale、targetedIssues、evidenceChartIds 的完整提案
+ */
+export function computeStatisticalProposal(currentStrategy, analytics, verifiedCases = []) {
+  const currentConfig = currentStrategy?.config || DEFAULT_STRATEGY_CONFIG;
+  const curLy = currentConfig.liuyaoWeights || DEFAULT_STRATEGY_CONFIG.liuyaoWeights;
+  const curMh = currentConfig.meihuaWeights || DEFAULT_STRATEGY_CONFIG.meihuaWeights;
+  const curStyle = currentConfig.aiReadingStyle || DEFAULT_STRATEGY_CONFIG.aiReadingStyle;
+
+  const patch = {
+    castingStrategy: { categoryPreferredMode: {} },
+    liuyaoWeights: {},
+    meihuaWeights: {},
+    zhouyiStrategy: {},
+    aiReadingStyle: {}
+  };
+
+  const emphasisSet = new Set(curStyle.structureEmphasis || []);
+  const guidelineMap = new Map(
+    (curStyle.customGuidelines || []).map((g) => [g.id || g.rule, { ...g }])
+  );
+  const targetedIssues = [];
+  const rationaleParts = [];
+  const allEvidenceIds = new Set();
+
+  const addEvidence = (ids) => {
+    for (const id of ids) allEvidenceIds.add(id);
+  };
+  const upsertGuideline = (id, scope, rule, evidenceChartIds) => {
+    addEvidence(evidenceChartIds);
+    guidelineMap.set(id, { id, scope, rule, evidenceChartIds: [...new Set(evidenceChartIds)] });
+  };
+  const round2 = (n) => Math.round(n * 100) / 100;
+
+  // 按反馈维度去重统计命中的 chartId
+  const collectBy = (pred) => [...new Set(verifiedCases.filter(pred).map((c) => c.chartId))];
+  const lateCharts = collectBy((c) => c.timingMatch === 'late' || c.feedbackTags?.includes('应期偏晚'));
+  const earlyCharts = collectBy((c) => c.timingMatch === 'early' || c.feedbackTags?.includes('应期偏早'));
+  const kongpoCharts = collectBy((c) => c.feedbackTags?.includes('忽视空破'));
+  const jintuiCharts = collectBy((c) => c.feedbackTags?.includes('忽视进退神'));
+  const feifuCharts = collectBy((c) => c.feedbackTags?.includes('忽视飞伏'));
+  const yongshenCharts = collectBy((c) => c.feedbackTags?.includes('用神偏差'));
+  const vagueCharts = collectBy((c) => c.feedbackTags?.includes('断语含糊'));
+  const optimisticCharts = collectBy((c) => c.feedbackTags?.includes('过于乐观'));
+  const pessimisticCharts = collectBy((c) => c.feedbackTags?.includes('过于悲观'));
+  const mismatchCharts = collectBy((c) => c.feedbackTags?.includes('流派不合'));
+
+  const isSignificant = (arr) => arr.length >= 2 || (verifiedCases.length <= 3 && arr.length >= 1);
+
+  // 1. 应期偏早 / 偏晚校准
+  if (lateCharts.length > earlyCharts.length && isSignificant(lateCharts)) {
+    patch.liuyaoWeights.yingqiBias = 'conservative';
+    emphasisSet.add('应期延迟与出空实破周期校准');
+    upsertGuideline(
+      'stat-yingqi-late',
+      'all',
+      '历史多例验卦应期偏晚：须优先评估用神出空填实、出月实破、逢冲解合等中后期节点，慎断即日速应。',
+      lateCharts
+    );
+    targetedIssues.push(`应期偏晚集中出现（${lateCharts.length} 例），调整应期窗口为保守延展口径`);
+    rationaleParts.push(`应期偏晚 ${lateCharts.length} 例明显多于偏早 ${earlyCharts.length} 例，下调激进速断倾向并设为 conservative 应期偏好`);
+  } else if (earlyCharts.length > lateCharts.length && isSignificant(earlyCharts)) {
+    patch.liuyaoWeights.yingqiBias = 'near_term';
+    emphasisSet.add('近期应期与暗动速应信号');
+    upsertGuideline(
+      'stat-yingqi-early',
+      'all',
+      '历史多例验卦应期偏早：凡用神旺相发动、暗动或日辰直扶，须优先提示近期应期窗口。',
+      earlyCharts
+    );
+    targetedIssues.push(`应期偏早集中出现（${earlyCharts.length} 例），调整应期窗口为近期优先口径`);
+    rationaleParts.push(`应期偏早 ${earlyCharts.length} 例多于偏晚 ${lateCharts.length} 例，调整 yingqiBias 为 near_term`);
+  }
+
+  // 2. 忽视空破校准
+  if (isSignificant(kongpoCharts)) {
+    patch.liuyaoWeights.xunkongPenalty = Math.min(2.0, round2(curLy.xunkongPenalty + 0.25));
+    patch.liuyaoWeights.yuepoPenalty = Math.min(2.0, round2(curLy.yuepoPenalty + 0.2));
+    emphasisSet.add('旬空真假与月破折损核验');
+    upsertGuideline(
+      'stat-kongpo',
+      'liuyao',
+      '解卦首须逐一核验主用神、世爻及变爻是否逢旬空（严辨真空假空）与月破，空破未解前绝不可轻许速成。',
+      kongpoCharts
+    );
+    targetedIssues.push(`高频反馈「忽视空破」（${kongpoCharts.length} 例），上调旬空与月破警示权重`);
+    rationaleParts.push(`针对 ${kongpoCharts.length} 例「忽视空破」反馈，提升 xunkongPenalty 至 ${patch.liuyaoWeights.xunkongPenalty}、yuepoPenalty 至 ${patch.liuyaoWeights.yuepoPenalty}`);
+  }
+
+  // 3. 忽视进退神校准
+  if (isSignificant(jintuiCharts)) {
+    patch.liuyaoWeights.movingLineWeight = Math.min(2.2, round2(curLy.movingLineWeight + 0.2));
+    emphasisSet.add('化进神/化退神与回头生克辨析');
+    upsertGuideline(
+      'stat-jintui',
+      'liuyao',
+      '凡动爻见化进神、化退神或回头生克，须作为定性成败与后劲增减的核心依据单独展开。',
+      jintuiCharts
+    );
+    targetedIssues.push(`高频反馈「忽视进退神」（${jintuiCharts.length} 例），上调动变权重`);
+    rationaleParts.push(`针对 ${jintuiCharts.length} 例「忽视进退神」反馈，提升 movingLineWeight 至 ${patch.liuyaoWeights.movingLineWeight}`);
+  }
+
+  // 4. 忽视飞伏校准
+  if (isSignificant(feifuCharts)) {
+    patch.liuyaoWeights.strictClassicPriority = curLy.strictClassicPriority === 'zengshan' ? 'bushi' : 'balanced';
+    emphasisSet.add('本宫飞伏神与冲飞提伏核查');
+    upsertGuideline(
+      'stat-feifu',
+      'liuyao',
+      '主用神不上卦时，必须严格查核本宫伏神旺衰、飞神生克与日月冲飞提伏条件，不可略过伏神。',
+      feifuCharts
+    );
+    targetedIssues.push(`高频反馈「忽视飞伏」（${feifuCharts.length} 例），加强《卜筮正宗》飞伏口径`);
+    rationaleParts.push(`针对 ${feifuCharts.length} 例「忽视飞伏」反馈，强化飞伏神审查准则`);
+  }
+
+  // 5. 用神偏差校准
+  if (isSignificant(yongshenCharts)) {
+    patch.liuyaoWeights.shiYingWeight = Math.min(2.0, round2(curLy.shiYingWeight + 0.2));
+    patch.castingStrategy.requireQuestionClarification = true;
+    emphasisSet.add('主用神与世应双重核验');
+    upsertGuideline(
+      'stat-yongshen',
+      'liuyao',
+      '下断前须二次确认自占/代占主用神与世应对应，并串联原神/忌神生克，防止误取用神导致主线失准。',
+      yongshenCharts
+    );
+    targetedIssues.push(`高频反馈「用神偏差」（${yongshenCharts.length} 例），强化世应权重与问事澄清`);
+    rationaleParts.push(`针对 ${yongshenCharts.length} 例「用神偏差」反馈，提升 shiYingWeight 至 ${patch.liuyaoWeights.shiYingWeight}`);
+  }
+
+  // 6. 断语含糊 / 过于乐观 / 过于悲观
+  if (isSignificant(vagueCharts)) {
+    patch.aiReadingStyle.directness = 'decisive';
+    emphasisSet.add('首段明确定性结论与边界条件');
+    upsertGuideline(
+      'stat-decisive',
+      'all',
+      '开篇先给清晰定性主线与成败临界条件，禁止两头讨好、模棱两可的鸡汤式表述。',
+      vagueCharts
+    );
+    targetedIssues.push(`高频反馈「断语含糊」（${vagueCharts.length} 例），切换断语风格为 decisive`);
+    rationaleParts.push(`针对 ${vagueCharts.length} 例「断语含糊」反馈，设定 aiReadingStyle.directness = decisive`);
+  }
+  if (isSignificant(optimisticCharts)) {
+    if (!patch.aiReadingStyle.directness) {
+      patch.aiReadingStyle.directness = 'cautious';
+    }
+    emphasisSet.add('显性不利阻力与风险临界点');
+    upsertGuideline(
+      'stat-risk-guard',
+      'all',
+      '存在忌神发动、空破、用克体或凶爻辞时，必须单独详述风险与阻碍条件，避免过度乐观许吉。',
+      optimisticCharts
+    );
+    targetedIssues.push(`高频反馈「过于乐观」（${optimisticCharts.length} 例），强化风险揭示约束`);
+    rationaleParts.push(`针对 ${optimisticCharts.length} 例「过于乐观」反馈，强化不利爻象风险提示`);
+  } else if (isSignificant(pessimisticCharts)) {
+    if (!patch.aiReadingStyle.directness) {
+      patch.aiReadingStyle.directness = 'balanced';
+    }
+    upsertGuideline(
+      'stat-rescue-check',
+      'all',
+      '断凶前须完整核查贪生忘克、日辰生扶、通关化解与出空填实等救应条件，避免片面悲观。',
+      pessimisticCharts
+    );
+    targetedIssues.push(`高频反馈「过于悲观」（${pessimisticCharts.length} 例），补充救应通关核查`);
+    rationaleParts.push(`针对 ${pessimisticCharts.length} 例「过于悲观」反馈，增加救应条件审查`);
+  }
+
+  // 7. 分占类跨流派胜率比较 → categoryPreferredMode
+  for (const cat of analytics.byCategory || []) {
+    const modeEntries = Object.entries(cat.byMode || {})
+      .map(([mode, stat]) => ({ mode, ...stat }))
+      .filter((m) => m.verified > 0);
+    const qualified = modeEntries
+      .filter((m) => m.verified >= 2)
+      .sort((a, b) => b.accuracyRate - a.accuracyRate || b.verified - a.verified);
+
+    if (qualified.length > 0) {
+      const best = qualified[0];
+      const worse = modeEntries.find(
+        (m) => m.mode !== best.mode && m.verified >= 1 && (best.accuracyRate - m.accuracyRate) >= 0.2
+      );
+      if (worse && best.accuracyRate >= 0.65) {
+        patch.castingStrategy.categoryPreferredMode[cat.categoryId] = best.mode;
+        const catEvidence = collectBy((c) => c.categoryId === cat.categoryId);
+        addEvidence(catEvidence);
+        targetedIssues.push(
+          `占类「${cat.categoryName}」下 ${MODE_NAMES[best.mode] || best.mode}（准确率 ${Math.round(best.accuracyRate * 100)}%，n=${best.verified}）显著优于 ${MODE_NAMES[worse.mode] || worse.mode}（${Math.round(worse.accuracyRate * 100)}%，n=${worse.verified}）`
+        );
+        rationaleParts.push(
+          `占类「${cat.categoryName}」经验验卦中 ${best.mode} 胜率领先，推荐该分类优先采用 ${best.mode}`
+        );
+      }
+    }
+  }
+
+  // 8. 梅花/周易单流派表现欠佳或「流派不合」微调
+  const meihuaStat = (analytics.byMode || []).find((m) => m.mode === 'meihua');
+  if (meihuaStat && meihuaStat.verified >= 2 && meihuaStat.accuracyRate < 0.6) {
+    patch.meihuaWeights.outcomeWeight = Math.min(2.5, round2(curMh.outcomeWeight + 0.15));
+    patch.meihuaWeights.seasonalQiWeight = Math.min(2.0, round2(curMh.seasonalQiWeight + 0.15));
+    const mhIds = collectBy((c) => c.mode === 'meihua' && c.outcome !== 'accurate');
+    upsertGuideline(
+      'stat-meihua-qi',
+      'meihua',
+      '梅花断卦须严守变卦结局为最高权重，并结合月令四季卦气旺衰校验体卦承克能力。',
+      mhIds
+    );
+    targetedIssues.push(`梅花易数近期准确率偏低（${Math.round(meihuaStat.accuracyRate * 100)}%），提升结局与四季卦气权重`);
+  }
+
+  if (isSignificant(mismatchCharts)) {
+    patch.castingStrategy.requireQuestionClarification = true;
+    upsertGuideline(
+      'stat-school-fit',
+      'all',
+      '若问题与当前流派适配度不足，应在解卦末段客观说明流派边界，提示具体人事可优先六爻、速占象数宜用梅花、宏大决策宜用周易古筮。',
+      mismatchCharts
+    );
+    targetedIssues.push(`出现「流派不合」反馈（${mismatchCharts.length} 例），强化起卦前流派适配提示`);
+  }
+
+  // 若仅有偏差案例但无上述特定标签，仍给出深度引证与复盘校准建议
+  const problemCharts = collectBy((c) => c.outcome === 'inaccurate' || c.outcome === 'partial');
+  if (targetedIssues.length === 0 && problemCharts.length > 0) {
+    patch.aiReadingStyle.classicalCitationDepth = 'deep';
+    upsertGuideline(
+      'stat-general-calibration',
+      'all',
+      '结合历史偏差案例复盘，推演须逐项对照原典理法与盘面不利细节，显式给出可能失准的前提假设。',
+      problemCharts
+    );
+    targetedIssues.push(`存在 ${problemCharts.length} 例偏差/部分应验记录，提升古籍引证深度至 deep 并强化前提假设核验`);
+    rationaleParts.push('样本中存在部分应验或偏差案例，提升推演严谨度与典籍佐证深度');
+  }
+
+  // 组装最终补丁（仅保留发生实际设置的子段）
+  const cleanPatch = {};
+  if (Object.keys(patch.castingStrategy.categoryPreferredMode).length === 0) {
+    delete patch.castingStrategy.categoryPreferredMode;
+  }
+  if (Object.keys(patch.castingStrategy).length > 0) cleanPatch.castingStrategy = patch.castingStrategy;
+  if (Object.keys(patch.liuyaoWeights).length > 0) cleanPatch.liuyaoWeights = patch.liuyaoWeights;
+  if (Object.keys(patch.meihuaWeights).length > 0) cleanPatch.meihuaWeights = patch.meihuaWeights;
+  if (Object.keys(patch.zhouyiStrategy).length > 0) cleanPatch.zhouyiStrategy = patch.zhouyiStrategy;
+
+  const nextEmphasis = [...emphasisSet];
+  if (JSON.stringify(nextEmphasis) !== JSON.stringify(curStyle.structureEmphasis || [])) {
+    patch.aiReadingStyle.structureEmphasis = nextEmphasis;
+  }
+  const nextGuidelines = [...guidelineMap.values()];
+  if (JSON.stringify(nextGuidelines) !== JSON.stringify(curStyle.customGuidelines || [])) {
+    patch.aiReadingStyle.customGuidelines = nextGuidelines;
+  }
+  if (Object.keys(patch.aiReadingStyle).length > 0) cleanPatch.aiReadingStyle = patch.aiReadingStyle;
+
+  const validated = validateAndClampStrategyPatch(currentConfig, cleanPatch);
+  const diff = computeStrategyDiff(currentConfig, validated.config);
+  const evidenceChartIds = allEvidenceIds.size > 0
+    ? [...allEvidenceIds]
+    : verifiedCases.slice(0, 10).map((c) => c.chartId);
+
+  const changeSummary = diff.length > 0
+    ? `统计校准 ${diff.length} 项策略参数（${targetedIssues.slice(0, 2).join('；') || '基于本地验卦优化'}）`
+    : '当前策略与本地验卦表现基本吻合，暂无需大幅变更';
+  const rationale = rationaleParts.join('；') || '基于本地验卦统计指标与反馈标签进行针对性校准。';
+
+  const diagnosisMarkdown = [
+    `## 本地验卦统计诊断报告（基线：v${currentStrategy?.version ?? 1}）`,
+    '',
+    `- **纳入样本**：累计入库 ${analytics.totalReadings} 卦，已验 ${analytics.verifiedCount} 卦（含反馈记录 ${verifiedCases.length} 条），综合准确率 **${Math.round((analytics.accuracyRate || 0) * 100)}%**`,
+    `- **应期分布**：偏早 ${analytics.timingDistribution.early} / 吻合 ${analytics.timingDistribution.exact} / 偏晚 ${analytics.timingDistribution.late} / 未应验 ${analytics.timingDistribution.missed}`,
+    analytics.feedbackTagCounts.length
+      ? `- **高频反馈标签**：${analytics.feedbackTagCounts.slice(0, 6).map((t) => `${t.tag}(${t.count})`).join('、')}`
+      : '- **高频反馈标签**：暂无细分标签',
+    '',
+    '### 识别到的核心优化点',
+    ...(targetedIssues.length ? targetedIssues.map((it, i) => `${i + 1}. ${it}`) : ['1. 现有验卦表现整体平稳，未发现显著系统性偏差。']),
+    '',
+    '### 古法不可篡改边界声明',
+    '- 本次优化仅针对起卦推荐、解卦权重、应期窗口偏好与 AI 经验准则进行安全范围内微调，严守 64 卦经文、京房纳甲、概率分布、天文节气与流派隔离红线。'
+  ].join('\n');
+
+  return {
+    proposedPatch: cleanPatch,
+    proposedConfig: validated.config,
+    diff,
+    warnings: validated.warnings,
+    clampedFields: validated.clampedFields,
+    diagnosisMarkdown,
+    changeSummary,
+    rationale,
+    targetedIssues,
+    evidenceChartIds
+  };
+}
+
+/**
+ * 运行基于本地验卦结果与用户反馈的策略自优化（支持外部 AI 深度诊断与离线统计优化器双引擎，全程经安全边界裁剪）。
+ *
+ * @param {object} db createDatabase() 返回的数据库实例
+ * @param {object} [options] 优化参数
+ * @param {string} [options.triggerType='manual'] 触发来源（manual / auto / cli）
+ * @param {boolean} [options.apply=false] 是否直接采纳并激活新版本策略
+ * @param {boolean} [options.preferAi=true] 当外部 AI 可用时是否优先使用 AI 诊断
+ * @param {string} [options.focusNote=''] 用户可选补充的针对性优化诉求
+ * @param {object|number|string} [options.aiConfigOverride] 可选指定 AI 服务配置或 ID
+ * @returns {Promise<object>} 优化运行结果（含 run、appliedStrategy、warnings、clampedFields、analyzerMode）
+ */
+export async function runStrategyOptimization(db, {
+  triggerType = 'manual',
+  apply = false,
+  preferAi = true,
+  focusNote = '',
+  aiConfigOverride
+} = {}) {
+  const currentStrategy = db.getActiveStrategy();
+  const analytics = db.getVerificationAnalytics();
+  const verifiedCases = analytics.recentVerifiedCases || [];
+
+  if (verifiedCases.length === 0) {
+    return {
+      ok: false,
+      needsFeedback: true,
+      message: '尚无已验卦或用户反馈记录，请先在「卦簿与验卦」中至少补充 1 条验卦结果或反馈标签后再运行策略优化。',
+      run: null,
+      appliedStrategy: null,
+      warnings: [],
+      clampedFields: []
+    };
+  }
+
+  const statProposal = computeStatisticalProposal(currentStrategy, analytics, verifiedCases);
+
+  let finalProposal = statProposal;
+  let analyzerMode = 'statistical';
+  let aiFallbackReason = null;
+
+  const aiConfig = preferAi !== false ? resolveActiveAiConfig(db, aiConfigOverride) : null;
+  const preset = aiConfig ? (PROVIDER_PRESETS[aiConfig.provider] || PROVIDER_PRESETS.custom) : null;
+  const canUseAi = Boolean(
+    aiConfig
+    && aiConfig.provider !== 'local-rule'
+    && (!preset?.requiresApiKey || Boolean(aiConfig.apiKey))
+  );
+
+  if (canUseAi) {
+    const systemPrompt = [
+      '你是严谨的易学排盘与解卦系统策略优化架构师。请依据本地真实历史验卦统计、具体偏差案例与用户反馈，提出针对性的、温和可解释的策略参数调优方案。',
+      '',
+      '【绝对不可篡改铁律（严禁在 proposedPatch 中触碰）】',
+      ...IMMUTABLE_LAWS.map((law, i) => `${i + 1}. ${law}`),
+      '',
+      '【输出格式要求（严格单 JSON 对象，禁止输出多余解释）】',
+      '{',
+      '  "diagnosisMarkdown": "Markdown 格式中文深度诊断报告（指出具体偏差模式、引用真实 chartId）",',
+      '  "proposedPatch": { "castingStrategy?": {}, "liuyaoWeights?": {}, "meihuaWeights?": {}, "zhouyiStrategy?": {}, "aiReadingStyle?": {} },',
+      '  "changeSummary": "一句话概括本次优化核心改动",',
+      '  "rationale": "核心数据与古籍理法依据",',
+      '  "targetedIssues": ["问题1", "问题2"],',
+      '  "evidenceChartIds": ["YJ-..."]',
+      '}'
+    ].join('\n');
+
+    const userPayload = {
+      currentStrategyVersion: currentStrategy.version,
+      currentStrategyConfig: currentStrategy.config,
+      allowedBounds: STRATEGY_BOUNDS,
+      analyticsSummary: {
+        totalReadings: analytics.totalReadings,
+        verifiedCount: analytics.verifiedCount,
+        accuracyRate: analytics.accuracyRate,
+        averageScore: analytics.averageScore,
+        outcomeDistribution: analytics.outcomeDistribution,
+        timingDistribution: analytics.timingDistribution,
+        feedbackTagCounts: analytics.feedbackTagCounts,
+        byMode: analytics.byMode,
+        byCategory: analytics.byCategory,
+        byStrategyVersion: analytics.byStrategyVersion
+      },
+      verifiedCases: verifiedCases.slice(0, 20).map((c) => ({
+        chartId: c.chartId,
+        mode: c.mode,
+        categoryId: c.categoryId,
+        categoryName: c.categoryName,
+        question: c.question,
+        hexagram: c.bianName ? `${c.benName} 之 ${c.bianName}` : c.benName,
+        outcome: c.outcome,
+        accuracyScore: c.accuracyScore,
+        timingMatch: c.timingMatch,
+        feedbackTags: c.feedbackTags,
+        actualEvent: c.actualEvent,
+        userNotes: c.userNotes
+      })),
+      statisticalSignalsReference: statProposal.targetedIssues,
+      userFocusNote: String(focusNote || '').trim() || null
+    };
+
+    try {
+      const aiRes = await callAiCompletion(aiConfig, {
+        systemPrompt,
+        messages: [{ role: 'user', content: JSON.stringify(userPayload, null, 2) }],
+        temperature: 0.25,
+        maxTokens: 2400,
+        responseFormatJson: true
+      });
+      const parsed = parseAiJsonObject(aiRes.text);
+      if (parsed && parsed.proposedPatch && typeof parsed.proposedPatch === 'object') {
+        const aiPatch = { ...parsed.proposedPatch };
+        // 若 AI 返回了新增 customGuidelines，合并保留当前有效准则避免无意清空历史经验
+        if (Array.isArray(aiPatch.aiReadingStyle?.customGuidelines) && currentStrategy.config.aiReadingStyle?.customGuidelines?.length) {
+          const merged = new Map(
+            currentStrategy.config.aiReadingStyle.customGuidelines.map((g) => [g.id || g.rule, g])
+          );
+          for (const g of aiPatch.aiReadingStyle.customGuidelines) {
+            if (g && typeof g === 'object' && g.rule) {
+              merged.set(g.id || g.rule, g);
+            }
+          }
+          aiPatch.aiReadingStyle = { ...aiPatch.aiReadingStyle, customGuidelines: [...merged.values()] };
+        }
+
+        const validated = validateAndClampStrategyPatch(currentStrategy.config, aiPatch);
+        const diff = computeStrategyDiff(currentStrategy.config, validated.config);
+
+        if (diff.length > 0 || validated.warnings.length > 0) {
+          let diagnosisMarkdown = String(parsed.diagnosisMarkdown || '').trim()
+            || `## AI 策略诊断报告（基线：v${currentStrategy.version}）\n\n${parsed.rationale || ''}`;
+          if (validated.warnings.length > 0) {
+            diagnosisMarkdown += `\n\n### 安全边界护栏自动校验记录\n${validated.warnings.map((w) => `- ${w}`).join('\n')}`;
+          }
+          const evidenceChartIds = Array.isArray(parsed.evidenceChartIds) && parsed.evidenceChartIds.length
+            ? [...new Set(parsed.evidenceChartIds.map((x) => String(x || '').trim()).filter(Boolean))]
+            : verifiedCases.slice(0, 10).map((c) => c.chartId);
+
+          finalProposal = {
+            proposedPatch: aiPatch,
+            proposedConfig: validated.config,
+            diff,
+            warnings: validated.warnings,
+            clampedFields: validated.clampedFields,
+            diagnosisMarkdown,
+            changeSummary: String(parsed.changeSummary || '').trim() || `AI 针对性校准 ${diff.length} 项策略参数`,
+            rationale: String(parsed.rationale || '').trim() || 'AI 基于本地验卦统计与用户反馈生成的针对性优化建议。',
+            targetedIssues: Array.isArray(parsed.targetedIssues) ? parsed.targetedIssues.map(String) : [],
+            evidenceChartIds
+          };
+          analyzerMode = 'ai';
+        } else {
+          aiFallbackReason = 'AI 提案未产生有效参数变更，已自动回退至确定性统计优化器';
+        }
+      } else {
+        aiFallbackReason = 'AI 输出未包含合法 JSON 策略补丁，已自动回退至确定性统计优化器';
+      }
+    } catch (err) {
+      aiFallbackReason = `AI 优化调用失败（${err.message}），已自动回退至确定性统计优化器`;
+    }
+  }
+
+  const runMetrics = {
+    totalReadings: analytics.totalReadings,
+    verifiedCount: analytics.verifiedCount,
+    accuracyRate: analytics.accuracyRate,
+    timingDistribution: analytics.timingDistribution,
+    feedbackTagCounts: analytics.feedbackTagCounts.slice(0, 10),
+    targetedIssues: finalProposal.targetedIssues,
+    warnings: finalProposal.warnings,
+    clampedFields: finalProposal.clampedFields,
+    changeSummary: finalProposal.changeSummary,
+    focusNote: String(focusNote || '').trim() || null,
+    aiFallbackReason
+  };
+
+  const createdRun = db.createOptimizationRun({
+    triggerType,
+    analyzerMode,
+    sampleCount: verifiedCases.length,
+    metrics: runMetrics,
+    diagnosisMarkdown: finalProposal.diagnosisMarkdown,
+    proposedConfig: finalProposal.proposedConfig,
+    diff: finalProposal.diff,
+    rationale: finalProposal.rationale,
+    evidenceChartIds: finalProposal.evidenceChartIds,
+    appliedStrategyId: null,
+    status: 'proposed'
+  });
+
+  if (apply && finalProposal.diff.length > 0) {
+    const applied = applyOptimizationProposal(db, createdRun.id);
+    return {
+      ok: true,
+      run: applied.run,
+      appliedStrategy: applied.appliedStrategy,
+      warnings: finalProposal.warnings,
+      clampedFields: finalProposal.clampedFields,
+      analyzerMode
+    };
+  }
+
+  return {
+    ok: true,
+    run: createdRun,
+    appliedStrategy: null,
+    warnings: finalProposal.warnings,
+    clampedFields: finalProposal.clampedFields,
+    analyzerMode
+  };
+}
+
+/**
+ * 采纳并生效指定优化提案：二次执行安全边界校验后创建新版本策略并设为激活，同时更新提案状态为 applied。
+ *
+ * @param {object} db createDatabase() 返回的数据库实例
+ * @param {number} runId optimization_runs 表主键 ID
+ * @returns {{ run: object, appliedStrategy: object }} 更新后的提案与新激活的策略版本
+ */
+export function applyOptimizationProposal(db, runId) {
+  const run = db.getOptimizationRun(runId);
+  if (!run) {
+    throw new Error(`未找到优化提案 ID: ${runId}`);
+  }
+  if (run.status === 'applied' && run.appliedStrategyId) {
+    return { run, appliedStrategy: db.getStrategyById(run.appliedStrategyId) };
+  }
+  if (run.status === 'rejected') {
+    throw new Error('该优化提案已被驳回，无法采纳生效');
+  }
+
+  const currentActive = db.getActiveStrategy();
+  const validated = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, run.proposedConfig);
+  const nextVersionNum = Math.max(...db.listStrategies().map((s) => s.version), 0) + 1;
+  const briefTag = run.metrics?.changeSummary
+    ? run.metrics.changeSummary.slice(0, 28)
+    : `${run.analyzerMode === 'ai' ? 'AI' : '统计'}验卦优化`;
+
+  const appliedStrategy = db.createStrategyVersion({
+    name: `策略 v${nextVersionNum} · ${briefTag}`,
+    config: validated.config,
+    changeSummary: run.metrics?.changeSummary || `采纳优化提案 #${run.id}（变更 ${run.diff.length} 项）`,
+    rationale: run.rationale,
+    evidenceChartIds: run.evidenceChartIds,
+    createdBy: run.analyzerMode === 'ai' ? 'ai-optimizer' : 'stat-optimizer',
+    parentVersionId: currentActive?.id ?? null,
+    activate: true
+  });
+
+  const updatedRun = db.updateOptimizationRun(run.id, {
+    status: 'applied',
+    appliedStrategyId: appliedStrategy.id,
+    resolvedAt: new Date().toISOString()
+  });
+
+  return { run: updatedRun, appliedStrategy };
+}
+
+/**
+ * 驳回指定待审阅的优化提案，保留历史审阅记录但不变更当前生效策略。
+ *
+ * @param {object} db createDatabase() 返回的数据库实例
+ * @param {number} runId optimization_runs 表主键 ID
+ * @returns {{ run: object }} 更新后的已驳回提案记录
+ */
+export function rejectOptimizationProposal(db, runId) {
+  const run = db.getOptimizationRun(runId);
+  if (!run) {
+    throw new Error(`未找到优化提案 ID: ${runId}`);
+  }
+  if (run.status === 'applied') {
+    throw new Error('该优化提案已采纳生效，如需撤销请使用策略版本回滚');
+  }
+
+  const updatedRun = db.updateOptimizationRun(run.id, {
+    status: 'rejected',
+    resolvedAt: new Date().toISOString()
+  });
+  return { run: updatedRun };
+}

@@ -1,0 +1,464 @@
+{
+  "heavenlyStems": [
+    { "index": 0, "name": "甲", "element": "木", "yinYang": "阳", "direction": "东", "wuhuDunStartMonthStem": "丙", "wushuDunStartHourStem": "甲" },
+    { "index": 1, "name": "乙", "element": "木", "yinYang": "阴", "direction": "东", "wuhuDunStartMonthStem": "戊", "wushuDunStartHourStem": "丙" },
+    { "index": 2, "name": "丙", "element": "火", "yinYang": "阳", "direction": "南", "wuhuDunStartMonthStem": "庚", "wushuDunStartHourStem": "戊" },
+    { "index": 3, "name": "丁", "element": "火", "yinYang": "阴", "direction": "南", "wuhuDunStartMonthStem": "壬", "wushuDunStartHourStem": "庚" },
+    { "index": 4, "name": "戊", "element": "土", "yinYang": "阳", "direction": "中", "wuhuDunStartMonthStem": "甲", "wushuDunStartHourStem": "壬" },
+    { "index": 5, "name": "己", "element": "土", "yinYang": "阴", "direction": "中", "wuhuDunStartMonthStem": "丙", "wushuDunStartHourStem": "甲" },
+    { "index": 6, "name": "庚", "element": "金", "yinYang": "阳", "direction": "西", "wuhuDunStartMonthStem": "戊", "wushuDunStartHourStem": "丙" },
+    { "index": 7, "name": "辛", "element": "金", "yinYang": "阴", "direction": "西", "wuhuDunStartMonthStem": "庚", "wushuDunStartHourStem": "戊" },
+    { "index": 8, "name": "壬", "element": "水", "yinYang": "阳", "direction": "北", "wuhuDunStartMonthStem": "壬", "wushuDunStartHourStem": "庚" },
+    { "index": 9, "name": "癸", "element": "水", "yinYang": "阴", "direction": "北", "wuhuDunStartMonthStem": "甲", "wushuDunStartHourStem": "壬" }
+  ],
+  "earthlyBranches": [
+    { "index": 0, "name": "子", "element": "水", "yinYang": "阳", "zodiac": "鼠", "monthOrder": 11, "monthLabel": "十一月（冬月）", "monthSolarTerm": "大雪", "hourRange": "23:00-01:00", "direction": "北", "season": "冬" },
+    { "index": 1, "name": "丑", "element": "土", "yinYang": "阴", "zodiac": "牛", "monthOrder": 12, "monthLabel": "十二月（腊月）", "monthSolarTerm": "小寒", "hourRange": "01:00-03:00", "direction": "东北", "season": "冬" },
+    { "index": 2, "name": "寅", "element": "木", "yinYang": "阳", "zodiac": "虎", "monthOrder": 1, "monthLabel": "正月（孟春）", "monthSolarTerm": "立春", "hourRange": "03:00-05:00", "direction": "东北", "season": "春" },
+    { "index": 3, "name": "卯", "element": "木", "yinYang": "阴", "zodiac": "兔", "monthOrder": 2, "monthLabel": "二月（仲春）", "monthSolarTerm": "惊蛰", "hourRange": "05:00-07:00", "direction": "东", "season": "春" },
+    { "index": 4, "name": "辰", "element": "土", "yinYang": "阳", "zodiac": "龙", "monthOrder": 3, "monthLabel": "三月（季春）", "monthSolarTerm": "清明", "hourRange": "07:00-09:00", "direction": "东南", "season": "春" },
+    { "index": 5, "name": "巳", "element": "火", "yinYang": "阴", "zodiac": "蛇", "monthOrder": 4, "monthLabel": "四月（孟夏）", "monthSolarTerm": "立夏", "hourRange": "09:00-11:00", "direction": "东南", "season": "夏" },
+    { "index": 6, "name": "午", "element": "火", "yinYang": "阳", "zodiac": "马", "monthOrder": 5, "monthLabel": "五月（仲夏）", "monthSolarTerm": "芒种", "hourRange": "11:00-13:00", "direction": "南", "season": "夏" },
+    { "index": 7, "name": "未", "element": "土", "yinYang": "阴", "zodiac": "羊", "monthOrder": 6, "monthLabel": "六月（季夏）", "monthSolarTerm": "小暑", "hourRange": "13:00-15:00", "direction": "西南", "season": "夏" },
+    { "index": 8, "name": "申", "element": "金", "yinYang": "阳", "zodiac": "猴", "monthOrder": 7, "monthLabel": "七月（孟秋）", "monthSolarTerm": "立秋", "hourRange": "15:00-17:00", "direction": "西南", "season": "秋" },
+    { "index": 9, "name": "酉", "element": "金", "yinYang": "阴", "zodiac": "鸡", "monthOrder": 8, "monthLabel": "八月（仲秋）", "monthSolarTerm": "白露", "hourRange": "17:00-19:00", "direction": "西", "season": "秋" },
+    { "index": 10, "name": "戌", "element": "土", "yinYang": "阳", "zodiac": "狗", "monthOrder": 9, "monthLabel": "九月（季秋）", "monthSolarTerm": "寒露", "hourRange": "19:00-21:00", "direction": "西北", "season": "秋" },
+    { "index": 11, "name": "亥", "element": "水", "yinYang": "阴", "zodiac": "猪", "monthOrder": 10, "monthLabel": "十月（孟冬）", "monthSolarTerm": "立冬", "hourRange": "21:00-23:00", "direction": "西北", "season": "冬" }
+  ],
+  "sexagenaryCycle": [
+    { "index": 0, "ganzhi": "甲子", "stem": "甲", "branch": "子", "nayin": "海中金", "nayinElement": "金", "xun": "甲子旬", "xunkong": ["戌", "亥"] },
+    { "index": 1, "ganzhi": "乙丑", "stem": "乙", "branch": "丑", "nayin": "海中金", "nayinElement": "金", "xun": "甲子旬", "xunkong": ["戌", "亥"] },
+    { "index": 2, "ganzhi": "丙寅", "stem": "丙", "branch": "寅", "nayin": "炉中火", "nayinElement": "火", "xun": "甲子旬", "xunkong": ["戌", "亥"] },
+    { "index": 3, "ganzhi": "丁卯", "stem": "丁", "branch": "卯", "nayin": "炉中火", "nayinElement": "火", "xun": "甲子旬", "xunkong": ["戌", "亥"] },
+    { "index": 4, "ganzhi": "戊辰", "stem": "戊", "branch": "辰", "nayin": "大林木", "nayinElement": "木", "xun": "甲子旬", "xunkong": ["戌", "亥"] },
+    { "index": 5, "ganzhi": "己巳", "stem": "己", "branch": "巳", "nayin": "大林木", "nayinElement": "木", "xun": "甲子旬", "xunkong": ["戌", "亥"] },
+    { "index": 6, "ganzhi": "庚午", "stem": "庚", "branch": "午", "nayin": "路旁土", "nayinElement": "土", "xun": "甲子旬", "xunkong": ["戌", "亥"] },
+    { "index": 7, "ganzhi": "辛未", "stem": "辛", "branch": "未", "nayin": "路旁土", "nayinElement": "土", "xun": "甲子旬", "xunkong": ["戌", "亥"] },
+    { "index": 8, "ganzhi": "壬申", "stem": "壬", "branch": "申", "nayin": "剑锋金", "nayinElement": "金", "xun": "甲子旬", "xunkong": ["戌", "亥"] },
+    { "index": 9, "ganzhi": "癸酉", "stem": "癸", "branch": "酉", "nayin": "剑锋金", "nayinElement": "金", "xun": "甲子旬", "xunkong": ["戌", "亥"] },
+    { "index": 10, "ganzhi": "甲戌", "stem": "甲", "branch": "戌", "nayin": "山头火", "nayinElement": "火", "xun": "甲戌旬", "xunkong": ["申", "酉"] },
+    { "index": 11, "ganzhi": "乙亥", "stem": "乙", "branch": "亥", "nayin": "山头火", "nayinElement": "火", "xun": "甲戌旬", "xunkong": ["申", "酉"] },
+    { "index": 12, "ganzhi": "丙子", "stem": "丙", "branch": "子", "nayin": "涧下水", "nayinElement": "水", "xun": "甲戌旬", "xunkong": ["申", "酉"] },
+    { "index": 13, "ganzhi": "丁丑", "stem": "丁", "branch": "丑", "nayin": "涧下水", "nayinElement": "水", "xun": "甲戌旬", "xunkong": ["申", "酉"] },
+    { "index": 14, "ganzhi": "戊寅", "stem": "戊", "branch": "寅", "nayin": "城头土", "nayinElement": "土", "xun": "甲戌旬", "xunkong": ["申", "酉"] },
+    { "index": 15, "ganzhi": "己卯", "stem": "己", "branch": "卯", "nayin": "城头土", "nayinElement": "土", "xun": "甲戌旬", "xunkong": ["申", "酉"] },
+    { "index": 16, "ganzhi": "庚辰", "stem": "庚", "branch": "辰", "nayin": "白蜡金", "nayinElement": "金", "xun": "甲戌旬", "xunkong": ["申", "酉"] },
+    { "index": 17, "ganzhi": "辛巳", "stem": "辛", "branch": "巳", "nayin": "白蜡金", "nayinElement": "金", "xun": "甲戌旬", "xunkong": ["申", "酉"] },
+    { "index": 18, "ganzhi": "壬午", "stem": "壬", "branch": "午", "nayin": "杨柳木", "nayinElement": "木", "xun": "甲戌旬", "xunkong": ["申", "酉"] },
+    { "index": 19, "ganzhi": "癸未", "stem": "癸", "branch": "未", "nayin": "杨柳木", "nayinElement": "木", "xun": "甲戌旬", "xunkong": ["申", "酉"] },
+    { "index": 20, "ganzhi": "甲申", "stem": "甲", "branch": "申", "nayin": "泉中水", "nayinElement": "水", "xun": "甲申旬", "xunkong": ["午", "未"] },
+    { "index": 21, "ganzhi": "乙酉", "stem": "乙", "branch": "酉", "nayin": "泉中水", "nayinElement": "水", "xun": "甲申旬", "xunkong": ["午", "未"] },
+    { "index": 22, "ganzhi": "丙戌", "stem": "丙", "branch": "戌", "nayin": "屋上土", "nayinElement": "土", "xun": "甲申旬", "xunkong": ["午", "未"] },
+    { "index": 23, "ganzhi": "丁亥", "stem": "丁", "branch": "亥", "nayin": "屋上土", "nayinElement": "土", "xun": "甲申旬", "xunkong": ["午", "未"] },
+    { "index": 24, "ganzhi": "戊子", "stem": "戊", "branch": "子", "nayin": "霹雳火", "nayinElement": "火", "xun": "甲申旬", "xunkong": ["午", "未"] },
+    { "index": 25, "ganzhi": "己丑", "stem": "己", "branch": "丑", "nayin": "霹雳火", "nayinElement": "火", "xun": "甲申旬", "xunkong": ["午", "未"] },
+    { "index": 26, "ganzhi": "庚寅", "stem": "庚", "branch": "寅", "nayin": "松柏木", "nayinElement": "木", "xun": "甲申旬", "xunkong": ["午", "未"] },
+    { "index": 27, "ganzhi": "辛卯", "stem": "辛", "branch": "卯", "nayin": "松柏木", "nayinElement": "木", "xun": "甲申旬", "xunkong": ["午", "未"] },
+    { "index": 28, "ganzhi": "壬辰", "stem": "壬", "branch": "辰", "nayin": "长流水", "nayinElement": "水", "xun": "甲申旬", "xunkong": ["午", "未"] },
+    { "index": 29, "ganzhi": "癸巳", "stem": "癸", "branch": "巳", "nayin": "长流水", "nayinElement": "水", "xun": "甲申旬", "xunkong": ["午", "未"] },
+    { "index": 30, "ganzhi": "甲午", "stem": "甲", "branch": "午", "nayin": "沙中金", "nayinElement": "金", "xun": "甲午旬", "xunkong": ["辰", "巳"] },
+    { "index": 31, "ganzhi": "乙未", "stem": "乙", "branch": "未", "nayin": "沙中金", "nayinElement": "金", "xun": "甲午旬", "xunkong": ["辰", "巳"] },
+    { "index": 32, "ganzhi": "丙申", "stem": "丙", "branch": "申", "nayin": "山下火", "nayinElement": "火", "xun": "甲午旬", "xunkong": ["辰", "巳"] },
+    { "index": 33, "ganzhi": "丁酉", "stem": "丁", "branch": "酉", "nayin": "山下火", "nayinElement": "火", "xun": "甲午旬", "xunkong": ["辰", "巳"] },
+    { "index": 34, "ganzhi": "戊戌", "stem": "戊", "branch": "戌", "nayin": "平地木", "nayinElement": "木", "xun": "甲午旬", "xunkong": ["辰", "巳"] },
+    { "index": 35, "ganzhi": "己亥", "stem": "己", "branch": "亥", "nayin": "平地木", "nayinElement": "木", "xun": "甲午旬", "xunkong": ["辰", "巳"] },
+    { "index": 36, "ganzhi": "庚子", "stem": "庚", "branch": "子", "nayin": "壁上土", "nayinElement": "土", "xun": "甲午旬", "xunkong": ["辰", "巳"] },
+    { "index": 37, "ganzhi": "辛丑", "stem": "辛", "branch": "丑", "nayin": "壁上土", "nayinElement": "土", "xun": "甲午旬", "xunkong": ["辰", "巳"] },
+    { "index": 38, "ganzhi": "壬寅", "stem": "壬", "branch": "寅", "nayin": "金箔金", "nayinElement": "金", "xun": "甲午旬", "xunkong": ["辰", "巳"] },
+    { "index": 39, "ganzhi": "癸卯", "stem": "癸", "branch": "卯", "nayin": "金箔金", "nayinElement": "金", "xun": "甲午旬", "xunkong": ["辰", "巳"] },
+    { "index": 40, "ganzhi": "甲辰", "stem": "甲", "branch": "辰", "nayin": "覆灯火", "nayinElement": "火", "xun": "甲辰旬", "xunkong": ["寅", "卯"] },
+    { "index": 41, "ganzhi": "乙巳", "stem": "乙", "branch": "巳", "nayin": "覆灯火", "nayinElement": "火", "xun": "甲辰旬", "xunkong": ["寅", "卯"] },
+    { "index": 42, "ganzhi": "丙午", "stem": "丙", "branch": "午", "nayin": "天河水", "nayinElement": "水", "xun": "甲辰旬", "xunkong": ["寅", "卯"] },
+    { "index": 43, "ganzhi": "丁未", "stem": "丁", "branch": "未", "nayin": "天河水", "nayinElement": "水", "xun": "甲辰旬", "xunkong": ["寅", "卯"] },
+    { "index": 44, "ganzhi": "戊申", "stem": "戊", "branch": "申", "nayin": "大驿土", "nayinElement": "土", "xun": "甲辰旬", "xunkong": ["寅", "卯"] },
+    { "index": 45, "ganzhi": "己酉", "stem": "己", "branch": "酉", "nayin": "大驿土", "nayinElement": "土", "xun": "甲辰旬", "xunkong": ["寅", "卯"] },
+    { "index": 46, "ganzhi": "庚戌", "stem": "庚", "branch": "戌", "nayin": "钗钏金", "nayinElement": "金", "xun": "甲辰旬", "xunkong": ["寅", "卯"] },
+    { "index": 47, "ganzhi": "辛亥", "stem": "辛", "branch": "亥", "nayin": "钗钏金", "nayinElement": "金", "xun": "甲辰旬", "xunkong": ["寅", "卯"] },
+    { "index": 48, "ganzhi": "壬子", "stem": "壬", "branch": "子", "nayin": "桑柘木", "nayinElement": "木", "xun": "甲辰旬", "xunkong": ["寅", "卯"] },
+    { "index": 49, "ganzhi": "癸丑", "stem": "癸", "branch": "丑", "nayin": "桑柘木", "nayinElement": "木", "xun": "甲辰旬", "xunkong": ["寅", "卯"] },
+    { "index": 50, "ganzhi": "甲寅", "stem": "甲", "branch": "寅", "nayin": "大溪水", "nayinElement": "水", "xun": "甲寅旬", "xunkong": ["子", "丑"] },
+    { "index": 51, "ganzhi": "乙卯", "stem": "乙", "branch": "卯", "nayin": "大溪水", "nayinElement": "水", "xun": "甲寅旬", "xunkong": ["子", "丑"] },
+    { "index": 52, "ganzhi": "丙辰", "stem": "丙", "branch": "辰", "nayin": "沙中土", "nayinElement": "土", "xun": "甲寅旬", "xunkong": ["子", "丑"] },
+    { "index": 53, "ganzhi": "丁巳", "stem": "丁", "branch": "巳", "nayin": "沙中土", "nayinElement": "土", "xun": "甲寅旬", "xunkong": ["子", "丑"] },
+    { "index": 54, "ganzhi": "戊午", "stem": "戊", "branch": "午", "nayin": "天上火", "nayinElement": "火", "xun": "甲寅旬", "xunkong": ["子", "丑"] },
+    { "index": 55, "ganzhi": "己未", "stem": "己", "branch": "未", "nayin": "天上火", "nayinElement": "火", "xun": "甲寅旬", "xunkong": ["子", "丑"] },
+    { "index": 56, "ganzhi": "庚申", "stem": "庚", "branch": "申", "nayin": "石榴木", "nayinElement": "木", "xun": "甲寅旬", "xunkong": ["子", "丑"] },
+    { "index": 57, "ganzhi": "辛酉", "stem": "辛", "branch": "酉", "nayin": "石榴木", "nayinElement": "木", "xun": "甲寅旬", "xunkong": ["子", "丑"] },
+    { "index": 58, "ganzhi": "壬戌", "stem": "壬", "branch": "戌", "nayin": "大海水", "nayinElement": "水", "xun": "甲寅旬", "xunkong": ["子", "丑"] },
+    { "index": 59, "ganzhi": "癸亥", "stem": "癸", "branch": "亥", "nayin": "大海水", "nayinElement": "水", "xun": "甲寅旬", "xunkong": ["子", "丑"] }
+  ],
+  "xunkongTable": [
+    { "xun": "甲子旬", "startGanzhi": "甲子", "endGanzhi": "癸酉", "members": ["甲子", "乙丑", "丙寅", "丁卯", "戊辰", "己巳", "庚午", "辛未", "壬申", "癸酉"], "voidBranches": ["戌", "亥"] },
+    { "xun": "甲戌旬", "startGanzhi": "甲戌", "endGanzhi": "癸未", "members": ["甲戌", "乙亥", "丙子", "丁丑", "戊寅", "己卯", "庚辰", "辛巳", "壬午", "癸未"], "voidBranches": ["申", "酉"] },
+    { "xun": "甲申旬", "startGanzhi": "甲申", "endGanzhi": "癸巳", "members": ["甲申", "乙酉", "丙戌", "丁亥", "戊子", "己丑", "庚寅", "辛卯", "壬辰", "癸巳"], "voidBranches": ["午", "未"] },
+    { "xun": "甲午旬", "startGanzhi": "甲午", "endGanzhi": "癸卯", "members": ["甲午", "乙未", "丙申", "丁酉", "戊戌", "己亥", "庚子", "辛丑", "壬寅", "癸卯"], "voidBranches": ["辰", "巳"] },
+    { "xun": "甲辰旬", "startGanzhi": "甲辰", "endGanzhi": "癸丑", "members": ["甲辰", "乙巳", "丙午", "丁未", "戊申", "己酉", "庚戌", "辛亥", "壬子", "癸丑"], "voidBranches": ["寅", "卯"] },
+    { "xun": "甲寅旬", "startGanzhi": "甲寅", "endGanzhi": "癸亥", "members": ["甲寅", "乙卯", "丙辰", "丁巳", "戊午", "己未", "庚申", "辛酉", "壬戌", "癸亥"], "voidBranches": ["子", "丑"] }
+  ],
+  "wuxing": {
+    "elements": ["木", "火", "土", "金", "水"],
+    "generates": { "木": "火", "火": "土", "土": "金", "金": "水", "水": "木" },
+    "generatedBy": { "木": "水", "火": "木", "土": "火", "金": "土", "水": "金" },
+    "controls": { "木": "土", "土": "水", "水": "火", "火": "金", "金": "木" },
+    "controlledBy": { "木": "金", "火": "水", "土": "木", "金": "火", "水": "土" },
+    "matrix": {
+      "木": {
+        "木": { "relation": "同我", "liuqin": "兄弟" },
+        "火": { "relation": "我生", "liuqin": "子孙" },
+        "土": { "relation": "我克", "liuqin": "妻财" },
+        "金": { "relation": "克我", "liuqin": "官鬼" },
+        "水": { "relation": "生我", "liuqin": "父母" }
+      },
+      "火": {
+        "木": { "relation": "生我", "liuqin": "父母" },
+        "火": { "relation": "同我", "liuqin": "兄弟" },
+        "土": { "relation": "我生", "liuqin": "子孙" },
+        "金": { "relation": "我克", "liuqin": "妻财" },
+        "水": { "relation": "克我", "liuqin": "官鬼" }
+      },
+      "土": {
+        "木": { "relation": "克我", "liuqin": "官鬼" },
+        "火": { "relation": "生我", "liuqin": "父母" },
+        "土": { "relation": "同我", "liuqin": "兄弟" },
+        "金": { "relation": "我生", "liuqin": "子孙" },
+        "水": { "relation": "我克", "liuqin": "妻财" }
+      },
+      "金": {
+        "木": { "relation": "我克", "liuqin": "妻财" },
+        "火": { "relation": "克我", "liuqin": "官鬼" },
+        "土": { "relation": "生我", "liuqin": "父母" },
+        "金": { "relation": "同我", "liuqin": "兄弟" },
+        "水": { "relation": "我生", "liuqin": "子孙" }
+      },
+      "水": {
+        "木": { "relation": "我生", "liuqin": "子孙" },
+        "火": { "relation": "我克", "liuqin": "妻财" },
+        "土": { "relation": "克我", "liuqin": "官鬼" },
+        "金": { "relation": "生我", "liuqin": "父母" },
+        "水": { "relation": "同我", "liuqin": "兄弟" }
+      }
+    },
+    "seasonalStrength": {
+      "木": { "旺": "木", "相": "火", "休": "水", "囚": "金", "死": "土", "months": ["寅", "卯"] },
+      "火": { "旺": "火", "相": "土", "休": "木", "囚": "水", "死": "金", "months": ["巳", "午"] },
+      "土": { "旺": "土", "相": "金", "休": "火", "囚": "木", "死": "水", "months": ["辰", "未", "戌", "丑"] },
+      "金": { "旺": "金", "相": "水", "休": "土", "囚": "火", "死": "木", "months": ["申", "酉"] },
+      "水": { "旺": "水", "相": "木", "休": "金", "囚": "土", "死": "火", "months": ["亥", "子"] }
+    }
+  },
+  "branchRelations": {
+    "liuchong": {
+      "pairs": [["子", "午"], ["丑", "未"], ["寅", "申"], ["卯", "酉"], ["辰", "戌"], ["巳", "亥"]],
+      "map": {
+        "子": "午", "午": "子",
+        "丑": "未", "未": "丑",
+        "寅": "申", "申": "寅",
+        "卯": "酉", "酉": "卯",
+        "辰": "戌", "戌": "辰",
+        "巳": "亥", "亥": "巳"
+      }
+    },
+    "liuhe": {
+      "pairs": [
+        { "branches": ["子", "丑"], "resultElement": "土" },
+        { "branches": ["寅", "亥"], "resultElement": "木" },
+        { "branches": ["卯", "戌"], "resultElement": "火" },
+        { "branches": ["辰", "酉"], "resultElement": "金" },
+        { "branches": ["巳", "申"], "resultElement": "水" },
+        { "branches": ["午", "未"], "resultElement": "土" }
+      ],
+      "map": {
+        "子": "丑", "丑": "子",
+        "寅": "亥", "亥": "寅",
+        "卯": "戌", "戌": "卯",
+        "辰": "酉", "酉": "辰",
+        "巳": "申", "申": "巳",
+        "午": "未", "未": "午"
+      }
+    },
+    "sanhe": [
+      { "branches": ["申", "子", "辰"], "resultElement": "水", "changsheng": "申", "diwang": "子", "mu": "辰" },
+      { "branches": ["亥", "卯", "未"], "resultElement": "木", "changsheng": "亥", "diwang": "卯", "mu": "未" },
+      { "branches": ["寅", "午", "戌"], "resultElement": "火", "changsheng": "寅", "diwang": "午", "mu": "戌" },
+      { "branches": ["巳", "酉", "丑"], "resultElement": "金", "changsheng": "巳", "diwang": "酉", "mu": "丑" }
+    ],
+    "sanxing": [
+      { "name": "无恩之刑", "type": "三刑", "branches": ["寅", "巳", "申"] },
+      { "name": "恃势之刑", "type": "三刑", "branches": ["丑", "戌", "未"] },
+      { "name": "无礼之刑", "type": "相刑", "branches": ["子", "卯"] },
+      { "name": "自刑", "type": "自刑", "branches": ["辰", "午", "酉", "亥"] }
+    ],
+    "liuhai": {
+      "pairs": [["子", "未"], ["丑", "午"], ["寅", "巳"], ["卯", "辰"], ["申", "亥"], ["酉", "戌"]],
+      "map": {
+        "子": "未", "未": "子",
+        "丑": "午", "午": "丑",
+        "寅": "巳", "巳": "寅",
+        "卯": "辰", "辰": "卯",
+        "申": "亥", "亥": "申",
+        "酉": "戌", "戌": "酉"
+      }
+    },
+    "xiangpo": {
+      "pairs": [["子", "酉"], ["卯", "午"], ["辰", "丑"], ["戌", "未"], ["寅", "亥"], ["巳", "申"]],
+      "map": {
+        "子": "酉", "酉": "子",
+        "卯": "午", "午": "卯",
+        "辰": "丑", "丑": "辰",
+        "戌": "未", "未": "戌",
+        "寅": "亥", "亥": "寅",
+        "巳": "申", "申": "巳"
+      }
+    }
+  },
+  "twelveChangsheng": {
+    "ruleNote": "六爻正统主流（《增删卜易》《卜筮正宗》《黄金策》）采用水土共长生于申之法，五行为阳顺行：木长生在亥，火长生在寅，金长生在巳，水土俱长生在申（土墓在辰、绝在巳）。注：子平八字多论火土共长生于寅，排盘与断卦时六爻应以水土长生于申为准。",
+    "stages": ["长生", "沐浴", "冠带", "临官", "帝旺", "衰", "病", "死", "墓", "绝", "胎", "养"],
+    "byElement": {
+      "木": { "长生": "亥", "沐浴": "子", "冠带": "丑", "临官": "寅", "帝旺": "卯", "衰": "辰", "病": "巳", "死": "午", "墓": "未", "绝": "申", "胎": "酉", "养": "戌" },
+      "火": { "长生": "寅", "沐浴": "卯", "冠带": "辰", "临官": "巳", "帝旺": "午", "衰": "未", "病": "申", "死": "酉", "墓": "戌", "绝": "亥", "胎": "子", "养": "丑" },
+      "金": { "长生": "巳", "沐浴": "午", "冠带": "未", "临官": "申", "帝旺": "酉", "衰": "戌", "病": "亥", "死": "子", "墓": "丑", "绝": "寅", "胎": "卯", "养": "辰" },
+      "水": { "长生": "申", "沐浴": "酉", "冠带": "戌", "临官": "亥", "帝旺": "子", "衰": "丑", "病": "寅", "死": "卯", "墓": "辰", "绝": "巳", "胎": "午", "养": "未" },
+      "土": { "长生": "申", "沐浴": "酉", "冠带": "戌", "临官": "亥", "帝旺": "子", "衰": "丑", "病": "寅", "死": "卯", "墓": "辰", "绝": "巳", "胎": "午", "养": "未" }
+    },
+    "branchToStage": {
+      "木": { "亥": "长生", "子": "沐浴", "丑": "冠带", "寅": "临官", "卯": "帝旺", "辰": "衰", "巳": "病", "午": "死", "未": "墓", "申": "绝", "酉": "胎", "戌": "养" },
+      "火": { "寅": "长生", "卯": "沐浴", "辰": "冠带", "巳": "临官", "午": "帝旺", "未": "衰", "申": "病", "酉": "死", "戌": "墓", "亥": "绝", "子": "胎", "丑": "养" },
+      "金": { "巳": "长生", "午": "沐浴", "未": "冠带", "申": "临官", "酉": "帝旺", "戌": "衰", "亥": "病", "子": "死", "丑": "墓", "寅": "绝", "卯": "胎", "辰": "养" },
+      "水": { "申": "长生", "酉": "沐浴", "戌": "冠带", "亥": "临官", "子": "帝旺", "丑": "衰", "寅": "病", "卯": "死", "辰": "墓", "巳": "绝", "午": "胎", "未": "养" },
+      "土": { "申": "长生", "酉": "沐浴", "戌": "冠带", "亥": "临官", "子": "帝旺", "丑": "衰", "寅": "病", "卯": "死", "辰": "墓", "巳": "绝", "午": "胎", "未": "养" }
+    }
+  },
+  "jintuiShen": {
+    "jinShen": {
+      "亥": "子",
+      "寅": "卯",
+      "巳": "午",
+      "申": "酉",
+      "丑": "辰",
+      "辰": "未",
+      "未": "戌",
+      "戌": "丑"
+    },
+    "tuiShen": {
+      "子": "亥",
+      "卯": "寅",
+      "午": "巳",
+      "酉": "申",
+      "辰": "丑",
+      "未": "辰",
+      "戌": "未",
+      "丑": "戌"
+    },
+    "note": "同五行之动变：亥化子、寅化卯、巳化午、申化酉、丑化辰、辰化未、未化戌、戌化丑为化进神；反之为化退神（《增删卜易·进神退神章》）。"
+  },
+  "liushen": {
+    "order": ["青龙", "朱雀", "勾陈", "腾蛇", "白虎", "玄武"],
+    "meanings": {
+      "青龙": { "element": "木", "nature": "吉神", "imagery": "喜庆、酒色、财帛、贵人、正派、婚姻、新象" },
+      "朱雀": { "element": "火", "nature": "中性偏躁", "imagery": "口舌、是非、文书、信息、演说、火灾、争讼" },
+      "勾陈": { "element": "土", "nature": "中性偏滞", "imagery": "田土、房产、公职、稳重、迟滞、勾连、牢狱" },
+      "腾蛇": { "element": "土", "nature": "偏凶", "imagery": "虚惊、怪异、缠绕、梦寐、多疑、难缠、虚诈" },
+      "白虎": { "element": "金", "nature": "偏凶", "imagery": "血光、丧葬、疾病、刚猛、刀兵、威权、迅速" },
+      "玄武": { "element": "水", "nature": "偏凶", "imagery": "暗昧、隐秘、盗贼、欺诈、私情、忧郁、水患" }
+    },
+    "startByDayStem": {
+      "甲": "青龙",
+      "乙": "青龙",
+      "丙": "朱雀",
+      "丁": "朱雀",
+      "戊": "勾陈",
+      "己": "腾蛇",
+      "庚": "白虎",
+      "辛": "白虎",
+      "壬": "玄武",
+      "癸": "玄武"
+    },
+    "linesByDayStem": {
+      "甲": ["青龙", "朱雀", "勾陈", "腾蛇", "白虎", "玄武"],
+      "乙": ["青龙", "朱雀", "勾陈", "腾蛇", "白虎", "玄武"],
+      "丙": ["朱雀", "勾陈", "腾蛇", "白虎", "玄武", "青龙"],
+      "丁": ["朱雀", "勾陈", "腾蛇", "白虎", "玄武", "青龙"],
+      "戊": ["勾陈", "腾蛇", "白虎", "玄武", "青龙", "朱雀"],
+      "己": ["腾蛇", "白虎", "玄武", "青龙", "朱雀", "勾陈"],
+      "庚": ["白虎", "玄武", "青龙", "朱雀", "勾陈", "腾蛇"],
+      "辛": ["白虎", "玄武", "青龙", "朱雀", "勾陈", "腾蛇"],
+      "壬": ["玄武", "青龙", "朱雀", "勾陈", "腾蛇", "白虎"],
+      "癸": ["玄武", "青龙", "朱雀", "勾陈", "腾蛇", "白虎"]
+    }
+  },
+  "solarTerms": [
+    { "index": 0, "name": "立春", "eclipticLongitude": 315, "type": "节", "monthBranch": "寅", "monthOrder": 1, "isMonthBoundary": true, "isYearBoundary": true },
+    { "index": 1, "name": "雨水", "eclipticLongitude": 330, "type": "气", "monthBranch": "寅", "monthOrder": 1, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 2, "name": "惊蛰", "eclipticLongitude": 345, "type": "节", "monthBranch": "卯", "monthOrder": 2, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 3, "name": "春分", "eclipticLongitude": 0, "type": "气", "monthBranch": "卯", "monthOrder": 2, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 4, "name": "清明", "eclipticLongitude": 15, "type": "节", "monthBranch": "辰", "monthOrder": 3, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 5, "name": "谷雨", "eclipticLongitude": 30, "type": "气", "monthBranch": "辰", "monthOrder": 3, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 6, "name": "立夏", "eclipticLongitude": 45, "type": "节", "monthBranch": "巳", "monthOrder": 4, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 7, "name": "小满", "eclipticLongitude": 60, "type": "气", "monthBranch": "巳", "monthOrder": 4, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 8, "name": "芒种", "eclipticLongitude": 75, "type": "节", "monthBranch": "午", "monthOrder": 5, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 9, "name": "夏至", "eclipticLongitude": 90, "type": "气", "monthBranch": "午", "monthOrder": 5, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 10, "name": "小暑", "eclipticLongitude": 105, "type": "节", "monthBranch": "未", "monthOrder": 6, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 11, "name": "大暑", "eclipticLongitude": 120, "type": "气", "monthBranch": "未", "monthOrder": 6, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 12, "name": "立秋", "eclipticLongitude": 135, "type": "节", "monthBranch": "申", "monthOrder": 7, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 13, "name": "处暑", "eclipticLongitude": 150, "type": "气", "monthBranch": "申", "monthOrder": 7, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 14, "name": "白露", "eclipticLongitude": 165, "type": "节", "monthBranch": "酉", "monthOrder": 8, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 15, "name": "秋分", "eclipticLongitude": 180, "type": "气", "monthBranch": "酉", "monthOrder": 8, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 16, "name": "寒露", "eclipticLongitude": 195, "type": "节", "monthBranch": "戌", "monthOrder": 9, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 17, "name": "霜降", "eclipticLongitude": 210, "type": "气", "monthBranch": "戌", "monthOrder": 9, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 18, "name": "立冬", "eclipticLongitude": 225, "type": "节", "monthBranch": "亥", "monthOrder": 10, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 19, "name": "小雪", "eclipticLongitude": 240, "type": "气", "monthBranch": "亥", "monthOrder": 10, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 20, "name": "大雪", "eclipticLongitude": 255, "type": "节", "monthBranch": "子", "monthOrder": 11, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 21, "name": "冬至", "eclipticLongitude": 270, "type": "气", "monthBranch": "子", "monthOrder": 11, "isMonthBoundary": false, "isYearBoundary": false },
+    { "index": 22, "name": "小寒", "eclipticLongitude": 285, "type": "节", "monthBranch": "丑", "monthOrder": 12, "isMonthBoundary": true, "isYearBoundary": false },
+    { "index": 23, "name": "大寒", "eclipticLongitude": 300, "type": "气", "monthBranch": "丑", "monthOrder": 12, "isMonthBoundary": false, "isYearBoundary": false }
+  ],
+  "monthBoundaryJie": [
+    { "jie": "立春", "eclipticLongitude": 315, "monthBranch": "寅", "monthOrder": 1 },
+    { "jie": "惊蛰", "eclipticLongitude": 345, "monthBranch": "卯", "monthOrder": 2 },
+    { "jie": "清明", "eclipticLongitude": 15, "monthBranch": "辰", "monthOrder": 3 },
+    { "jie": "立夏", "eclipticLongitude": 45, "monthBranch": "巳", "monthOrder": 4 },
+    { "jie": "芒种", "eclipticLongitude": 75, "monthBranch": "午", "monthOrder": 5 },
+    { "jie": "小暑", "eclipticLongitude": 105, "monthBranch": "未", "monthOrder": 6 },
+    { "jie": "立秋", "eclipticLongitude": 135, "monthBranch": "申", "monthOrder": 7 },
+    { "jie": "白露", "eclipticLongitude": 165, "monthBranch": "酉", "monthOrder": 8 },
+    { "jie": "寒露", "eclipticLongitude": 195, "monthBranch": "戌", "monthOrder": 9 },
+    { "jie": "立冬", "eclipticLongitude": 225, "monthBranch": "亥", "monthOrder": 10 },
+    { "jie": "大雪", "eclipticLongitude": 255, "monthBranch": "子", "monthOrder": 11 },
+    { "jie": "小寒", "eclipticLongitude": 285, "monthBranch": "丑", "monthOrder": 12 }
+  ],
+  "shensha": {
+    "note": "六爻断卦以五行生克制化为主，神煞仅作辅助取象参考（《增删卜易》明言勿执神煞废生克）。",
+    "tianyiGuiren": {
+      "name": "天乙贵人",
+      "basis": "dayStem",
+      "formula": "甲戊庚牛羊，乙己鼠猴乡，丙丁猪鸡位，壬癸兔蛇藏，六辛逢马虎",
+      "meaning": "主逢凶化吉、贵人扶助、利求谋谒见",
+      "table": {
+        "甲": ["丑", "未"],
+        "乙": ["子", "申"],
+        "丙": ["亥", "酉"],
+        "丁": ["亥", "酉"],
+        "戊": ["丑", "未"],
+        "己": ["子", "申"],
+        "庚": ["丑", "未"],
+        "辛": ["午", "寅"],
+        "壬": ["卯", "巳"],
+        "癸": ["卯", "巳"]
+      }
+    },
+    "yima": {
+      "name": "驿马",
+      "basis": "dayBranch",
+      "formula": "申子辰马在寅，寅午戌马在申，巳酉丑马在亥，亥卯未马在巳",
+      "meaning": "主动象、出行、奔波、迁调、迅速",
+      "table": {
+        "申": "寅", "子": "寅", "辰": "寅",
+        "寅": "申", "午": "申", "戌": "申",
+        "巳": "亥", "酉": "亥", "丑": "亥",
+        "亥": "巳", "卯": "巳", "未": "巳"
+      }
+    },
+    "taohua": {
+      "name": "桃花（咸池）",
+      "basis": "dayBranch",
+      "formula": "申子辰在酉，寅午戌在卯，巳酉丑在午，亥卯未在子",
+      "meaning": "主异性缘、情爱、交际、容貌，亦主酒色风流",
+      "table": {
+        "申": "酉", "子": "酉", "辰": "酉",
+        "寅": "卯", "午": "卯", "戌": "卯",
+        "巳": "午", "酉": "午", "丑": "午",
+        "亥": "子", "卯": "子", "未": "子"
+      }
+    },
+    "lushen": {
+      "name": "禄神",
+      "basis": "dayStem",
+      "formula": "甲禄在寅，乙禄在卯，丙戊禄在巳，丁己禄在午，庚禄在申，辛禄在酉，壬禄在亥，癸禄在子",
+      "meaning": "主俸禄、财源、爵位、福荫",
+      "table": {
+        "甲": "寅", "乙": "卯", "丙": "巳", "丁": "午", "戊": "巳",
+        "己": "午", "庚": "申", "辛": "酉", "壬": "亥", "癸": "子"
+      }
+    },
+    "yangren": {
+      "name": "羊刃",
+      "basis": "dayStem",
+      "formula": "甲卯、乙寅、丙戊午、丁己巳、庚酉、辛申、壬子、癸亥（传统阳干禄前一位，阴干取禄后一位）",
+      "meaning": "主刚烈、血光、手术、刑伤、夺财，旺而为用亦主权柄",
+      "table": {
+        "甲": "卯", "乙": "寅", "丙": "午", "丁": "巳", "戊": "午",
+        "己": "巳", "庚": "酉", "辛": "申", "壬": "子", "癸": "亥"
+      }
+    },
+    "wenchang": {
+      "name": "文昌",
+      "basis": "dayStem",
+      "formula": "甲巳乙午丙戊申，丁己酉位庚亥寻，辛子壬寅癸卯位",
+      "meaning": "主文才、科举考试、功名、契约文书",
+      "table": {
+        "甲": "巳", "乙": "午", "丙": "申", "丁": "酉", "戊": "申",
+        "己": "酉", "庚": "亥", "辛": "子", "壬": "寅", "癸": "卯"
+      }
+    },
+    "huagai": {
+      "name": "华盖",
+      "basis": "dayBranch",
+      "formula": "申子辰在辰，寅午戌在戌，巳酉丑在丑，亥卯未在未（三合墓库位）",
+      "meaning": "主聪慧孤高、技艺才华、宗教玄学、孤独寡合",
+      "table": {
+        "申": "辰", "子": "辰", "辰": "辰",
+        "寅": "戌", "午": "戌", "戌": "戌",
+        "巳": "丑", "酉": "丑", "丑": "丑",
+        "亥": "未", "卯": "未", "未": "未"
+      }
+    },
+    "jiesha": {
+      "name": "劫煞",
+      "basis": "dayBranch",
+      "formula": "申子辰在巳，寅午戌在亥，巳酉丑在寅，亥卯未在申（三合绝位）",
+      "meaning": "主阻滞、突耗、劫夺、争斗、意外破损",
+      "table": {
+        "申": "巳", "子": "巳", "辰": "巳",
+        "寅": "亥", "午": "亥", "戌": "亥",
+        "巳": "寅", "酉": "寅", "丑": "寅",
+        "亥": "申", "卯": "申", "未": "申"
+      }
+    },
+    "jiangxing": {
+      "name": "将星",
+      "basis": "dayBranch",
+      "formula": "申子辰在子，寅午戌在午，巳酉丑在酉，亥卯未在卯（三合帝旺位）",
+      "meaning": "主权威、统御、武职、干练镇定",
+      "table": {
+        "申": "子", "子": "子", "辰": "子",
+        "寅": "午", "午": "午", "戌": "午",
+        "巳": "酉", "酉": "酉", "丑": "酉",
+        "亥": "卯", "卯": "卯", "未": "卯"
+      }
+    },
+    "tianyi": {
+      "name": "天医",
+      "basis": "monthBranch",
+      "formula": "月建退一位：寅月在丑、卯月在寅、辰月在卯、巳月在辰、午月在巳、未月在午、申月在未、酉月在申、戌月在酉、亥月在戌、子月在亥、丑月在子",
+      "meaning": "主医药、良医、疗愈，占病逢用神临之主有救",
+      "table": {
+        "寅": "丑", "卯": "寅", "辰": "卯", "巳": "辰",
+        "午": "巳", "未": "午", "申": "未", "酉": "申",
+        "戌": "酉", "亥": "戌", "子": "亥", "丑": "子"
+      }
+    },
+    "mouxing": {
+      "name": "谋星",
+      "basis": "dayBranch",
+      "formula": "申子辰在戌，寅午戌在辰，巳酉丑在未，亥卯未在丑（冲三合墓库位）",
+      "meaning": "主谋划、筹策、思虑、谋求变通",
+      "table": {
+        "申": "戌", "子": "戌", "辰": "戌",
+        "寅": "辰", "午": "辰", "戌": "辰",
+        "巳": "未", "酉": "未", "丑": "未",
+        "亥": "丑", "卯": "丑", "未": "丑"
+      }
+    }
+  }
+}

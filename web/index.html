@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>易道卷宗 · 正统易学排盘与典籍研习台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' rx='4' fill='%23A93226'/%3E%3Crect x='9' y='9' width='46' height='46' rx='2' fill='none' stroke='%23F6F1E7' stroke-width='2'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-family='serif' font-size='34' font-weight='bold' fill='%23F6F1E7'%3E易%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="folio-frame">
+    <header class="masthead">
+      <div class="masthead-brand">
+        <span class="seal-stamp" aria-hidden="true">易</span>
+        <div class="brand-text">
+          <h1 class="brand-title">易道卷宗</h1>
+          <p class="brand-sub">京房纳甲六爻 · 梅花易数 · 周易古筮</p>
+        </div>
+      </div>
+
+      <nav class="main-nav" role="tablist" aria-label="主功能页签">
+        <button type="button" class="nav-tab is-active" role="tab" aria-selected="true" data-view="cast">诚心起卦</button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-view="workbench">排盘解卦</button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-view="library">六十四卦典籍</button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-view="ledger">卦簿与验卦</button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-view="strategy">策略演进</button>
+      </nav>
+
+      <div class="masthead-actions">
+        <button type="button" id="active-chart-pill" class="chart-lock-pill is-hidden" title="回到当前锁定原盘">
+          <span class="lock-dot"></span>
+          <span id="active-chart-pill-text">原盘已锁定</span>
+        </button>
+        <button type="button" id="btn-ai-status" class="ai-status-pill" title="点击配置 AI 服务与查看当前策略">
+          <span id="masthead-ai-dot" class="status-dot"></span>
+          <span id="masthead-ai-label">AI: 未配置</span>
+          <span id="masthead-strategy-badge" class="strategy-mini-badge">策略 v1</span>
+        </button>
+        <button type="button" id="theme-toggle" class="btn-outline btn-theme" aria-label="切换日间宣纸与暗夜曜墨主题">
+          <span class="theme-icon" aria-hidden="true">◐</span>
+          <span id="theme-toggle-label">曜墨暗夜</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- 视图一：诚心起卦舞台 -->
+      <section id="view-cast" class="view-panel is-active" role="tabpanel" aria-label="诚心起卦">
+        <div class="cast-layout">
+          <div class="cast-main">
+            <section class="folio-box school-box">
+              <div class="box-header">
+                <h2 class="box-title">择定流派</h2>
+                <span class="ritual-motto">无事不占 · 不义不占 · 一事不二占</span>
+              </div>
+              <div class="school-selector" role="radiogroup" aria-label="易学流派">
+                <button type="button" class="school-btn is-active" data-mode="liuyao" aria-checked="true">
+                  <span class="school-name">京房纳甲六爻</span>
+                  <span class="school-desc">文王卦 · 专重月日旺衰、用神飞伏与动变生克</span>
+                </button>
+                <button type="button" class="school-btn" data-mode="meihua" aria-checked="false">
+                  <span class="school-name">梅花易数</span>
+                  <span class="school-desc">邵雍心易 · 专重体用生克、本互变与万物类象</span>
+                </button>
+                <button type="button" class="school-btn" data-mode="zhouyi" aria-checked="false">
+                  <span class="school-name">周易古筮</span>
+                  <span class="school-desc">大衍筮法 · 依朱熹《易学启蒙》变占读经传原辞</span>
+                </button>
+              </div>
+              <p id="school-boundary-note" class="boundary-note"></p>
+            </section>
+
+            <section class="folio-box inquiry-box">
+              <div class="box-header">
+                <h2 class="box-title">明事立意</h2>
+                <span class="box-hint">先明一事一问，后依古法起卦</span>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="question-input">占问事项</label>
+                <input
+                  type="text"
+                  id="question-input"
+                  class="text-input"
+                  maxlength="120"
+                  placeholder="例：今年秋季调动至新部门，事业发展与际遇如何？"
+                >
+              </div>
+              <div class="field-group">
+                <span class="field-label">占问分类（定取用神与断法基准）</span>
+                <div id="category-grid" class="category-grid"></div>
+                <div id="cast-strategy-hint" class="strategy-hint-bar is-hidden"></div>
+              </div>
+            </section>
+
+            <section class="folio-box stage-box">
+              <div class="box-header">
+                <h2 class="box-title">起卦仪轨</h2>
+                <div id="method-tabs" class="method-tabs" role="tablist" aria-label="起卦方式"></div>
+              </div>
+
+              <!-- 三钱摇卦舞台 -->
+              <div id="stage-coins" class="method-stage is-active">
+                <div class="stage-intro">
+                  <p>古法三钱（《火珠林》《增删卜易》）：背为阳（三）、字为阴（二）。一背二字为少阳（7），二背一字为少阴（8），三背为老阳（9，动），三字为老阴（6，动）。</p>
+                </div>
+                <div class="coin-arena">
+                  <div id="coin-tray" class="coin-tray" aria-live="polite"></div>
+                  <div class="coin-readout">
+                    <span id="coin-progress-text" class="progress-label">待摇第一爻（初爻 · 最底）</span>
+                    <span id="coin-last-result" class="last-result"></span>
+                  </div>
+                </div>
+                <div class="stage-actions">
+                  <button type="button" id="btn-coin-step" class="btn-primary">逐爻亲摇（第 1 爻）</button>
+                  <button type="button" id="btn-coin-all" class="btn-secondary">一键六摇成卦</button>
+                  <button type="button" id="btn-coin-reset" class="btn-ghost">清空重摇</button>
+                </div>
+                <ol id="coin-step-log" class="step-log"></ol>
+              </div>
+
+              <!-- 大衍筮法舞台 -->
+              <div id="stage-dayan" class="method-stage">
+                <div class="stage-intro">
+                  <p>朱熹《筮仪》：大衍之数五十，其用四十有九。分二、挂一、揲四、归奇，三变成一爻，十有八变而成卦。</p>
+                  <div class="prob-strip">
+                    <span>严格非均匀概率：</span>
+                    <strong>老阳 9（3/16 · 18.75%）</strong>
+                    <strong>少阴 8（7/16 · 43.75%）</strong>
+                    <strong>少阳 7（5/16 · 31.25%）</strong>
+                    <strong>老阴 6（1/16 · 6.25%）</strong>
+                  </div>
+                </div>
+                <div id="dayan-board" class="dayan-board">
+                  <div class="dayan-stalk-summary">
+                    <span id="dayan-progress-text" class="progress-label">五十策待分 · 虚一不用，存四十九策</span>
+                    <span id="dayan-last-result" class="last-result"></span>
+                  </div>
+                  <div id="dayan-changes-view" class="dayan-changes-view"></div>
+                </div>
+                <div class="stage-actions">
+                  <button type="button" id="btn-dayan-step" class="btn-primary">分策三变（第 1 爻）</button>
+                  <button type="button" id="btn-dayan-all" class="btn-secondary">一键十八变成卦</button>
+                  <button type="button" id="btn-dayan-reset" class="btn-ghost">归策重筮</button>
+                </div>
+                <ol id="dayan-step-log" class="step-log"></ol>
+              </div>
+
+              <!-- 梅花时间起卦 -->
+              <div id="stage-time" class="method-stage">
+                <div class="stage-intro">
+                  <p>按先天八卦数（乾1兑2离3震4巽5坎6艮7坤8）：（年支数 + 农历月 + 农历日）÷ 8 取上卦，加时支数 ÷ 8 取下卦，总数 ÷ 6 取动爻（余 0 取 8 或 6）。时间取右侧历法面板设置或当前时刻。</p>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="omen-time">外应录记（可选，如起卦瞬间所见声响、方位、器物）</label>
+                  <input type="text" id="omen-time" class="text-input" placeholder="例：窗外忽闻喜鹊连鸣两声，东方来人扣门">
+                </div>
+                <div class="stage-actions">
+                  <button type="button" class="btn-primary btn-meihua-submit" data-method="time">依此刻时空起梅花卦</button>
+                </div>
+              </div>
+
+              <!-- 梅花报数起卦 -->
+              <div id="stage-numbers" class="method-stage">
+                <div class="stage-intro">
+                  <p>输入两数或三数：第一数除 8 取上卦，第二数除 8 取下卦；填两数时以两数之和（或加时支）除 6 取动爻，填三数时以第三数除 6 取动爻。</p>
+                </div>
+                <div class="number-inputs-row">
+                  <div class="field-group">
+                    <label class="field-label" for="meihua-num-1">第一数（上卦）</label>
+                    <input type="number" id="meihua-num-1" class="text-input mono-input" min="1" max="99999" value="3">
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="meihua-num-2">第二数（下卦）</label>
+                    <input type="number" id="meihua-num-2" class="text-input mono-input" min="1" max="99999" value="8">
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="meihua-num-3">第三数（可选·动爻）</label>
+                    <input type="number" id="meihua-num-3" class="text-input mono-input" min="1" max="99999" placeholder="留空则两数之和">
+                  </div>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="omen-numbers">外应录记（可选）</label>
+                  <input type="text" id="omen-numbers" class="text-input" placeholder="例：案头茶盏微震">
+                </div>
+                <div class="stage-actions">
+                  <button type="button" class="btn-primary btn-meihua-submit" data-method="numbers">依所报之数起卦</button>
+                </div>
+              </div>
+
+              <!-- 梅花汉字起卦 -->
+              <div id="stage-text" class="method-stage">
+                <div class="stage-intro">
+                  <p>输入所测词句或心中忽念汉字：按字数/声律平分前后段定上下卦，总数定动爻。</p>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="meihua-text-input">起卦词句</label>
+                  <input type="text" id="meihua-text-input" class="text-input" maxlength="60" placeholder="例：春风得意、秋月明、问前程">
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="omen-text">外应录记（可选）</label>
+                  <input type="text" id="omen-text" class="text-input" placeholder="例：书页翻至离卦">
+                </div>
+                <div class="stage-actions">
+                  <button type="button" class="btn-primary btn-meihua-submit" data-method="text">依所书文字起卦</button>
+                </div>
+              </div>
+
+              <!-- 手动录爻 -->
+              <div id="stage-manual" class="method-stage">
+                <div class="stage-intro">
+                  <p>线下已摇铜钱者在此录爻。界面按传统卦画<strong>自下而上（初爻在底，上爻在顶）</strong>排列，录毕请核对底部回显数组以防录反。</p>
+                </div>
+                <div id="manual-rows" class="manual-rows"></div>
+                <div id="manual-echo" class="manual-echo"></div>
+                <div class="stage-actions">
+                  <button type="button" id="btn-manual-cast" class="btn-primary">确认爻序并排盘</button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <aside class="cast-aside">
+            <section class="folio-box preview-box">
+              <div class="box-header">
+                <h2 class="box-title">即时卦画</h2>
+                <span id="preview-count" class="box-hint">0 / 6 爻</span>
+              </div>
+              <div id="live-hexagram-preview" class="live-hexagram-preview"></div>
+              <div id="preview-finalize-wrap" class="preview-finalize is-hidden">
+                <button type="button" id="btn-finalize-cast" class="btn-primary btn-full">六爻已备 · 排盘解卦</button>
+              </div>
+            </section>
+
+            <details class="folio-box calendar-details">
+              <summary class="calendar-summary">
+                <span class="box-title">专业历法与真太阳时口径</span>
+                <span class="summary-meta" id="cal-summary-badge">现行时刻 · 23:00换日</span>
+              </summary>
+              <div class="calendar-body">
+                <div class="field-group">
+                  <div class="label-row">
+                    <label class="field-label" for="cal-datetime">起卦时刻（留空取当前）</label>
+                    <button type="button" id="btn-cal-now" class="link-btn">恢复此刻</button>
+                  </div>
+                  <input type="datetime-local" id="cal-datetime" class="text-input mono-input">
+                </div>
+
+                <div class="field-group">
+                  <label class="checkbox-row">
+                    <input type="checkbox" id="cal-use-tst">
+                    <span>启用真太阳时校正（经度时差 + 均时差 EoT）</span>
+                  </label>
+                </div>
+
+                <div id="cal-longitude-wrap" class="field-group">
+                  <label class="field-label" for="cal-longitude">当地东经（度）</label>
+                  <input type="number" id="cal-longitude" class="text-input mono-input" step="0.01" min="-180" max="180" value="120.00">
+                  <div class="city-presets">
+                    <button type="button" class="chip-btn" data-lon="116.40">北京 116.4°</button>
+                    <button type="button" class="chip-btn" data-lon="121.47">上海 121.5°</button>
+                    <button type="button" class="chip-btn" data-lon="104.07">成都 104.1°</button>
+                    <button type="button" class="chip-btn" data-lon="113.26">广州 113.3°</button>
+                    <button type="button" class="chip-btn" data-lon="87.62">乌鲁木齐 87.6°</button>
+                  </div>
+                </div>
+
+                <div class="field-group">
+                  <span class="field-label">子时换日口径</span>
+                  <div class="radio-pair">
+                    <label class="radio-option">
+                      <input type="radio" name="dayBoundary" value="zi_23" checked>
+                      <span>23:00 晚子时换日</span>
+                    </label>
+                    <label class="radio-option">
+                      <input type="radio" name="dayBoundary" value="midnight_00">
+                      <span>00:00 午夜换日</span>
+                    </label>
+                  </div>
+                </div>
+                <p class="cal-note">年柱严格以立春交节换，月建严格以十二节（太阳黄经每 30°）交节换，绝非农历初一。</p>
+              </div>
+            </details>
+
+            <section class="folio-box classics-mini-box">
+              <div class="box-header">
+                <h2 class="box-title">所宗典籍</h2>
+              </div>
+              <ul id="meta-classics-list" class="classics-mini-list">
+                <li>《周易》本经与十翼 · 十三经注疏通行本</li>
+                <li>野鹤老人《增删卜易》· 六爻断法正宗</li>
+                <li>王洪绪《卜筮正宗》· 京房纳甲装卦规程</li>
+                <li>邵雍体系《梅花易数》· 体用生克与万物类象</li>
+                <li>朱熹《易学启蒙》· 大衍筮法与变占七法</li>
+              </ul>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 视图二：卦象排盘与“左盘右断”双向联动工作台 -->
+      <section id="view-workbench" class="view-panel" role="tabpanel" aria-label="排盘解卦">
+        <div id="workbench-empty" class="folio-box empty-stage">
+          <p class="empty-symbol" aria-hidden="true">䷀</p>
+          <h2 class="empty-title">尚未起卦排盘</h2>
+          <p class="empty-desc">先至「诚心起卦」择定流派与占问事项，或从「卦簿与验卦」重开既有 SQLite 卷宗。</p>
+          <button type="button" id="btn-go-cast" class="btn-primary">前往诚心起卦</button>
+        </div>
+
+        <div id="workbench-active" class="workbench-active is-hidden">
+          <!-- 顶部时空干支横幅 -->
+          <section id="spacetime-banner" class="folio-box spacetime-banner"></section>
+
+          <!-- 左盘右断双栏工作台 -->
+          <div class="workbench-grid">
+            <div class="workbench-left">
+              <section id="hexagram-triad-panel" class="folio-box triad-panel"></section>
+              <section id="school-chart-panel" class="folio-box school-chart-panel"></section>
+            </div>
+
+            <div class="workbench-right">
+              <div class="workbench-toolbar">
+                <button type="button" id="btn-copy-text" class="btn-outline">复制文本卦盘</button>
+                <button type="button" id="btn-copy-prompt" class="btn-outline">复制零幻觉 AI Prompt</button>
+                <button type="button" id="btn-export-html" class="btn-outline">导出卷宗 HTML</button>
+                <button type="button" id="btn-save-ledger" class="btn-primary-sm">已存 SQLite 卦簿</button>
+              </div>
+
+              <section id="verdict-panel" class="folio-box verdict-panel"></section>
+
+              <!-- AI 宗师直解与一事不二占同盘追问面板 -->
+              <section id="ai-reading-panel" class="folio-box ai-reading-panel">
+                <div class="box-header ai-panel-header">
+                  <div>
+                    <h2 class="box-title">AI 宗师直解 · 一事不二占同盘追问</h2>
+                    <div id="ai-reading-badges" class="ai-reading-badges"></div>
+                  </div>
+                </div>
+                <div id="ai-reading-controls" class="ai-reading-controls">
+                  <button type="button" id="btn-ai-interpret" class="btn-primary">AI 深度解卦</button>
+                  <button type="button" id="btn-ai-local-fallback" class="btn-secondary">本地策略规则深度推演</button>
+                  <button type="button" id="btn-ai-goto-config" class="btn-outline">配置 AI 服务</button>
+                  <button type="button" id="btn-ai-copy-prompt" class="btn-ghost">复制零幻觉 Prompt</button>
+                </div>
+                <div id="ai-chat-thread" class="ai-chat-thread" aria-live="polite"></div>
+                <form id="ai-followup-form" class="ai-followup-form">
+                  <input
+                    type="text"
+                    id="ai-followup-input"
+                    class="text-input"
+                    maxlength="300"
+                    placeholder="同盘追问细节（如：若推迟到下月签约如何？严守一事不二占，不重新起卦）"
+                  >
+                  <button type="submit" id="btn-ai-followup" class="btn-primary-sm">同盘追问</button>
+                </form>
+              </section>
+
+              <section id="diagnostic-panel" class="folio-box diagnostic-panel"></section>
+              <section id="scriptures-panel" class="folio-box scriptures-panel"></section>
+
+              <!-- 快捷验卦反馈折叠卡 -->
+              <details id="quick-verify-details" class="folio-box quick-verify-details">
+                <summary class="quick-verify-summary">
+                  <span class="box-title">快捷验卦反馈</span>
+                  <span id="quick-verify-badge" class="verify-status-pill is-pending">待验证</span>
+                </summary>
+                <div id="quick-verify-body" class="quick-verify-body"></div>
+              </details>
+
+              <footer class="ethics-footer">
+                <strong>文化研习与古礼边界：</strong>本卷宗依据传统易学排盘算法与历代古籍文献生成，旨在提供传统文化研习、象数思维启发与多视角决策复盘，不构成医疗诊断、法律裁断或金融投资依据。遵循「一事不二占」，追问请沿用当前锁定原盘。
+              </footer>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图三：六十四卦典籍藏经阁 -->
+      <section id="view-library" class="view-panel" role="tabpanel" aria-label="六十四卦典籍">
+        <div class="folio-box library-toolbar">
+          <div class="library-search-row">
+            <input type="search" id="lib-search" class="text-input library-search" placeholder="按卦名、全称、拼音或文王序检索（如：乾、水雷屯、tai、63）">
+            <span id="lib-count" class="lib-count">共 64 卦</span>
+          </div>
+          <div class="library-filters">
+            <div id="lib-palace-filters" class="filter-group"></div>
+            <div id="lib-special-filters" class="filter-group">
+              <button type="button" class="filter-chip is-active" data-special="all">全部卦性</button>
+              <button type="button" class="filter-chip" data-special="liuchong">六冲十卦</button>
+              <button type="button" class="filter-chip" data-special="liuhe">六合八卦</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="library-layout">
+          <div id="lib-grid" class="lib-grid"></div>
+          <aside id="lib-detail" class="folio-box lib-detail">
+            <div class="lib-detail-placeholder">
+              <p class="empty-symbol" aria-hidden="true">䷾</p>
+              <p>点击左侧任一卦象，查阅完整《周易》经传原文、八宫世应与静态纳甲排盘。</p>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 视图四：SQLite 卦簿与验卦复盘 -->
+      <section id="view-ledger" class="view-panel" role="tabpanel" aria-label="卦簿与验卦">
+        <div class="folio-box ledger-header">
+          <div>
+            <h2 class="box-title">SQLite 卦簿与验卦复盘</h2>
+            <p class="box-hint">永久存录于本地 SQLite 数据库；回填真实应验、星级与偏差标签，供 AI 针对性校准算卦与解卦策略。</p>
+          </div>
+          <div class="ledger-actions">
+            <button type="button" id="btn-ledger-export" class="btn-outline">导出 JSON 备份</button>
+            <button type="button" id="btn-ledger-import" class="btn-outline">导入 JSON 至 SQLite</button>
+            <input type="file" id="ledger-import-file" accept=".json,application/json" class="is-hidden">
+          </div>
+        </div>
+
+        <div id="ledger-migrate-banner" class="folio-box migrate-banner is-hidden">
+          <div id="ledger-migrate-text" class="migrate-banner-text"></div>
+          <div class="migrate-banner-actions">
+            <button type="button" id="btn-migrate-legacy" class="btn-primary-sm">一键迁移入 SQLite 数据库</button>
+            <button type="button" id="btn-dismiss-legacy" class="btn-ghost">暂不迁移</button>
+          </div>
+        </div>
+
+        <div class="folio-box ledger-filter-bar">
+          <div class="ledger-filter-row">
+            <div id="ledger-mode-filters" class="filter-group" role="group" aria-label="按流派筛选">
+              <button type="button" class="filter-chip is-active" data-ledger-mode="">全部流派</button>
+              <button type="button" class="filter-chip" data-ledger-mode="liuyao">京房六爻</button>
+              <button type="button" class="filter-chip" data-ledger-mode="meihua">梅花易数</button>
+              <button type="button" class="filter-chip" data-ledger-mode="zhouyi">周易古筮</button>
+            </div>
+            <div class="ledger-filter-controls">
+              <select id="ledger-outcome-filter" class="select-input ledger-outcome-select" aria-label="按验卦状态筛选">
+                <option value="">全部验卦状态</option>
+                <option value="accurate">准确</option>
+                <option value="partial">部分应验</option>
+                <option value="inaccurate">偏差</option>
+                <option value="pending">待验证</option>
+              </select>
+              <input type="search" id="ledger-search" class="text-input ledger-search-input" placeholder="按占问事项、卦名或编号检索">
+              <span id="ledger-total-count" class="lib-count">共 0 条</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="ledger-list" class="ledger-list"></div>
+      </section>
+
+      <!-- 视图五：策略演进中心（AI 服务配置 + 验卦洞察 + AI 策略自优化与版本回滚） -->
+      <section id="view-strategy" class="view-panel" role="tabpanel" aria-label="策略演进">
+        <!-- 板块 A：AI 服务接入配置（多档位管理） -->
+        <section id="ai-config-section" class="folio-box strategy-section">
+          <div class="box-header">
+            <div>
+              <h2 class="box-title">板块 A · AI 服务接入配置（多档位管理）</h2>
+              <p class="box-hint">密钥仅存本地 SQLite 数据库并自动脱敏展示，支持 OpenAI 兼容、Anthropic、Gemini 与本地 Ollama。</p>
+            </div>
+            <span id="ai-section-status-badge" class="cat-pill">当前未激活外部模型</span>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">快捷填充常用服务商预设</span>
+            <div id="ai-preset-bar" class="preset-chip-bar"></div>
+          </div>
+
+          <div class="ai-config-layout">
+            <div class="ai-config-list-col">
+              <div class="sub-block-title">已保存 AI 配置档位</div>
+              <div id="ai-configs-list" class="ai-configs-list"></div>
+            </div>
+
+            <form id="ai-config-form" class="ai-config-form-col">
+              <div class="sub-block-title" id="ai-form-heading">新增 / 编辑 AI 服务配置</div>
+              <input type="hidden" id="ai-cfg-id" value="">
+
+              <div class="form-grid-2">
+                <div class="field-group">
+                  <label class="field-label" for="ai-cfg-name">配置名称</label>
+                  <input type="text" id="ai-cfg-name" class="text-input" placeholder="例：DeepSeek 主力模型" required>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="ai-cfg-provider">协议 / 服务商类型</label>
+                  <select id="ai-cfg-provider" class="select-input">
+                    <option value="deepseek">DeepSeek（OpenAI 兼容）</option>
+                    <option value="openai">OpenAI（OpenAI 兼容）</option>
+                    <option value="qwen">通义千问 Qwen（OpenAI 兼容）</option>
+                    <option value="zhipu">智谱 GLM（OpenAI 兼容）</option>
+                    <option value="kimi">Kimi / Moonshot（OpenAI 兼容）</option>
+                    <option value="ollama">Ollama 本地服务</option>
+                    <option value="anthropic">Anthropic Claude</option>
+                    <option value="gemini">Google Gemini</option>
+                    <option value="custom">自定义 OpenAI 兼容</option>
+                    <option value="local-rule">本地策略规则（无外网）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="ai-cfg-baseurl">Base URL（接口基址）</label>
+                <input type="url" id="ai-cfg-baseurl" class="text-input mono-input" placeholder="https://api.deepseek.com/v1">
+              </div>
+
+              <div class="form-grid-2">
+                <div class="field-group">
+                  <label class="field-label" for="ai-cfg-apikey">API Key（编辑留空则保留原密钥）</label>
+                  <div class="secret-input-row">
+                    <input type="password" id="ai-cfg-apikey" class="text-input mono-input" autocomplete="off" placeholder="sk-...">
+                    <button type="button" id="btn-toggle-apikey" class="btn-outline btn-secret-toggle">显示</button>
+                  </div>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="ai-cfg-model">Model（模型标识）</label>
+                  <input type="text" id="ai-cfg-model" class="text-input mono-input" placeholder="deepseek-chat" required>
+                </div>
+              </div>
+
+              <div class="form-grid-2">
+                <div class="field-group">
+                  <label class="field-label" for="ai-cfg-temp">Temperature（0.0 ~ 2.0）</label>
+                  <input type="number" id="ai-cfg-temp" class="text-input mono-input" min="0" max="2" step="any" value="0.3">
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="ai-cfg-maxtokens">Max Tokens（输出上限）</label>
+                  <input type="number" id="ai-cfg-maxtokens" class="text-input mono-input" min="128" max="32768" step="1" value="2400">
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label class="checkbox-row">
+                  <input type="checkbox" id="ai-cfg-active" checked>
+                  <span>保存后立即设为当前激活 AI 服务</span>
+                </label>
+              </div>
+
+              <div class="stage-actions">
+                <button type="submit" id="btn-ai-cfg-save" class="btn-primary">保存配置</button>
+                <button type="button" id="btn-ai-cfg-test" class="btn-secondary">测试连通性</button>
+                <button type="button" id="btn-ai-cfg-reset" class="btn-ghost">清空新建</button>
+              </div>
+              <div id="ai-test-result" class="ai-test-result is-hidden" aria-live="polite"></div>
+            </form>
+          </div>
+        </section>
+
+        <!-- 板块 B：本地验卦数据洞察仪表盘 -->
+        <section id="analytics-section" class="folio-box strategy-section">
+          <div class="box-header">
+            <div>
+              <h2 class="box-title">板块 B · 本地验卦数据洞察仪表盘</h2>
+              <p class="box-hint">实时汇总 SQLite 卦簿中已验证卦例，追踪流派、占类、应期偏差与高频反馈信号。</p>
+            </div>
+            <button type="button" id="btn-refresh-analytics" class="btn-outline">刷新统计</button>
+          </div>
+
+          <div id="analytics-kpi-grid" class="kpi-grid"></div>
+          <div id="analytics-breakdown-grid" class="analytics-breakdown-grid"></div>
+        </section>
+
+        <!-- 板块 C：AI 策略针对性优化与版本管控 -->
+        <section id="strategy-control-section" class="folio-box strategy-section">
+          <div class="box-header">
+            <div>
+              <h2 class="box-title">板块 C · AI 策略针对性优化与版本管控</h2>
+              <p class="box-hint">基于本地真实验卦样本自动诊断偏差，在严守古法铁律边界内迭代权重、流派推荐与解卦准则。</p>
+            </div>
+          </div>
+
+          <div class="strategy-overview-grid">
+            <div id="current-strategy-panel" class="strategy-current-card"></div>
+            <div id="immutable-laws-box" class="immutable-laws-card"></div>
+          </div>
+
+          <div class="opt-trigger-box">
+            <div class="field-group">
+              <label class="field-label" for="opt-focus-note">补充本次优化诉求（可选）</label>
+              <input
+                type="text"
+                id="opt-focus-note"
+                class="text-input"
+                maxlength="240"
+                placeholder="例：近期求财卦应期偏晚且容易忽视旬空与月破，请结合历史验卦校准权重与解卦提示"
+              >
+            </div>
+            <div class="opt-trigger-row">
+              <label class="checkbox-row">
+                <input type="checkbox" id="opt-prefer-ai" checked>
+                <span>优先由当前激活 AI 诊断生成提案（未配置时自动采用本地确定性统计优化器）</span>
+              </label>
+              <div class="opt-trigger-btns">
+                <button type="button" id="btn-opt-propose" class="btn-primary">生成 AI 诊断与优化提案（先审阅）</button>
+                <button type="button" id="btn-opt-apply" class="btn-secondary">一键诊断并应用</button>
+              </div>
+            </div>
+            <div id="opt-status-msg" class="opt-status-msg is-hidden" aria-live="polite"></div>
+          </div>
+
+          <div class="strategy-sub-section">
+            <h3 class="sub-block-title">优化诊断提案与审阅记录</h3>
+            <div id="optimization-runs-list" class="optimization-runs-list"></div>
+          </div>
+
+          <div class="strategy-sub-section">
+            <h3 class="sub-block-title">策略版本演进时间线与回滚</h3>
+            <div id="strategy-versions-list" class="strategy-versions-list"></div>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <!-- 古籍规则原典悬浮/点击注释卡片 -->
+  <div id="rule-popover" class="rule-popover is-hidden" role="dialog" aria-modal="false" aria-labelledby="popover-title">
+    <div class="popover-header">
+      <h3 id="popover-title" class="popover-title"></h3>
+      <button type="button" id="popover-close" class="popover-close" aria-label="关闭注释">×</button>
+    </div>
+    <p id="popover-source" class="popover-source"></p>
+    <blockquote id="popover-quote" class="popover-quote"></blockquote>
+    <p id="popover-desc" class="popover-desc"></p>
+  </div>
+
+  <!-- 轻提示通知 -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
