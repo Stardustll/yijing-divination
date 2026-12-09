@@ -1,0 +1,217 @@
+/**
+ * 服务器端多端双向增量同步合并核心：
+ * 基于 updated_at 执行 Last-Write-Wins（含软删除墓碑传播）、对话记录按 client_uid 幂等去重、
+ * 合并策略版本历史且不破坏对方激活策略，并严守 syncAiKeys !== true 不向外下发或入库明文 API 密钥的安全红线。
+ *
+ * @param {object} db createDatabase() 返回的数据库实例
+ * @param {string} ownerId 当前已认证用户 ID
+ * @param {object} [payload] 客户端同步载荷
+ * @param {string|null} [payload.since] 上次同步服务端时间戳（为空则全量下发）
+ * @param {object} [payload.items] 客户端推送的各类增量记录
+ * @param {boolean} [payload.syncAiKeys=false] 是否显式允许同步明文 AI API 密钥
+ * @returns {{ ok: boolean, serverTime: string, stats: { pushed: number, pulled: number, merged: number }, changes: object }} 合并结果与下发增量
+ */
+export function mergeSyncPayload(db, ownerId, payload = {}) {
+  if (!ownerId || ownerId === 'local') {
+    throw new Error('双向云同步必须绑定已登录用户账号');
+  }
+  const syncAiKeys = payload.syncAiKeys === true;
+  const since = payload.since && String(payload.since).trim() ? String(payload.since).trim() : null;
+  const incoming = payload.items && typeof payload.items === 'object' ? payload.items : {};
+
+  const applyResult = db.applySyncRecords(ownerId, incoming, { syncAiKeys });
+  const serverTime = db.nextTimestamp();
+  const snapshot = db.exportSyncSnapshot(ownerId, since, { syncAiKeys });
+
+  // 若携带 since 且存在服务端版本胜出的冲突记录，补拉全量对应条目回传客户端完成收敛
+  const hasServerWins = applyResult.serverWins.readings.size > 0
+    || applyResult.serverWins.verifications.size > 0
+    || applyResult.serverWins.strategies.size > 0
+    || applyResult.serverWins.aiConfigs.size > 0;
+
+  if (since && hasServerWins) {
+    const full = db.exportSyncSnapshot(ownerId, null, { syncAiKeys });
+    const appendMissing = (targetList, fullList, winSet, keyFn) => {
+      if (winSet.size === 0) return;
+      const present = new Set(targetList.map(keyFn));
+      for (const item of fullList) {
+        const key = keyFn(item);
+        if (winSet.has(key) && !present.has(key)) {
+          targetList.push(item);
+          present.add(key);
+        }
+      }
+    };
+    appendMissing(snapshot.readings, full.readings, applyResult.serverWins.readings, (r) => r.chartId);
+    appendMissing(snapshot.verifications, full.verifications, applyResult.serverWins.verifications, (v) => v.chartId);
+    appendMissing(snapshot.strategies, full.strategies, applyResult.serverWins.strategies, (s) => s.version);
+    appendMissing(snapshot.aiConfigs, full.aiConfigs, applyResult.serverWins.aiConfigs, (c) => c.name);
+  }
+
+  const changes = {
+    readings: snapshot.readings.filter((r) => !applyResult.acceptedKeys.readings.has(r.chartId) && !applyResult.unchangedKeys.readings.has(r.chartId)),
+    verifications: snapshot.verifications.filter((v) => !applyResult.acceptedKeys.verifications.has(v.chartId) && !applyResult.unchangedKeys.verifications.has(v.chartId)),
+    interpretations: snapshot.interpretations.filter((i) => !applyResult.acceptedKeys.interpretations.has(i.clientUid) && !applyResult.unchangedKeys.interpretations.has(i.clientUid)),
+    strategies: snapshot.strategies.filter((s) => !applyResult.acceptedKeys.strategies.has(s.version) && !applyResult.unchangedKeys.strategies.has(s.version)),
+    aiConfigs: snapshot.aiConfigs.filter((c) => !applyResult.acceptedKeys.aiConfigs.has(c.name) && !applyResult.unchangedKeys.aiConfigs.has(c.name))
+  };
+
+  const pushed = applyResult.acceptedCount;
+  const pulled = changes.readings.length
+    + changes.verifications.length
+    + changes.interpretations.length
+    + changes.strategies.length
+    + changes.aiConfigs.length;
+
+  return {
+    ok: true,
+    serverTime,
+    stats: { pushed, pulled, merged: pushed + pulled },
+    changes
+  };
+}
+
+/**
+ * 执行本地运行版 SQLite（owner_id='local'）与已连接远程账号服务器之间的一次完整双向增量同步。
+ *
+ * @param {object} localDb 本地桌面/运行版 SQLite 数据库实例
+ * @param {object} [options] 同步选项
+ * @param {boolean} [options.syncAiKeys] 可选覆盖是否同步 AI API 密钥（默认沿用 sync_state 配置）
+ * @returns {Promise<{ ok: boolean, remoteUrl: string, user: object, syncedAt: string, stats: { pushed: number, pulled: number, merged: number }, serverStats: object, sync: object }>} 同步报告
+ */
+export async function syncLocalDbWithRemote(localDb, { syncAiKeys } = {}) {
+  const state = localDb.getSyncState({ includeToken: true });
+  if (!state.connected || !state.remoteUrl || !state.authToken) {
+    throw new Error('尚未连接远程账号服务器，请先登录或注册远程同步账号');
+  }
+
+  const effectiveSyncAiKeys = syncAiKeys !== undefined ? Boolean(syncAiKeys) : Boolean(state.syncAiKeys);
+  const remoteUrl = state.remoteUrl.replace(/\/+$/, '');
+  const localSnapshot = localDb.exportSyncSnapshot('local', null, { syncAiKeys: effectiveSyncAiKeys });
+
+  const res = await fetch(`${remoteUrl}/api/sync/merge`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${state.authToken}`
+    },
+    body: JSON.stringify({
+      since: state.lastSyncedAt,
+      items: localSnapshot,
+      syncAiKeys: effectiveSyncAiKeys
+    }),
+    signal: AbortSignal.timeout(30000)
+  });
+
+  const rawText = await res.text();
+  const data = rawText.trim().startsWith('{') ? JSON.parse(rawText) : {};
+  if (res.status === 401) {
+    throw new Error(data.error || '远程账号会话已过期，请重新登录连接');
+  }
+  if (!res.ok) {
+    throw new Error(data.error || `远程同步失败 (HTTP ${res.status})`);
+  }
+
+  const localApply = localDb.applySyncRecords('local', data.changes || {}, { syncAiKeys: effectiveSyncAiKeys });
+  const syncedAt = data.serverTime || new Date().toISOString();
+  const sync = localDb.setSyncState({ lastSyncedAt: syncedAt, syncAiKeys: effectiveSyncAiKeys });
+  const pushed = Number(data.stats?.pushed || 0);
+  const pulled = localApply.acceptedCount;
+
+  return {
+    ok: true,
+    remoteUrl,
+    user: state.user,
+    syncedAt,
+    serverTime: syncedAt,
+    stats: { pushed, pulled, merged: pushed + pulled },
+    serverStats: data.stats || { pushed, pulled, merged: pushed + pulled },
+    sync
+  };
+}
+
+/**
+ * 本地运行版连接远程账号服务器（支持登录或注册），保存连接会话至本地 sync_state 并立即触发首次双向同步。
+ *
+ * @param {object} localDb 本地桌面/运行版 SQLite 数据库实例
+ * @param {object} options 连接参数
+ * @param {string} options.remoteUrl 远程服务器根地址（如 https://example.com）
+ * @param {'login'|'register'} [options.mode='login'] 认证方式
+ * @param {string} [options.account] 登录账号（用户名或邮箱）
+ * @param {string} [options.username] 注册用户名
+ * @param {string} [options.email] 注册邮箱（可选）
+ * @param {string} options.password 密码
+ * @param {string} [options.displayName] 注册昵称（可选）
+ * @param {boolean} [options.syncAiKeys=false] 是否同步明文 AI API 密钥
+ * @param {boolean} [options.autoSync=true] 是否开启自动同步标记
+ * @param {string} [options.deviceLabel='desktop-local-app'] 设备标识
+ * @returns {Promise<{ ok: boolean, connected: boolean, remoteUrl: string, user: object, sync: object, syncResult: object }>} 连接与首次同步结果
+ */
+export async function connectRemoteAccount(localDb, {
+  remoteUrl,
+  mode = 'login',
+  account,
+  username,
+  email,
+  password,
+  displayName,
+  syncAiKeys = false,
+  autoSync = true,
+  deviceLabel = 'desktop-local-app'
+} = {}) {
+  const cleanUrl = String(remoteUrl || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/.+/i.test(cleanUrl)) {
+    throw new Error('请提供合法的远程服务器地址（需以 http:// 或 https:// 开头）');
+  }
+  if (!password) {
+    throw new Error('请填写账号密码');
+  }
+
+  const authMode = mode === 'register' ? 'register' : 'login';
+  const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+  const reqBody = authMode === 'register'
+    ? {
+      username: String(username || account || '').trim(),
+      email: email ? String(email).trim() : undefined,
+      password,
+      displayName: String(displayName || username || account || '').trim(),
+      deviceLabel
+    }
+    : {
+      account: String(account || username || email || '').trim(),
+      password,
+      deviceLabel
+    };
+
+  const res = await fetch(`${cleanUrl}${endpoint}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(reqBody),
+    signal: AbortSignal.timeout(20000)
+  });
+  const rawText = await res.text();
+  const authData = rawText.trim().startsWith('{') ? JSON.parse(rawText) : {};
+  if (!res.ok || !authData.token || !authData.user) {
+    throw new Error(authData.error || `连接远程账号失败 (HTTP ${res.status})`);
+  }
+
+  localDb.setSyncState({
+    remoteUrl: cleanUrl,
+    user: authData.user,
+    authToken: authData.token,
+    lastSyncedAt: null,
+    autoSync: autoSync !== false,
+    syncAiKeys: Boolean(syncAiKeys)
+  });
+
+  const syncResult = await syncLocalDbWithRemote(localDb, { syncAiKeys: Boolean(syncAiKeys) });
+  return {
+    ok: true,
+    connected: true,
+    remoteUrl: cleanUrl,
+    user: authData.user,
+    serverTime: syncResult.syncedAt,
+    sync: localDb.getSyncState(),
+    syncResult
+  };
+}

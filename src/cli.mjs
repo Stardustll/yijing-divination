@@ -6,6 +6,12 @@ import { divine, exportChartHtml, getHexagramDetail, runSelfCheck } from './core
 import { createDatabase, getDefaultDbPath } from './db/database.mjs';
 import { interpretReading } from './ai/interpreter.mjs';
 import { runStrategyOptimization } from './ai/optimizer.mjs';
+import { syncLocalDbWithRemote } from './sync/sync-engine.mjs';
+import {
+  detectHarnesses,
+  installSkillToHarnesses,
+  uninstallSkillFromHarness
+} from './installer/harness-installer.mjs';
 
 const BOOL_FLAGS = new Set([
   'help',
@@ -17,7 +23,17 @@ const BOOL_FLAGS = new Set([
   'apply',
   'prefer-ai',
   'no-ai',
-  'strategy-list'
+  'strategy-list',
+  'detect-harnesses',
+  'sync-status',
+  'sync-run',
+  'no-selfcheck',
+  'sync-ai-keys'
+]);
+
+const OPTIONAL_VALUE_FLAGS = new Set([
+  'install-skill',
+  'uninstall-skill'
 ]);
 
 /**
@@ -42,6 +58,9 @@ function parseArgs(argv) {
         const key = token.slice(2);
         if (BOOL_FLAGS.has(key)) {
           opts[key] = true;
+        } else if (OPTIONAL_VALUE_FLAGS.has(key)) {
+          const next = argv[i + 1];
+          opts[key] = next && !next.startsWith('-') ? argv[++i] : true;
         } else {
           opts[key] = argv[++i];
         }
@@ -100,11 +119,21 @@ SQLite 卦簿、直连 AI 解卦与策略优化选项:
   --no-ai                               搭配 --optimize 强制使用离线统计优化器
   --strategy-list                       列出 SQLite 中全部策略版本
   --strategy-rollback <id>              一键回滚/激活指定策略版本 ID
+
+本机 Harness Skill 安装与云端双向同步选项:
+  --detect-harnesses                    探测本机常用 AI Harness 目录与 Skill 安装状态
+  --install-skill [targets]             一键安装 Skill（默认 detected，支持 all 或逗号分隔 ID）
+  --custom-dir <目录路径>               搭配 --install-skill / --uninstall-skill 指定自定义目录
+  --no-selfcheck                        搭配 --install-skill 跳过安装后独立 --selfcheck
+  --uninstall-skill [targetId]          从指定 Harness（或搭配 --custom-dir）卸载 Skill
+  --sync-status                         查看本地 SQLite 与远程账号服务器连接和同步状态
+  --sync-run                            立即执行一次本地 SQLite ↔ 远程账号服务器双向同步
+  --sync-ai-keys                        搭配 --sync-run 显式允许同步明文 AI API 密钥
   -h, --help                            显示本帮助`);
 }
 
 /**
- * CLI 主入口函数：支持起卦排盘、64 卦经文查询、SQLite 持久化、直连 AI 解卦、本地验卦、策略演进回滚与内置自检。
+ * CLI 主入口函数：支持起卦排盘、64 卦经文查询、SQLite 持久化、直连 AI 解卦、本地验卦、策略演进回滚、本机 Harness Skill 安装与云同步。
  *
  * @param {string[]} [argv=process.argv.slice(2)] 命令行参数
  * @returns {Promise<void>}
@@ -124,6 +153,59 @@ export async function main(argv = process.argv.slice(2)) {
     }
     console.log(`\n自检汇总：${report.passed}/${report.total} 通过`);
     if (!report.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (args['detect-harnesses']) {
+    const report = detectHarnesses({ cwd: process.cwd() });
+    if (args.format === 'json') {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    console.log(`本机 AI Harness 探测结果（平台: ${report.platform}，Skill: ${report.skillName}）：`);
+    for (const h of report.harnesses) {
+      const status = h.installed ? '[已安装]' : (h.detected ? '[已检测]' : '[未检测]');
+      console.log(`  ${status} ${h.id} · ${h.name} -> ${h.installedPath}`);
+    }
+    return;
+  }
+
+  if (args['install-skill']) {
+    const customDir = String(args['custom-dir'] || '').trim();
+    const rawTargets = typeof args['install-skill'] === 'string'
+      ? args['install-skill'].split(',').map((s) => s.trim()).filter(Boolean)
+      : (customDir ? undefined : ['detected']);
+    const result = installSkillToHarnesses({
+      targets: rawTargets,
+      customDir,
+      cwd: process.cwd(),
+      runSelfcheck: !args['no-selfcheck']
+    });
+    if (args.format === 'json') {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(`Skill 安装完成：成功 ${result.installedCount} 项，失败 ${result.failedCount} 项`);
+      for (const r of result.results) {
+        const badge = r.ok ? (r.selfcheckPassed ? '[PASS·自检通过]' : '[PASS]') : '[FAIL]';
+        console.log(`  ${badge} ${r.id} (${r.name}) -> ${r.targetPath || '-'}${r.error ? ` | ${r.error}` : ''}`);
+      }
+      if (result.error) console.log(`提示：${result.error}`);
+    }
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (args['uninstall-skill']) {
+    const targetId = typeof args['uninstall-skill'] === 'string' ? args['uninstall-skill'] : '';
+    const customDir = String(args['custom-dir'] || '').trim();
+    const result = uninstallSkillFromHarness({ targetId, customDir, cwd: process.cwd() });
+    if (args.format === 'json') {
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+    console.log(result.removed
+      ? `已卸载 Skill：${result.id} -> ${result.targetPath}`
+      : `目标目录未安装 Skill，无需卸载：${result.targetPath}`);
     return;
   }
 
@@ -156,10 +238,42 @@ export async function main(argv = process.argv.slice(2)) {
     || args.optimize
     || args['strategy-list']
     || args['strategy-rollback']
+    || args['sync-status']
+    || args['sync-run']
   );
   const db = needsDb ? createDatabase(args.db || getDefaultDbPath()) : null;
 
   try {
+    // 0. 双向云同步状态与立即同步命令
+    if (args['sync-status']) {
+      const status = db.getSyncState();
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, dbPath: db.dbPath, ...status }, null, 2));
+        return;
+      }
+      if (!status.connected) {
+        console.log(`云端同步状态：未连接远程账号服务器（SQLite: ${db.dbPath}）`);
+        return;
+      }
+      console.log(`云端同步状态：已连接 ${status.remoteUrl}`);
+      console.log(`绑定账号：${status.user?.displayName || status.user?.username} (@${status.user?.username})`);
+      console.log(`上次同步：${status.lastSyncedAt || '尚未同步'} | 同步 AI 密钥：${status.syncAiKeys ? '开启' : '关闭'}`);
+      return;
+    }
+
+    if (args['sync-run']) {
+      const result = await syncLocalDbWithRemote(db, {
+        syncAiKeys: args['sync-ai-keys'] ? true : undefined
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
+      console.log(`双向同步完成：${result.remoteUrl}（账号 @${result.user?.username}）`);
+      console.log(`推送 ${result.stats.pushed} 条 | 拉取 ${result.stats.pulled} 条 | 合计合并 ${result.stats.merged} 条 | 同步时间 ${result.syncedAt}`);
+      return;
+    }
+
     // 1. 策略版本列表与回滚命令
     if (args['strategy-list']) {
       const versions = db.listStrategies();

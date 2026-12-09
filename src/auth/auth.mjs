@@ -1,0 +1,101 @@
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+
+const SCRYPT_KEYLEN = 64;
+const SESSION_COOKIE_NAME = 'yijing_session';
+
+/**
+ * 使用随机 16 字节盐值与 Node 原生 scrypt 对密码执行单向哈希（返回 scrypt$<saltHex>$<derivedHex>）。
+ *
+ * @param {string} password 明文密码
+ * @returns {string} 序列化后的加盐密码哈希串
+ */
+export function hashPassword(password) {
+  const raw = String(password || '');
+  if (!raw) {
+    throw new Error('密码不能为空');
+  }
+  const saltHex = randomBytes(16).toString('hex');
+  const derivedHex = scryptSync(raw, saltHex, SCRYPT_KEYLEN).toString('hex');
+  return `scrypt$${saltHex}$${derivedHex}`;
+}
+
+/**
+ * 使用常量时间比对（timingSafeEqual）校验明文密码与存储的 scrypt 哈希是否一致。
+ *
+ * @param {string} password 待校验的明文密码
+ * @param {string} storedHash 数据库存储的 scrypt$<saltHex>$<derivedHex> 哈希串
+ * @returns {boolean} 校验通过返回 true，否则返回 false
+ */
+export function verifyPassword(password, storedHash) {
+  if (!password || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, saltHex, derivedHex] = parts;
+  if (!saltHex || !derivedHex || derivedHex.length % 2 !== 0) return false;
+  const expected = Buffer.from(derivedHex, 'hex');
+  const actual = scryptSync(String(password), saltHex, expected.length);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+/**
+ * 对原始会话 Token 计算 SHA-256 十六进制摘要（数据库仅存储摘要，不留存明文 Token）。
+ *
+ * @param {string} token 原始会话 Token
+ * @returns {string} SHA-256 十六进制字符串
+ */
+export function hashToken(token) {
+  return createHash('sha256').update(String(token || '')).digest('hex');
+}
+
+/**
+ * 生成高熵随机 32 字节会话 Token 及其对应的 SHA-256 存储哈希。
+ *
+ * @returns {{ token: string, tokenHash: string }} 明文 Token 与入库摘要
+ */
+export function generateSessionToken() {
+  const token = randomBytes(32).toString('hex');
+  return { token, tokenHash: hashToken(token) };
+}
+
+/**
+ * 从 HTTP 请求头依次提取认证 Token（优先 Authorization: Bearer，其次 Cookie: yijing_session）。
+ *
+ * @param {import('node:http').IncomingMessage|{ headers?: Record<string, string> }} req HTTP 请求对象
+ * @returns {string|null} 提取到的原始 Token，未携带时返回 null
+ */
+export function extractAuthToken(req) {
+  const headers = req?.headers || {};
+  const authHeader = String(headers.authorization || '').trim();
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return bearer;
+  }
+
+  const cookieHeader = String(headers.cookie || '');
+  if (cookieHeader) {
+    for (const pair of cookieHeader.split(';')) {
+      const idx = pair.indexOf('=');
+      if (idx === -1) continue;
+      const key = pair.slice(0, idx).trim();
+      if (key === SESSION_COOKIE_NAME) {
+        const val = pair.slice(idx + 1).trim();
+        if (val) return decodeURIComponent(val);
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 构造安全的会话 Cookie 响应头字符串（HttpOnly; Path=/; SameSite=Lax）。
+ *
+ * @param {string} token 会话 Token（传入空字符串可立即清除 Cookie）
+ * @param {number} [maxAgeSec=2592000] 有效期秒数（默认 30 天）
+ * @returns {string} Set-Cookie 头值
+ */
+export function buildSessionCookie(token, maxAgeSec = 2592000) {
+  const safeMaxAge = token && Number(maxAgeSec) > 0 ? Math.floor(Number(maxAgeSec)) : 0;
+  const encoded = token && safeMaxAge > 0 ? encodeURIComponent(token) : '';
+  return `${SESSION_COOKIE_NAME}=${encoded}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${safeMaxAge}`;
+}
