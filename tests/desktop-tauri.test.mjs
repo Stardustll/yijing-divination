@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -167,6 +167,10 @@ test('门禁1B：prepare-assets.mjs 生成全套多分辨率图标（PNG/ICO/ICN
   const distDir = join(TAURI_ROOT, 'dist');
   const hadResources = existsSync(resourcesDir);
   const hadDist = existsSync(distDir);
+  const backupResourcesDir = join(tempDir, 'backup-resources');
+  const backupDistDir = join(tempDir, 'backup-dist');
+  if (hadResources) cpSync(resourcesDir, backupResourcesDir, { recursive: true });
+  if (hadDist) cpSync(distDir, backupDistDir, { recursive: true });
 
   mkdirSync(fakeNodeDir, { recursive: true });
   const fakeNodeBin = process.platform === 'win32'
@@ -176,9 +180,11 @@ test('门禁1B：prepare-assets.mjs 生成全套多分辨率图标（PNG/ICO/ICN
   writeFileSync(fakeNodeBin, 'fake-portable-node-binary', 'utf8');
 
   t.after(() => {
+    rmSync(resourcesDir, { recursive: true, force: true });
+    if (hadResources) cpSync(backupResourcesDir, resourcesDir, { recursive: true });
+    rmSync(distDir, { recursive: true, force: true });
+    if (hadDist) cpSync(backupDistDir, distDir, { recursive: true });
     rmSync(tempDir, { recursive: true, force: true });
-    if (!hadResources) rmSync(resourcesDir, { recursive: true, force: true });
-    if (!hadDist) rmSync(distDir, { recursive: true, force: true });
   });
 
   execFileSync(

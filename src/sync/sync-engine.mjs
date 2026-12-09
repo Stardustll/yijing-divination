@@ -288,12 +288,18 @@ export async function connectRemoteAccount(localDb, {
       deviceLabel
     };
 
-  const res = await fetch(`${cleanUrl}${endpoint}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(reqBody),
-    signal: AbortSignal.timeout(20000)
-  });
+  let res;
+  try {
+    res = await fetch(`${cleanUrl}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(reqBody),
+      signal: AbortSignal.timeout(20000)
+    });
+  } catch (err) {
+    const reason = err?.cause?.code || err?.message || '网络不可达';
+    throw new Error(`无法连接远程服务器（${cleanUrl}）：${reason}`);
+  }
   const rawText = await res.text();
   const authData = rawText.trim().startsWith('{') ? JSON.parse(rawText) : {};
   if (res.ok && authData.pendingApproval === true) {
