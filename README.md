@@ -1,111 +1,295 @@
-# 易经正统占卜排盘引擎与 AI Agent Skill（Yijing Divination / 易道卷宗）
+<div align="center">
 
-> **“代码管排盘，模型管推演，古籍管依据，验卦促演进。”**  
-> 一套**主程序零外部运行依赖**（纯 Node.js 24 ESM + 原生 `node:sqlite` + 原生 HTML5/CSS3/SVG）、严格考据正统易学典籍的全链路排盘解卦系统，集成 **Tauri 2 原生跨平台桌面壳**（Windows / macOS / Linux）、**多服务商 AI 直接流式解卦**、**账号系统与多端双向云同步**、**纯浏览器离线 IndexedDB 模式**、**移动端/PWA 与 Android APK 深度适配**、**本机 AI Harness Skill 一键安装** 以及 **四端原生安装包 GitHub Actions 自动发布**。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg" />
+  <img alt="易道卷宗 · Yijing Divination" src="docs/assets/banner-light.svg" width="100%" />
+</picture>
 
----
+<br />
 
-## 一、项目定位与核心特性
+<h3>「 代码管排盘 · 模型管推演 · 古籍管依据 · 验卦促演进 」</h3>
 
-市面大量“AI 算命 / 解卦工具”存在纯 LLM 心算排盘幻觉、农历初一误作节气月建、大衍筮法概率写错（甚至老阳老阴比例颠倒）、梅花与六爻规则杂糅、机械打分与巴纳姆鸡汤两头堵等顽疾。本项目基于对 **50 个开源术数项目与头部 Agent Skills**（`bazi-skill`、`mingyu`、`meihua-yishu`、`fortune-liuyao-skill`、`liuyao-divination`、`HeiGe-SuanMing`、`liuyao-engine`、`liuyao-tool` 等）的深度调研，以及对正统易学典籍的严谨考据，以**四层零幻觉同源架构**予以根治：
+<p>
+  <strong>零外部运行依赖的正统易学排盘解卦引擎与企业级多端平台</strong><br />
+  集京房纳甲六爻 · 梅花易数 · 周易古筮 · 天文节气历法 · 多模型 AI 策略自优化闭环 · Tauri 2 无边框桌面壳 · Android APK · AI Agent Skill 于一体
+</p>
 
-1. **三大正统易学体系，严格流派隔离、绝不混派**：
-   - **京房纳甲六爻（文王卦）**：依《京氏易传》《火珠林》《黄金策》《增删卜易》《卜筮正宗》，完整展开八宫世应、纳甲干支、本宫定六亲（**变爻六亲严依本卦本宫五行**）、本宫纯卦寻飞伏神、日干起六神、月建旺衰与月破、日辰暗动 vs 日破（铭记“动爻不言散”）、水土共长生于申、真空/假空、回头生克、8 组化进/化退神、反伏吟、10 六冲卦 / 8 六合卦、三合局及 10 大分类取用神与应期规则。
-   - **梅花易数**：依明刊《梅花易数》《皇极经世》，支持时间、报数、汉字起卦；完整计算体用、本/互/变/错/综五卦，严格落地**“乾坤无互，互其变卦”**古法特例，结合四季月令卦气旺衰、八卦万物类象与先天数动静应期，**绝对禁止混入六亲、六神、世应、旬空等六爻概念**。
-   - **周易古筮（大衍筮法）**：依《周易》本经、《十翼》与朱熹《周易本义·筮仪》《易学启蒙》，真实模拟五十策“分二、挂一、揲四、归奇”十八变成卦，严格执行朱熹 **0~6 爻变占七法**（含 3 爻变“前十卦初爻不变主贞 / 后十卦初爻变主悔”及 6 爻变乾用九 / 坤用六）。
-2. **天文级精准历法底座**：
-   - 基于 Jean Meeus 太阳视黄经解析式精确求解 24 节气交节时刻：**立春（315°）换年柱，十二节（每 30°）换月建**，绝不误用农历初一；
-   - 儒略日 JDN 零误差日干支 + 五虎遁月干 + 五鼠遁时干 + 1900–2100 农历对照（含闰月）；
-   - 支持**真太阳时校正**（经度时差 + Spencer/Meeus 均时差 `EoT`）与**早晚子时换日口径切换**（`zi_23` 子初 23:00 换日 vs `midnight_00` 子正 00:00 换日）。
-3. **忠于古法的真随机起卦数学**：
-   - 全部起卦基于 `node:crypto`（或浏览器 `window.crypto.getRandomValues`）密码学安全随机源（CSPRNG），大衍筮法严格收敛于 **`6: 6.25% (1/16), 7: 31.25% (5/16), 8: 43.75% (7/16), 9: 18.75% (3/16)`**；三钱金钱卦严格遵循正统古法（背=阳3、字=阴2：一背单7、两背拆8、三背重9、三字交6），严格收敛于 **`12.5% : 37.5% : 37.5% : 12.5%`**；支持线下手摇录爻自下而上防录反回显。
-4. **经过程序校验的零幻觉古籍语料**：
-   - 内置 `src/data/` 四大静态 JSON 底座（八卦类象与纳甲、64 卦 384 爻 + 乾用九/坤用六经传原文与古注白话精解、60 甲子与干支规则、10 大占问类别用神与古诀），经全量不变量验证与 **6 个《增删卜易》/《卜筮正宗》真实古例**端到端自动化回归。
-5. **直连 AI 深度解卦 + 策略自优化闭环**：
-   - **多服务商现代化 AI 直解与同盘追问**：原生支持 DeepSeek、OpenAI、Google Gemini、Anthropic Claude、通义千问、智谱 GLM、Kimi、Ollama 本地模型与任意 OpenAI 兼容网关；遵循现代旗舰/推理模型接口规范（默认不发送过时 `temperature`，支持在线拉取模型列表、`1M / 512K / 256K / 128K / 64K / 32K` 上下文窗口预设、`自动 / 4K~64K` 输出上限与思考深度 400 优雅降级、SSE 流式实时输出与中断停止），以及离线本地策略规则深度推演兜底；
-   - **基于验卦反馈的策略针对性优化**：统计各流派/占类准确率、应期偏早/吻合/偏晚分布与高频反馈标签，生成带字段级 Diff 对比的策略优化提案，经安全上下界裁剪后支持先审阅再采纳与任意历史版本一键回滚，**绝对锁定古籍经文、纳甲世应、起卦概率、节气天文与流派隔离铁律不可篡改**。
-6. **三模式自由存储 + 账号系统与多端双向云同步**：
-   - **纯浏览器离线模式（IndexedDB）**：无需启动服务器、无需注册账号，前端内嵌同源离线排盘引擎与 IndexedDB 持久化卦簿，所有数据仅留在本地浏览器；
-   - **桌面运行版 / 本机数据库模式（SQLite）**：基于 Node 24 原生 `node:sqlite`，桌面版自动保存至系统标准数据目录（无需联网即可使用全部功能）；
-   - **多租户账号与双向增量云同步**：密码采用 `scrypt` 随机盐哈希与 `timingSafeEqual` 校验，会话表仅存 Token SHA-256 哈希，多用户数据与策略版本完全隔离；支持桌面 SQLite、纯浏览器 IndexedDB 或 Android APK 登录自建/远程服务器实现基于 `updated_at` 的 Last-Write-Wins 双向合并与软删除墓碑传播（**默认不同步明文 AI API 密钥**，隐私开关可自主控制）。
-7. **全端形态与本机 AI Harness Skill 一键安装**：
-   - **移动端与 PWA 深度适配**：针对 `360px–480px` 手机竖屏与 `768px` 平板定制底部固定 5 格导航栏、大触控目标、单列流式排盘、手机列表↔详情切换与 Service Worker 离线缓存，严守 0 横向溢出与 0 滚动闪烁；
-   - **一键安装本机 AI Harness Skill**：自动扫描本机已安装的 Antigravity（`.agents` / `.gemini/antigravity`）、Claude Code、Codex、Cursor、OpenClaw、Windsurf、Cline 与当前项目目录，支持 Web 界面与 CLI 一键安装/更新/卸载并自动运行独立 `--selfcheck` 验证；
-   - **Tauri 2 原生桌面壳与四端 CI/CD 自动发布**：桌面端基于 **Tauri 2** 构建原生轻量壳（复用系统 WebView2 / WKWebView / WebKitGTK 4.1，内嵌便携 Node 24 与本地 SQLite Sidecar，具备系统托盘、原生中文菜单栏、单实例锁与 `stdin-EOF` 防僵尸退出机制），同时配备 Android WebView 原生 APK 工程与独立便携 Skill；推送 `v*.*.*` Tag 或手动触发 `workflow_dispatch`（支持可选 `cloud_url` 预置）即可自动构建并发布四端原生安装包与 `SHA256SUMS.txt`。
+<p>
+  <img src="https://img.shields.io/badge/Node.js-%3E%3D24.0-2B6B50?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js >= 24.0" />
+  <img src="https://img.shields.io/badge/Tauri-2.0_Desktop-2E5266?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2 Desktop" />
+  <img src="https://img.shields.io/badge/Database-Native_SQLite-2E5266?style=flat-square&logo=sqlite&logoColor=white" alt="Native SQLite" />
+  <img src="https://img.shields.io/badge/Mobile-Android_APK_%7C_PWA-2B6B50?style=flat-square&logo=android&logoColor=white" alt="Android APK and PWA" />
+  <img src="https://img.shields.io/badge/Deploy-Docker_%26_Nginx-2E5266?style=flat-square&logo=docker&logoColor=white" alt="Docker Ready" />
+  <img src="https://img.shields.io/badge/Core-Zero_npm_Dependencies-8B6424?style=flat-square&logo=javascript&logoColor=white" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/Selfcheck-15%2F15_Verified-A93226?style=flat-square" alt="Selfcheck 15/15 Verified" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1D1C1A?style=flat-square" alt="MIT License" /></a>
+</p>
 
----
+<p>
+  <a href="#features">核心特性</a> &nbsp;·&nbsp;
+  <a href="#screenshots">实机界面</a> &nbsp;·&nbsp;
+  <a href="#architecture">系统架构</a> &nbsp;·&nbsp;
+  <a href="#quick-start">快速开始</a> &nbsp;·&nbsp;
+  <a href="#agent-skill">AI Agent Skill</a> &nbsp;·&nbsp;
+  <a href="#enterprise">企业部署与安全</a> &nbsp;·&nbsp;
+  <a href="#downloads">跨平台下载</a>
+</p>
 
-## 二、典籍考据与调研底座
-
-项目前期沉淀了两份完整的考据与调研报告，均存放于 `research/` 目录供随时查阅：
-- **开源生态与 Skill 工程调研**：[research/online-skills-and-projects.md](research/online-skills-and-projects.md)（实测核验 50 个 GitHub 术数仓库、MCP Server 与高星 Agent Skill，剖析八大“伪算命”顽疾）
-- **易学典籍考据与算法规范**：[research/classical-books-and-rules.md](research/classical-books-and-rules.md)（考订四大谱系核心典籍版本年代、完整数学公式、不变量清单及 6 大经典古例回归断言）
-
-核心典籍依据：
-- **周易古筮系**：《周易》本经与《十翼》（《十三经注疏·周易正义》）、朱熹《周易本义》《易学启蒙》、尚秉和《周易尚氏学》、高岛吞象《高岛易断》、黄寿祺/张善文《周易译注》
-- **京房纳甲六爻系**：《京氏易传》、《火珠林》、《黄金策》、《易林补遗》、野鹤老人《增删卜易》、王洪绪《卜筮正宗》
-- **梅花易数系**：明刊《梅花易数》、邵雍《皇极经世》
-- **历法天文系**：《钦定协纪辨方书》、许剑伟《寿星天文历》、Jean Meeus《Astronomical Algorithms》
+</div>
 
 ---
 
-## 三、快速开始：Web / 桌面工作台、账号同步与离线使用
+<a id="features"></a>
+## 核心特性与护城河
 
-### 3.1 从源码启动（Node.js >= 24，零外部依赖）
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/feature-cards-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/feature-cards-light.svg" />
+    <img alt="易道卷宗六大核心特性总览" src="docs/assets/feature-cards-light.svg" width="100%" />
+  </picture>
+</div>
 
-无需执行 `npm install`，直接运行：
+<br />
+
+### 为什么比常见「AI 算命」更可信？
+
+市面多数 AI 算命与单脚本工具普遍存在 **LLM 心算排盘幻觉、农历初一误作节气月建、大衍概率写反、六爻与梅花混派、机械百分比打分与两头堵鸡汤** 等硬伤。易道卷宗以 **四层零幻觉同源架构** 从数学与典籍底座彻底根治：
+
+| 评估维度 | 常见纯 Prompt AI 算命 | 传统开源单术数脚本 | 易道卷宗 Enterprise Edition |
+| :--- | :--- | :--- | :--- |
+| **天文历法与节气月建** | 模型心算，常错干支或以农历初一换月 | 部分依赖外部 C++/Py 库，真太阳时缺失 | **Jean Meeus 视黄经解析式**精确求 24 节气：立春 315° 换年、十二节换月，支持真太阳时 `EoT` 与早晚子时切换 |
+| **真随机与起卦数学** | 伪随机或编造卦象，大衍概率常写错 | 仅支持单一金钱卦或随机数近似 | **CSPRNG 真随机源**，大衍严格收敛 `1:5:7:3`（老阳 18.75% / 少阴 43.75% / 少阳 31.25% / 老阴 6.25%），金钱卦 `12.5:37.5:37.5:12.5` |
+| **三派正统与流派隔离** | 常见六亲、体用、八字术语大杂烩 | 仅覆盖单一体系 | **六爻 / 梅花 / 周易古筮三大独立计算核**，严守梅花禁混六亲世应、乾坤无互互其变卦、变爻六亲依本宫等铁律 |
+| **古籍语料与实证回归** | 大模型默写经文，频繁错字串爻 | 缺少系统回归测试 | `src/data/` **64 卦 384 爻 + 乾用九/坤用六**全量不变量校验 + **6 大《增删卜易》《卜筮正宗》古例**自动化回归 |
+| **AI 推演与持续演进** | 无验卦闭环，同盘复问结论漂移 | 仅输出静态排盘文本 | 多服务商 **SSE 流式直解 + 同盘追问**，验卦反馈驱动**有界字段级 Diff 策略提案**、定向下发与一键回滚 |
+| **企业级安全与运维** | 明文存 Key、无鉴权、无审计与限流 | 本地命令行工具，无多用户管理 | **AES-256-GCM 静态加密**、`scrypt` 加盐、多设备会话吊销、滑动限流 `429`、体积防护 `413`、RBAC 后台与审计日志 |
+| **跨端交付与 Agent 生态** | 仅单一网页壳 | 需自行配环境与依赖 | **零外部 npm 依赖**：Web/PWA + **Tauri 2 无边框桌面端** + Android APK + Docker + **9 大本机 AI Harness 一键装 Skill** |
+
+### 三大正统易学体系（严格流派隔离）
+
+- **京房纳甲六爻（文王卦）**：依《京氏易传》《火珠林》《黄金策》《增删卜易》《卜筮正宗》，展开八宫世应、纳甲干支、本宫定六亲（**变爻六亲严依本卦本宫五行**）、本宫纯卦寻飞伏神、日干起六神、月建旺衰与月破、日辰暗动 vs 日破（**动爻不言散**）、水土共长生于申、真空/假空、回头生克、8 组化进/化退神、反伏吟、10 六冲 / 8 六合卦、三合局及 10 大分类用神与应期规则。
+- **梅花易数**：依明刊《梅花易数》《皇极经世》，支持时间、报数、汉字起卦；完整计算体用、本/互/变/错/综五卦，严格落地 **「乾坤无互，互其变卦」** 古法特例，结合四季月令卦气旺衰、八卦万物类象与先天数动静应期，**绝对禁止混入六亲、六神、世应、旬空等六爻概念**。
+- **周易古筮（大衍筮法）**：依《周易》本经、《十翼》与朱熹《周易本义·筮仪》《易学启蒙》，完整模拟五十策「分二、挂一、揲四、归奇」十八变成卦，严格执行朱熹 **0~6 爻变占七法**（含三爻变「前十卦初爻不变主贞 / 后十卦初爻变主悔」及六爻变乾用九 / 坤用六）。
+
+---
+
+<a id="screenshots"></a>
+## 实机界面画廊
+
+采用 **FlClash 现代无边框桌面壳 × 新中式宣纸松烟 / 曜墨素银** 视觉体系：可折叠侧栏、20px Bento 柔和浮卡、原生矢量六爻卦画、左右粘性排盘直解工作台与完整手机端适配。
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-cast-light.png" alt="FlClash 风格宣纸日间起卦首屏" width="100%" />
+      <br />
+      <sub><strong>宣纸日间 · FlClash 风格诚心起卦首屏</strong><br />可折叠侧栏 · 胶囊流派分段器 · 三派起卦与真太阳时校正</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-workbench-dark.png" alt="曜墨暗夜排盘与 AI 流式直解工作台" width="100%" />
+      <br />
+      <sub><strong>曜墨暗夜 · 左盘粘性 + AI 宗师流式直解工作台</strong><br />本/互/变矢量卦画 · 完整纳甲盘面 · SSE 实时直解与同盘追问</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-admin-dashboard.png" alt="Web 管理员后台与选定样本定向决策 Diff" width="100%" />
+      <br />
+      <sub><strong>企业管理后台 · 用户治理与选定样本定向决策 Diff</strong><br />RBAC 角色权限 · 数据稽核 · 字段级策略 Diff 审阅与安全审计日志</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-mobile-showcase.png" alt="390px 手机移动端与底部固定导航" width="100%" />
+      <br />
+      <sub><strong>移动端 &amp; Android APK · 390px 竖屏与底部固定导航</strong><br />单手流式排盘 · 离线 IndexedDB 持久保存 · 云端自动静默重连同步</sub>
+    </td>
+  </tr>
+</table>
+
+> [!TIP]
+> **工程级交互与无障碍体验**：Tauri 2 原生无边框窗口内置 **置顶 / 最小化 / 最大化 / 关闭** 四键控制组；全站严守 **0 处 `backdrop-filter`**、**0 处原生 `confirm/alert/prompt`**（统一内置宣纸/曜墨模态确认对话框）、**`CLS = 0`** 抽屉与弹窗过渡，以及 `1440px / 1024px / 768px / 390px` 全视口 **`0px` 横向溢出**。
+
+---
+
+<a id="architecture"></a>
+## 系统架构与典籍考据
+
+### 全链路企业级系统架构
+
+```mermaid
+flowchart LR
+    subgraph Clients["全端统一入口（同源体验）"]
+        W["Web / PWA 离线工作台<br/>IndexedDB + SW"]
+        D["Tauri 2 无边框桌面端<br/>Win / macOS / Linux"]
+        M["Android APK<br/>Kotlin WebView"]
+        C["CLI / AI Agent Skill<br/>9 大本机 Harness"]
+    end
+
+    subgraph Gateway["企业安全与治理网关（src/server.mjs）"]
+        G1["安全响应头 &amp; X-Request-Id<br/>白名单 CORS · 413 体积上限"]
+        G2["滑动窗口限流器<br/>429 + Retry-After"]
+        G3["scrypt 鉴权 &amp; 多设备会话<br/>RBAC 管理员守卫 · 审计落库"]
+        G4["探针 /api/health &amp; /api/ready<br/>数据导出 &amp; 脱敏全站备份"]
+    end
+
+    subgraph Core["零幻觉核心引擎与原生持久化"]
+        E1["Meeus 天文历法底座<br/>24 节气 · 真太阳时 · 子时口径"]
+        E2["三派正统独立计算核<br/>六爻 · 梅花 · 周易古筮"]
+        E3["静态古籍真值库<br/>64 卦 384 爻 · 用神古诀"]
+        DB[("Node 24 原生 SQLite<br/>WAL 模式 + AES-256-GCM 密钥库<br/>双向增量同步协议 v2")]
+    end
+
+    subgraph AI["AI 推演与有界自优化闭环"]
+        A1["多服务商 SSE 流式直解<br/>DeepSeek / OpenAI / Claude / Gemini / Ollama"]
+        A2["用户验卦复盘 &amp; 管理员数据稽核<br/>准确度 · 应期偏差 · 反馈标签"]
+        A3["有界策略优化器<br/>字段级 Diff · 审阅采纳 · 定向下发 · 回滚"]
+    end
+
+    W & D & M --> G1 --> G2 --> G3 --> Core
+    C --> Core
+    G3 --> G4
+    E1 & E2 & E3 <--> DB
+    DB --> A1 --> A2 --> A3 --> DB
+```
+
+### 典籍考据与程序化准确性背书
+
+项目沉淀了两份可随时审计的底层调研与古籍考据文档：
+- **开源生态深度调研**：[research/online-skills-and-projects.md](research/online-skills-and-projects.md) —— 经 GitHub REST API 实时核验 **50 个术数仓库、MCP Server 与头部 Agent Skill**，系统剖析行业八大「伪算命」顽疾。
+- **易学典籍考据与算法规范**：[research/classical-books-and-rules.md](research/classical-books-and-rules.md) —— 考订周易古筮、京房纳甲六爻、梅花易数、历法天文四大谱系权威版本、完整数学公式与古例断言。
+
+| 校验维度 | 权威典籍 / 算法依据 | 自动化验证基准 |
+| :--- | :--- | :--- |
+| **经文与卦象真值层** | 《十三经注疏·周易正义》、朱熹《周易本义》、黄寿祺/张善文《周易译注》 | `64 卦 384 爻 + 乾用九 / 坤用六` 编码、卦序、纳甲、世应、互错综全量不变量校验 |
+| **天文节气与历法** | 《钦定协纪辨方书》、许剑伟《寿星天文历》、Jean Meeus《Astronomical Algorithms》 | 立春 315° 交节换年、十二节交节换月、1900–2100 农历对照、JDN 日干支与均时差 `EoT` |
+| **起卦数学精确分布** | 《周易·系辞上》、朱熹《筮仪》、《火珠林》三钱古法 | CSPRNG 大衍收敛 `6: 6.25% (1/16) · 7: 31.25% (5/16) · 8: 43.75% (7/16) · 9: 18.75% (3/16)`（老阳:少阴:少阳:老阴 = **`3:7:5:1`**）；三钱收敛 `12.5% : 37.5% : 37.5% : 12.5%` |
+| **经典古例回归测试** | 野鹤老人《增删卜易》、王洪绪《卜筮正宗》、《黄金策》 | **6 大真实历史古例**（飞伏神、化进退神、真空/假空、暗动 vs 日破、三合局、回头生克）端到端自动化断言 |
+| **持续质量门禁** | Node 24 `node:test` + Rust `cargo test` + 脱离仓库便携 Skill 验证 | `npm run selfcheck` **15/15 PASS**、隔离目录便携 Skill **15/15 PASS**、全量服务端/加密/RBAC 单测与 Rust 桌面端测试全绿 |
+
+---
+
+<a id="quick-start"></a>
+## 快速开始（五种开箱即用方式）
+
+### 方式 1：Web 在线服务（纯 Node.js >= 24，零 `npm install`）
+
+主程序 **零外部 npm 依赖**，克隆仓库后无需安装任何第三方包即可直接运行：
 
 ```bash
 cd yijing-divination
 
-# 启动标准本地 Web / API 服务（默认 http://127.0.0.1:3864，本地数据存 ./data/yijing.db）
+# 1. 启动标准本地 Web / API 服务（默认 http://127.0.0.1:3864，SQLite 存 ./data/yijing.db）
 npm start
 
-# 以轻量化本地桌面启动器模式启动（零 Rust 依赖，自动存 OS 标准本地 SQLite、自动弹出独立浏览器窗口）
+# 2. 轻量本地桌面启动器模式（零 Rust 依赖，自动写入 OS 标准数据目录并打开独立窗口）
 npm run desktop
-# 仅启动服务不自动弹浏览器（适合自动化脚本 / 冒烟测试）：
-node packaging/desktop/launcher.mjs --no-browser --port 0
 
-# 启动真正的 Tauri 2 原生桌面壳（需本机安装 Rust stable；首次执行前运行 npm run desktop:tauri:install）
-npm run desktop:tauri:install
-npm run desktop:tauri
-# 本地构建当前平台的 Tauri 2 原生安装包：
-npm run build:tauri
-
-# 部署为远程多用户云端同步服务器（关闭本机 Harness 安装入口，支持浏览器/桌面/Android 跨域同步）
-YIJING_SERVER_MODE=cloud node src/server.mjs --host 0.0.0.0 --port 3864 --db ./data/cloud.db
+# 3. 构建纯浏览器静态离线版（输出至 dist/web-offline/，内置同源离线引擎与 IndexedDB）
+npm run build:offline
 ```
 
-### 3.2 存储模式、账号系统与双向云同步
+### 方式 2：Tauri 2 原生无边框桌面客户端
 
-点击顶栏右侧 **「账号 / 存储」胶囊** 即可滑出 **「账号与数据同步」抽屉**：
+桌面端采用 **Tauri 2（Rust）+ 内嵌本地 Node 24 SQLite Sidecar** 双层架构：复用系统原生 WebView2 / WKWebView / WebKitGTK 4.1，内置 FlClash 风格无边框窗口控制、原生中文菜单栏、系统托盘、单实例锁与 `stdin-EOF` 防僵尸退出机制。
 
-1. **纯浏览器离线模式（IndexedDB）**：
-   - 直接静态部署 `npm run build:offline` 生成的 `dist/web-offline/`，或在工作台内主动切换为「浏览器本地存储 (IndexedDB)」；
-   - 基于浏览器内置 `offline-engine.js` 与静态 `./data/*.json` 完成六爻、梅花、周易古筮排盘、64 卦查经、验卦复盘与离线统计策略优化，**零数据上传服务器**。
-2. **本地软件数据库（SQLite）**：
-   - **Tauri 2 原生桌面端**默认保存至系统标准应用数据目录（`com.yijing.divination.desktop/yijing.db`，可通过菜单「文件 → 打开本地数据目录」直达，并支持 `YIJING_DB_PATH` 环境变量覆盖）；轻量化 `npm run desktop` 启动器默认路径如下（支持 `YIJING_DB_PATH` 或 `--db` 覆盖）：
-     - **Windows**：`%APPDATA%\com.yijing.divination.desktop\yijing.db`（Tauri 2）/ `%LOCALAPPDATA%\YijingDivination\yijing.db`（桌面启动器）
-     - **macOS**：`~/Library/Application Support/com.yijing.divination.desktop/yijing.db`（Tauri 2）/ `~/Library/Application Support/YijingDivination/yijing.db`（桌面启动器）
-     - **Linux**：`${XDG_DATA_HOME:-~/.local/share}/com.yijing.divination.desktop/yijing.db`（Tauri 2）/ `${XDG_DATA_HOME:-~/.local/share}/yijing-divination/yijing.db`（桌面启动器）
-3. **登录账号与多端双向云同步**：
-   - 未登录时所有卦盘安全保存在本地；随时可注册/登录账号（桌面版、Android APK 或纯静态页面可填写自建同步服务器地址，如 `https://your-server.example.com`）；
-   - 登录时支持勾选 **「合并当前本地离线数据到账号」**，并支持随时点击 **「立即双向同步」** 执行增量推送/拉取与 Last-Write-Wins 冲突合并（默认关闭「同步 AI API 密钥」，保护本地密钥不外传）。
+> [!NOTE]
+> 前置依赖：**Node.js >= 24** 与 **Rust stable**（[rustup.rs](https://rustup.rs/)）。Ubuntu / Debian 开发构建需安装系统 WebView 依赖：
+> `sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf`
 
-### 3.3 移动端与 PWA 支持
+```bash
+cd yijing-divination
 
-- 在手机浏览器（`360px–480px` 竖屏）或安装为 PWA 后，自动切换为**底部 5 格固定导航栏**（起卦 / 排盘 / 典籍 / 卦簿 / 演进）、紧凑单行顶栏、三列微缩卦画、列表↔详情单手视图切换与安全区适配；
-- 支持浏览器「添加到主屏幕」离线运行（内置 `manifest.webmanifest` 与 `sw.js`，跳过 `/api/*` 缓存确保数据实时准确）。
+# 首次安装独立隔离的 Tauri 2 CLI（位于 packaging/tauri/，主项目仍保持零依赖）
+npm run desktop:tauri:install
+
+# 启动 Tauri 2 原生无边框桌面开发模式
+npm run desktop:tauri
+
+# 编译当前平台原生安装包（Windows: .exe/.msi，macOS: .dmg，Linux: .AppImage/.deb）
+npm run build:tauri
+```
+
+### 方式 3：Docker Compose 企业生产一键部署
+
+内置轻量 Alpine Node 24 非 root 安全镜像（[Dockerfile](Dockerfile)）、生产加固编排（[docker-compose.yml](docker-compose.yml)：启用只读根文件系统 `read_only: true`、`cap_drop: ALL`、`no-new-privileges`、持久化 `/data` 卷与内置健康探针）、完整配置模板（[.env.example](.env.example)）以及支持 SSE 无缓冲透传的反代配置（[deploy/nginx.conf.example](deploy/nginx.conf.example)）：
+
+```bash
+cd yijing-divination
+
+# 1. 复制环境变量模板，并务必生成强随机 YIJING_MASTER_KEY 与 YIJING_ADMIN_PASSWORD
+cp .env.example .env
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+
+# 2. 一键构建并后台启动生产容器（默认绑定 127.0.0.1:3864 供反向代理接入）
+docker compose up -d --build
+
+# 3. 验证服务健康探针与就绪状态
+curl -fsS http://127.0.0.1:3864/api/health
+curl -fsS http://127.0.0.1:3864/api/ready
+```
+
+> [!TIP]
+> 生产环境接入 HTTPS 时，请直接参考 [deploy/nginx.conf.example](deploy/nginx.conf.example)（已为 `POST /api/ai/interpret` 显式配置 `proxy_buffering off`、`gzip off`、`X-Accel-Buffering: no` 与 `300s` 长超时，防止反向代理缓冲破坏 AI 逐字 SSE 流式输出，并将 `client_max_body_size 2m` 与服务端 2 MiB `413` 防护严格对齐）。
+
+### 方式 4：终端 CLI 排盘与企业运维
+
+可通过 `npm run cli -- ...` 或直接运行 `node src/cli.mjs` 调用全部排盘、查经、入库直解、验卦演进与企业运维能力：
+
+```bash
+cd yijing-divination
+
+# 内置 15 项权威自检（节气边界、大衍/三钱概率、64 卦不变量与 6 大古例）
+npm run selfcheck
+
+# 1. 京房纳甲六爻 · 三钱摇卦 / 手动录爻 + 真太阳时
+node src/cli.mjs --mode liuyao --method coins --category career -q "本月核心岗位应聘走势" --format text
+node src/cli.mjs --mode liuyao --method manual --lines 7,8,9,7,6,8 --category wealth \
+  --datetime "2026-05-12T15:30:00+08:00" --true-solar --longitude 104.07 -q "合作项目下季度能否盈利" --format json
+
+# 2. 梅花易数（时间 / 报数 / 汉字）与 周易古筮（大衍十八变）
+node src/cli.mjs --mode meihua --method time -q "下午客户拜访是否顺利"
+node src/cli.mjs --mode meihua --method numbers --numbers 18,27 -q "遗失证件在何方"
+node src/cli.mjs --mode zhouyi --method dayan -q "未来一年是否适合转行创业" --format prompt
+
+# 3. 经文查询、导出宣纸卷宗离线 HTML、SQLite 持久化 + AI 直解 + 验卦策略演进
+node src/cli.mjs --lookup 水山蹇
+node src/cli.mjs --mode liuyao --method coins --category career -q "晋升答辩走势" --save --ai
+node src/cli.mjs --verify partial --chart-id YJ-20260512-A1B2C3 --score 4 --timing late --tags "用神准确,应期偏晚" --actual "延后一周落实"
+node src/cli.mjs --optimize --focus "校准近期应期偏晚与空破反馈"
+
+# 4. 企业运维：创建/提权管理员、查看安全审计日志与导出脱敏备份
+node src/cli.mjs --create-admin ops_admin "StrongPass#2026" --display-name "运维管理员"
+node src/cli.mjs --promote-admin alice
+node src/cli.mjs --audit-logs 30 --action auth --format json
+node src/cli.mjs --backup ./backup-snapshot.json
+```
 
 ---
 
-## 四、AI Agent Skill 一键安装到本机常用 Harness
+<a id="agent-skill"></a>
+### 方式 5：一键安装 AI Agent Skill 到本机常用 Harness
 
-本项目支持零依赖一键将自包含便携 Skill 安装到本机检测到的主流 AI Harness 工具，并在安装后自动执行脱离原项目的 `--selfcheck` 验证。
+无需配置 Python 或 MCP 依赖，一键即可将自包含便携 Skill 安装至本机已检测到的全部主流 AI 编程/对话工具，并在安装后自动运行脱离原仓库的 `--selfcheck` 验证：
 
-### 4.1 支持的本机 AI Harness 列表
+```bash
+cd yijing-divination
 
-| Harness ID | 工具名称 | 默认探测与安装目录 |
+# 1. 扫描本机已安装的常用 AI Harness 工具与 Skill 状态
+npm run detect-harnesses
+
+# 2. 一键打包并安装到全部已检测工具（自动脱离仓库运行 15/15 --selfcheck）
+npm run install-skill
+
+# 3. 精准安装到指定工具 / 自定义目录 / 安全卸载
+node src/cli.mjs --install-skill claude-code,codex,antigravity-agents
+node src/cli.mjs --install-skill --custom-dir /path/to/custom/skills
+node src/cli.mjs --uninstall-skill claude-code
+```
+
+> 亦可在 Web 或 Tauri 2 桌面客户端进入 **「策略演进 → Skill 安装」** 图形界面一键扫描、安装、更新与卸载。
+
+| Harness ID | 工具名称 | 默认探测与安装路径 |
 | :--- | :--- | :--- |
 | `antigravity-agents` | Antigravity / 通用 Agent Skills | `~/.agents/skills/yijing-divination` |
 | `antigravity-gemini` | Antigravity Gemini | `~/.gemini/antigravity/skills/yijing-divination` |
@@ -117,236 +301,196 @@ YIJING_SERVER_MODE=cloud node src/server.mjs --host 0.0.0.0 --port 3864 --db ./d
 | `cline` | Cline / Roo Code | `~/.cline/skills/yijing-divination` |
 | `project-agents` | 当前项目 `.agents/skills` | `<cwd>/.agents/skills/yijing-divination` |
 
-> **安全边界说明**：本机 Harness 探测仅通过 `fs.existsSync` 检查上述公开标准目录是否存在，**绝不读取任何用户配置文件、密钥或无关个人目录内容**。
-
-### 4.2 图形界面与 CLI 一键安装
-
-- **Web / 桌面工作台一键安装**：进入 **「策略演进 → Skill 安装」** 子页签，自动列出本机检测到的 Harness 与安装状态，点击 **「一键安装到全部已检测工具」** 或单独安装/更新/卸载，并实时展示 `--selfcheck` 校验结果；亦支持填写自定义目录安装。
-- **CLI 一键检测与安装**：
-
-```bash
-cd yijing-divination
-
-# 1. 扫描本机已安装的常用 AI Harness
-npm run detect-harnesses
-# 或：node src/cli.mjs --detect-harnesses
-
-# 2. 一键安装到全部已检测到的本机 Harness（自动重新打包最新自包含副本并执行 --selfcheck）
-npm run install-skill
-# 或：node src/cli.mjs --install-skill detected
-
-# 3. 精准安装到指定 Harness 或自定义目录
-node src/cli.mjs --install-skill claude-code,codex,antigravity-agents
-node src/cli.mjs --install-skill all
-node src/cli.mjs --install-skill --custom-dir /path/to/custom/skills
-
-# 4. 安全卸载指定 Harness 下的 Skill（严格校验末级目录名，绝不误删父目录）
-node src/cli.mjs --uninstall-skill claude-code
-
-# 5. 单独生成便携目录包与验证脱离仓库独立运行
-npm run bundle-skill
-node dist/yijing-divination-skill/scripts/divine.mjs --selfcheck
-```
+> [!NOTE]
+> **隐私与安全边界**：本机 Harness 探测仅通过 `fs.existsSync` 检查上述公开标准目录是否存在，**绝不读取任何第三方配置文件、密钥或无关个人目录内容**；云端多用户模式（`YIJING_SERVER_MODE=cloud-server`）下自动关闭本机安装入口。
 
 ---
 
-## 五、Tauri 2 原生桌面壳、跨平台打包与 GitHub Actions CI/CD
+<a id="enterprise"></a>
+## 企业级治理、安全基线与配置参考
 
-### 5.1 Tauri 2 原生桌面壳架构（`packaging/tauri/`）
+### 1. 管理员 RBAC 与选定样本定向决策更新
 
-本项目桌面端采用 **Tauri 2（Rust）+ 内嵌本地 Node 24 SQLite Sidecar** 双层原生架构，兼顾轻量化安装包体积与本地数据主权：
+> [!WARNING]
+> **默认初始管理员凭据与生产改密提醒**：首次初始化空数据库时，系统将自动引导一名初始管理员账号（默认用户名 `admin`、默认初始密码 `admin123456`，可通过 `YIJING_ADMIN_USERNAME` / `YIJING_ADMIN_PASSWORD` / `YIJING_ADMIN_NAME` 在首次启动前自定义）。**面向团队或公网部署前，请务必第一时间修改默认密码并配置强随机 `YIJING_MASTER_KEY`！**
 
-- **轻量级系统原生 WebView**：直接复用 Windows WebView2、macOS WKWebView 与 Linux WebKitGTK 4.1，无需捆绑数百 MB Chromium，启动轻快、内存占用低，启动期内置宣纸色过渡页杜绝白屏闪烁。
-- **原生系统托盘与中文菜单栏**：内置原生顶部中文菜单（文件 / 视图 / 工具）与系统托盘右键菜单，一键直达起卦、排盘、六十四卦典籍、卦簿验卦、策略演进、AI 快捷配置、用户中心、本机 Harness Skill 一键安装以及系统资源管理器打开本地数据目录。
-- **单实例锁（Single Instance）**：集成 `tauri-plugin-single-instance`，重复点击桌面图标时自动恢复并聚焦已有主窗口，防止多开争抢本地数据库。
-- **`stdin-EOF` 防僵尸 Sidecar 生命周期**：Rust 主进程以 `packaging/desktop/launcher.mjs --tauri-sidecar` 启动本地排盘与 SQLite 服务（Windows 自动注入 `CREATE_NO_WINDOW` 彻底无黑框），绑定 `127.0.0.1` 随机空闲端口并通过 `YIJING_READY={...}` 完成握手；Sidecar 持续监听 `stdin` 管道断开（EOF/Close），无论应用正常退出还是异常崩溃，子进程均在 3 秒内优雅刷盘 SQLite WAL 并自动退出，零残留僵尸进程。
-- **开箱即用与多端协同**：CI 发布包自动内嵌官方便携 Node 24 运行时，终端用户无需预装 Node.js；支持本地 SQLite 断网可用、登录后与自建/云端服务器双向增量同步（支持发布期预置 `cloud_url`），并支持本机 AI Harness Skill 一键安装。
+使用管理员账号登录后，左侧导航栏自动解锁 **「管理后台」**（具备最后活跃管理员保护与防自删保护），提供四大治理模块：
+- **用户管理**：搜索、角色/状态筛选、新建用户、角色升降、一键启禁（禁用账号立即吊销会话并拒绝登录）、内联重置密码与安全删除。
+- **用户数据稽核**：按选定用户、流派、占问类别、验卦结果筛选全站卦录，支持人工复核验卦与多选精准圈定高价值样本 `chartId`。
+- **选定样本决策更新**：严格隔离所选用户/卦录样本，生成带字段级 Diff 的策略优化提案，审阅后支持按三档范围下发：**全局新用户默认（`global_default`）**、**仅选定用户（`selected_users`）** 或 **全站全部用户（`all_users`）**，全链路留痕且支持随时回滚。
+- **安全审计日志与全站备份**：按操作动作、操作人、状态与关键词实时检索全站安全审计记录，支持一键导出不含密码哈希与会话令牌的全站脱敏快照（`GET /api/admin/backup`）。
 
-#### 本地开发与构建 Tauri 2 桌面壳
+### 2. 企业级安全基线（详见 [SECURITY.md](SECURITY.md)）
 
-1. 安装 **Node.js >= 24** 与 **Rust stable**（通过 [rustup.rs](https://rustup.rs/) 安装）；Linux（Ubuntu 24.04）需额外安装 WebKitGTK 4.1 与托盘系统库：
-   ```bash
-   sudo apt-get update
-   sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-   ```
-2. 在 `yijing-divination/` 目录执行：
-   ```bash
-   cd yijing-divination
+| 安全控制域 | 实现方案 |
+| :--- | :--- |
+| **身份认证与密码学存储** | 随机 16 字节盐 `scrypt` 单向哈希 + `crypto.timingSafeEqual` 常量时间比对；会话表仅保存高熵 Token 的 **SHA-256 摘要**，`HttpOnly; SameSite=Lax` Cookie 保护 |
+| **多设备会话管理与吊销** | 记录各端会话标识、来源 IP 与最近活跃时间；用户中心与 `GET /api/auth/sessions` 支持查看当前及全部在线设备，`DELETE /api/auth/sessions/:id` 精准下线指定设备 |
+| **AI 密钥静态加密（Vault）** | 配置 `YIJING_MASTER_KEY` 后，数据库中的 `api_key` 自动采用 **AES-256-GCM**（随机 12 字节 IV + AuthTag，格式 `enc:v1:<iv>:<tag>:<cipher>`）加密存储，且无缝向下兼容历史记录；跨端云同步默认不同步明文 API Key |
+| **流量限流与畸形请求防护** | 零依赖滑动窗口限流器（认证/高危接口与普通 API 分级限流，触发返回 `429 Too Many Requests` + `Retry-After`）；请求体默认严格限制 `2 MiB`（超限返回 `413 Payload Too Large`），畸形 JSON 统一返回 `400` |
+| **HTTP 安全头与 CORS 白名单** | 全量响应自动注入 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: strict-origin-when-cross-origin`、`Permissions-Policy` 与 `X-Request-Id` 请求追踪；支持 `YIJING_CORS_ORIGINS` 精确白名单 |
+| **可观测性、备份与优雅停机** | 提供 `/api/health` 与 `/api/ready` 探针、全自动 `audit_logs` 审计落库、个人数据可携带导出（`/api/account/export`）与管理员脱敏备份（`/api/admin/backup`）；`SIGTERM`/`SIGINT` 优雅退出时自动清理过期会话并执行 SQLite `PRAGMA wal_checkpoint(TRUNCATE)` |
 
-   # 首次安装 Tauri 2 CLI（独立隔离在 packaging/tauri/，主项目保持零外部依赖）
-   npm run desktop:tauri:install
+### 3. 环境变量与 API 完整参考
 
-   # 仅生成全套 PNG/ICO/ICNS 图标、宣纸过渡页与资源包（支持可选 --node-dir 与 --cloud-url）
-   npm run desktop:tauri:prepare
+<details>
+<summary><strong>展开查看完整环境变量配置表（对应 <a href=".env.example"><code>.env.example</code></a>）</strong></summary>
 
-   # 启动 Tauri 2 原生桌面开发窗口
-   npm run desktop:tauri
+<br />
 
-   # 编译打包当前平台的 Tauri 2 原生安装包（Win: .exe/.msi，macOS: .dmg，Linux: .AppImage/.deb）
-   npm run build:tauri
-   ```
+| 环境变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `HOST` | `127.0.0.1` | 服务端监听地址（容器内监听 `0.0.0.0`，宿主机反代建议 `127.0.0.1`） |
+| `PORT` | `3864` | HTTP / SSE 服务监听端口 |
+| `YIJING_PUBLISH_HOST` | `127.0.0.1` | Docker Compose 宿主机端口绑定地址（默认仅绑定回环供 Nginx 反代） |
+| `YIJING_SERVER_MODE` | `web-server` | 运行模式：`web-server`（本地默认）、`cloud-server`（生产多用户，强制鉴权并关闭本机 Skill 安装）、`desktop`、`local-app` |
+| `YIJING_DB_PATH` | `./data/yijing.db` | SQLite 数据库文件路径（容器默认 `/data/yijing.db`，支持 `:memory:` 内存库） |
+| `YIJING_CLOUD_URL` | *(留空)* | 可选预置远程云端同步服务器基址（供桌面/离线发行构建注入） |
+| `YIJING_TRUST_PROXY` | `0`（Docker 为 `1`） | 位于 Nginx/Caddy/Traefik 反向代理后设为 `1` 以可信解析 `X-Forwarded-For` |
+| `YIJING_CORS_ORIGINS` | *(回环、Tauri 与 Android)* | 逗号分隔的额外跨域白名单（如 `https://yijing.example.com,https://admin.example.com`） |
+| `YIJING_MASTER_KEY` | *(留空)* | **生产强烈建议配置**：以 `scrypt` 派生密钥并采用 `AES-256-GCM` 静态加密库内 AI API Key |
+| `YIJING_ADMIN_USERNAME` | `admin` | 空库首次引导时创建的默认管理员用户名 |
+| `YIJING_ADMIN_PASSWORD` | `admin123456` | 空库首次引导时的初始管理员密码（**生产环境务必覆盖为强随机口令**） |
+| `YIJING_ADMIN_NAME` | `系统管理员` | 默认初始管理员展示昵称 |
+| `YIJING_DISABLE_RATE_LIMIT` | `0` | 设为 `1` 关闭滑动窗口限流（仅建议用于隔离压测或自动化测试） |
+| `YIJING_RATE_LIMIT_WINDOW_MS` | `60000` | 滑动窗口限流时长（毫秒，默认 1 分钟） |
+| `YIJING_RATE_LIMIT_AUTH_MAX` | `30` | 单 IP 每窗口 `POST /api/auth/login` 与 `/register` 最大尝试次数 |
+| `YIJING_RATE_LIMIT_API_MAX` | `300` | 单 IP 每窗口常规 `/api/*` 最大请求数（`/api/health` 与 `/api/ready` 豁免） |
+| `YIJING_AI_PROVIDER` / `BASE_URL` / `API_KEY` / `MODEL` | *(留空)* | 可选服务端兜底 AI 配置（仅当用户账号库内无激活 AI 配置时生效） |
+| `YIJING_AI_CONTEXT_WINDOW` / `MAX_OUTPUT_TOKENS` / `REASONING_EFFORT` | `1048576` / `8192` / `auto` | 可选服务端兜底 AI 上下文窗口、输出上限与思考深度默认值 |
 
-### 5.2 静态离线包、Android 与便携 Skill 构建脚本（`packaging/scripts/build-release.mjs`）
+</details>
 
-```bash
-cd yijing-divination
+<details>
+<summary><strong>展开查看核心 REST / SSE HTTP API 端点速查表（<code>protocolVersion: 2</code>）</strong></summary>
 
-# 1. 构建纯浏览器静态离线包（dist/web-offline/，支持可选 --cloud-url）
-npm run build:offline
+<br />
 
-# 2. 构建并同步 Android WebView 离线资源（packaging/android/app/src/main/assets/www/）
-npm run build:android-assets
-# 预置云端同步地址：
-node packaging/scripts/build-release.mjs --target android-assets --cloud-url https://your-server.example.com
+| 分类 | 方法与路径 | 用途说明 |
+| :--- | :--- | :--- |
+| **探针与元数据** | `GET /api/health` · `GET /api/ready` | 生产健康状态、加密库指标、版本号、就绪探针 |
+| **元数据与离线库** | `GET /api/meta` · `GET /data/:file.json` · `GET /api/hexagram/:number` | 运行态能力协商、四大静态古籍 JSON 与 64 卦经传/纳甲详查 |
+| **排盘与导出** | `POST /api/cast-step` · `POST /api/divine` · `POST /api/export-html` | CSPRNG 单爻起卦、三派同源排盘落库、宣纸卷宗离线 HTML 导出 |
+| **卦簿与验卦** | `GET /api/readings` · `GET\|DELETE /api/readings/:chartId` · `POST /api/readings/import` · `PUT /api/readings/:chartId/verify` · `GET /api/analytics` | 多维检索、旧数据导入、结构化验卦反馈与准确率分析 |
+| **AI 直解** | `GET\|POST /api/ai/configs` · `POST /api/ai/configs/:id/activate` · `DELETE /api/ai/configs/:id` · `POST /api/ai/models` · `POST /api/ai/test` · `POST /api/ai/interpret` | 多租户隔离 AI 配置（掩码/静态加密）、在线拉取模型、连通测试与 SSE 流式直解追问 |
+| **个人策略演进** | `GET\|PUT /api/strategy/current` · `GET /api/strategy/versions` · `POST /api/strategy/versions/:id/activate` · `GET /api/strategy/optimizations` · `POST /api/strategy/optimize` · `POST /api/strategy/optimizations/:id/(apply\|reject)` | 有界策略微调、历史版本一键回滚、提案生成、审阅与采纳/驳回 |
+| **账号与会话** | `POST /api/auth/register` · `POST /api/auth/login` · `POST /api/auth/logout` · `GET /api/auth/me` · `PUT /api/auth/profile` · `GET /api/auth/sessions` · `DELETE /api/auth/sessions/:id` · `GET /api/account/export` | 注册/登录（支持认领本地数据）、改密、多设备在线会话查看与精准吊销、个人数据一键导出 |
+| **多端云同步** | `POST /api/sync/merge` · `GET /api/sync/status` · `POST /api/sync/connect` · `POST /api/sync/run` · `POST /api/sync/disconnect` | `protocolVersion: 2` 幂等双向增量合并（Last-Write-Wins + 软删除墓碑） |
+| **本机 Skill 安装** | `GET /api/skill/harnesses` · `POST /api/skill/install` · `POST\|DELETE /api/skill/uninstall` | 9 大本机 AI Harness 探测、一键安装（含 `--selfcheck`）与安全卸载（仅非 `cloud-server` 模式开放） |
+| **管理员治理（RBAC）** | `GET /api/admin/overview` · `GET\|POST /api/admin/users` · `GET /api/admin/users/:id/data` · `PUT\|DELETE /api/admin/users/:id` · `GET /api/admin/readings` · `GET\|DELETE /api/admin/readings/:chartId` · `PUT /api/admin/readings/:chartId/verify` · `GET /api/admin/strategy/optimizations` · `POST /api/admin/strategy/optimize` · `POST /api/admin/strategy/optimizations/:id/(apply\|reject)` · `GET /api/admin/audit-logs` · `GET /api/admin/backup` | 全站 KPI 总览、用户全生命周期管理、数据稽核、选定样本定向策略优化与下发、安全审计日志检索及全站脱敏备份 |
 
-# 3. 构建独立便携 Skill ZIP 发行包（dist/releases/yijing-divination-skill-v<ver>.zip）
-node packaging/scripts/build-release.mjs --target skill
-```
+</details>
 
-- **Android APK**（`packaging/android/`）：Kotlin + AndroidX WebKit（minSdk 24 / targetSdk 35 / compileSdk 35），通过 `WebViewAssetLoader` 映射 `https://appassets.androidplatform.net/assets/www/index.html`，支持离线排盘、IndexedDB 持久保存、明暗主题状态栏联动、物理返回键与自建/云端服务器账号双向同步。
+---
 
-### 5.3 GitHub Actions 自动测试与四端原生安装包发布
+<a id="downloads"></a>
+## 跨平台原生安装包与 CI/CD 自动发布
 
 仓库内置两套开箱即用的 GitHub Actions 工作流：
+- **持续集成（[.github/workflows/ci.yml](.github/workflows/ci.yml)）**：在 `ubuntu-latest`、`windows-latest`、`macos-latest` 三平台自动执行全量 `npm test`、`npm run selfcheck`、脱离仓库便携 Skill 校验、`web-offline` 离线包校验及 Tauri 2 Rust `cargo check`。
+- **四端自动发布（[.github/workflows/release.yml](.github/workflows/release.yml)）**：推送 `v*.*.*` Tag 或手动触发 `workflow_dispatch`（支持可选 `version`、`cloud_url` 预置同步地址与 `prerelease`），自动下载官方校验版便携 Node 24 注入 Tauri 2 资源目录、构建全平台原生安装包、编译 Android APK、打包独立便携 Skill 并生成统一 `SHA256SUMS.txt`：
 
-1. **持续集成（`.github/workflows/ci.yml`）**：
-   - `verify` 矩阵（`ubuntu-latest` / `windows-latest` / `macos-latest`）：自动运行 Node 24 `npm test`、`npm run selfcheck`、`npm run bundle-skill`、隔离临时目录 `--selfcheck` 验证及 `web-offline` 静态离线包校验；
-   - `tauri-check` 矩阵（`ubuntu-latest` / `windows-latest` / `macos-latest`）：在三平台自动安装 Rust stable 与系统依赖，运行 `node packaging/tauri/scripts/prepare-assets.mjs` 与 `cargo check --manifest-path packaging/tauri/src-tauri/Cargo.toml`，确保每次提交均通过三端真实 Rust 编译校验。
-2. **四端原生安装包自动发布（`.github/workflows/release.yml`）**：
-   - 推送语义化版本标签（如 `git tag v1.0.0 && git push origin v1.0.0`）或在 GitHub Actions 页面手动触发 `workflow_dispatch`（支持可选 `version`、`cloud_url` 与 `prerelease` 输入参数）；
-   - 自动依次完成全量测试校验、下载对应架构官方便携 Node 24（含 SHA-256 校验）注入 Tauri 2 资源目录、四平台矩阵构建原生安装包、使用 JDK 17 + Gradle 8.10 编译 Android APK（透传 `cloud_url`）、打包独立便携 Skill ZIP，最后汇总生成统一 `SHA256SUMS.txt` 并自动发布完整 GitHub Release：
-
-| 终端平台 | 发行产物文件名 | 核心特性 |
+| 终端平台与架构 | 发行产物文件名 | 运行形态与核心特性 |
 | :--- | :--- | :--- |
-| **Windows x64（NSIS）** | `yijing-divination-v<ver>-win-x64-setup.exe` | Tauri 2 中文安装向导、系统 WebView2、内置便携 Node 24 与本地 SQLite |
-| **Windows x64（MSI）** | `yijing-divination-v<ver>-win-x64.msi` | Windows Installer 标准企业部署包 |
-| **macOS Apple Silicon** | `yijing-divination-v<ver>-macos-arm64.dmg` | Tauri 2 原生 ARM64 DMG 镜像、系统 WKWebView、内置 `darwin-arm64` Node 24 |
-| **macOS Intel (x64)** | `yijing-divination-v<ver>-macos-x64.dmg` | Tauri 2 原生 x64 DMG 镜像、系统 WKWebView、内置 `darwin-x64` Node 24 |
-| **Linux x64（AppImage）** | `yijing-divination-v<ver>-linux-x64.AppImage` | 便携单文件镜像、系统 WebKitGTK 4.1、内置 `linux-x64` Node 24 |
-| **Linux x64（DEB）** | `yijing-divination-v<ver>-linux-x64.deb` | Debian / Ubuntu 标准安装包 |
-| **Android APK** | `yijing-divination-v<ver>-android.apk` | 原生 WebView 离线运行、IndexedDB 持久保存与云端双向同步 |
-| **独立便携 Agent Skill** | `yijing-divination-skill-v<ver>.zip` | 零外部依赖，适配 9 大主流本机 AI Harness |
-| **SHA-256 校验清单** | `SHA256SUMS.txt` | 全部发行产物的统一完整性摘要 |
-
-- **可选 Android 正式签名 Secrets**：未配置签名密钥时自动构建并发布可安装的 Debug APK；在仓库 Secrets 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 后自动构建并发布正式签名 Release APK。
-
----
-
-## 六、CLI 命令行与 HTTP API 使用文档
-
-### 6.1 CLI 命令行用法
-
-可通过 `node src/cli.mjs` 或 Skill 封装入口 `node skill/scripts/divine.mjs` 调用：
+| **Windows x64（安装向导）** | `yijing-divination-v<ver>-win-x64-setup.exe` | Tauri 2 NSIS 中文向导，复用系统 WebView2，内置便携 Node 24 与本地 SQLite |
+| **Windows x64（企业静默）** | `yijing-divination-v<ver>-win-x64.msi` | Windows Installer（MSI），适合组织批量分发与组策略部署 |
+| **macOS Apple Silicon** | `yijing-divination-v<ver>-macos-arm64.dmg` | 原生 ARM64 DMG 镜像，系统 WKWebView，内置 `darwin-arm64` Node 24 |
+| **macOS Intel (x64)** | `yijing-divination-v<ver>-macos-x64.dmg` | 原生 x64 DMG 镜像，系统 WKWebView，内置 `darwin-x64` Node 24 |
+| **Linux x64（便携镜像）** | `yijing-divination-v<ver>-linux-x64.AppImage` | 单文件便携运行，系统 WebKitGTK 4.1，内置 `linux-x64` Node 24 |
+| **Linux x64（Debian/Ubuntu）** | `yijing-divination-v<ver>-linux-x64.deb` | 标准 `.deb` 安装包（`sudo apt install ./yijing-divination-*.deb`） |
+| **Android APK** | `yijing-divination-v<ver>-android.apk` | Kotlin + AndroidX WebKit（minSdk 24 / targetSdk 35），离线排盘与云端双向同步 |
+| **独立便携 Agent Skill** | `yijing-divination-skill-v<ver>.zip` | 零外部依赖，适配 Antigravity / Claude Code / Codex / Cursor / OpenClaw 等 9 大工具 |
+| **完整性摘要清单** | `SHA256SUMS.txt` | 全部发行产物的统一 SHA-256 校验值 |
 
 ```bash
-# 运行内置自检（节气边界、大衍/铜钱概率、64卦不变量与6大古例）
-node src/cli.mjs --selfcheck
-
-# 1. 京房纳甲六爻 · 三钱摇卦（输出对齐文本排盘）
-node src/cli.mjs --mode liuyao --method coins --category career \
-  --question "本月应聘某核心岗位能否顺利录用" --format text
-
-# 2. 京房纳甲六爻 · 手动录爻（自下而上：初爻→上爻）+ 成都真太阳时
-node src/cli.mjs --mode liuyao --method manual --lines 7,8,9,7,6,8 --category wealth \
-  --datetime "2026-05-12T15:30:00+08:00" --true-solar --longitude 104.07 \
-  --question "该合作项目下季度能否回本盈利" --format json
-
-# 3. 梅花易数 · 时间 / 报数 / 汉字起卦
-node src/cli.mjs --mode meihua --method time --question "下午客户拜访是否顺利" --format text
-node src/cli.mjs --mode meihua --method numbers --numbers 18,27 --question "遗失证件在何方" --format text
-node src/cli.mjs --mode meihua --method text --text "春风得意" --question "此次出差走势" --format text
-
-# 4. 周易古筮 · 严格大衍筮法（输出零幻觉 AI 解卦提示词）
-node src/cli.mjs --mode zhouyi --method dayan --question "未来一年是否适合转行创业" --format prompt
-
-# 5. 导出宣纸卷宗离线 HTML 与直接查经
-node src/cli.mjs --mode liuyao --method coins --category career --question "晋升评估" --format html --out chart.html
-node src/cli.mjs --lookup 水山蹇
-
-# 6. 排盘入库 SQLite、直连 AI 解卦、验卦与策略优化
-node src/cli.mjs --mode liuyao --method coins --category career -q "晋升答辩能否顺利通过" --save --ai
-node src/cli.mjs --verify partial --chart-id YJ-20260512-A1B2C3 --score 4 --timing late --tags "用神准确,应期偏晚" --actual "延后一周尘埃落定"
-node src/cli.mjs --optimize --focus "针对近期应期偏晚与空破反馈校准"
-node src/cli.mjs --strategy-list
-node src/cli.mjs --strategy-rollback 1
-
-# 7. 本机 Harness Skill 检测/安装/卸载 与 云端双向同步
-node src/cli.mjs --detect-harnesses
-node src/cli.mjs --install-skill detected
-node src/cli.mjs --uninstall-skill claude-code
-node src/cli.mjs --sync-status
-node src/cli.mjs --sync-run
+# 下载后验证发行包完整性
+sha256sum -c SHA256SUMS.txt --ignore-missing                 # Linux / macOS
+Get-FileHash .\yijing-divination-v1.0.0-win-x64-setup.exe    # Windows PowerShell
 ```
 
-### 6.2 HTTP API 端点一览（`node src/server.mjs`，默认 `http://127.0.0.1:3864`）
-
-| 方法与路径 | 用途说明 |
-| :--- | :--- |
-| `GET /api/health` | 服务健康检查 |
-| `GET /api/meta` | 返回占问类别、八卦、64 卦摘要、典籍、AI/策略预设、当前策略、AI 状态，以及 `runtimeMode`、`auth`、`sync`、`supportsLocalHarnessInstall` |
-| `GET /data/:file.json` | 静态提供 `src/data/` 四大古籍与历法 JSON（供纯浏览器本地模式离线引擎使用） |
-| `GET /api/hexagram/:number` | 返回文王序 `1..64` 指定卦的完整经传原文、静态纳甲排盘及互/错/综卦摘要 |
-| `POST /api/cast-step` | 单爻 CSPRNG 真随机摇钱/大衍分策过程 |
-| `POST /api/divine` | 依当前账号/本地激活策略排盘并默认落盘 SQLite |
-| `POST /api/export-html` | 导出宣纸卷宗离线 HTML（自动附带同卦 AI 解卦与验卦记录） |
-| `GET /api/readings` / `GET\|DELETE /api/readings/:chartId` | 多维检索、查看或软删除当前归属账号的卦簿记录 |
-| `POST /api/readings/import` | 批量迁移旧版 `localStorage` 卦簿至 SQLite |
-| `PUT /api/readings/:chartId/verify` | 保存/更新结构化验卦结果与反馈标签 |
-| `GET /api/analytics` | 返回全量验卦统计、流派/占类准确率与策略版本对比 |
-| `GET\|POST /api/ai/configs` / `POST /api/ai/configs/:id/activate` / `DELETE /api/ai/configs/:id` | 多租户隔离的 AI 服务配置管理（API Key 掩码脱敏） |
-| `POST /api/ai/models` / `POST /api/ai/test` / `POST /api/ai/interpret` | 在线拉取模型列表、连通性探测与 SSE 流式/同步直解追问 |
-| `GET\|PUT /api/strategy/current` / `GET /api/strategy/versions` / `POST /api/strategy/versions/:id/activate` | 当前策略查看、人工微调与任意历史版本一键回滚 |
-| `GET /api/strategy/optimizations` / `POST /api/strategy/optimize` / `POST /api/strategy/optimizations/:id/(apply\|reject)` | 基于验卦反馈的策略诊断、提案审阅与采纳/驳回 |
-| `POST /api/auth/register` / `POST /api/auth/login` / `POST /api/auth/logout` / `GET /api/auth/me` / `PUT /api/auth/profile` | 账号注册、登录（支持 `claimLocalData` 合并本地数据）、登出、身份查询与资料/密码修改 |
-| `POST /api/sync/merge` | 客户端（浏览器/桌面/Android）与已登录账号服务器的双向增量合并接口 |
-| `GET /api/sync/status` / `POST /api/sync/connect` / `POST /api/sync/run` / `POST /api/sync/disconnect` | 桌面运行版/本机 SQLite 连接远程服务器账号并执行双向云同步 |
-| `GET /api/skill/harnesses` / `POST /api/skill/install` / `POST /api/skill/uninstall` | 本机 AI Harness 目录探测、一键安装（含 `--selfcheck` 验证）与安全卸载（仅本地运行版开放） |
-
----
-
-## 七、项目目录结构与自动化测试
+<details>
+<summary><strong>展开查看仓库目录结构与全量自动化测试命令</strong></summary>
 
 ```text
 yijing-divination/
-├── package.json                     # 纯 ESM 配置与构建/桌面/安装/测试脚本
-├── .gitignore                       # 屏蔽运行态 DB、构建缓存与 Android/发行中间产物
-├── README.md                        # 本项目总览与全端使用文档
+├── Dockerfile / docker-compose.yml / .env.example   # 生产容器化镜像、编排与配置模板
+├── deploy/nginx.conf.example                        # HTTPS 与 AI SSE 无缓冲反向代理配置
+├── LICENSE / SECURITY.md / CHANGELOG.md / CONTRIBUTING.md
 ├── .github/workflows/
-│   ├── ci.yml                       # 三平台 Node 24 回归测试 + 三平台 Tauri 2 Rust cargo check
-│   └── release.yml                  # Tauri 2 全平台原生安装包（Win/macOS/Linux）+ Android APK + Skill 自动发布
-├── research/                        # 调研与典籍考据报告
+│   ├── ci.yml                                       # 三平台 Node 24 单测 + Skill 校验 + Tauri 2 Rust 检查
+│   └── release.yml                                  # Win/macOS/Linux 原生包 + Android APK + Skill 自动发布
+├── docs/assets/                                     # 自托管深浅主题 SVG 视觉卡片与实机画廊截图
+├── research/                                        # 50 仓库开源生态调研 & 正统易学典籍考据规范
 ├── src/
-│   ├── data/                        # 经过 100% 不变量校验的四大正统静态 JSON 底座
-│   ├── core/                        # 同源纯 ESM 计算核（calendar/casting/liuyao/meihua/zhouyi/divine）
-│   ├── db/                          # Node 24 原生多租户 SQLite 持久化层（database.mjs）
-│   ├── auth/                        # scrypt 密码哈希与 Session Token 鉴权（auth.mjs）
-│   ├── sync/                        # 跨端增量双向同步引擎（sync-engine.mjs）
-│   ├── installer/                   # 本机 AI Harness Skill 探测与一键安装器（harness-installer.mjs）
-│   ├── ai/                          # 多服务商 AI 调用、零幻觉直解、策略安全边界与闭环优化器
-│   ├── cli.mjs                      # 命令行排盘、入库、AI 解卦、验卦、同步与 Skill 安装入口
-│   └── server.mjs                   # 零依赖本地/云端 HTTP/SSE API、CORS 与静态托管服务
-├── web/                             # 宣纸松烟美学交互前端（含 IndexedDB 本地层、离线引擎、移动端适配与 PWA）
+│   ├── core/                                        # 同源纯 ESM 计算核（calendar/casting/liuyao/meihua/zhouyi/divine）
+│   ├── data/                                        # 100% 不变量校验的四大静态古籍与干支 JSON 底座
+│   ├── db/                                          # Node 24 原生多租户 SQLite（含审计日志、多设备会话与备份）
+│   ├── auth/                                        # scrypt 随机盐密码哈希与 SHA-256 会话鉴权
+│   ├── server/                                      # AES-256-GCM 静态密钥加密库与零依赖滑动窗口限流器
+│   ├── sync/                                        # 跨端增量双向同步引擎（protocolVersion: 2）
+│   ├── ai/                                          # 多服务商现代化 AI 直解、策略安全边界与闭环优化器
+│   ├── installer/                                   # 9 大本机 AI Harness 探测与一键 Skill 安装器
+│   ├── cli.mjs & server.mjs                         # CLI 入口与企业级 HTTP/SSE 服务网关
+├── web/                                             # FlClash × 宣纸松烟/曜墨素银原生前端（含离线引擎与 PWA）
 ├── packaging/
-│   ├── desktop/launcher.mjs         # 跨平台桌面启动器与 Tauri 2 Sidecar（--tauri-sidecar 握手 + stdin-EOF 看门狗）
-│   ├── tauri/                       # Tauri 2 原生桌面壳工程（Rust + 图标/资源准备脚本 + 系统托盘与中文菜单）
-│   ├── scripts/build-release.mjs    # 跨平台静态离线包、Android 资源与便携 Skill 打包器
-│   └── android/                     # 原生 Android Gradle Kotlin WebView APK 工程（minSdk 24 / targetSdk 35）
-├── skill/                           # AI Agent Skill 源码（SKILL.md + 5 册 references + scripts）
-├── dist/                            # 便携 Skill 包（dist/yijing-divination-skill/）与本地构建发行目录
-└── tests/                           # Node.js 原生 node:test 自动化测试套件
+│   ├── tauri/                                       # Tauri 2 原生无边框桌面壳（Rust + 托盘/菜单 + Sidecar 管理）
+│   ├── desktop/launcher.mjs                         # 轻量化桌面启动器与 Tauri Sidecar（stdin-EOF 防僵尸看门狗）
+│   ├── android/                                     # 原生 Android Kotlin WebView APK 工程
+│   └── scripts/build-release.mjs                    # 离线静态包、Android 资源与便携 Skill 打包器
+├── skill/                                           # AI Agent Skill 源码（SKILL.md + 5 册古籍 references）
+└── tests/                                           # Node.js 原生 node:test 全量与企业安全加固测试套件
 ```
-
-### 运行全套自动化验证测试
 
 ```bash
 cd yijing-divination
-npm test
-npm run selfcheck
+npm test                                                               # 全量单元与企业安全集成测试
+npm run selfcheck                                                      # 15 项天文历法、概率与 6 大古例自检
+cargo test --manifest-path packaging/tauri/src-tauri/Cargo.toml        # Tauri 2 Rust Sidecar 与安全 ACL 测试
 ```
+
+</details>
 
 ---
 
-## 八、古礼原则与现代理性声明
+## 社区文档、扩展卡片与合规声明
 
-- **传统占筮古礼四律**：**不诚不占**（诚心专念）、**不义不占**（合于道义法规）、**不疑不占**（决疑而占）、**一事不二占**（《周易·蒙》“初筮告，再三渎，渎则不告”）。
-- **文化研究与理性决策边界声明**：本项目严格遵循《周易》《增删卜易》《卜筮正宗》《梅花易数》及现代天文历算规范构建，旨在传承中华传统易学文化、提供古典象数研习工具与多视角辅助决策框架。所有排盘与解卦内容**不构成医疗诊断、法律意见、金融投资建议或绝对宿命预言**；重大现实抉择请始终结合客观事实、科学依据与专业人士意见独立审慎判断。
+<div align="center">
+
+| 贡献指南 | 安全策略 | 变更日志 | 开源协议 |
+| :---: | :---: | :---: | :---: |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | [SECURITY.md](SECURITY.md) | [CHANGELOG.md](CHANGELOG.md) | [MIT License](LICENSE) |
+
+</div>
+
+<details>
+<summary><strong>发布至 GitHub 后：一行启用 Star History、贡献者墙与仓库动态徽章模板</strong></summary>
+
+<br />
+
+为保证离线与未绑定公开远端仓库时 100% 永不挂图，本 README 主体默认采用自托管双主题 SVG 视觉卡片与静态徽章。推送至公开 GitHub 仓库后，将下方 `<owner>/<repo>` 替换为实际仓库路径即可零配置启用动态社区卡片：
+
+```markdown
+<!-- 动态仓库徽章（可追加至顶部徽章行） -->
+![GitHub Release](https://img.shields.io/github/v/release/<owner>/<repo>?style=flat-square&color=A93226)
+![GitHub Stars](https://img.shields.io/github/stars/<owner>/<repo>?style=flat-square&color=8B6424)
+![CI Status](https://img.shields.io/github/actions/workflow/status/<owner>/<repo>/ci.yml?style=flat-square&logo=githubactions&logoColor=white)
+
+<!-- 双主题自适应 Star History 曲线卡片 -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=<owner>/<repo>&type=Date&theme=dark" />
+  <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=<owner>/<repo>&type=Date" />
+  <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=<owner>/<repo>&type=Date" width="100%" />
+</picture>
+
+<!-- 贡献者头像墙（contrib.rocks） -->
+<a href="https://github.com/<owner>/<repo>/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=<owner>/<repo>" alt="Contributors" />
+</a>
+```
+
+</details>
+
+> [!IMPORTANT]
+> **古礼四律与现代理性声明**
+> - **传统占筮古礼**：严守 **不诚不占**（诚心专念）、**不义不占**（合于道义法规）、**不疑不占**（决疑而占）、**一事不二占**（《周易·蒙》「初筮告，再三渎，渎则不告」）。
+> - **文化研究与理性决策边界**：本项目基于《周易》《增删卜易》《卜筮正宗》《梅花易数》及现代天文历算规范构建，旨在传承中华传统易学文化、提供严谨的古典象数研习工具与多视角辅助决策参考。所有排盘与 AI 解卦结果**不构成医疗诊断、法律意见、金融投资建议或绝对宿命预言**；现实重大决策请始终结合客观事实、科学依据与专业人士意见独立审慎判断。
