@@ -2,9 +2,14 @@
 <html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#F5F0E6" id="meta-theme-color">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>易道卷宗 · 正统易学排盘与典籍研习台</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='4' y='4' width='56' height='56' rx='4' fill='%23A93226'/%3E%3Crect x='9' y='9' width='46' height='46' rx='2' fill='none' stroke='%23F6F1E7' stroke-width='2'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-family='serif' font-size='34' font-weight='bold' fill='%23F6F1E7'%3E易%3C/text%3E%3C/svg%3E">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" href="./icon.svg">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -30,6 +35,10 @@
         <button type="button" id="active-chart-pill" class="chart-lock-pill is-hidden" title="回到当前锁定原盘">
           <span class="lock-dot"></span>
           <span id="active-chart-pill-text">原盘已锁定</span>
+        </button>
+        <button type="button" id="btn-account-status" class="account-status-pill" aria-haspopup="dialog" aria-controls="account-drawer" title="切换本地/云端存储或登录账号同步">
+          <span id="masthead-account-dot" class="status-dot"></span>
+          <span id="masthead-account-label">本地数据库</span>
         </button>
         <button type="button" id="btn-ai-status" class="ai-status-pill" aria-haspopup="dialog" aria-controls="ai-drawer" title="打开右侧 AI 快捷配置抽屉">
           <span id="masthead-ai-dot" class="status-dot"></span>
@@ -439,7 +448,7 @@
           </div>
         </div>
 
-        <div class="library-layout">
+        <div id="library-layout" class="library-layout">
           <div id="lib-grid" class="lib-grid"></div>
           <aside id="lib-detail" class="folio-box lib-detail">
             <div class="lib-detail-placeholder">
@@ -455,7 +464,8 @@
         <div class="folio-box ledger-toolbar">
           <div class="ledger-toolbar-top">
             <div class="ledger-title-group">
-              <h2 class="box-title">SQLite 卦簿与验卦复盘</h2>
+              <h2 class="box-title">卦簿与验卦复盘</h2>
+              <span id="ledger-storage-badge" class="strategy-mini-badge">本地数据库</span>
               <span id="ledger-total-count" class="lib-count">共 0 条</span>
             </div>
             <div class="ledger-actions">
@@ -493,7 +503,7 @@
           </div>
         </div>
 
-        <div class="ledger-master-detail">
+        <div id="ledger-master-detail" class="ledger-master-detail">
           <div id="ledger-list" class="ledger-list-col" role="listbox" aria-label="卦录列表"></div>
           <aside id="ledger-detail" class="folio-box ledger-detail-col" aria-live="polite">
             <div class="lib-detail-placeholder">
@@ -523,6 +533,7 @@
           <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-strategy-tab="optimize">验卦洞察与 AI 策略优化</button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-strategy-tab="versions">策略版本与古法铁律</button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-strategy-tab="models">AI 模型档案</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-strategy-tab="skill">Skill 安装</button>
         </div>
 
         <!-- 子页签 1：验卦洞察与 AI 策略优化 -->
@@ -607,13 +618,207 @@
             <div id="strategy-ai-configs-list" class="ai-profile-grid"></div>
           </section>
         </div>
+
+        <!-- 子页签 4：本机 Harness Skill 一键安装 -->
+        <div id="strategy-panel-skill" class="strategy-tab-panel" role="tabpanel">
+          <section class="folio-box strategy-section">
+            <div class="box-header compact-header skill-header-row">
+              <div>
+                <h3 class="box-title">本机 AI Harness Skill 一键安装</h3>
+                <p class="box-hint">自动探测常用 AI 编程与智能体工具（Antigravity、Claude Code、Codex、Cursor、OpenClaw、Windsurf、Cline 等），一键安装自包含易学排盘 Skill 并运行 `--selfcheck` 验证。</p>
+              </div>
+              <div class="skill-top-actions">
+                <button type="button" id="btn-skill-scan" class="btn-outline">重新扫描本机 Harness</button>
+                <button type="button" id="btn-skill-install-detected" class="btn-primary">一键安装到全部已检测工具</button>
+                <button type="button" id="btn-skill-install-selected" class="btn-secondary">安装选中项</button>
+              </div>
+            </div>
+
+            <div id="skill-platform-notice" class="skill-notice-box is-hidden"></div>
+            <div id="skill-action-result" class="opt-status-msg is-hidden" aria-live="polite"></div>
+            <div id="skill-harness-list" class="skill-harness-grid"></div>
+
+            <details class="cuo-zong-details skill-custom-details">
+              <summary class="cuo-zong-summary">高级选项：自定义安装路径</summary>
+              <div class="skill-custom-row">
+                <input type="text" id="skill-custom-dir" class="text-input mono-input" placeholder="输入自定义 skills 父目录（如 C:\Users\你\.custom-agent\skills 或 ~/.myagent/skills）">
+                <button type="button" id="btn-skill-install-custom" class="btn-primary-sm">安装到此路径</button>
+              </div>
+            </details>
+          </section>
+        </div>
       </section>
     </main>
   </div>
 
+  <!-- 手机端专属底部固定导航栏（<=768px 自动显示，含安全区适配） -->
+  <nav class="mobile-tabbar" role="tablist" aria-label="移动端主导航">
+    <button type="button" class="mobile-tab-btn is-active" role="tab" aria-selected="true" data-view="cast">
+      <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a4.5 4.5 0 0 1 0 9 4.5 4.5 0 0 0 0 9"/><circle cx="12" cy="7.5" r="1" fill="currentColor"/><circle cx="12" cy="16.5" r="1" fill="currentColor"/></svg>
+      <span>起卦</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="workbench">
+      <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 10h7M13 10h7M4 14h16M4 18h7M13 18h7"/></svg>
+      <span>排盘</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="library">
+      <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      <span>典籍</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="ledger">
+      <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 14 2 2 4-4"/></svg>
+      <span>卦簿</span>
+    </button>
+    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="strategy">
+      <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 7-8"/><path d="M14 7h6v6"/></svg>
+      <span>演进</span>
+    </button>
+  </nav>
+
+  <!-- 全局右侧滑出「账号与数据同步抽屉」（零 backdrop-filter、零闪烁） -->
+  <div id="account-drawer-backdrop" class="drawer-backdrop is-hidden" aria-hidden="true"></div>
+  <aside id="account-drawer" class="slide-drawer account-drawer" role="dialog" aria-modal="true" aria-labelledby="account-drawer-title" aria-hidden="true">
+    <div class="drawer-header">
+      <div>
+        <h2 id="account-drawer-title" class="box-title">账号与数据同步</h2>
+        <div id="account-drawer-sub" class="drawer-active-sub">当前模式：本地数据库</div>
+      </div>
+      <button type="button" id="btn-account-drawer-close" class="drawer-close-btn" aria-label="关闭账号与同步抽屉">×</button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- 存储模式切换卡 -->
+      <section class="drawer-section">
+        <div class="drawer-section-head">
+          <span class="field-label">数据存储模式（可随时无损切换）</span>
+          <span id="storage-mode-badge" class="strategy-mini-badge">自动检测</span>
+        </div>
+        <div id="storage-mode-cards" class="storage-mode-grid" role="radiogroup" aria-label="数据存储位置">
+          <button type="button" class="storage-mode-card" data-storage-mode="browser" aria-checked="false">
+            <span class="storage-card-title">浏览器本地 (IndexedDB)</span>
+            <span class="storage-card-desc">纯本地离线持久保存，无需登录、零上传服务器；支持独立排盘与统计优化。</span>
+          </button>
+          <button type="button" class="storage-mode-card" data-storage-mode="server" aria-checked="false">
+            <span class="storage-card-title">服务端 / 本地软件数据库</span>
+            <span class="storage-card-desc">写入当前 SQLite 或已登录云端账号数据库，支持跨设备同步与完整 AI 代理。</span>
+          </button>
+        </div>
+        <p id="storage-mode-status-note" class="param-helper-note"></p>
+      </section>
+
+      <!-- 未登录态：账号登录 / 注册 -->
+      <section id="account-guest-panel" class="drawer-form">
+        <div class="auth-mode-tabs" role="tablist" aria-label="账号登录或注册">
+          <button type="button" id="btn-auth-mode-login" class="subtab-btn is-active" role="tab" aria-selected="true" data-auth-mode="login">账号登录</button>
+          <button type="button" id="btn-auth-mode-register" class="subtab-btn" role="tab" aria-selected="false" data-auth-mode="register">注册新账号</button>
+        </div>
+
+        <form id="auth-form">
+          <div class="field-group compact-field">
+            <label class="field-label" for="auth-server-url">同步服务器地址（留空默认当前站点）</label>
+            <input type="url" id="auth-server-url" class="text-input mono-input" placeholder="留空走当前站点；桌面版/Android 可填 https://your-server.com">
+          </div>
+
+          <div id="auth-login-fields">
+            <div class="field-group compact-field">
+              <label class="field-label" for="auth-account">用户名或邮箱</label>
+              <input type="text" id="auth-account" class="text-input" autocomplete="username" placeholder="输入用户名或绑定邮箱">
+            </div>
+          </div>
+
+          <div id="auth-register-fields" class="is-hidden">
+            <div class="form-grid-2">
+              <div class="field-group compact-field">
+                <label class="field-label" for="auth-username">用户名（必填）</label>
+                <input type="text" id="auth-username" class="text-input mono-input" autocomplete="username" placeholder="3-24 位字母/数字">
+              </div>
+              <div class="field-group compact-field">
+                <label class="field-label" for="auth-display-name">展示昵称</label>
+                <input type="text" id="auth-display-name" class="text-input" placeholder="例：松烟居士">
+              </div>
+            </div>
+            <div class="field-group compact-field">
+              <label class="field-label" for="auth-email">邮箱（可选）</label>
+              <input type="email" id="auth-email" class="text-input mono-input" autocomplete="email" placeholder="name@example.com">
+            </div>
+          </div>
+
+          <div class="field-group compact-field">
+            <label class="field-label" for="auth-password">密码</label>
+            <input type="password" id="auth-password" class="text-input" autocomplete="current-password" placeholder="至少 6 位密码" required>
+          </div>
+
+          <div class="field-group compact-field">
+            <label class="checkbox-row">
+              <input type="checkbox" id="auth-claim-local" checked>
+              <span>登录时合并当前本地离线数据到账号</span>
+            </label>
+          </div>
+
+          <div class="stage-actions drawer-actions">
+            <button type="submit" id="btn-auth-submit" class="btn-primary btn-full">登录并启用云同步</button>
+          </div>
+          <div id="auth-form-msg" class="ai-test-result is-hidden" aria-live="polite"></div>
+        </form>
+      </section>
+
+      <!-- 已登录态：账号与双向同步中心 -->
+      <section id="account-user-panel" class="drawer-form is-hidden">
+        <div class="account-profile-card">
+          <span id="account-avatar" class="account-avatar" aria-hidden="true">易</span>
+          <div class="account-identity">
+            <div id="account-user-name" class="account-user-name">用户昵称</div>
+            <div id="account-user-meta" class="account-user-meta">@username</div>
+            <div id="account-conn-badge" class="rule-tag tone-info" style="margin-top:4px;">网页账号直连服务器</div>
+          </div>
+        </div>
+
+        <div class="sync-center-box">
+          <div class="sync-meta-row">
+            <span>上次双向同步</span>
+            <strong id="account-last-sync" class="mono-text">尚未同步</strong>
+          </div>
+          <div class="sync-meta-row">
+            <span>同步服务器</span>
+            <strong id="account-remote-label" class="mono-text">当前站点</strong>
+          </div>
+          <label class="checkbox-row" style="margin:8px 0;">
+            <input type="checkbox" id="account-sync-ai-keys">
+            <span>同步 AI API 密钥（默认关闭，保护密钥安全）</span>
+          </label>
+          <button type="button" id="btn-sync-now" class="btn-primary btn-full">立即双向同步</button>
+          <div id="account-sync-report" class="ai-test-result is-hidden" aria-live="polite"></div>
+        </div>
+
+        <details class="cuo-zong-details account-profile-details">
+          <summary class="cuo-zong-summary">修改展示昵称与登录密码</summary>
+          <form id="profile-update-form" style="margin-top:10px;">
+            <div class="field-group compact-field">
+              <label class="field-label" for="profile-display-name">新昵称</label>
+              <input type="text" id="profile-display-name" class="text-input" placeholder="输入新的展示昵称">
+            </div>
+            <div class="field-group compact-field">
+              <label class="field-label" for="profile-current-password">当前密码（修改密码时必填）</label>
+              <input type="password" id="profile-current-password" class="text-input" autocomplete="current-password">
+            </div>
+            <div class="field-group compact-field">
+              <label class="field-label" for="profile-new-password">新密码（留空则不改密码）</label>
+              <input type="password" id="profile-new-password" class="text-input" autocomplete="new-password" placeholder="至少 6 位新密码">
+            </div>
+            <button type="submit" id="btn-profile-save" class="btn-secondary btn-full">保存账号资料</button>
+          </form>
+        </details>
+
+        <div class="stage-actions drawer-actions" style="margin-top:12px;">
+          <button type="button" id="btn-auth-logout" class="btn-danger-outline btn-full">退出登录（保留本地副本）</button>
+        </div>
+      </section>
+    </div>
+  </aside>
+
   <!-- 全局右侧滑出「AI 快捷配置抽屉」（随时打开，不离开当前卦盘） -->
   <div id="ai-drawer-backdrop" class="drawer-backdrop is-hidden" aria-hidden="true"></div>
-  <aside id="ai-drawer" class="ai-drawer" role="dialog" aria-modal="true" aria-labelledby="ai-drawer-title" aria-hidden="true">
+  <aside id="ai-drawer" class="slide-drawer ai-drawer" role="dialog" aria-modal="true" aria-labelledby="ai-drawer-title" aria-hidden="true">
     <div class="drawer-header">
       <div>
         <h2 id="ai-drawer-title" class="box-title">AI 快捷配置</h2>

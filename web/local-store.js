@@ -1,0 +1,972 @@
+/**
+ * @fileoverview 纯浏览器 IndexedDB 本地持久化数据层、存储模式偏好管理与账号双向云同步客户端。
+ * 零外部依赖；支持离线独立运行（纯浏览器 / Android APK）及登录账号后与自建/当前服务器双向增量合并。
+ */
+
+import {
+  computeOfflineStatisticalProposal,
+  DEFAULT_STRATEGY_CONFIG
+} from './offline-engine.js';
+
+export const IDB_NAME = 'yijing_divination_local_v1';
+export const IDB_VERSION = 1;
+export const STORAGE_PREFS_KEY = 'yijing_storage_prefs_v1';
+
+const POSITIVE_ONLY_TAGS = new Set(['用神准确', '应期准确', '细节精准']);
+const DEFAULT_PREFS = {
+  storageMode: 'auto',
+  token: '',
+  user: null,
+  remoteServerUrl: '',
+  lastSyncedAt: '',
+  syncAiKeys: false
+};
+
+/**
+ * 将明文 API Key 脱敏为掩码字符串，避免界面或未授权同步泄露密钥。
+ * @param {string} key - 原始密钥。
+ * @returns {string} 掩码字符串。
+ */
+export function maskLocalApiKey(key) {
+  const raw = String(key || '').trim();
+  if (!raw) return '';
+  if (raw.length <= 8) return '*'.repeat(Math.max(4, raw.length));
+  return `${raw.slice(0, 3)}****${raw.slice(-4)}`;
+}
+
+/**
+ * 读取浏览器 localStorage 中保存的存储模式与账号会话偏好。
+ * @returns {{storageMode: 'auto'|'browser'|'server', token: string, user: object|null, remoteServerUrl: string, lastSyncedAt: string, syncAiKeys: boolean}} 偏好对象。
+ */
+export function loadStoragePrefs() {
+  const raw = localStorage.getItem(STORAGE_PREFS_KEY);
+  if (!raw) return { ...DEFAULT_PREFS };
+  const parsed = JSON.parse(raw);
+  return {
+    ...DEFAULT_PREFS,
+    ...parsed,
+    storageMode: ['auto', 'browser', 'server'].includes(parsed.storageMode) ? parsed.storageMode : 'auto',
+    syncAiKeys: Boolean(parsed.syncAiKeys)
+  };
+}
+
+/**
+ * 局部更新并持久化存储模式与账号会话偏好至 localStorage。
+ * @param {object} patch - 待合并的字段补丁。
+ * @returns {object} 更新后的完整偏好对象。
+ */
+export function saveStoragePrefs(patch) {
+  const next = { ...loadStoragePrefs(), ...patch };
+  localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(next));
+  return next;
+}
+
+/**
+ * 规范化同步服务器基址（去掉尾部斜杠；空串代表当前站点同源）。
+ * @param {string} rawUrl - 用户输入的服务器地址。
+ * @returns {string} 规范化后的基址。
+ */
+export function normalizeServerUrl(rawUrl) {
+  return String(rawUrl || '').trim().replace(/\/+$/, '');
+}
+
+/**
+ * 生成稳定的客户端唯一标识符，用于多端同步时幂等去重 AI 对话记录。
+ * @param {string} [prefix='uid'] - 标识符前缀。
+ * @returns {string} 唯一标识串。
+ */
+export function makeClientUid(prefix = 'uid') {
+  const buf = new Uint8Array(6);
+  globalThis.crypto.getRandomValues(buf);
+  const hex = Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}-${Date.now().toString(36)}-${hex}`;
+}
+
+/**
+ * 将单次 IndexedDB IDBRequest 封装为标准 Promise。
+ * @param {IDBRequest} req - IndexedDB 请求对象。
+ * @returns {Promise<any>} 请求结果。
+ */
+function idbReq(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * 打开（并按需初始化）浏览器 IndexedDB 本地数据库 `yijing_divination_local_v1`。
+ * @returns {Promise<IDBDatabase>} 打开的 IndexedDB 实例。
+ */
+function openLocalIdb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('readings')) {
+        const s = db.createObjectStore('readings', { keyPath: 'chartId' });
+        s.createIndex('createdAt', 'createdAt', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('verifications')) {
+        db.createObjectStore('verifications', { keyPath: 'chartId' });
+      }
+      if (!db.objectStoreNames.contains('interpretations')) {
+        const s = db.createObjectStore('interpretations', { keyPath: 'id', autoIncrement: true });
+        s.createIndex('chartId', 'chartId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('strategies')) {
+        db.createObjectStore('strategies', { keyPath: 'id', autoIncrement: true });
+      }
+      if (!db.objectStoreNames.contains('optimizations')) {
+        db.createObjectStore('optimizations', { keyPath: 'id', autoIncrement: true });
+      }
+      if (!db.objectStoreNames.contains('aiConfigs')) {
+        db.createObjectStore('aiConfigs', { keyPath: 'id', autoIncrement: true });
+      }
+      if (!db.objectStoreNames.contains('meta')) {
+        db.createObjectStore('meta', { keyPath: 'key' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+/**
+ * 创建基于原生 IndexedDB 的本地数据客户端，对外暴露与后端 REST API 对齐的完整异步数据操作接口。
+ * @returns {object} 本地数据客户端句柄。
+ */
+export function createLocalDataClient() {
+  let dbPromise = null;
+
+  const getDb = async () => {
+    if (!dbPromise) {
+      dbPromise = openLocalIdb().then(async (db) => {
+        const existing = await idbReq(db.transaction('strategies', 'readonly').objectStore('strategies').getAll());
+        if (!existing.length) {
+          const now = new Date().toISOString();
+          await idbReq(db.transaction('strategies', 'readwrite').objectStore('strategies').add({
+            version: 1,
+            name: '正统基线策略 v1',
+            isActive: true,
+            parentVersionId: null,
+            config: structuredClone(DEFAULT_STRATEGY_CONFIG),
+            changeSummary: '初始正统古法基线（纯浏览器 IndexedDB 初始化）',
+            rationale: '系统默认初始化基线，所有流派权重与解卦风格保持均衡正统口径。',
+            evidenceChartIds: [],
+            createdBy: 'system',
+            createdAt: now,
+            updatedAt: now
+          }));
+        }
+        return db;
+      });
+    }
+    return dbPromise;
+  };
+
+  const getAll = async (storeName) => {
+    const db = await getDb();
+    return idbReq(db.transaction(storeName, 'readonly').objectStore(storeName).getAll());
+  };
+
+  const getByKey = async (storeName, key) => {
+    const db = await getDb();
+    return idbReq(db.transaction(storeName, 'readonly').objectStore(storeName).get(key));
+  };
+
+  const putRecord = async (storeName, record) => {
+    const db = await getDb();
+    return idbReq(db.transaction(storeName, 'readwrite').objectStore(storeName).put(record));
+  };
+
+  const addRecord = async (storeName, record) => {
+    const db = await getDb();
+    return idbReq(db.transaction(storeName, 'readwrite').objectStore(storeName).add(record));
+  };
+
+  const formatAiConfig = (row, includeSecret = false) => {
+    if (!row) return null;
+    const rawKey = String(row.apiKey || '');
+    return {
+      id: Number(row.id),
+      name: row.name,
+      provider: row.provider,
+      baseUrl: row.baseUrl || '',
+      apiKey: includeSecret ? rawKey : maskLocalApiKey(rawKey),
+      hasApiKey: Boolean(rawKey),
+      model: row.model || '',
+      contextWindow: Number(row.contextWindow || 1048576),
+      maxOutputTokens: Number(row.maxOutputTokens ?? 8192),
+      maxTokens: Number(row.maxOutputTokens ?? 8192),
+      reasoningEffort: row.reasoningEffort || 'auto',
+      isActive: Boolean(row.isActive),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      deletedAt: row.deletedAt || null
+    };
+  };
+
+  const listStrategies = async () => {
+    const rows = await getAll('strategies');
+    return rows.sort((a, b) => Number(b.version) - Number(a.version));
+  };
+
+  const getActiveStrategy = async () => {
+    const rows = await listStrategies();
+    return rows.find((r) => r.isActive) || rows[0] || null;
+  };
+
+  const createStrategyVersion = async ({
+    name,
+    config,
+    changeSummary = '',
+    rationale = '',
+    evidenceChartIds = [],
+    createdBy = 'user',
+    parentVersionId = null,
+    activate = true
+  }) => {
+    const rows = await listStrategies();
+    const active = rows.find((r) => r.isActive) || rows[0] || null;
+    const nextVersion = rows.reduce((m, r) => Math.max(m, Number(r.version || 0)), 0) + 1;
+    const now = new Date().toISOString();
+    if (activate) {
+      for (const r of rows) {
+        if (r.isActive) await putRecord('strategies', { ...r, isActive: false, updatedAt: now });
+      }
+    }
+    const id = await addRecord('strategies', {
+      version: nextVersion,
+      name: name || `策略演进 v${nextVersion}`,
+      isActive: Boolean(activate),
+      parentVersionId: parentVersionId ?? active?.id ?? null,
+      config,
+      changeSummary,
+      rationale,
+      evidenceChartIds: evidenceChartIds || [],
+      createdBy,
+      createdAt: now,
+      updatedAt: now
+    });
+    return getByKey('strategies', id);
+  };
+
+  const activateStrategyVersion = async (id) => {
+    const targetId = Number(id);
+    const rows = await listStrategies();
+    const target = rows.find((r) => Number(r.id) === targetId);
+    if (!target) throw new Error(`未找到策略版本 ID: ${id}`);
+    const now = new Date().toISOString();
+    for (const r of rows) {
+      const nextActive = Number(r.id) === targetId;
+      if (Boolean(r.isActive) !== nextActive) {
+        await putRecord('strategies', { ...r, isActive: nextActive, updatedAt: now });
+      }
+    }
+    return getByKey('strategies', targetId);
+  };
+
+  const saveReading = async (chart, strategyVersionId) => {
+    const activeStrat = await getActiveStrategy();
+    const now = new Date().toISOString();
+    const existing = await getByKey('readings', chart.chartId);
+    const mode = chart.mode || 'liuyao';
+    const record = {
+      chartId: chart.chartId,
+      createdAt: chart.createdAt || existing?.createdAt || now,
+      updatedAt: now,
+      deletedAt: null,
+      mode,
+      method: chart.method || chart.casting?.method || '',
+      question: String(chart.question || '').trim(),
+      categoryId: chart.category?.id || 'general',
+      categoryName: chart.category?.name || '综合占问',
+      benName: chart.hexagrams?.ben?.fullName || chart.hexagrams?.ben?.name || '',
+      bianName: chart.hexagrams?.bian?.fullName || chart.hexagrams?.bian?.name || '',
+      ruleSummary: chart[mode]?.diagnosis?.summary || chart.ruleSummary || '',
+      strategyVersionId: strategyVersionId ?? chart.strategy?.id ?? activeStrat?.id ?? 1,
+      chart
+    };
+    await putRecord('readings', record);
+    return record;
+  };
+
+  const listInterpretations = async (chartId) => {
+    const db = await getDb();
+    const rows = await idbReq(db.transaction('interpretations', 'readonly').objectStore('interpretations').index('chartId').getAll(chartId));
+    return rows.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || Number(a.id) - Number(b.id));
+  };
+
+  const saveInterpretation = async ({
+    chartId,
+    role,
+    content,
+    providerName = '',
+    model = '',
+    strategyVersionId = null,
+    clientUid
+  }) => {
+    const now = new Date().toISOString();
+    const record = {
+      chartId,
+      role,
+      content,
+      providerName,
+      model,
+      strategyVersionId,
+      clientUid: clientUid || makeClientUid('interp'),
+      createdAt: now
+    };
+    const id = await addRecord('interpretations', record);
+    return { ...record, id };
+  };
+
+  const upsertVerification = async (chartId, payload = {}) => {
+    const existing = await getByKey('verifications', chartId);
+    const now = new Date().toISOString();
+    const score = payload.accuracyScore === null || payload.accuracyScore === undefined || payload.accuracyScore === ''
+      ? null
+      : Math.min(5, Math.max(1, Math.round(Number(payload.accuracyScore))));
+    const record = {
+      chartId,
+      outcome: ['pending', 'accurate', 'partial', 'inaccurate'].includes(payload.outcome) ? payload.outcome : 'pending',
+      accuracyScore: Number.isFinite(score) ? score : null,
+      timingMatch: ['early', 'exact', 'late', 'missed', 'na'].includes(payload.timingMatch) ? payload.timingMatch : 'na',
+      actualEvent: String(payload.actualEvent || '').trim(),
+      feedbackTags: Array.isArray(payload.feedbackTags) ? [...new Set(payload.feedbackTags.map((t) => String(t || '').trim()).filter(Boolean))] : [],
+      userNotes: String(payload.userNotes || '').trim(),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+      deletedAt: null
+    };
+    await putRecord('verifications', record);
+    const reading = await getByKey('readings', chartId);
+    if (reading && !reading.deletedAt) {
+      await putRecord('readings', { ...reading, updatedAt: now });
+    }
+    return record;
+  };
+
+  const listReadings = async ({ mode = '', category = '', outcome = '', search = '', limit = 100, offset = 0 } = {}) => {
+    const [readings, verifications, interpretations, strategies] = await Promise.all([
+      getAll('readings'),
+      getAll('verifications'),
+      getAll('interpretations'),
+      getAll('strategies')
+    ]);
+    const vMap = new Map(verifications.filter((v) => !v.deletedAt).map((v) => [v.chartId, v]));
+    const sMap = new Map(strategies.map((s) => [Number(s.id), s]));
+    const aiCounts = new Map();
+    for (const it of interpretations) {
+      if (it.role === 'assistant') aiCounts.set(it.chartId, (aiCounts.get(it.chartId) || 0) + 1);
+    }
+
+    const kw = String(search || '').trim().toLowerCase();
+    const filtered = readings
+      .filter((r) => !r.deletedAt)
+      .filter((r) => !mode || r.mode === mode)
+      .filter((r) => !category || r.categoryId === category)
+      .filter((r) => {
+        if (!outcome) return true;
+        const vOut = vMap.get(r.chartId)?.outcome || 'pending';
+        return vOut === outcome;
+      })
+      .filter((r) => {
+        if (!kw) return true;
+        const v = vMap.get(r.chartId);
+        const hay = `${r.chartId} ${r.question} ${r.benName} ${r.bianName} ${r.categoryName} ${r.ruleSummary} ${v?.actualEvent || ''} ${v?.userNotes || ''}`.toLowerCase();
+        return hay.includes(kw);
+      })
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+
+    const slice = filtered.slice(offset, offset + limit).map((r) => {
+      const strat = sMap.get(Number(r.strategyVersionId));
+      const aiCount = aiCounts.get(r.chartId) || 0;
+      return {
+        chartId: r.chartId,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+        mode: r.mode,
+        method: r.method,
+        question: r.question,
+        categoryId: r.categoryId,
+        categoryName: r.categoryName,
+        benName: r.benName,
+        bianName: r.bianName,
+        ruleSummary: r.ruleSummary,
+        strategyVersionId: r.strategyVersionId ?? null,
+        strategyVersion: strat?.version ?? 1,
+        strategyName: strat?.name || '正统基线策略 v1',
+        interpretationCount: aiCount,
+        hasAiInterpretation: aiCount > 0,
+        verification: vMap.get(r.chartId) || null
+      };
+    });
+    return { items: slice, total: filtered.length };
+  };
+
+  const getReading = async (chartId) => {
+    const r = await getByKey('readings', chartId);
+    if (!r || r.deletedAt) return null;
+    const [verification, interpretations, strategies] = await Promise.all([
+      getByKey('verifications', chartId),
+      listInterpretations(chartId),
+      getAll('strategies')
+    ]);
+    const strat = strategies.find((s) => Number(s.id) === Number(r.strategyVersionId)) || null;
+    return {
+      reading: {
+        chartId: r.chartId, createdAt: r.createdAt, mode: r.mode, method: r.method, question: r.question,
+        categoryId: r.categoryId, categoryName: r.categoryName, benName: r.benName, bianName: r.bianName,
+        ruleSummary: r.ruleSummary, strategyVersionId: r.strategyVersionId
+      },
+      chart: r.chart,
+      verification: verification && !verification.deletedAt ? verification : null,
+      interpretations,
+      strategyVersion: strat,
+      strategy: strat
+    };
+  };
+
+  const deleteReading = async (chartId) => {
+    const r = await getByKey('readings', chartId);
+    if (!r) return { deleted: false, chartId };
+    const now = new Date().toISOString();
+    await putRecord('readings', { ...r, deletedAt: now, updatedAt: now });
+    const v = await getByKey('verifications', chartId);
+    if (v) await putRecord('verifications', { ...v, deletedAt: now, updatedAt: now });
+    return { deleted: true, chartId };
+  };
+
+  const importReadings = async (items) => {
+    let imported = 0;
+    let skipped = 0;
+    for (const item of items) {
+      const chart = item?.chart?.chartId ? item.chart : (item?.chartId && item?.hexagrams ? item : null);
+      if (!chart) {
+        skipped += 1;
+        continue;
+      }
+      await saveReading(chart, item.strategyVersionId ?? chart.strategy?.id);
+      if (item.verification && typeof item.verification === 'object') {
+        await upsertVerification(chart.chartId, item.verification);
+      }
+      imported += 1;
+    }
+    return { imported, skipped, total: items.length };
+  };
+
+  const getAnalytics = async () => {
+    const [readings, verifications, strategies] = await Promise.all([
+      getAll('readings'),
+      getAll('verifications'),
+      getAll('strategies')
+    ]);
+    const liveReadings = readings.filter((r) => !r.deletedAt);
+    const vMap = new Map(verifications.filter((v) => !v.deletedAt).map((v) => [v.chartId, v]));
+    const sMap = new Map(strategies.map((s) => [Number(s.id), s]));
+
+    const makeB = () => ({ total: 0, verified: 0, accurate: 0, partial: 0, inaccurate: 0, scoreSum: 0, scoreCount: 0 });
+    const fin = (b) => ({
+      total: b.total, verified: b.verified, accurate: b.accurate, partial: b.partial, inaccurate: b.inaccurate,
+      accuracyRate: b.verified > 0 ? Math.round(((b.accurate + b.partial * 0.5) / b.verified) * 10000) / 10000 : 0,
+      averageScore: b.scoreCount > 0 ? Math.round((b.scoreSum / b.scoreCount) * 100) / 100 : null
+    });
+
+    const overall = makeB();
+    const outcomeDistribution = { accurate: 0, partial: 0, inaccurate: 0, pending: 0 };
+    const timingDistribution = { early: 0, exact: 0, late: 0, missed: 0, na: 0 };
+    const modeMap = new Map([['liuyao', makeB()], ['meihua', makeB()], ['zhouyi', makeB()]]);
+    const catMap = new Map();
+    const stratMap = new Map();
+    const tagCountMap = {};
+    const recentVerifiedCases = [];
+
+    for (const r of liveReadings) {
+      const v = vMap.get(r.chartId);
+      const outcome = v?.outcome || 'pending';
+      const isVer = outcome === 'accurate' || outcome === 'partial' || outcome === 'inaccurate';
+      const score = v?.accuracyScore ?? null;
+      const timing = v?.timingMatch || 'na';
+      const tags = Array.isArray(v?.feedbackTags) ? v.feedbackTags : [];
+
+      overall.total += 1;
+      outcomeDistribution[outcome] = (outcomeDistribution[outcome] || 0) + 1;
+      const rec = (b) => {
+        b.total += 1;
+        if (isVer) { b.verified += 1; b[outcome] += 1; }
+        if (score !== null) { b.scoreSum += score; b.scoreCount += 1; }
+      };
+      if (isVer) { overall.verified += 1; overall[outcome] += 1; }
+      if (score !== null) { overall.scoreSum += score; overall.scoreCount += 1; }
+
+      if (!modeMap.has(r.mode)) modeMap.set(r.mode, makeB());
+      rec(modeMap.get(r.mode));
+
+      if (!catMap.has(r.categoryId)) {
+        catMap.set(r.categoryId, { categoryId: r.categoryId, categoryName: r.categoryName, bucket: makeB(), modeBuckets: new Map() });
+      }
+      const ce = catMap.get(r.categoryId);
+      rec(ce.bucket);
+      if (!ce.modeBuckets.has(r.mode)) ce.modeBuckets.set(r.mode, makeB());
+      rec(ce.modeBuckets.get(r.mode));
+
+      const sid = Number(r.strategyVersionId || 1);
+      const sObj = sMap.get(sid);
+      if (!stratMap.has(sid)) stratMap.set(sid, { strategyVersionId: sid, version: sObj?.version ?? 1, name: sObj?.name || '基线策略', bucket: makeB() });
+      rec(stratMap.get(sid).bucket);
+
+      if (v) {
+        timingDistribution[timing] = (timingDistribution[timing] || 0) + 1;
+        tags.forEach((t) => { tagCountMap[t] = (tagCountMap[t] || 0) + 1; });
+        if ((isVer || tags.length || v.userNotes || v.actualEvent) && recentVerifiedCases.length < 30) {
+          recentVerifiedCases.push({
+            chartId: r.chartId, createdAt: r.createdAt, updatedAt: v.updatedAt || r.createdAt,
+            mode: r.mode, method: r.method, question: r.question, categoryId: r.categoryId, categoryName: r.categoryName,
+            benName: r.benName, bianName: r.bianName, outcome, accuracyScore: score, timingMatch: timing,
+            actualEvent: v.actualEvent || '', feedbackTags: tags, userNotes: v.userNotes || ''
+          });
+        }
+      }
+    }
+
+    const feedbackTagCounts = Object.entries(tagCountMap).map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count);
+    const hasSignal = outcomeDistribution.inaccurate + outcomeDistribution.partial > 0
+      || timingDistribution.early + timingDistribution.late > 0
+      || feedbackTagCounts.some((t) => !POSITIVE_ONLY_TAGS.has(t.tag));
+    const overallFin = fin(overall);
+
+    return {
+      totalReadings: overall.total,
+      verifiedCount: overall.verified,
+      pendingCount: overall.total - overall.verified,
+      accuracyRate: overallFin.accuracyRate,
+      averageScore: overallFin.averageScore,
+      outcomeDistribution,
+      byMode: [...modeMap.entries()].map(([mode, b]) => ({ mode, ...fin(b) })),
+      byCategory: [...catMap.values()].map((c) => {
+        const byMode = {};
+        for (const [m, mb] of c.modeBuckets.entries()) byMode[m] = fin(mb);
+        return { categoryId: c.categoryId, categoryName: c.categoryName, ...fin(c.bucket), byMode };
+      }),
+      timingDistribution,
+      feedbackTagCounts,
+      tagCountMap,
+      byStrategyVersion: [...stratMap.values()].map((s) => ({ strategyVersionId: s.strategyVersionId, version: s.version, name: s.name, ...fin(s.bucket) })),
+      recentVerifiedCases,
+      suggestOptimize: recentVerifiedCases.length >= 2 && hasSignal
+    };
+  };
+
+  const listAiConfigs = async ({ includeSecret = false } = {}) => {
+    const rows = (await getAll('aiConfigs')).filter((r) => !r.deletedAt);
+    return rows.sort((a, b) => Number(b.isActive) - Number(a.isActive) || Number(b.id) - Number(a.id)).map((r) => formatAiConfig(r, includeSecret));
+  };
+
+  const getActiveAiConfig = async ({ includeSecret = false } = {}) => {
+    const rows = (await getAll('aiConfigs')).filter((r) => !r.deletedAt);
+    const active = rows.find((r) => r.isActive);
+    return active ? formatAiConfig(active, includeSecret) : null;
+  };
+
+  const getAiConfigById = async (id, { includeSecret = false } = {}) => {
+    const row = await getByKey('aiConfigs', Number(id));
+    return row && !row.deletedAt ? formatAiConfig(row, includeSecret) : null;
+  };
+
+  const upsertAiConfig = async (payload) => {
+    const rows = await getAll('aiConfigs');
+    const now = new Date().toISOString();
+    const existing = payload.id
+      ? rows.find((r) => Number(r.id) === Number(payload.id))
+      : rows.find((r) => r.name === payload.name && !r.deletedAt);
+    const rawKey = String(payload.apiKey || '').trim();
+    const keepOldKey = (!rawKey || rawKey.includes('****')) && existing;
+    const finalKey = keepOldKey ? (existing.apiKey || '') : rawKey;
+    const isActive = Boolean(payload.isActive);
+
+    if (isActive) {
+      for (const r of rows) {
+        if (r.isActive && (!existing || Number(r.id) !== Number(existing.id))) {
+          await putRecord('aiConfigs', { ...r, isActive: false, updatedAt: now });
+        }
+      }
+    }
+
+    const record = {
+      ...(existing ? { id: existing.id } : {}),
+      name: String(payload.name || '').trim(),
+      provider: String(payload.provider || 'custom').trim(),
+      baseUrl: String(payload.baseUrl || '').trim(),
+      apiKey: finalKey,
+      model: String(payload.model || '').trim(),
+      contextWindow: Number(payload.contextWindow || 1048576),
+      maxOutputTokens: Number(payload.maxOutputTokens ?? 8192),
+      reasoningEffort: payload.reasoningEffort || 'auto',
+      isActive,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+      deletedAt: null
+    };
+    const savedId = existing ? await putRecord('aiConfigs', record) : await addRecord('aiConfigs', record);
+    return formatAiConfig(await getByKey('aiConfigs', savedId), false);
+  };
+
+  const activateAiConfig = async (id) => {
+    const targetId = Number(id);
+    const rows = await getAll('aiConfigs');
+    const now = new Date().toISOString();
+    for (const r of rows) {
+      if (r.deletedAt) continue;
+      const next = Number(r.id) === targetId;
+      if (Boolean(r.isActive) !== next) await putRecord('aiConfigs', { ...r, isActive: next, updatedAt: now });
+    }
+    return getAiConfigById(targetId, { includeSecret: false });
+  };
+
+  const deleteAiConfig = async (id) => {
+    const row = await getByKey('aiConfigs', Number(id));
+    if (!row) return { deleted: false };
+    const now = new Date().toISOString();
+    await putRecord('aiConfigs', { ...row, isActive: false, deletedAt: now, updatedAt: now });
+    return { deleted: true };
+  };
+
+  const listOptimizations = async () => {
+    const rows = await getAll('optimizations');
+    return rows.sort((a, b) => Number(b.id) - Number(a.id));
+  };
+
+  const runLocalOptimization = async ({ apply = false, focusNote = '' } = {}) => {
+    const [currentStrategy, analytics] = await Promise.all([getActiveStrategy(), getAnalytics()]);
+    const cases = analytics.recentVerifiedCases || [];
+    if (!cases.length) {
+      return { ok: false, needsFeedback: true, message: '尚无已验卦记录，请先在「卦簿与验卦」记录至少 1 条验卦反馈。' };
+    }
+    const proposal = computeOfflineStatisticalProposal(currentStrategy, analytics, cases);
+    const now = new Date().toISOString();
+    let appliedStrategy = null;
+    if (apply && proposal.diff.length > 0) {
+      appliedStrategy = await createStrategyVersion({
+        name: `离线统计校准 v${(currentStrategy?.version || 1) + 1}`,
+        config: proposal.proposedConfig,
+        changeSummary: proposal.changeSummary,
+        rationale: focusNote ? `${proposal.rationale}（关注：${focusNote}）` : proposal.rationale,
+        evidenceChartIds: proposal.evidenceChartIds,
+        createdBy: 'statistical-offline',
+        activate: true
+      });
+    }
+    const runId = await addRecord('optimizations', {
+      triggerType: 'manual',
+      analyzerMode: 'statistical',
+      sampleCount: cases.length,
+      metrics: { warnings: proposal.warnings },
+      diagnosisMarkdown: proposal.diagnosisMarkdown,
+      proposedConfig: proposal.proposedConfig,
+      diff: proposal.diff,
+      rationale: proposal.rationale,
+      evidenceChartIds: proposal.evidenceChartIds,
+      appliedStrategyId: appliedStrategy?.id ?? null,
+      status: appliedStrategy ? 'applied' : 'proposed',
+      createdAt: now,
+      resolvedAt: appliedStrategy ? now : null
+    });
+    const run = await getByKey('optimizations', runId);
+    return { ok: true, run, appliedStrategy };
+  };
+
+  const applyLocalOptimization = async (runId) => {
+    const run = await getByKey('optimizations', Number(runId));
+    if (!run) throw new Error(`未找到优化提案 #${runId}`);
+    const current = await getActiveStrategy();
+    const strat = await createStrategyVersion({
+      name: `离线采纳策略 v${(current?.version || 1) + 1}`,
+      config: run.proposedConfig,
+      changeSummary: `采纳离线优化提案 #${run.id}`,
+      rationale: run.rationale,
+      evidenceChartIds: run.evidenceChartIds,
+      createdBy: 'statistical-offline',
+      activate: true
+    });
+    await putRecord('optimizations', { ...run, status: 'applied', appliedStrategyId: strat.id, resolvedAt: new Date().toISOString() });
+    return { ok: true, appliedStrategy: strat, strategy: strat };
+  };
+
+  const rejectLocalOptimization = async (runId) => {
+    const run = await getByKey('optimizations', Number(runId));
+    if (!run) throw new Error(`未找到优化提案 #${runId}`);
+    await putRecord('optimizations', { ...run, status: 'rejected', resolvedAt: new Date().toISOString() });
+    return { ok: true };
+  };
+
+  const exportAllForSync = async ({ since = '', syncAiKeys = false } = {}) => {
+    const [readings, verifications, interpretations, strategies, aiConfigs] = await Promise.all([
+      getAll('readings'),
+      getAll('verifications'),
+      getAll('interpretations'),
+      getAll('strategies'),
+      getAll('aiConfigs')
+    ]);
+    const stratVerById = new Map(strategies.map((s) => [Number(s.id), Number(s.version || 1)]));
+    const isAfter = (ts) => !since || !ts || String(ts) > String(since);
+    return {
+      readings: readings.filter((r) => isAfter(r.updatedAt || r.createdAt)).map((r) => ({
+        chartId: r.chartId,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt || r.createdAt,
+        deletedAt: r.deletedAt || null,
+        mode: r.mode,
+        method: r.method,
+        question: r.question,
+        categoryId: r.categoryId,
+        categoryName: r.categoryName,
+        benName: r.benName,
+        bianName: r.bianName,
+        ruleSummary: r.ruleSummary,
+        strategyVersion: stratVerById.get(Number(r.strategyVersionId)) ?? 1,
+        chart: r.chart
+      })),
+      verifications: verifications.filter((v) => isAfter(v.updatedAt || v.createdAt)),
+      interpretations: interpretations.filter((it) => isAfter(it.createdAt)).map((it) => ({
+        chartId: it.chartId,
+        role: it.role,
+        content: it.content,
+        providerName: it.providerName || '',
+        model: it.model || '',
+        strategyVersion: stratVerById.get(Number(it.strategyVersionId)) ?? 1,
+        clientUid: it.clientUid || makeClientUid('interp'),
+        createdAt: it.createdAt
+      })),
+      strategies: strategies.filter((s) => Number(s.version) > 1 && isAfter(s.updatedAt || s.createdAt)),
+      aiConfigs: aiConfigs.filter((c) => isAfter(c.updatedAt || c.createdAt)).map((c) => {
+        const entry = {
+          name: c.name,
+          provider: c.provider,
+          baseUrl: c.baseUrl || '',
+          model: c.model || '',
+          contextWindow: Number(c.contextWindow || 1048576),
+          maxOutputTokens: Number(c.maxOutputTokens ?? 8192),
+          reasoningEffort: c.reasoningEffort || 'auto',
+          isActive: Boolean(c.isActive),
+          createdAt: c.createdAt,
+          updatedAt: c.updatedAt || c.createdAt,
+          deletedAt: c.deletedAt || null
+        };
+        if (syncAiKeys === true && c.apiKey) entry.apiKey = c.apiKey;
+        return entry;
+      })
+    };
+  };
+
+  const applyRemoteSyncChanges = async (changes = {}, { syncAiKeys = false } = {}) => {
+    let pulled = 0;
+
+    // 先合并策略以便按版本号映射本地 strategyVersionId
+    const existingStrats = await getAll('strategies');
+    const stratByVer = new Map(existingStrats.map((s) => [Number(s.version), s]));
+    const incomingStrats = Array.isArray(changes.strategies) ? changes.strategies : [];
+    for (const st of incomingStrats) {
+      const ver = Number(st.version);
+      if (!ver || stratByVer.has(ver)) continue;
+      const cfg = st.config || (st.config_json ? JSON.parse(st.config_json) : DEFAULT_STRATEGY_CONFIG);
+      const id = await addRecord('strategies', {
+        version: ver,
+        name: st.name || `策略 v${ver}`,
+        isActive: false,
+        parentVersionId: st.parentVersionId ?? st.parent_version_id ?? null,
+        config: cfg,
+        changeSummary: st.changeSummary || st.change_summary || '',
+        rationale: st.rationale || '',
+        evidenceChartIds: Array.isArray(st.evidenceChartIds) ? st.evidenceChartIds : [],
+        createdBy: st.createdBy || st.created_by || 'sync',
+        createdAt: st.createdAt || st.created_at || new Date().toISOString(),
+        updatedAt: st.updatedAt || st.updated_at || new Date().toISOString()
+      });
+      stratByVer.set(ver, { id, version: ver });
+      pulled += 1;
+    }
+
+    const incomingReadings = Array.isArray(changes.readings) ? changes.readings : [];
+    for (const r of incomingReadings) {
+      const chartId = r.chartId || r.chart_id;
+      if (!chartId) continue;
+      const local = await getByKey('readings', chartId);
+      const rUpd = r.updatedAt || r.updated_at || r.createdAt || r.created_at || '';
+      const lUpd = local?.updatedAt || local?.createdAt || '';
+      if (!local || String(rUpd) >= String(lUpd)) {
+        const chartObj = r.chart || (r.chart_json ? JSON.parse(r.chart_json) : local?.chart);
+        const mappedStratId = (r.strategyVersion && stratByVer.get(Number(r.strategyVersion))?.id)
+          ?? r.strategyVersionId ?? r.strategy_version_id ?? local?.strategyVersionId ?? 1;
+        await putRecord('readings', {
+          chartId,
+          createdAt: r.createdAt || r.created_at || local?.createdAt || new Date().toISOString(),
+          updatedAt: rUpd || new Date().toISOString(),
+          deletedAt: r.deletedAt ?? r.deleted_at ?? null,
+          mode: r.mode || chartObj?.mode || 'liuyao',
+          method: r.method || '',
+          question: r.question || '',
+          categoryId: r.categoryId || r.category_id || 'general',
+          categoryName: r.categoryName || r.category_name || '综合占问',
+          benName: r.benName || r.ben_name || '',
+          bianName: r.bianName || r.bian_name || '',
+          ruleSummary: r.ruleSummary || r.rule_summary || '',
+          strategyVersionId: mappedStratId,
+          chart: chartObj
+        });
+        pulled += 1;
+      }
+    }
+
+    const incomingVers = Array.isArray(changes.verifications) ? changes.verifications : [];
+    for (const v of incomingVers) {
+      const chartId = v.chartId || v.chart_id;
+      if (!chartId) continue;
+      const local = await getByKey('verifications', chartId);
+      const rUpd = v.updatedAt || v.updated_at || '';
+      const lUpd = local?.updatedAt || '';
+      if (!local || String(rUpd) >= String(lUpd)) {
+        await putRecord('verifications', {
+          chartId,
+          outcome: v.outcome || 'pending',
+          accuracyScore: v.accuracyScore ?? v.accuracy_score ?? null,
+          timingMatch: v.timingMatch || v.timing_match || 'na',
+          actualEvent: v.actualEvent ?? v.actual_event ?? '',
+          feedbackTags: Array.isArray(v.feedbackTags) ? v.feedbackTags : (v.feedback_tags_json ? JSON.parse(v.feedback_tags_json) : []),
+          userNotes: v.userNotes ?? v.user_notes ?? '',
+          createdAt: v.createdAt || v.created_at || local?.createdAt || new Date().toISOString(),
+          updatedAt: rUpd || new Date().toISOString(),
+          deletedAt: v.deletedAt ?? v.deleted_at ?? null
+        });
+        pulled += 1;
+      }
+    }
+
+    const existingInterps = await getAll('interpretations');
+    const seenKeys = new Set(existingInterps.map((it) => it.clientUid || `${it.chartId}|${it.role}|${it.createdAt}`));
+    const incomingInterps = Array.isArray(changes.interpretations) ? changes.interpretations : [];
+    for (const it of incomingInterps) {
+      const chartId = it.chartId || it.chart_id;
+      const createdAt = it.createdAt || it.created_at || '';
+      const uid = it.clientUid || it.client_uid || `${chartId}|${it.role}|${createdAt}`;
+      if (!chartId || seenKeys.has(uid)) continue;
+      seenKeys.add(uid);
+      await addRecord('interpretations', {
+        chartId,
+        role: it.role,
+        content: it.content,
+        providerName: it.providerName || it.provider_name || '',
+        model: it.model || '',
+        strategyVersionId: (it.strategyVersion && stratByVer.get(Number(it.strategyVersion))?.id) ?? it.strategyVersionId ?? it.strategy_version_id ?? null,
+        clientUid: it.clientUid || it.client_uid || makeClientUid('interp'),
+        createdAt: createdAt || new Date().toISOString()
+      });
+      pulled += 1;
+    }
+
+    const existingCfgs = await getAll('aiConfigs');
+    const cfgByName = new Map(existingCfgs.map((c) => [c.name, c]));
+    const incomingCfgs = Array.isArray(changes.aiConfigs) ? changes.aiConfigs : [];
+    for (const c of incomingCfgs) {
+      if (!c.name) continue;
+      const local = cfgByName.get(c.name);
+      const rUpd = c.updatedAt || c.updated_at || '';
+      const lUpd = local?.updatedAt || '';
+      if (!local || String(rUpd) >= String(lUpd)) {
+        const incomingKey = syncAiKeys && c.apiKey && !String(c.apiKey).includes('****') ? c.apiKey : (local?.apiKey || '');
+        const rec = {
+          ...(local ? { id: local.id } : {}),
+          name: c.name,
+          provider: c.provider || 'custom',
+          baseUrl: c.baseUrl || c.base_url || '',
+          apiKey: incomingKey,
+          model: c.model || '',
+          contextWindow: Number(c.contextWindow || c.context_window || 1048576),
+          maxOutputTokens: Number(c.maxOutputTokens ?? c.max_output_tokens ?? 8192),
+          reasoningEffort: c.reasoningEffort || c.reasoning_effort || 'auto',
+          isActive: local ? Boolean(local.isActive) : false,
+          createdAt: c.createdAt || c.created_at || local?.createdAt || new Date().toISOString(),
+          updatedAt: rUpd || new Date().toISOString(),
+          deletedAt: c.deletedAt ?? c.deleted_at ?? null
+        };
+        if (local) await putRecord('aiConfigs', rec);
+        else await addRecord('aiConfigs', rec);
+        pulled += 1;
+      }
+    }
+
+    return { pulled };
+  };
+
+  return {
+    listReadings,
+    getReading,
+    saveReading,
+    deleteReading,
+    importReadings,
+    listInterpretations,
+    saveInterpretation,
+    upsertVerification,
+    getAnalytics,
+    listAiConfigs,
+    getActiveAiConfig,
+    getAiConfigById,
+    upsertAiConfig,
+    activateAiConfig,
+    deleteAiConfig,
+    listStrategies,
+    getActiveStrategy,
+    createStrategyVersion,
+    activateStrategyVersion,
+    listOptimizations,
+    runLocalOptimization,
+    applyLocalOptimization,
+    rejectLocalOptimization,
+    exportAllForSync,
+    applyRemoteSyncChanges
+  };
+}
+
+/**
+ * 执行纯浏览器 IndexedDB ↔ 远程或当前账号服务器的双向增量合并同步（调用 `POST /api/sync/merge`）。
+ * @param {object} options - 同步参数。
+ * @param {object} options.localClient - `createLocalDataClient()` 返回的本地客户端。
+ * @param {string} [options.serverUrl=''] - 同步服务器基址（留空走当前同源站点）。
+ * @param {string} [options.token=''] - 账号 Bearer Token。
+ * @param {string} [options.since=''] - 上次同步时间戳。
+ * @param {boolean} [options.syncAiKeys=false] - 是否显式同步 AI API 密钥（默认关闭）。
+ * @returns {Promise<{ok: boolean, serverTime: string, stats: {pushed: number, pulled: number, merged: number}}>} 同步结果报告。
+ */
+export async function syncWithAccountServer({
+  localClient,
+  serverUrl = '',
+  token = '',
+  since = '',
+  syncAiKeys = false
+}) {
+  const base = normalizeServerUrl(serverUrl);
+  const items = await localClient.exportAllForSync({ since, syncAiKeys });
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const res = await fetch(`${base}/api/sync/merge`, {
+    method: 'POST',
+    headers,
+    credentials: base ? 'omit' : 'same-origin',
+    body: JSON.stringify({ since: since || undefined, items, syncAiKeys: Boolean(syncAiKeys) })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || `云端同步失败（HTTP ${res.status}）`);
+
+  const applied = await localClient.applyRemoteSyncChanges(data.changes || {}, { syncAiKeys });
+  const serverTime = data.serverTime || new Date().toISOString();
+  saveStoragePrefs({ lastSyncedAt: serverTime });
+
+  const stats = {
+    pushed: data.stats?.pushed ?? (items.readings.length + items.verifications.length + items.interpretations.length),
+    pulled: data.stats?.pulled ?? applied.pulled,
+    merged: data.stats?.merged ?? (applied.pulled + (data.stats?.pushed ?? 0))
+  };
+  return { ok: true, serverTime, stats };
+}

@@ -9,6 +9,24 @@ import {
   renderHexagramSvg,
   renderInlineYaoSvg
 } from './hexagram-svg.js';
+import {
+  createLocalDataClient,
+  loadStoragePrefs,
+  normalizeServerUrl,
+  saveStoragePrefs,
+  syncWithAccountServer
+} from './local-store.js';
+import {
+  buildOfflineLocalInterpretation,
+  castOfflineSingleStep,
+  divineOffline,
+  exportOfflineChartHtml,
+  getOfflineHexagramDetail,
+  getOfflineMeta,
+  OFFLINE_PROVIDER_PRESETS,
+  probeBrowserDirectAi,
+  streamBrowserDirectAi
+} from './offline-engine.js';
 
 const LEGACY_LEDGER_STORAGE_KEY = 'yijing_divination_ledger_v1';
 const THEME_STORAGE_KEY = 'yijing_divination_theme_v1';
@@ -211,8 +229,42 @@ const state = {
   readings: [],
   readingsTotal: 0,
   selectedLedgerId: null,
-  legacyDismissed: false
+  legacyDismissed: false,
+  localClient: createLocalDataClient(),
+  backendAvailable: false,
+  runtimeMode: 'offline',
+  supportsLocalHarnessInstall: false,
+  storagePrefs: loadStoragePrefs(),
+  serverSyncState: null,
+  authMode: 'login',
+  accountDrawerOpen: false,
+  accountDrawerSettleTimer: null,
+  skillData: null,
+  skillSelfcheckMap: {},
+  mobileLibDetailOpen: false,
+  mobileLedgerDetailOpen: false
 };
+
+/**
+ * 判断当前是否处于纯浏览器本地存储（IndexedDB）与离线计算模式。
+ * @returns {boolean} true 表示数据读写走浏览器 IndexedDB 与离线引擎，false 表示走服务端/本地 SQLite。
+ */
+export function isBrowserStorageMode() {
+  if (!state.backendAvailable) return true;
+  if (state.storagePrefs.storageMode === 'browser') return true;
+  if (state.storagePrefs.storageMode === 'server') return false;
+  return window.__YIJING_PLATFORM__ === 'android-apk';
+}
+
+/**
+ * 获取当前有效的存储模式中文短标签（用于顶栏、卦簿徽章与提示文案）。
+ * @returns {string} 存储位置标签。
+ */
+export function getStorageLabel() {
+  if (isBrowserStorageMode()) return '浏览器本地 (IndexedDB)';
+  if (state.storagePrefs.user && !state.storagePrefs.remoteServerUrl) return '云端账号库';
+  return state.runtimeMode === 'cloud-server' ? '服务器数据库' : '本地数据库';
+}
 
 /**
  * 转义 HTML 特殊字符，防止动态文本或 AI 输出注入不安全标签。
@@ -389,16 +441,28 @@ export function showToast(message) {
 }
 
 /**
- * 发起 JSON HTTP 请求并统一解析业务错误响应。
- * @param {string} url - 接口相对路径。
+ * 发起 JSON HTTP 请求并统一解析业务错误响应（同源已登录账号自动附带 Bearer Token）。
+ * @param {string} url - 接口相对路径或完整 URL。
  * @param {object} [payload] - 若提供则序列化为 JSON 请求体。
  * @param {string} [method] - 显式 HTTP 方法（缺省时无 body 为 GET，有 body 为 POST）。
+ * @param {object} [opts] - 可选跨源同步服务器与 Token 覆盖。
  * @returns {Promise<any>} 解析后的 JSON 响应对象。
  */
-export async function apiJson(url, payload, method) {
+export async function apiJson(url, payload, method, opts = {}) {
   const httpMethod = method || (payload === undefined ? 'GET' : 'POST');
   const headers = { Accept: 'application/json' };
-  const options = { method: httpMethod, headers };
+  const isAbsolute = /^https?:\/\//i.test(url);
+  const authToken = opts.token !== undefined
+    ? opts.token
+    : (!isAbsolute && !state.storagePrefs.remoteServerUrl ? state.storagePrefs.token : '');
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+  const options = {
+    method: httpMethod,
+    headers,
+    credentials: isAbsolute ? 'omit' : 'same-origin'
+  };
   if (payload !== undefined) {
     headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(payload);
@@ -529,14 +593,89 @@ export function updateCastStrategyHint() {
 }
 
 /**
- * 切换顶部主功能视图页签，并按需刷新 SQLite 卦簿或策略演进中心数据。
+ * 同步顶栏账号/存储胶囊、卦簿存储徽标以及账号抽屉内的全部状态显示。
+ * @returns {void}
+ */
+export function refreshAccountStatus() {
+  const prefs = state.storagePrefs;
+  const browserMode = isBrowserStorageMode();
+  const remoteUser = state.serverSyncState?.connected ? state.serverSyncState.user : null;
+  const activeUser = prefs.user || remoteUser;
+  const remoteUrl = prefs.remoteServerUrl || (state.serverSyncState?.connected ? state.serverSyncState.remoteUrl : '');
+  const lastSync = prefs.lastSyncedAt || state.serverSyncState?.lastSyncedAt || '';
+
+  const dot = document.getElementById('masthead-account-dot');
+  const label = document.getElementById('masthead-account-label');
+  dot.classList.remove('is-online', 'is-browser', 'is-account');
+  if (activeUser) {
+    dot.classList.add('is-account');
+    label.textContent = `已登录·${activeUser.displayName || activeUser.username}`;
+  } else if (browserMode) {
+    dot.classList.add('is-browser');
+    label.textContent = '浏览器本地';
+  } else {
+    dot.classList.add('is-online');
+    label.textContent = state.runtimeMode === 'cloud-server' ? '服务器模式' : '本地数据库';
+  }
+
+  const ledgerBadge = document.getElementById('ledger-storage-badge');
+  if (ledgerBadge) ledgerBadge.textContent = getStorageLabel();
+
+  document.getElementById('account-drawer-sub').textContent = activeUser
+    ? `${activeUser.displayName || activeUser.username} · ${getStorageLabel()}`
+    : `当前存储：${getStorageLabel()}`;
+
+  const modeBadge = document.getElementById('storage-mode-badge');
+  modeBadge.textContent = prefs.storageMode === 'auto'
+    ? (browserMode ? '自动·浏览器离线' : '自动·本地数据库')
+    : (browserMode ? '已锁定·浏览器本地' : '已锁定·服务端数据库');
+
+  document.querySelectorAll('#storage-mode-cards [data-storage-mode]').forEach((btn) => {
+    const active = (btn.dataset.storageMode === 'browser') === browserMode;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-checked', String(active));
+  });
+
+  document.getElementById('storage-mode-status-note').textContent = browserMode
+    ? '当前处于「浏览器本地存储 (IndexedDB)」模式：排盘、典籍、卦簿与统计优化完全在浏览器离线运行，数据零上传；登录账号可随时双向同步至云端。'
+    : (state.backendAvailable
+      ? '当前处于「服务端 / 本地软件数据库」模式：数据持久化至 SQLite 数据库；登录账号后支持多端实时同步。'
+      : '未检测到后端服务，已自动切换至浏览器本地 IndexedDB 离线运行。');
+
+  const guestPanel = document.getElementById('account-guest-panel');
+  const userPanel = document.getElementById('account-user-panel');
+  guestPanel.classList.toggle('is-hidden', Boolean(activeUser));
+  userPanel.classList.toggle('is-hidden', !activeUser);
+
+  if (activeUser) {
+    const displayName = activeUser.displayName || activeUser.username || '易友';
+    document.getElementById('account-avatar').textContent = displayName.slice(0, 1).toUpperCase();
+    document.getElementById('account-user-name').textContent = displayName;
+    document.getElementById('account-user-meta').textContent = `@${activeUser.username || ''}${activeUser.email ? ` · ${activeUser.email}` : ''}`;
+    const connText = state.serverSyncState?.connected
+      ? '本地软件数据库 ↔ 远程服务器同步'
+      : browserMode
+        ? '浏览器 IndexedDB ↔ 账号服务器同步'
+        : '网页账号直连服务器';
+    document.getElementById('account-conn-badge').textContent = connText;
+    document.getElementById('account-last-sync').textContent = lastSync ? String(lastSync).slice(0, 19).replace('T', ' ') : '尚未同步';
+    document.getElementById('account-remote-label').textContent = remoteUrl || '当前站点';
+    document.getElementById('account-sync-ai-keys').checked = Boolean(prefs.syncAiKeys);
+    document.getElementById('profile-display-name').value = displayName;
+  } else if (remoteUrl && !document.getElementById('auth-server-url').value) {
+    document.getElementById('auth-server-url').value = remoteUrl;
+  }
+}
+
+/**
+ * 同步切换桌面顶栏导航与手机端底部固定导航栏的高亮状态，并按需刷新对应视图数据。
  * @param {'cast'|'workbench'|'library'|'ledger'|'strategy'} viewId - 目标主视图标识。
  * @param {string} [strategySubTab] - 进入策略视图时可选直达的子页签。
  * @returns {void}
  */
 export function switchView(viewId, strategySubTab) {
   state.activeView = viewId;
-  document.querySelectorAll('.nav-tab').forEach((btn) => {
+  document.querySelectorAll('.nav-tab, .mobile-tab-btn').forEach((btn) => {
     const active = btn.dataset.view === viewId;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
@@ -546,9 +685,18 @@ export function switchView(viewId, strategySubTab) {
   });
   closeRulePopover();
 
+  if (window.innerWidth <= 768) {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+
   if (viewId === 'ledger') {
+    state.mobileLedgerDetailOpen = false;
+    document.getElementById('ledger-master-detail').classList.remove('is-mobile-detail-open');
     checkLegacyLocalLedger();
     loadLedgerReadings();
+  } else if (viewId === 'library') {
+    state.mobileLibDetailOpen = false;
+    document.getElementById('library-layout').classList.remove('is-mobile-detail-open');
   } else if (viewId === 'strategy') {
     if (strategySubTab) switchStrategyTab(strategySubTab);
     loadStrategyCenter();
@@ -573,8 +721,8 @@ export function switchWorkbenchTab(tabId) {
 }
 
 /**
- * 切换策略演进中心三大聚焦子页签（验卦洞察与优化 / 策略版本与铁律 / AI 模型档案）。
- * @param {'optimize'|'versions'|'models'} tabId - 目标子页签标识。
+ * 切换策略演进中心四大子页签（验卦洞察与优化 / 策略版本与铁律 / AI 模型档案 / Skill 安装）。
+ * @param {'optimize'|'versions'|'models'|'skill'} tabId - 目标子页签标识。
  * @returns {void}
  */
 export function switchStrategyTab(tabId) {
@@ -587,6 +735,9 @@ export function switchStrategyTab(tabId) {
   document.querySelectorAll('.strategy-tab-panel').forEach((panel) => {
     panel.classList.toggle('is-active', panel.id === `strategy-panel-${tabId}`);
   });
+  if (tabId === 'skill') {
+    loadSkillHarnesses();
+  }
 }
 
 /* ==========================================================================
@@ -874,10 +1025,32 @@ export function renderAiConfigLists() {
 }
 
 /**
- * 从后端拉取最新 AI 配置列表并同步状态胶囊与所有档位展示。
+ * 获取当前有效模式下的 AI 配置列表并同步顶栏胶囊与列表展示（兼容后端 SQLite 与纯浏览器 IndexedDB）。
  * @returns {Promise<void>}
  */
 export async function loadAiConfigs() {
+  if (isBrowserStorageMode()) {
+    const items = await state.localClient.listAiConfigs({ includeSecret: false });
+    const active = items.find((c) => c.isActive);
+    const preset = active ? OFFLINE_PROVIDER_PRESETS.find((p) => p.id === active.provider) : null;
+    state.aiConfigs = items;
+    state.aiConfigsLoaded = true;
+    state.aiStatus = active
+      ? {
+          configured: active.provider !== 'local-rule' && (!preset?.requiresApiKey || Boolean(active.hasApiKey)),
+          provider: active.provider,
+          model: active.model || '',
+          name: active.name || '',
+          contextWindow: active.contextWindow || 1048576,
+          maxOutputTokens: active.maxOutputTokens ?? 8192,
+          reasoningEffort: active.reasoningEffort || 'auto'
+        }
+      : { configured: false, provider: '', model: '', name: '', contextWindow: 1048576, maxOutputTokens: 8192, reasoningEffort: 'auto' };
+    renderAiConfigLists();
+    refreshHeaderStatus();
+    return;
+  }
+
   const configsRes = await apiJson('/api/ai/configs');
   state.aiConfigs = Array.isArray(configsRes.items) ? configsRes.items : [];
   state.aiConfigsLoaded = true;
@@ -889,6 +1062,30 @@ export async function loadAiConfigs() {
 }
 
 /**
+ * 锁定底层页面滚动并精确计算滚动条宽度补偿（严防打开任意右侧抽屉时产生横向跳动或 CLS）。
+ * @returns {void}
+ */
+function acquireDrawerScrollLock() {
+  if (!document.documentElement.classList.contains('drawer-scroll-lock')) {
+    const beforeWidth = document.body.getBoundingClientRect().width;
+    document.documentElement.classList.add('drawer-scroll-lock');
+    const scrollbarDelta = Math.max(0, Math.round(document.body.getBoundingClientRect().width - beforeWidth));
+    document.documentElement.style.setProperty('--drawer-scrollbar-comp', `${scrollbarDelta}px`);
+  }
+}
+
+/**
+ * 当且仅当所有右侧抽屉均已关闭时释放页面滚动锁与宽度补偿。
+ * @returns {void}
+ */
+function releaseDrawerScrollLockIfIdle() {
+  if (!state.aiDrawerOpen && !state.accountDrawerOpen) {
+    document.documentElement.classList.remove('drawer-scroll-lock');
+    document.documentElement.style.removeProperty('--drawer-scrollbar-comp');
+  }
+}
+
+/**
  * 从任意页面打开右侧滑出「AI 快捷配置抽屉」，绝不离开或打断当前正在浏览的卦盘。
  * @param {object} [options] - 打开选项。
  * @param {string} [options.presetId] - 打开后自动填入的服务商预设。
@@ -897,6 +1094,7 @@ export async function loadAiConfigs() {
  * @returns {Promise<void>}
  */
 export async function openAiDrawer(options = {}) {
+  if (state.accountDrawerOpen) closeAccountDrawer();
   const wasOpen = state.aiDrawerOpen;
   const preloaded = state.aiConfigsLoaded;
   state.aiDrawerOpen = true;
@@ -930,12 +1128,7 @@ export async function openAiDrawer(options = {}) {
     }
   }
 
-  if (!document.documentElement.classList.contains('drawer-scroll-lock')) {
-    const beforeWidth = document.body.getBoundingClientRect().width;
-    document.documentElement.classList.add('drawer-scroll-lock');
-    const scrollbarDelta = Math.max(0, Math.round(document.body.getBoundingClientRect().width - beforeWidth));
-    document.documentElement.style.setProperty('--drawer-scrollbar-comp', `${scrollbarDelta}px`);
-  }
+  acquireDrawerScrollLock();
 
   backdrop.classList.remove('is-hidden');
   backdrop.setAttribute('aria-hidden', 'false');
@@ -973,12 +1166,500 @@ export function closeAiDrawer() {
   drawer.setAttribute('aria-hidden', 'true');
   backdrop.classList.add('is-hidden');
   backdrop.setAttribute('aria-hidden', 'true');
-  document.documentElement.classList.remove('drawer-scroll-lock');
-  document.documentElement.style.removeProperty('--drawer-scrollbar-comp');
+  releaseDrawerScrollLockIfIdle();
 }
 
 /**
- * 调用 POST /api/ai/models 在线拉取当前服务商可用模型列表并呈现可筛选芯片。
+ * 打开右侧滑出「账号与数据同步抽屉」（首开前预渲染防 CLS、零 backdrop-filter、零闪烁）。
+ * @returns {Promise<void>}
+ */
+export async function openAccountDrawer() {
+  if (state.aiDrawerOpen) closeAiDrawer();
+  const wasOpen = state.accountDrawerOpen;
+  state.accountDrawerOpen = true;
+  closeRulePopover();
+
+  refreshAccountStatus();
+  acquireDrawerScrollLock();
+
+  const drawer = document.getElementById('account-drawer');
+  const backdrop = document.getElementById('account-drawer-backdrop');
+  backdrop.classList.remove('is-hidden');
+  backdrop.setAttribute('aria-hidden', 'false');
+  if (!wasOpen) {
+    window.clearTimeout(state.accountDrawerSettleTimer);
+    drawer.classList.remove('is-settled');
+    drawer.classList.add('is-open');
+    drawer.setAttribute('aria-hidden', 'false');
+    state.accountDrawerSettleTimer = window.setTimeout(() => {
+      state.accountDrawerSettleTimer = null;
+      if (state.accountDrawerOpen) drawer.classList.add('is-settled');
+    }, 260);
+  }
+
+  if (state.backendAvailable && !isBrowserStorageMode()) {
+    try {
+      const [meRes, syncRes] = await Promise.all([
+        apiJson('/api/auth/me'),
+        apiJson('/api/sync/status')
+      ]);
+      if (meRes.authenticated && meRes.user) {
+        state.storagePrefs = saveStoragePrefs({ user: meRes.user });
+      }
+      if (syncRes) state.serverSyncState = syncRes;
+      refreshAccountStatus();
+    } catch {
+      // 远端会话刷新失败时保留本地已渲染状态
+    }
+  }
+}
+
+/**
+ * 关闭右侧滑出「账号与数据同步抽屉」。
+ * @returns {void}
+ */
+export function closeAccountDrawer() {
+  state.accountDrawerOpen = false;
+  window.clearTimeout(state.accountDrawerSettleTimer);
+  state.accountDrawerSettleTimer = null;
+  const drawer = document.getElementById('account-drawer');
+  const backdrop = document.getElementById('account-drawer-backdrop');
+  drawer.classList.remove('is-settled', 'is-open');
+  drawer.setAttribute('aria-hidden', 'true');
+  backdrop.classList.add('is-hidden');
+  backdrop.setAttribute('aria-hidden', 'true');
+  releaseDrawerScrollLockIfIdle();
+}
+
+/**
+ * 切换账号抽屉中的「登录」与「注册」表单模式。
+ * @param {'login'|'register'} mode - 目标表单模式。
+ * @returns {void}
+ */
+export function setAuthFormMode(mode) {
+  state.authMode = mode === 'register' ? 'register' : 'login';
+  const isReg = state.authMode === 'register';
+  document.getElementById('btn-auth-mode-login').classList.toggle('is-active', !isReg);
+  document.getElementById('btn-auth-mode-login').setAttribute('aria-selected', String(!isReg));
+  document.getElementById('btn-auth-mode-register').classList.toggle('is-active', isReg);
+  document.getElementById('btn-auth-mode-register').setAttribute('aria-selected', String(isReg));
+  document.getElementById('auth-login-fields').classList.toggle('is-hidden', isReg);
+  document.getElementById('auth-register-fields').classList.toggle('is-hidden', !isReg);
+  document.getElementById('btn-auth-submit').textContent = isReg ? '注册账号并启用云同步' : '登录并启用云同步';
+  document.getElementById('auth-form-msg').classList.add('is-hidden');
+}
+
+/**
+ * 切换数据存储模式（纯浏览器 IndexedDB vs 服务端/本地软件 SQLite 数据库）并实时重载当前视图数据。
+ * @param {'browser'|'server'} targetMode - 目标存储模式。
+ * @returns {Promise<void>}
+ */
+export async function switchStorageMode(targetMode) {
+  if (targetMode === 'server' && !state.backendAvailable) {
+    showToast('当前为离线/静态页面环境，无本地后端数据库；可填入同步服务器地址登录云端同步。');
+    return;
+  }
+  state.storagePrefs = saveStoragePrefs({ storageMode: targetMode });
+  state.aiConfigsLoaded = false;
+  refreshAccountStatus();
+
+  try {
+    if (isBrowserStorageMode()) {
+      state.activeStrategy = await state.localClient.getActiveStrategy();
+    } else {
+      const currentRes = await apiJson('/api/strategy/current');
+      state.activeStrategy = currentRes.strategy || currentRes;
+    }
+    await loadAiConfigs();
+    if (state.activeView === 'ledger') await loadLedgerReadings();
+    else if (state.activeView === 'strategy') await loadStrategyCenter();
+    showToast(isBrowserStorageMode() ? '已切换至「浏览器本地存储 (IndexedDB)」离线模式' : '已切换至「服务端 / 本地数据库」存储模式');
+  } catch (err) {
+    showToast(`切换存储模式后刷新失败：${err.message}`);
+  }
+}
+
+/**
+ * 处理账号登录或注册提交，自动适配三种架构：同源账号直连、桌面 SQLite 连接远程服务器、纯浏览器 IndexedDB 连接远程服务器。
+ * @param {Event} evt - 表单提交事件。
+ * @returns {Promise<void>}
+ */
+export async function handleAuthSubmit(evt) {
+  evt.preventDefault();
+  const submitBtn = document.getElementById('btn-auth-submit');
+  const msgEl = document.getElementById('auth-form-msg');
+  const remoteUrl = normalizeServerUrl(document.getElementById('auth-server-url').value);
+  const password = document.getElementById('auth-password').value;
+  const claimLocalData = document.getElementById('auth-claim-local').checked;
+  const isReg = state.authMode === 'register';
+
+  const account = document.getElementById('auth-account').value.trim();
+  const username = document.getElementById('auth-username').value.trim();
+  const displayName = document.getElementById('auth-display-name').value.trim();
+  const email = document.getElementById('auth-email').value.trim();
+
+  if (isReg && !username) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = '请输入 3-24 位用户名';
+    return;
+  }
+  if (!isReg && !account) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = '请输入用户名或邮箱';
+    return;
+  }
+
+  submitBtn.disabled = true;
+  msgEl.className = 'ai-test-result';
+  msgEl.textContent = isReg ? '正在注册账号并同步数据…' : '正在验证账号并建立同步会话…';
+
+  try {
+    // 场景 B：本地软件数据库（local-app）连接外部远程同步服务器
+    if (state.backendAvailable && !isBrowserStorageMode() && remoteUrl) {
+      const res = await apiJson('/api/sync/connect', {
+        remoteUrl,
+        mode: state.authMode,
+        account: isReg ? undefined : account,
+        username: isReg ? username : undefined,
+        email: isReg ? (email || undefined) : undefined,
+        displayName: isReg ? (displayName || username) : undefined,
+        password,
+        syncAiKeys: state.storagePrefs.syncAiKeys,
+        autoSync: true
+      });
+      state.serverSyncState = res.sync || { connected: true, remoteUrl, user: res.user, lastSyncedAt: res.serverTime || new Date().toISOString() };
+      state.storagePrefs = saveStoragePrefs({
+        remoteServerUrl: remoteUrl,
+        user: res.user || res.sync?.user || null,
+        token: '',
+        lastSyncedAt: res.serverTime || res.sync?.lastSyncedAt || new Date().toISOString()
+      });
+      const st = res.syncResult?.stats || { pushed: 0, pulled: 0, merged: 0 };
+      const reportEl = document.getElementById('account-sync-report');
+      reportEl.className = 'ai-test-result is-ok';
+      reportEl.textContent = `首次同步完成：推送 ${st.pushed} 条 / 拉取 ${st.pulled} 条 / 合并 ${st.merged} 条`;
+      msgEl.className = 'ai-test-result is-ok';
+      msgEl.textContent = `已连接远程账号服务器并完成同步（推送 ${st.pushed} / 拉取 ${st.pulled}）`;
+      showToast('已登录并同步至远程服务器');
+    } else {
+      // 场景 A（同源账号）或场景 C（纯浏览器离线/Android APK 直连远程服务器）
+      const endpoint = `${remoteUrl}/api/auth/${isReg ? 'register' : 'login'}`;
+      const body = isReg
+        ? { username, email: email || undefined, displayName: displayName || username, password, claimLocalData }
+        : { account, password, claimLocalData };
+      const res = await apiJson(endpoint, body, 'POST', { token: '' });
+      const token = res.token || '';
+      const user = res.user || null;
+      state.storagePrefs = saveStoragePrefs({ token, user, remoteServerUrl: remoteUrl });
+
+      let syncText = '';
+      if (claimLocalData || isBrowserStorageMode() || remoteUrl) {
+        const synced = await syncWithAccountServer({
+          localClient: state.localClient,
+          serverUrl: remoteUrl,
+          token,
+          since: '',
+          syncAiKeys: state.storagePrefs.syncAiKeys
+        });
+        state.storagePrefs = loadStoragePrefs();
+        syncText = `（推送 ${synced.stats.pushed} 条 / 拉取 ${synced.stats.pulled} 条 / 合并 ${synced.stats.merged} 条）`;
+      }
+      msgEl.className = 'ai-test-result is-ok';
+      msgEl.textContent = `${isReg ? '注册并登录成功' : '登录成功'}${syncText}`;
+      showToast(`欢迎，${user?.displayName || user?.username || '易友'}`);
+    }
+
+    document.getElementById('auth-password').value = '';
+    state.aiConfigsLoaded = false;
+    refreshAccountStatus();
+    await loadAiConfigs();
+    if (state.activeView === 'ledger') await loadLedgerReadings();
+    else if (state.activeView === 'strategy') await loadStrategyCenter();
+  } catch (err) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = err.message;
+  } finally {
+    submitBtn.disabled = false;
+  }
+}
+
+/**
+ * 手动触发一次浏览器 IndexedDB / 本地软件数据库 与账号服务器之间的双向增量同步。
+ * @returns {Promise<void>}
+ */
+export async function handleSyncNow() {
+  const btn = document.getElementById('btn-sync-now');
+  const reportEl = document.getElementById('account-sync-report');
+  const syncAiKeys = document.getElementById('account-sync-ai-keys').checked;
+  state.storagePrefs = saveStoragePrefs({ syncAiKeys });
+
+  btn.disabled = true;
+  btn.textContent = '双向同步中…';
+  reportEl.className = 'ai-test-result';
+  reportEl.textContent = '正在比对本地与云端记录时间戳并增量合并…';
+
+  try {
+    let stats;
+    if (state.backendAvailable && state.serverSyncState?.connected) {
+      const res = await apiJson('/api/sync/run', { syncAiKeys });
+      stats = res.stats || { pushed: 0, pulled: 0, merged: 0 };
+      const syncedAt = res.serverTime || new Date().toISOString();
+      state.serverSyncState = { ...state.serverSyncState, lastSyncedAt: syncedAt };
+      state.storagePrefs = saveStoragePrefs({ lastSyncedAt: syncedAt });
+    } else {
+      const res = await syncWithAccountServer({
+        localClient: state.localClient,
+        serverUrl: state.storagePrefs.remoteServerUrl,
+        token: state.storagePrefs.token,
+        since: '',
+        syncAiKeys
+      });
+      stats = res.stats;
+      state.storagePrefs = loadStoragePrefs();
+    }
+
+    reportEl.className = 'ai-test-result is-ok';
+    reportEl.textContent = `同步完成：推送 ${stats.pushed} 条 / 拉取 ${stats.pulled} 条 / 合并 ${stats.merged} 条`;
+    refreshAccountStatus();
+    if (state.activeView === 'ledger') await loadLedgerReadings();
+    else if (state.activeView === 'strategy') await loadStrategyCenter();
+    showToast(`双向同步完成（推送 ${stats.pushed} / 拉取 ${stats.pulled}）`);
+  } catch (err) {
+    reportEl.className = 'ai-test-result is-err';
+    reportEl.textContent = `同步失败：${err.message}`;
+    showToast(`同步失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '立即双向同步';
+  }
+}
+
+/**
+ * 更新当前已登录账号的展示昵称或密码。
+ * @param {Event} evt - 资料修改表单提交事件。
+ * @returns {Promise<void>}
+ */
+export async function handleProfileUpdate(evt) {
+  evt.preventDefault();
+  const displayName = document.getElementById('profile-display-name').value.trim();
+  const currentPassword = document.getElementById('profile-current-password').value;
+  const newPassword = document.getElementById('profile-new-password').value;
+  const base = normalizeServerUrl(state.storagePrefs.remoteServerUrl);
+
+  try {
+    const res = await apiJson(
+      `${base}/api/auth/profile`,
+      {
+        displayName: displayName || undefined,
+        currentPassword: currentPassword || undefined,
+        newPassword: newPassword || undefined
+      },
+      'PUT',
+      { token: state.storagePrefs.token }
+    );
+    if (res.user) {
+      state.storagePrefs = saveStoragePrefs({ user: res.user });
+      refreshAccountStatus();
+    }
+    document.getElementById('profile-current-password').value = '';
+    document.getElementById('profile-new-password').value = '';
+    showToast('账号资料已更新');
+  } catch (err) {
+    showToast(`修改资料失败：${err.message}`);
+  }
+}
+
+/**
+ * 退出当前账号会话并完整保留本机浏览器或本地数据库副本。
+ * @returns {Promise<void>}
+ */
+export async function handleAuthLogout() {
+  try {
+    if (state.backendAvailable && state.serverSyncState?.connected) {
+      await apiJson('/api/sync/disconnect', {});
+      state.serverSyncState = null;
+    } else if (state.storagePrefs.token) {
+      const base = normalizeServerUrl(state.storagePrefs.remoteServerUrl);
+      await apiJson(`${base}/api/auth/logout`, {}, 'POST', { token: state.storagePrefs.token });
+    }
+  } catch {
+    // 离线状态下直接清除本地会话令牌
+  }
+
+  state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+  state.aiConfigsLoaded = false;
+  document.getElementById('account-sync-report').classList.add('is-hidden');
+  refreshAccountStatus();
+  await loadAiConfigs();
+  if (state.activeView === 'ledger') await loadLedgerReadings();
+  else if (state.activeView === 'strategy') await loadStrategyCenter();
+  showToast('已退出登录（本地数据副本已完整保留）');
+}
+
+/* ==========================================================================
+   本机 Harness Skill 一键安装中心（策略演进第 4 子页签）
+   ========================================================================== */
+
+/**
+ * 扫描本机已安装的常用 AI Harness 工具目录并渲染一键安装面板。
+ * @returns {Promise<void>}
+ */
+export async function loadSkillHarnesses() {
+  const listEl = document.getElementById('skill-harness-list');
+  const noticeEl = document.getElementById('skill-platform-notice');
+  const btnAll = document.getElementById('btn-skill-install-detected');
+  const btnSel = document.getElementById('btn-skill-install-selected');
+
+  if (!state.backendAvailable) {
+    state.skillData = { supported: false, reason: '纯浏览器离线 / 手机端模式无法直接写入本机文件系统，请在桌面/本地 Node 运行版中使用一键安装，或复制下方 CLI 命令在终端运行。' };
+    renderSkillHarnessPanel();
+    return;
+  }
+
+  listEl.innerHTML = '<div class="ai-empty-hint">正在扫描本机 AI Harness 目录…</div>';
+  noticeEl.classList.add('is-hidden');
+  btnAll.disabled = false;
+  btnSel.disabled = false;
+
+  try {
+    const res = await apiJson('/api/skill/harnesses');
+    state.skillData = res;
+    renderSkillHarnessPanel();
+  } catch (err) {
+    state.skillData = { supported: false, reason: `探测本机 Harness 失败：${err.message}` };
+    renderSkillHarnessPanel();
+  }
+}
+
+/**
+ * 根据 `state.skillData` 渲染本机 Harness 卡片网格、状态徽章与 `--selfcheck` 校验结果。
+ * @returns {void}
+ */
+export function renderSkillHarnessPanel() {
+  const data = state.skillData || { supported: false, reason: '等待扫描' };
+  const listEl = document.getElementById('skill-harness-list');
+  const noticeEl = document.getElementById('skill-platform-notice');
+  const btnAll = document.getElementById('btn-skill-install-detected');
+  const btnSel = document.getElementById('btn-skill-install-selected');
+  const btnCustom = document.getElementById('btn-skill-install-custom');
+
+  if (!data.supported) {
+    const cliCmd = 'node src/cli.mjs --install-skill detected';
+    noticeEl.classList.remove('is-hidden');
+    noticeEl.innerHTML =
+      `<div><strong>本机 Harness 安装说明：</strong>${escapeHtml(data.reason || '当前环境不支持直接读写本机 Harness 目录。')}</div>`
+      + `<div class="skill-cli-row">`
+      + `<code class="skill-cli-code">${cliCmd}</code>`
+      + `<button type="button" class="btn-outline btn-xs" id="btn-copy-skill-cli" data-copy-cli="${cliCmd}">复制 CLI 命令</button>`
+      + `</div>`;
+    listEl.innerHTML = '';
+    btnAll.disabled = true;
+    btnSel.disabled = true;
+    btnCustom.disabled = true;
+    return;
+  }
+
+  noticeEl.classList.add('is-hidden');
+  btnAll.disabled = false;
+  btnSel.disabled = false;
+  btnCustom.disabled = false;
+
+  const harnesses = Array.isArray(data.harnesses) ? data.harnesses : [];
+  if (!harnesses.length) {
+    listEl.innerHTML = '<div class="ai-empty-hint">未检索到可展示的 Harness 列表。</div>';
+    return;
+  }
+
+  listEl.innerHTML = harnesses.map((h) => {
+    const checkRes = state.skillSelfcheckMap[h.id];
+    const cardCls = h.installed ? 'is-installed' : h.detected ? 'is-detected' : '';
+    const statusBadge = h.installed
+      ? '<span class="verify-status-pill is-accurate">已安装</span>'
+      : h.detected
+        ? '<span class="rule-tag tone-info">已检测到</span>'
+        : '<span class="cat-pill">未检测到</span>';
+    const selfcheckBadge = checkRes
+      ? (checkRes.selfcheckPassed
+        ? '<span class="rule-tag tone-good">--selfcheck 15/15 PASS</span>'
+        : `<span class="rule-tag tone-danger">校验异常</span>`)
+      : (h.installed && h.hasScript ? '<span class="rule-tag tone-good">脚本就绪</span>' : '');
+
+    return `<article class="skill-card ${cardCls}" data-harness-id="${escapeHtml(h.id)}">`
+      + `<div class="skill-card-head">`
+      + `<label class="skill-card-check">`
+      + `<input type="checkbox" class="skill-target-checkbox" value="${escapeHtml(h.id)}"${h.detected ? ' checked' : ''}>`
+      + `<span>${escapeHtml(h.name)}</span>`
+      + `</label>`
+      + `<div class="skill-card-badges">${statusBadge}${selfcheckBadge}</div>`
+      + `</div>`
+      + `<div class="skill-card-path" title="${escapeHtml(h.targetDir)}">${escapeHtml(h.targetDir)}</div>`
+      + (h.description ? `<p class="skill-card-desc">${escapeHtml(h.description)}</p>` : '')
+      + `<div class="skill-card-actions">`
+      + `<button type="button" class="btn-primary-sm btn-xs btn-skill-install-one">${h.installed ? '更新 Skill' : '安装 Skill'}</button>`
+      + (h.installed ? `<button type="button" class="btn-ghost btn-xs btn-skill-uninstall-one">卸载</button>` : '')
+      + `</div>`
+      + `</article>`;
+  }).join('');
+}
+
+/**
+ * 调用 POST /api/skill/install 批量或单个安装自包含易学 Skill 并回显 `--selfcheck` 结果。
+ * @param {object} options - 安装参数（targets 数组或 customDir）。
+ * @returns {Promise<void>}
+ */
+export async function installSkillTargets({ targets, customDir = '' } = {}) {
+  const resultEl = document.getElementById('skill-action-result');
+  resultEl.classList.remove('is-hidden');
+  resultEl.textContent = '正在打包自包含 Skill 并执行独立 `--selfcheck` 验证…';
+
+  try {
+    const res = await apiJson('/api/skill/install', {
+      targets: customDir ? undefined : targets,
+      customDir: customDir || undefined,
+      runSelfcheck: true
+    });
+    const list = Array.isArray(res.results) ? res.results : [];
+    for (const item of list) {
+      if (item.id) state.skillSelfcheckMap[item.id] = item;
+    }
+    const passCount = list.filter((r) => r.ok && r.selfcheckPassed).length;
+    const summary = list.length
+      ? `安装完成：成功 ${res.installedCount ?? passCount} 个，失败 ${res.failedCount ?? 0} 个（--selfcheck 15/15 PASS：${passCount}/${list.length}）。`
+      : '未命中任何已检测的本机 Harness，可勾选指定项或填写自定义路径安装。';
+    resultEl.textContent = summary;
+    showToast(summary);
+    await loadSkillHarnesses();
+  } catch (err) {
+    resultEl.textContent = `安装失败：${err.message}`;
+    showToast(`Skill 安装失败：${err.message}`);
+  }
+}
+
+/**
+ * 调用 POST /api/skill/uninstall 精准卸载指定 Harness 中的 Skill 副本。
+ * @param {string} targetId - Harness ID。
+ * @returns {Promise<void>}
+ */
+export async function uninstallSkillTarget(targetId) {
+  const resultEl = document.getElementById('skill-action-result');
+  resultEl.classList.remove('is-hidden');
+  resultEl.textContent = `正在卸载 ${targetId} 中的 Skill…`;
+
+  try {
+    const res = await apiJson('/api/skill/uninstall', { targetId });
+    delete state.skillSelfcheckMap[targetId];
+    const msg = res.removed ? `已精准卸载 ${targetId} 内的 yijing-divination Skill` : `${targetId} 未发现已安装的 Skill 目录`;
+    resultEl.textContent = msg;
+    showToast(msg);
+    await loadSkillHarnesses();
+  } catch (err) {
+    resultEl.textContent = `卸载失败：${err.message}`;
+    showToast(`卸载失败：${err.message}`);
+  }
+}
+
+/**
+ * 拉取当前服务商可用模型列表（支持后端代理与纯浏览器直连两种模式）。
  * @returns {Promise<void>}
  */
 export async function fetchAvailableModels() {
@@ -988,13 +1669,24 @@ export async function fetchAvailableModels() {
   btn.textContent = '拉取中…';
 
   try {
-    const res = await apiJson('/api/ai/models', {
-      id: idVal ? Number(idVal) : undefined,
-      configId: idVal ? Number(idVal) : undefined,
-      provider: document.getElementById('ai-cfg-provider').value,
-      baseUrl: document.getElementById('ai-cfg-baseurl').value.trim(),
-      apiKey: document.getElementById('ai-cfg-apikey').value.trim() || undefined
-    });
+    let res;
+    if (isBrowserStorageMode()) {
+      const existing = idVal ? await state.localClient.getAiConfigById(Number(idVal), { includeSecret: true }) : null;
+      const inputKey = document.getElementById('ai-cfg-apikey').value.trim();
+      res = await probeBrowserDirectAi({
+        provider: document.getElementById('ai-cfg-provider').value,
+        baseUrl: document.getElementById('ai-cfg-baseurl').value.trim(),
+        apiKey: inputKey || existing?.apiKey || ''
+      }, 'models');
+    } else {
+      res = await apiJson('/api/ai/models', {
+        id: idVal ? Number(idVal) : undefined,
+        configId: idVal ? Number(idVal) : undefined,
+        provider: document.getElementById('ai-cfg-provider').value,
+        baseUrl: document.getElementById('ai-cfg-baseurl').value.trim(),
+        apiKey: document.getElementById('ai-cfg-apikey').value.trim() || undefined
+      });
+    }
     const list = Array.isArray(res.models) ? res.models : [];
     state.fetchedModels = list;
     state.fetchedModelsFilter = '';
@@ -1193,7 +1885,7 @@ export function renderCoinTray(faces, animate) {
 }
 
 /**
- * 调用 POST /api/cast-step 执行单爻三钱投掷或大衍三变推演。
+ * 执行单爻三钱投掷或大衍三变推演（兼容后端接口与纯浏览器离线引擎）。
  * @param {'coins'|'dayan'} method - 单步起卦法。
  * @returns {Promise<void>}
  */
@@ -1202,7 +1894,9 @@ export async function handleStepCast(method) {
   const linePosition = state.stepLines.length + 1;
 
   try {
-    const step = await apiJson('/api/cast-step', { method, linePosition });
+    const step = isBrowserStorageMode()
+      ? castOfflineSingleStep(method, linePosition)
+      : await apiJson('/api/cast-step', { method, linePosition });
     const value = step.value;
 
     if (method === 'coins') {
@@ -1308,7 +2002,14 @@ export async function submitDivine(extra = {}) {
   }
 
   try {
-    const chart = await apiJson('/api/divine', body);
+    let chart;
+    if (isBrowserStorageMode()) {
+      const activeStrat = state.activeStrategy || await state.localClient.getActiveStrategy();
+      chart = await divineOffline({ ...body, strategy: activeStrat });
+      await state.localClient.saveReading(chart, activeStrat?.id ?? 1);
+    } else {
+      chart = await apiJson('/api/divine', body);
+    }
     state.currentChart = chart;
     state.currentInterpretations = [];
     state.currentVerification = null;
@@ -1320,7 +2021,7 @@ export async function submitDivine(extra = {}) {
     const bianSuffix = chart.hexagrams.bian && chart.hexagrams.bian.number !== chart.hexagrams.ben.number
       ? ` 之 ${chart.hexagrams.bian.fullName}`
       : '';
-    showToast(`已排定原盘并存入 SQLite：${chart.hexagrams.ben.fullName}${bianSuffix}`);
+    showToast(`已排定原盘并存入${getStorageLabel()}：${chart.hexagrams.ben.fullName}${bianSuffix}`);
 
     if (document.getElementById('cast-auto-ai').checked) {
       switchWorkbenchTab('ai');
@@ -1566,9 +2267,72 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
   let accumulated = '';
 
   try {
+    if (isBrowserStorageMode()) {
+      const strat = state.activeStrategy || await state.localClient.getActiveStrategy();
+      const activeCfg = await state.localClient.getActiveAiConfig({ includeSecret: true });
+      const preset = activeCfg ? OFFLINE_PROVIDER_PRESETS.find((p) => p.id === activeCfg.provider) : null;
+      const canDirectAi = Boolean(!allowLocalFallback && activeCfg && activeCfg.provider !== 'local-rule' && (!preset?.requiresApiKey || activeCfg.apiKey));
+
+      if (trimmedQ) {
+        await state.localClient.saveInterpretation({
+          chartId: chart.chartId,
+          role: 'user',
+          content: trimmedQ,
+          strategyVersionId: strat?.id ?? 1
+        });
+      }
+
+      if (canDirectAi) {
+        streamRoleEl.textContent = `AI 宗师直解 · ${activeCfg.model} · 浏览器直连`;
+        streamStatusEl.textContent = '直连流式推演中';
+        const out = await streamBrowserDirectAi(activeCfg, chart, strat, {
+          history: state.currentInterpretations,
+          followUpQuestion: trimmedQ,
+          signal: state.aiAbortController.signal,
+          onDelta: (chunk) => {
+            accumulated += chunk;
+            streamBodyEl.innerHTML = `${renderSafeMarkdown(accumulated)}<span class="ai-streaming-cursor"></span>`;
+            threadEl.scrollTop = threadEl.scrollHeight;
+          }
+        });
+        await state.localClient.saveInterpretation({
+          chartId: chart.chartId,
+          role: 'assistant',
+          content: out.text,
+          providerName: activeCfg.provider,
+          model: activeCfg.model,
+          strategyVersionId: strat?.id ?? 1
+        });
+        state.currentInterpretations = await state.localClient.listInterpretations(chart.chartId);
+        showToast(`浏览器直连 AI 解卦已完成（${out.latencyMs} ms）并写入 IndexedDB`);
+      } else {
+        streamRoleEl.textContent = `本地策略规则引擎 · v${strat?.version ?? 1}`;
+        streamStatusEl.textContent = '离线推演';
+        accumulated = buildOfflineLocalInterpretation(chart, strat, { followUpQuestion: trimmedQ });
+        streamBodyEl.innerHTML = renderSafeMarkdown(accumulated);
+        await state.localClient.saveInterpretation({
+          chartId: chart.chartId,
+          role: 'assistant',
+          content: accumulated,
+          providerName: 'local-rule',
+          model: 'offline-classical-engine',
+          strategyVersionId: strat?.id ?? 1
+        });
+        state.currentInterpretations = await state.localClient.listInterpretations(chart.chartId);
+        showToast('已完成浏览器离线策略推演并存入 IndexedDB');
+      }
+      if (trimmedQ) document.getElementById('ai-followup-input').value = '';
+      return;
+    }
+
+    const reqHeaders = { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' };
+    if (state.storagePrefs.token && !state.storagePrefs.remoteServerUrl) {
+      reqHeaders.Authorization = `Bearer ${state.storagePrefs.token}`;
+    }
     const res = await fetch('/api/ai/interpret', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' },
+      headers: reqHeaders,
+      credentials: 'same-origin',
       signal: state.aiAbortController.signal,
       body: JSON.stringify({
         chartId: chart.chartId,
@@ -1797,11 +2561,18 @@ export async function submitVerificationForm(formBox, chartId) {
   saveBtn.textContent = '保存中…';
 
   try {
-    const res = await apiJson(
-      `/api/readings/${encodeURIComponent(chartId)}/verify`,
-      { outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes },
-      'PUT'
-    );
+    let res;
+    if (isBrowserStorageMode()) {
+      const saved = await state.localClient.upsertVerification(chartId, { outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes });
+      const analytics = await state.localClient.getAnalytics();
+      res = { verification: saved, suggestOptimize: analytics.suggestOptimize };
+    } else {
+      res = await apiJson(
+        `/api/readings/${encodeURIComponent(chartId)}/verify`,
+        { outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes },
+        'PUT'
+      );
+    }
     const savedV = res.verification || { outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes };
 
     if (state.currentChart && state.currentChart.chartId === chartId) {
@@ -1833,7 +2604,7 @@ export async function submitVerificationForm(formBox, chartId) {
     } else if (suggestSlot) {
       suggestSlot.innerHTML = '';
     }
-    showToast('验卦反馈已持久化写入 SQLite');
+    showToast(`验卦反馈已持久化写入${getStorageLabel()}`);
   } catch (err) {
     showToast(`保存验卦失败：${err.message}`);
   } finally {
@@ -2279,11 +3050,15 @@ export function renderLibraryGrid() {
 export async function openLibraryHexagram(num) {
   state.libFilter.selectedNumber = num;
   renderLibraryGrid();
+  state.mobileLibDetailOpen = true;
+  document.getElementById('library-layout').classList.add('is-mobile-detail-open');
   const detailEl = document.getElementById('lib-detail');
   detailEl.innerHTML = '<div class="lib-detail-placeholder"><p>正在查阅卷宗经传…</p></div>';
 
   try {
-    const h = await apiJson(`/api/hexagram/${num}`);
+    const h = isBrowserStorageMode()
+      ? await getOfflineHexagramDetail(num)
+      : await apiJson(`/api/hexagram/${num}`);
     const najiaRows = [...h.staticNajia].reverse().map((ln) => (
       `<tr>`
       + `<td>${LINE_NAMES_ZH[ln.position - 1]}</td>`
@@ -2301,7 +3076,11 @@ export async function openLibraryHexagram(num) {
     ].join('');
 
     detailEl.innerHTML =
-      `<div class="lib-detail-head">`
+      `<div class="mobile-back-bar">`
+      + `<button type="button" class="btn-outline btn-xs btn-lib-mobile-back">← 返回 64 卦列表</button>`
+      + `<span class="box-hint">第 ${h.number} 卦</span>`
+      + `</div>`
+      + `<div class="lib-detail-head">`
       + renderHexagramSvg({ binary: h.binary, size: 'md', showLabels: true, interactive: false })
       + `<div>`
       + `<div class="box-hint">第 ${h.number} 卦 · ${escapeHtml(h.pinyin)}</div>`
@@ -2309,7 +3088,7 @@ export async function openLibraryHexagram(num) {
       + `<div class="box-hint">${escapeHtml(h.palace)}宫（${escapeHtml(h.palaceElement)}）· ${escapeHtml(h.palaceRank)} · 世${h.shiLine}应${h.yingLine}${h.isLiuchong ? ' · 六冲卦' : ''}${h.isLiuhe ? ' · 六合卦' : ''}</div>`
       + `</div></div>`
       + `<div class="lib-related-row">${relatedBtns}</div>`
-      + `<table class="najia-table" style="margin-bottom:12px;"><thead><tr><th>爻位</th><th>卦画</th><th>静态纳甲 · 六亲干支</th><th>世应</th></tr></thead><tbody>${najiaRows}</tbody></table>`
+      + `<div class="najia-table-wrap"><table class="najia-table" style="margin-bottom:12px;"><thead><tr><th>爻位</th><th>卦画</th><th>静态纳甲 · 六亲干支</th><th>世应</th></tr></thead><tbody>${najiaRows}</tbody></table></div>`
       + `<div class="scripture-body">`
       + `<div class="scripture-guaci">`
       + `<p><strong>卦辞：</strong>${escapeHtml(h.guaci)}</p>`
@@ -2416,7 +3195,11 @@ export function renderLedgerDetail(chartId) {
   const createdText = item.createdAt ? String(item.createdAt).slice(0, 19).replace('T', ' ') : '';
 
   detailEl.innerHTML =
-    `<div class="ledger-detail-head" data-detail-chart="${escapeHtml(item.chartId)}">`
+    `<div class="mobile-back-bar">`
+    + `<button type="button" class="btn-outline btn-xs btn-ledger-mobile-back">← 返回卦录列表</button>`
+    + `<span class="chart-id-code">#${escapeHtml(item.chartId)}</span>`
+    + `</div>`
+    + `<div class="ledger-detail-head" data-detail-chart="${escapeHtml(item.chartId)}">`
     + `<div style="min-width:0;">`
     + `<div class="banner-tags">`
     + `<span class="school-pill">${escapeHtml(schoolName)}</span>`
@@ -2437,18 +3220,27 @@ export function renderLedgerDetail(chartId) {
 }
 
 /**
- * 按筛选条件从 SQLite 拉取卦簿列表并刷新主从双栏视图。
+ * 按筛选条件拉取卦簿列表并刷新主从双栏视图（兼容后端 SQLite 与纯浏览器 IndexedDB）。
  * @returns {Promise<void>}
  */
 export async function loadLedgerReadings() {
-  const params = new URLSearchParams();
-  if (state.ledgerFilter.mode) params.set('mode', state.ledgerFilter.mode);
-  if (state.ledgerFilter.outcome) params.set('outcome', state.ledgerFilter.outcome);
-  if (state.ledgerFilter.search.trim()) params.set('search', state.ledgerFilter.search.trim());
-  params.set('limit', '100');
-
   try {
-    const data = await apiJson(`/api/readings?${params.toString()}`);
+    let data;
+    if (isBrowserStorageMode()) {
+      data = await state.localClient.listReadings({
+        mode: state.ledgerFilter.mode,
+        outcome: state.ledgerFilter.outcome,
+        search: state.ledgerFilter.search.trim(),
+        limit: 100
+      });
+    } else {
+      const params = new URLSearchParams();
+      if (state.ledgerFilter.mode) params.set('mode', state.ledgerFilter.mode);
+      if (state.ledgerFilter.outcome) params.set('outcome', state.ledgerFilter.outcome);
+      if (state.ledgerFilter.search.trim()) params.set('search', state.ledgerFilter.search.trim());
+      params.set('limit', '100');
+      data = await apiJson(`/api/readings?${params.toString()}`);
+    }
     state.readings = Array.isArray(data.items) ? data.items : [];
     state.readingsTotal = Number.isFinite(data.total) ? data.total : state.readings.length;
     document.getElementById('ledger-total-count').textContent = `共 ${state.readingsTotal} 条`;
@@ -2459,19 +3251,22 @@ export async function loadLedgerReadings() {
     renderLedgerMasterList();
     renderLedgerDetail(state.selectedLedgerId);
   } catch (err) {
-    document.getElementById('ledger-list').innerHTML = `<div class="folio-box empty-stage"><p>加载 SQLite 卦簿失败：${escapeHtml(err.message)}</p></div>`;
+    document.getElementById('ledger-list').innerHTML = `<div class="folio-box empty-stage"><p>加载卦簿失败：${escapeHtml(err.message)}</p></div>`;
     renderLedgerDetail(null);
   }
 }
 
 /**
- * 从 SQLite 加载指定编号的完整卦盘、历史 AI 对话与验卦记录并切换至工作台。
+ * 加载指定编号的完整卦盘、历史 AI 对话与验卦记录并切换至工作台（兼容 SQLite 与浏览器 IndexedDB）。
  * @param {string} chartId - 卦盘唯一编号。
  * @returns {Promise<void>}
  */
 export async function openSavedReading(chartId) {
   try {
-    const detail = await apiJson(`/api/readings/${encodeURIComponent(chartId)}`);
+    const detail = isBrowserStorageMode()
+      ? await state.localClient.getReading(chartId)
+      : await apiJson(`/api/readings/${encodeURIComponent(chartId)}`);
+    if (!detail) throw new Error('未找到对应卦盘记录');
     const chart = detail.chart;
     if (detail.strategy && !chart.strategy) chart.strategy = detail.strategy;
     state.currentChart = chart;
@@ -2481,7 +3276,7 @@ export async function openSavedReading(chartId) {
     state.lockedHighlightLines = [];
     renderWorkbench(chart);
     switchView('workbench');
-    showToast(`已从 SQLite 恢复原盘与 ${state.currentInterpretations.length} 条 AI 对话`);
+    showToast(`已从${getStorageLabel()}恢复原盘与 ${state.currentInterpretations.length} 条 AI 对话`);
   } catch (err) {
     showToast(`重开卦盘失败：${err.message}`);
   }
@@ -2492,32 +3287,49 @@ export async function openSavedReading(chartId) {
    ========================================================================== */
 
 /**
- * 并发拉取策略演进中心全部数据并刷新指标带与三大子页签。
+ * 并发拉取策略演进中心全部数据并刷新指标带与四大子页签（兼容后端 SQLite 与纯浏览器 IndexedDB）。
  * @returns {Promise<void>}
  */
 export async function loadStrategyCenter() {
   try {
-    const [configsRes, analyticsRes, currentRes, versionsRes, optRes] = await Promise.all([
-      apiJson('/api/ai/configs'),
-      apiJson('/api/analytics'),
-      apiJson('/api/strategy/current'),
-      apiJson('/api/strategy/versions'),
-      apiJson('/api/strategy/optimizations')
-    ]);
+    if (isBrowserStorageMode()) {
+      const [analyticsRes, activeStrat, versionsRes, optRes] = await Promise.all([
+        state.localClient.getAnalytics(),
+        state.localClient.getActiveStrategy(),
+        state.localClient.listStrategies(),
+        state.localClient.listOptimizations()
+      ]);
+      await loadAiConfigs();
+      state.analytics = analyticsRes;
+      state.activeStrategy = activeStrat;
+      state.strategyVersions = versionsRes;
+      state.optimizationRuns = optRes;
+    } else {
+      const [configsRes, analyticsRes, currentRes, versionsRes, optRes] = await Promise.all([
+        apiJson('/api/ai/configs'),
+        apiJson('/api/analytics'),
+        apiJson('/api/strategy/current'),
+        apiJson('/api/strategy/versions'),
+        apiJson('/api/strategy/optimizations')
+      ]);
 
-    state.aiConfigs = Array.isArray(configsRes.items) ? configsRes.items : [];
-    state.aiConfigsLoaded = true;
-    state.analytics = analyticsRes;
-    state.activeStrategy = currentRes.strategy || currentRes;
-    if (Array.isArray(currentRes.immutableLaws)) state.meta.immutableLaws = currentRes.immutableLaws;
-    state.strategyVersions = Array.isArray(versionsRes.items) ? versionsRes.items : [];
-    state.optimizationRuns = Array.isArray(optRes.items) ? optRes.items : [];
-    if (configsRes.aiStatus) state.aiStatus = configsRes.aiStatus;
+      state.aiConfigs = Array.isArray(configsRes.items) ? configsRes.items : [];
+      state.aiConfigsLoaded = true;
+      state.analytics = analyticsRes;
+      state.activeStrategy = currentRes.strategy || currentRes;
+      if (Array.isArray(currentRes.immutableLaws)) state.meta.immutableLaws = currentRes.immutableLaws;
+      state.strategyVersions = Array.isArray(versionsRes.items) ? versionsRes.items : [];
+      state.optimizationRuns = Array.isArray(optRes.items) ? optRes.items : [];
+      if (configsRes.aiStatus) state.aiStatus = configsRes.aiStatus;
+    }
 
     renderAiConfigLists();
     renderAnalyticsSection();
     renderStrategyControlSection();
     refreshHeaderStatus();
+    if (state.strategyTab === 'skill') {
+      await loadSkillHarnesses();
+    }
   } catch (err) {
     showToast(`加载策略演进中心失败：${err.message}`);
   }
@@ -2537,7 +3349,7 @@ export function renderAnalyticsSection() {
   const curName = state.activeStrategy?.name || '正统基线策略';
 
   document.getElementById('analytics-kpi-grid').innerHTML =
-    `<div class="kpi-card"><div class="kpi-label">累计 SQLite 入库</div><div class="kpi-value">${escapeHtml(totalReadings)}</div><div class="kpi-sub">本机永久存录</div></div>`
+    `<div class="kpi-card"><div class="kpi-label">累计存录卦例</div><div class="kpi-value">${escapeHtml(totalReadings)}</div><div class="kpi-sub">${escapeHtml(getStorageLabel())}</div></div>`
     + `<div class="kpi-card"><div class="kpi-label">已验卦复盘样本</div><div class="kpi-value">${escapeHtml(verifiedCount)}</div><div class="kpi-sub">待验 ${Math.max(0, totalReadings - verifiedCount)} 条</div></div>`
     + `<div class="kpi-card is-accent"><div class="kpi-label">综合验卦准确率</div><div class="kpi-value">${escapeHtml(accRate)}</div><div class="kpi-sub">${escapeHtml(avgScore)}</div></div>`
     + `<div class="kpi-card"><div class="kpi-label">当前激活策略</div><div class="kpi-value">${escapeHtml(curVer)}</div><div class="kpi-sub">${escapeHtml(curName)}</div></div>`;
@@ -2809,12 +3621,14 @@ export async function runStrategyOptimize(apply) {
   statusEl.textContent = apply ? '正在分析本地验卦样本并生成/应用新策略版本…' : '正在分析本地验卦样本并生成优化诊断提案…';
 
   try {
-    const res = await apiJson('/api/strategy/optimize', {
-      triggerType: 'manual',
-      apply,
-      preferAi,
-      focusNote: focusNote || undefined
-    });
+    const res = isBrowserStorageMode()
+      ? await state.localClient.runLocalOptimization({ apply, focusNote })
+      : await apiJson('/api/strategy/optimize', {
+          triggerType: 'manual',
+          apply,
+          preferAi,
+          focusNote: focusNote || undefined
+        });
 
     if (res.needsFeedback || res.skipped || res.needsMoreData || res.ok === false) {
       statusEl.textContent = res.message || '请先在「卦簿与验卦」完成至少 1 条验卦反馈后再运行策略优化。';
@@ -2861,7 +3675,13 @@ export async function handleAiConfigCardAction(evt) {
   } else if (evt.target.closest('.btn-cfg-test-one')) {
     showToast(`正在探测「${cfg.name}」连通性…`);
     try {
-      const res = await apiJson('/api/ai/test', { configId: cfgId, id: cfgId });
+      let res;
+      if (isBrowserStorageMode()) {
+        const fullCfg = await state.localClient.getAiConfigById(cfgId, { includeSecret: true });
+        res = await probeBrowserDirectAi(fullCfg, 'test');
+      } else {
+        res = await apiJson('/api/ai/test', { configId: cfgId, id: cfgId });
+      }
       showToast(res.ok
         ? `「${cfg.name}」连通成功（${res.latencyMs ?? 0} ms）`
         : `「${cfg.name}」连通失败：${res.error || '请检查地址与密钥'}`);
@@ -2870,7 +3690,8 @@ export async function handleAiConfigCardAction(evt) {
     }
   } else if (evt.target.closest('.btn-cfg-activate')) {
     try {
-      await apiJson(`/api/ai/configs/${cfgId}/activate`, {});
+      if (isBrowserStorageMode()) await state.localClient.activateAiConfig(cfgId);
+      else await apiJson(`/api/ai/configs/${cfgId}/activate`, {});
       showToast(`已激活 AI 服务「${cfg.name}」`);
       await loadAiConfigs();
     } catch (err) {
@@ -2878,7 +3699,8 @@ export async function handleAiConfigCardAction(evt) {
     }
   } else if (evt.target.closest('.btn-cfg-delete')) {
     try {
-      await apiJson(`/api/ai/configs/${cfgId}`, undefined, 'DELETE');
+      if (isBrowserStorageMode()) await state.localClient.deleteAiConfig(cfgId);
+      else await apiJson(`/api/ai/configs/${cfgId}`, undefined, 'DELETE');
       showToast(`已删除 AI 配置「${cfg.name}」`);
       if (Number(document.getElementById('ai-cfg-id').value) === cfgId) {
         resetAiConfigForm();
@@ -2903,11 +3725,38 @@ export async function initApp() {
   }
   document.documentElement.setAttribute('data-theme', savedTheme);
   document.getElementById('theme-toggle-label').textContent = savedTheme === 'dark' ? '宣纸' : '曜墨';
+  const metaThemeEl = document.getElementById('meta-theme-color');
+  if (metaThemeEl) metaThemeEl.setAttribute('content', savedTheme === 'dark' ? '#141311' : '#F5F0E6');
 
-  // 1. 顶栏导航、全局 AI 快捷抽屉、主题与锁定原盘
-  document.querySelectorAll('.nav-tab').forEach((btn) => {
+  // 1. 顶栏导航、手机底部导航栏、账号/同步抽屉、AI 抽屉、主题与锁定原盘
+  document.querySelectorAll('.nav-tab, .mobile-tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
+  document.getElementById('btn-account-status').addEventListener('click', () => openAccountDrawer());
+  document.getElementById('btn-account-drawer-close').addEventListener('click', closeAccountDrawer);
+  document.getElementById('account-drawer-backdrop').addEventListener('click', closeAccountDrawer);
+  const accountDrawerEl = document.getElementById('account-drawer');
+  accountDrawerEl.addEventListener('transitionend', (evt) => {
+    if (evt.target === accountDrawerEl && evt.propertyName === 'transform' && state.accountDrawerOpen) {
+      window.clearTimeout(state.accountDrawerSettleTimer);
+      state.accountDrawerSettleTimer = null;
+      accountDrawerEl.classList.add('is-settled');
+    }
+  });
+  document.getElementById('storage-mode-cards').addEventListener('click', (evt) => {
+    const btn = evt.target.closest('[data-storage-mode]');
+    if (btn) switchStorageMode(btn.dataset.storageMode);
+  });
+  document.getElementById('btn-auth-mode-login').addEventListener('click', () => setAuthFormMode('login'));
+  document.getElementById('btn-auth-mode-register').addEventListener('click', () => setAuthFormMode('register'));
+  document.getElementById('auth-form').addEventListener('submit', handleAuthSubmit);
+  document.getElementById('btn-sync-now').addEventListener('click', handleSyncNow);
+  document.getElementById('account-sync-ai-keys').addEventListener('change', (evt) => {
+    state.storagePrefs = saveStoragePrefs({ syncAiKeys: evt.target.checked });
+  });
+  document.getElementById('profile-update-form').addEventListener('submit', handleProfileUpdate);
+  document.getElementById('btn-auth-logout').addEventListener('click', handleAuthLogout);
+
   document.getElementById('btn-ai-status').addEventListener('click', () => openAiDrawer());
   document.getElementById('btn-ai-drawer-close').addEventListener('click', closeAiDrawer);
   document.getElementById('ai-drawer-backdrop').addEventListener('click', closeAiDrawer);
@@ -2928,6 +3777,7 @@ export async function initApp() {
     const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', next);
     document.getElementById('theme-toggle-label').textContent = next === 'dark' ? '宣纸' : '曜墨';
+    if (metaThemeEl) metaThemeEl.setAttribute('content', next === 'dark' ? '#141311' : '#F5F0E6');
     try {
       localStorage.setItem(THEME_STORAGE_KEY, next);
     } catch {
@@ -3069,13 +3919,21 @@ export async function initApp() {
   document.getElementById('btn-export-html').addEventListener('click', async () => {
     if (!state.currentChart) return;
     try {
-      const res = await fetch('/api/export-html', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(state.currentChart)
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const htmlText = await res.text();
+      let htmlText;
+      if (isBrowserStorageMode()) {
+        htmlText = exportOfflineChartHtml(state.currentChart, {
+          interpretations: state.currentInterpretations,
+          verification: state.currentVerification
+        });
+      } else {
+        const res = await fetch('/api/export-html', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(state.currentChart)
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        htmlText = await res.text();
+      }
       const blob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -3130,13 +3988,14 @@ export async function initApp() {
   // 4. 全局快捷键（Ctrl/Cmd+Enter 快捷起卦或发追问，Esc 关闭抽屉/浮窗）与验卦表单委托
   document.addEventListener('keydown', (evt) => {
     if (evt.key === 'Escape') {
-      if (state.aiDrawerOpen) closeAiDrawer();
+      if (state.accountDrawerOpen) closeAccountDrawer();
+      else if (state.aiDrawerOpen) closeAiDrawer();
       else closeRulePopover();
       return;
     }
 
     if ((evt.ctrlKey || evt.metaKey) && evt.key === 'Enter') {
-      if (state.aiDrawerOpen) return;
+      if (state.aiDrawerOpen || state.accountDrawerOpen) return;
       if (state.activeView === 'cast') {
         evt.preventDefault();
         if (state.method === 'manual') {
@@ -3189,7 +4048,7 @@ export async function initApp() {
 
   // 5. 古籍规则浮窗交互
   document.addEventListener('mouseover', (evt) => {
-    if (state.aiDrawerOpen) return;
+    if (state.aiDrawerOpen || state.accountDrawerOpen) return;
     const ruleBtn = evt.target.closest('[data-rule]');
     if (ruleBtn && !state.popoverPinned) {
       openRulePopover(ruleBtn, ruleBtn.dataset.rule, false);
@@ -3238,11 +4097,16 @@ export async function initApp() {
     if (card) openLibraryHexagram(Number(card.dataset.hexNum));
   });
   document.getElementById('lib-detail').addEventListener('click', (evt) => {
+    if (evt.target.closest('.btn-lib-mobile-back')) {
+      state.mobileLibDetailOpen = false;
+      document.getElementById('library-layout').classList.remove('is-mobile-detail-open');
+      return;
+    }
     const jump = evt.target.closest('[data-jump-hex]');
     if (jump) openLibraryHexagram(Number(jump.dataset.jumpHex));
   });
 
-  // 7. SQLite 卦簿主从双栏交互
+  // 7. 卦簿主从双栏与手机端列表↔详情交互
   document.getElementById('ledger-mode-filters').addEventListener('click', (evt) => {
     const btn = evt.target.closest('[data-ledger-mode]');
     if (!btn) return;
@@ -3267,9 +4131,19 @@ export async function initApp() {
     state.selectedLedgerId = row.dataset.ledgerId;
     renderLedgerMasterList();
     renderLedgerDetail(state.selectedLedgerId);
+    if (window.innerWidth <= 768) {
+      state.mobileLedgerDetailOpen = true;
+      document.getElementById('ledger-master-detail').classList.add('is-mobile-detail-open');
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
   });
 
   document.getElementById('ledger-detail').addEventListener('click', async (evt) => {
+    if (evt.target.closest('.btn-ledger-mobile-back')) {
+      state.mobileLedgerDetailOpen = false;
+      document.getElementById('ledger-master-detail').classList.remove('is-mobile-detail-open');
+      return;
+    }
     const openBtn = evt.target.closest('.btn-ledger-open');
     if (openBtn) {
       await openSavedReading(openBtn.dataset.chartId);
@@ -3279,8 +4153,11 @@ export async function initApp() {
     if (delBtn) {
       const chartId = delBtn.dataset.chartId;
       try {
-        await apiJson(`/api/readings/${encodeURIComponent(chartId)}`, undefined, 'DELETE');
-        showToast('已从 SQLite 卦簿永久删除');
+        if (isBrowserStorageMode()) await state.localClient.deleteReading(chartId);
+        else await apiJson(`/api/readings/${encodeURIComponent(chartId)}`, undefined, 'DELETE');
+        state.mobileLedgerDetailOpen = false;
+        document.getElementById('ledger-master-detail').classList.remove('is-mobile-detail-open');
+        showToast(`已从${getStorageLabel()}删除该卦录`);
         await loadLedgerReadings();
       } catch (err) {
         showToast(`删除失败：${err.message}`);
@@ -3292,10 +4169,12 @@ export async function initApp() {
     const items = checkLegacyLocalLedger();
     if (!items.length) return;
     try {
-      const res = await apiJson('/api/readings/import', { items });
+      const res = isBrowserStorageMode()
+        ? await state.localClient.importReadings(items)
+        : await apiJson('/api/readings/import', { items });
       localStorage.removeItem(LEGACY_LEDGER_STORAGE_KEY);
       document.getElementById('ledger-migrate-banner').classList.add('is-hidden');
-      showToast(`已成功迁移 ${res.imported ?? items.length} 条旧卦录至 SQLite`);
+      showToast(`已成功迁移 ${res.imported ?? items.length} 条旧卦录至${getStorageLabel()}`);
       loadLedgerReadings();
     } catch (err) {
       showToast(`迁移失败：${err.message}`);
@@ -3309,16 +4188,20 @@ export async function initApp() {
   document.getElementById('btn-ledger-export').addEventListener('click', async () => {
     try {
       const fullList = await Promise.all(
-        state.readings.map((r) => apiJson(`/api/readings/${encodeURIComponent(r.chartId)}`))
+        state.readings.map((r) => (
+          isBrowserStorageMode()
+            ? state.localClient.getReading(r.chartId)
+            : apiJson(`/api/readings/${encodeURIComponent(r.chartId)}`)
+        ))
       );
-      const blob = new Blob([JSON.stringify(fullList, null, 2)], { type: 'application/json;charset=utf-8' });
+      const blob = new Blob([JSON.stringify(fullList.filter(Boolean), null, 2)], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `易道卷宗-SQLite卦簿备份-${new Date().toISOString().slice(0, 10)}.json`;
+      link.download = `易道卷宗-卦簿备份-${new Date().toISOString().slice(0, 10)}.json`;
       link.click();
       URL.revokeObjectURL(url);
-      showToast(`已导出 ${fullList.length} 条 SQLite 卦簿备份`);
+      showToast(`已导出 ${fullList.length} 条卦簿备份`);
     } catch (err) {
       showToast(`导出失败：${err.message}`);
     }
@@ -3332,7 +4215,9 @@ export async function initApp() {
     try {
       const parsed = JSON.parse(await file.text());
       if (!Array.isArray(parsed)) throw new Error('JSON 根结构必须为数组');
-      const res = await apiJson('/api/readings/import', { items: parsed });
+      const res = isBrowserStorageMode()
+        ? await state.localClient.importReadings(parsed)
+        : await apiJson('/api/readings/import', { items: parsed });
       showToast(`导入成功：入库 ${res.imported ?? 0} 条，跳过 ${res.skipped ?? 0} 条`);
       loadLedgerReadings();
     } catch (err) {
@@ -3423,7 +4308,9 @@ export async function initApp() {
     saveBtn.disabled = true;
     saveBtn.textContent = '保存中…';
     try {
-      const saved = await apiJson('/api/ai/configs', payload);
+      const saved = isBrowserStorageMode()
+        ? { config: await state.localClient.upsertAiConfig(payload) }
+        : await apiJson('/api/ai/configs', payload);
       if (saved.config?.id) {
         document.getElementById('ai-cfg-id').value = String(saved.config.id);
         document.getElementById('ai-form-heading').textContent = `编辑配置 · ${saved.config.name}`;
@@ -3466,7 +4353,13 @@ export async function initApp() {
     testBtn.disabled = true;
     testBtn.textContent = '探测中…';
     try {
-      const res = await apiJson('/api/ai/test', payload);
+      let res;
+      if (isBrowserStorageMode()) {
+        const stored = idVal ? await state.localClient.getAiConfigById(Number(idVal), { includeSecret: true }) : null;
+        res = await probeBrowserDirectAi({ ...payload, apiKey: payload.apiKey || stored?.apiKey || '' }, 'test');
+      } else {
+        res = await apiJson('/api/ai/test', payload);
+      }
       if (res.ok) {
         resultEl.className = 'ai-test-result is-ok';
         resultEl.textContent = `连通成功（${res.latencyMs ?? 0} ms）· 模型：${res.model || payload.model} · 回执：${res.reply || 'OK'}`;
@@ -3486,10 +4379,45 @@ export async function initApp() {
   document.getElementById('ai-drawer-configs-list').addEventListener('click', handleAiConfigCardAction);
   document.getElementById('strategy-ai-configs-list').addEventListener('click', handleAiConfigCardAction);
 
-  // 9. 策略演进中心优化提案与版本回滚事件
+  // 9. 策略演进中心优化提案、版本回滚与本机 Harness Skill 一键安装事件
   document.getElementById('btn-refresh-analytics').addEventListener('click', () => loadStrategyCenter());
   document.getElementById('btn-opt-propose').addEventListener('click', () => runStrategyOptimize(false));
   document.getElementById('btn-opt-apply').addEventListener('click', () => runStrategyOptimize(true));
+
+  document.getElementById('btn-skill-scan').addEventListener('click', () => loadSkillHarnesses());
+  document.getElementById('btn-skill-install-detected').addEventListener('click', () => {
+    installSkillTargets({ targets: ['detected'] });
+  });
+  document.getElementById('btn-skill-install-selected').addEventListener('click', () => {
+    const selected = [...document.querySelectorAll('#skill-harness-list .skill-target-checkbox:checked')].map((el) => el.value);
+    if (!selected.length) {
+      showToast('请先勾选至少一个目标 Harness');
+      return;
+    }
+    installSkillTargets({ targets: selected });
+  });
+  document.getElementById('btn-skill-install-custom').addEventListener('click', () => {
+    const customDir = document.getElementById('skill-custom-dir').value.trim();
+    if (!customDir) {
+      showToast('请输入自定义安装目录路径');
+      return;
+    }
+    installSkillTargets({ customDir });
+  });
+  document.getElementById('skill-harness-list').addEventListener('click', (evt) => {
+    const card = evt.target.closest('[data-harness-id]');
+    if (!card) return;
+    const id = card.dataset.harnessId;
+    if (evt.target.closest('.btn-skill-install-one')) {
+      installSkillTargets({ targets: [id] });
+    } else if (evt.target.closest('.btn-skill-uninstall-one')) {
+      uninstallSkillTarget(id);
+    }
+  });
+  document.getElementById('skill-platform-notice').addEventListener('click', (evt) => {
+    const btn = evt.target.closest('[data-copy-cli]');
+    if (btn) copyText(btn.dataset.copyCli, '已复制一键安装 CLI 命令');
+  });
 
   document.getElementById('optimization-runs-list').addEventListener('click', async (evt) => {
     const card = evt.target.closest('[data-run-id]');
@@ -3497,7 +4425,9 @@ export async function initApp() {
     const runId = Number(card.dataset.runId);
     if (evt.target.closest('.btn-apply-proposal')) {
       try {
-        const res = await apiJson(`/api/strategy/optimizations/${runId}/apply`, {});
+        const res = isBrowserStorageMode()
+          ? await state.localClient.applyLocalOptimization(runId)
+          : await apiJson(`/api/strategy/optimizations/${runId}/apply`, {});
         const verNum = res.appliedStrategy?.version || res.strategy?.version || '';
         showToast(`提案 #${runId} 已采纳并激活为 v${verNum}`);
         await loadStrategyCenter();
@@ -3506,7 +4436,8 @@ export async function initApp() {
       }
     } else if (evt.target.closest('.btn-reject-proposal')) {
       try {
-        await apiJson(`/api/strategy/optimizations/${runId}/reject`, {});
+        if (isBrowserStorageMode()) await state.localClient.rejectLocalOptimization(runId);
+        else await apiJson(`/api/strategy/optimizations/${runId}/reject`, {});
         showToast(`已驳回提案 #${runId}`);
         await loadStrategyCenter();
       } catch (err) {
@@ -3520,7 +4451,9 @@ export async function initApp() {
     if (!item || !evt.target.closest('.btn-rollback-version')) return;
     const verId = Number(item.dataset.versionId);
     try {
-      const res = await apiJson(`/api/strategy/versions/${verId}/activate`, {});
+      const res = isBrowserStorageMode()
+        ? { strategy: await state.localClient.activateStrategyVersion(verId) }
+        : await apiJson(`/api/strategy/versions/${verId}/activate`, {});
       showToast(`已回滚并激活策略 v${res.strategy?.version || verId}`);
       await loadStrategyCenter();
     } catch (err) {
@@ -3528,14 +4461,36 @@ export async function initApp() {
     }
   });
 
-  // 10. 初始化视觉状态与元数据加载
+  // 10. 初始化视觉状态、PWA Service Worker 注册与元数据加载（服务端不可达时自动无感切入离线 IndexedDB 模式）
   renderCoinTray(['待', '待', '待'], false);
   selectSchool('liuyao');
   updateCalendarSummary();
   renderModernAiControls();
 
+  if ('serviceWorker' in navigator && /^https?:$/i.test(window.location.protocol) && window.location.hostname !== 'appassets.androidplatform.net') {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
   try {
-    const meta = await apiJson('/api/meta');
+    let meta;
+    try {
+      meta = await apiJson('/api/meta');
+      state.backendAvailable = true;
+      state.runtimeMode = meta.runtimeMode || 'local-app';
+      state.supportsLocalHarnessInstall = meta.supportsLocalHarnessInstall !== false;
+      if (meta.auth?.authenticated && meta.auth.user) {
+        state.storagePrefs = saveStoragePrefs({ user: meta.auth.user });
+      } else if (!state.storagePrefs.remoteServerUrl && state.storagePrefs.token && meta.auth && !meta.auth.authenticated) {
+        state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+      }
+      if (meta.sync) state.serverSyncState = meta.sync;
+    } catch {
+      state.backendAvailable = false;
+      state.runtimeMode = 'offline';
+      state.supportsLocalHarnessInstall = false;
+      meta = await getOfflineMeta();
+    }
+
     const presetsList = Array.isArray(meta.providerPresets)
       ? meta.providerPresets
       : (meta.providerPresets && typeof meta.providerPresets === 'object' ? Object.values(meta.providerPresets) : FALLBACK_PROVIDER_PRESETS);
@@ -3552,10 +4507,16 @@ export async function initApp() {
       },
       immutableLaws: Array.isArray(meta.immutableLaws) ? meta.immutableLaws : []
     };
-    if (meta.aiStatus) state.aiStatus = meta.aiStatus;
-    if (meta.activeStrategy) {
-      state.activeStrategy = meta.activeStrategy;
-      const cs = meta.activeStrategy.config?.castingStrategy;
+
+    if (isBrowserStorageMode()) {
+      state.activeStrategy = await state.localClient.getActiveStrategy();
+    } else {
+      if (meta.aiStatus) state.aiStatus = meta.aiStatus;
+      if (meta.activeStrategy) state.activeStrategy = meta.activeStrategy;
+    }
+
+    if (state.activeStrategy) {
+      const cs = state.activeStrategy.config?.castingStrategy;
       if (cs && !state.userTouchedCalendar) {
         document.getElementById('cal-use-tst').checked = Boolean(cs.defaultUseTrueSolarTime);
         const targetRadio = document.querySelector(`input[name="dayBoundary"][value="${cs.defaultDayBoundary || 'zi_23'}"]`);
@@ -3586,6 +4547,7 @@ export async function initApp() {
 
     renderModernAiControls();
     renderLibraryGrid();
+    refreshAccountStatus();
     await loadAiConfigs();
     checkLegacyLocalLedger();
   } catch (err) {
