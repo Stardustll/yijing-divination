@@ -13,6 +13,7 @@ import {
   createLocalDataClient,
   loadStoragePrefs,
   normalizeServerUrl,
+  probeServerHealth,
   saveStoragePrefs,
   syncWithAccountServer
 } from './local-store.js';
@@ -54,6 +55,26 @@ const ADMIN_SCOPE_META = {
     label: '全站用户同步升级',
     desc: '同步为全站全部活跃用户创建并激活本次优化策略版本，实现全站统一决策升级。'
   }
+};
+
+const AUDIT_ACTION_META = {
+  'auth.login': { label: '登录成功', tone: 'auth' },
+  'auth.login_failed': { label: '登录失败', tone: 'danger' },
+  'auth.register': { label: '账号注册', tone: 'auth' },
+  'auth.logout': { label: '退出登录', tone: 'auth' },
+  'auth.password_change': { label: '密码变更', tone: 'strategy' },
+  'auth.session_revoke': { label: '会话吊销', tone: 'danger' },
+  'account.export': { label: '个人导出', tone: 'sync' },
+  'sync.merge': { label: '云端同步', tone: 'sync' },
+  'admin.user_create': { label: '新建用户', tone: 'auth' },
+  'admin.user_update': { label: '变更用户', tone: 'strategy' },
+  'admin.user_delete': { label: '删除用户', tone: 'danger' },
+  'admin.reading_delete': { label: '删除卦录', tone: 'danger' },
+  'admin.strategy_optimize': { label: '生成定向提案', tone: 'strategy' },
+  'admin.strategy_apply': { label: '下发定向策略', tone: 'strategy' },
+  'admin.backup_export': { label: '全站脱敏备份', tone: 'strategy' },
+  'skill.install': { label: '安装 Skill', tone: 'sync' },
+  'skill.uninstall': { label: '卸载 Skill', tone: 'danger' }
 };
 
 const SCHOOL_CONFIG = {
@@ -265,6 +286,20 @@ const state = {
   authMode: 'login',
   accountDrawerOpen: false,
   accountDrawerSettleTimer: null,
+  accountSessions: [],
+  confirmModalOpen: false,
+  confirmResolver: null,
+  confirmReturnFocus: null,
+  connection: {
+    online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+    serverHealthy: false,
+    latencyMs: null,
+    healthData: null,
+    rateLimitUntil: 0,
+    rateLimitTimer: null,
+    healthTimer: null,
+    autoSyncing: false
+  },
   skillData: null,
   skillSelfcheckMap: {},
   mobileLibDetailOpen: false,
@@ -282,6 +317,8 @@ const state = {
     readings: [],
     readingsTotal: 0,
     optimizations: [],
+    auditLogs: [],
+    auditTotal: 0,
     userFilter: {
       search: '',
       role: '',
@@ -294,13 +331,17 @@ const state = {
       onlyVerified: false,
       search: ''
     },
+    auditFilter: {
+      action: '',
+      status: '',
+      search: ''
+    },
     selectedUserIds: [],
     selectedChartIds: [],
     selectedChartMeta: {},
     targetScope: 'global_default',
     expandedResetUserId: null,
-    expandedVerifyChartKey: null,
-    confirmDeleteKey: null
+    expandedVerifyChartKey: null
   }
 };
 
@@ -501,7 +542,125 @@ export function showToast(message) {
 }
 
 /**
- * 发起 JSON HTTP 请求并统一解析业务错误响应（同源已登录账号自动附带 Bearer Token）。
+ * 打开企业级宣纸/曜墨内置确认对话框（支持 Esc 关闭、遮罩取消、常规青黛态与危险朱砂态及焦点归还）。
+ * @param {object} options - 确认弹窗配置。
+ * @param {string} options.title - 弹窗标题。
+ * @param {string} options.message - 主要提示内容。
+ * @param {string} [options.detail=''] - 可选补充细节或不可逆警示说明。
+ * @param {string} [options.confirmText='确认'] - 确认按钮文案。
+ * @param {string} [options.cancelText='取消'] - 取消按钮文案。
+ * @param {boolean} [options.danger=false] - true 时启用朱砂危险确认态并默认聚焦取消按钮。
+ * @returns {Promise<boolean>} 用户点击确认返回 true，取消或关闭返回 false。
+ */
+export function openConfirmDialog({
+  title = '确认操作',
+  message = '',
+  detail = '',
+  confirmText = '确认',
+  cancelText = '取消',
+  danger = false
+} = {}) {
+  if (state.confirmModalOpen) closeConfirmDialog(false);
+  state.confirmReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  state.confirmModalOpen = true;
+  closeRulePopover();
+  acquireDrawerScrollLock();
+
+  const modal = document.getElementById('app-confirm-modal');
+  const backdrop = document.getElementById('app-confirm-backdrop');
+  const badgeEl = document.getElementById('confirm-modal-badge');
+  const detailEl = document.getElementById('confirm-modal-detail');
+  const okBtn = document.getElementById('btn-confirm-ok');
+  const cancelBtn = document.getElementById('btn-confirm-cancel');
+
+  modal.classList.toggle('is-danger', Boolean(danger));
+  badgeEl.textContent = danger ? '慎' : '确';
+  document.getElementById('confirm-modal-title').textContent = title;
+  document.getElementById('confirm-modal-message').textContent = message;
+  if (detail) {
+    detailEl.textContent = detail;
+    detailEl.classList.remove('is-hidden');
+  } else {
+    detailEl.textContent = '';
+    detailEl.classList.add('is-hidden');
+  }
+
+  okBtn.textContent = confirmText;
+  okBtn.className = danger ? 'btn-primary' : 'btn-secondary';
+  cancelBtn.textContent = cancelText;
+
+  backdrop.classList.remove('is-hidden');
+  backdrop.setAttribute('aria-hidden', 'false');
+  modal.classList.remove('is-hidden');
+  modal.setAttribute('aria-hidden', 'false');
+  (danger ? cancelBtn : okBtn).focus();
+
+  return new Promise((resolve) => {
+    state.confirmResolver = resolve;
+  });
+}
+
+/**
+ * 关闭内置确认对话框，释放滚动锁并将键盘焦点平滑归还至原触发控件。
+ * @param {boolean} [confirmed=false] - 是否确认执行。
+ * @returns {void}
+ */
+export function closeConfirmDialog(confirmed = false) {
+  if (!state.confirmModalOpen) return;
+  state.confirmModalOpen = false;
+  const modal = document.getElementById('app-confirm-modal');
+  const backdrop = document.getElementById('app-confirm-backdrop');
+  modal.classList.add('is-hidden');
+  modal.setAttribute('aria-hidden', 'true');
+  backdrop.classList.add('is-hidden');
+  backdrop.setAttribute('aria-hidden', 'true');
+  releaseDrawerScrollLockIfIdle();
+
+  const resolver = state.confirmResolver;
+  state.confirmResolver = null;
+  const returnEl = state.confirmReturnFocus;
+  state.confirmReturnFocus = null;
+  if (returnEl && returnEl.isConnected) returnEl.focus();
+  if (resolver) resolver(Boolean(confirmed));
+}
+
+/**
+ * 统一处理服务端限流（HTTP 429）响应，启动温和倒计时提示并同步侧栏状态。
+ * @param {number} retryAfterSec - 服务端建议等待秒数。
+ * @returns {string} 面向用户的温润限流提示文本。
+ */
+export function notifyRateLimit(retryAfterSec) {
+  const sec = Math.max(1, Math.min(300, Number(retryAfterSec) || 10));
+  state.connection.rateLimitUntil = Date.now() + sec * 1000;
+  window.clearInterval(state.connection.rateLimitTimer);
+  updateConnectionStatusUi();
+  state.connection.rateLimitTimer = window.setInterval(() => {
+    if (Date.now() >= state.connection.rateLimitUntil) {
+      state.connection.rateLimitUntil = 0;
+      window.clearInterval(state.connection.rateLimitTimer);
+      state.connection.rateLimitTimer = null;
+    }
+    updateConnectionStatusUi();
+  }, 1000);
+  return `请求过于频繁，服务限流保护中，请于 ${sec} 秒后再试`;
+}
+
+/**
+ * 在检测到登录凭证失效（HTTP 401）时平滑回退至未登录态并完整保留本机记录。
+ * @returns {void}
+ */
+export function handleAuthExpiredSession() {
+  if (!state.storagePrefs.token && !state.storagePrefs.user) return;
+  state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+  state.accountSessions = [];
+  state.aiConfigsLoaded = false;
+  resetAdminRuntimeState();
+  refreshAccountStatus();
+  showToast('登录凭证已失效，本机记录已妥善保留，请重新登录');
+}
+
+/**
+ * 发起 JSON HTTP 请求并统一解析企业级状态码（401 平滑回退、429 温润限流倒计时、413 体积提示与网络断连感知）。
  * @param {string} url - 接口相对路径或完整 URL。
  * @param {object} [payload] - 若提供则序列化为 JSON 请求体。
  * @param {string} [method] - 显式 HTTP 方法（缺省时无 body 为 GET，有 body 为 POST）。
@@ -527,10 +686,48 @@ export async function apiJson(url, payload, method, opts = {}) {
     headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(payload);
   }
-  const res = await fetch(url, options);
-  const data = await res.json();
+
+  let res;
+  try {
+    res = await fetch(url, options);
+  } catch {
+    state.connection.online = typeof navigator === 'undefined' ? false : navigator.onLine !== false;
+    state.connection.serverHealthy = false;
+    updateConnectionStatusUi();
+    const netErr = new Error('当前无法连接服务端，已保留本机暂存能力');
+    netErr.isNetworkError = true;
+    throw netErr;
+  }
+
+  const ct = res.headers.get('content-type') || '';
+  const data = ct.includes('application/json') ? await res.json() : {};
   if (!res.ok) {
-    throw new Error(data.error || `请求失败（HTTP ${res.status}）`);
+    if (res.status === 429) {
+      const hdrSec = Number.parseInt(res.headers.get('retry-after') || '', 10);
+      const waitSec = Number.isFinite(hdrSec) && hdrSec > 0 ? hdrSec : Number(data.retryAfterSec || 10);
+      const msg = notifyRateLimit(waitSec);
+      const err = new Error(msg);
+      err.status = 429;
+      err.retryAfterSec = waitSec;
+      throw err;
+    }
+    if (res.status === 413) {
+      const err = new Error('提交内容超出服务端体积上限（2MB），请精简后再试');
+      err.status = 413;
+      throw err;
+    }
+    if (res.status === 401) {
+      const isAuthEntry = /\/api\/auth\/(login|register)/.test(url);
+      if (!isAuthEntry && !opts.skipAuthReset) {
+        handleAuthExpiredSession();
+      }
+      const err = new Error(isAuthEntry ? (data.error || '用户名或密码错误') : '登录凭证已失效，请重新登录');
+      err.status = 401;
+      throw err;
+    }
+    const err = new Error(data.error || `请求未能完成（HTTP ${res.status}）`);
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -688,6 +885,155 @@ export function formatStrategyParamVal(val) {
 }
 
 /**
+ * 根据实时网络态、`/api/health` 探针延迟、限流倒计时与待同步条数更新侧栏底部状态胶囊与用户中心延迟指示。
+ * @returns {void}
+ */
+export function updateConnectionStatusUi() {
+  const cardEl = document.getElementById('sidebar-status-card');
+  const dotEl = document.getElementById('sidebar-status-dot');
+  const textEl = document.getElementById('sidebar-status-text');
+  const latencyEl = document.getElementById('account-health-latency');
+  if (!cardEl || !dotEl || !textEl) return;
+
+  const conn = state.connection;
+  const activeUser = getActiveUser();
+  const isAdmin = isCurrentUserAdmin();
+  const pending = Math.max(0, Number(state.storagePrefs.pendingSyncCount || 0));
+  const rateRemSec = conn.rateLimitUntil > Date.now()
+    ? Math.max(1, Math.ceil((conn.rateLimitUntil - Date.now()) / 1000))
+    : 0;
+  const msText = conn.latencyMs ? ` · ${conn.latencyMs}ms` : '';
+
+  let dotCls = 'status-dot is-offline';
+  let label = '本机暂存就绪';
+  let warnBox = false;
+  let latencyLabel = '纯本机模式';
+
+  if (rateRemSec > 0) {
+    dotCls = 'status-dot is-warn';
+    label = `限流保护 · ${rateRemSec}s`;
+    warnBox = true;
+    latencyLabel = `限流冷却中（${rateRemSec}s）`;
+  } else if (conn.autoSyncing) {
+    dotCls = 'status-dot is-checking';
+    label = '云端自动同步中…';
+    latencyLabel = '正在自动同步…';
+  } else if (!conn.online || (state.backendAvailable && !conn.serverHealthy && conn.latencyMs !== null)) {
+    dotCls = pending > 0 || activeUser ? 'status-dot is-warn' : 'status-dot is-offline';
+    warnBox = pending > 0 || Boolean(activeUser);
+    label = pending > 0
+      ? `离线暂存（待同步 ${pending} 条）`
+      : (activeUser ? '离线暂存（待重连）' : '本机暂存就绪');
+    latencyLabel = '当前离线（本机暂存）';
+  } else if (conn.serverHealthy) {
+    if (pending > 0 && activeUser) {
+      dotCls = 'status-dot is-warn';
+      warnBox = true;
+      label = `待同步 ${pending} 条${msText}`;
+    } else if (activeUser || state.serverSyncState?.connected) {
+      dotCls = 'status-dot is-online';
+      label = `${isAdmin ? '云端管理在线' : '云端已同步'}${msText}`;
+    } else {
+      dotCls = 'status-dot is-online';
+      label = `${state.runtimeMode === 'desktop' ? '本机服务就绪' : '本机暂存就绪'}${msText}`;
+    }
+    const vaultTag = conn.healthData?.db?.encryptedVault ? ' · 密钥库已加密' : '';
+    latencyLabel = `在线 · ${conn.latencyMs || 1} ms${vaultTag}`;
+  } else {
+    dotCls = pending > 0 ? 'status-dot is-warn' : 'status-dot is-offline';
+    warnBox = pending > 0;
+    label = pending > 0 ? `离线暂存（待同步 ${pending} 条）` : '本机暂存就绪';
+    latencyLabel = state.backendAvailable ? '等待探测…' : '离线本机暂存';
+  }
+
+  dotEl.className = dotCls;
+  textEl.textContent = label;
+  cardEl.classList.toggle('is-warn-state', warnBox);
+  const protoVer = conn.healthData?.protocolVersion ? ` · 协议 v${conn.healthData.protocolVersion}` : '';
+  const vaultTip = conn.healthData?.db?.encryptedVault ? ' · AES-256-GCM 密钥加密已启用' : '';
+  cardEl.title = `${label}${protoVer}${vaultTip}（点击手动探测服务健康）`;
+  if (latencyEl) latencyEl.textContent = latencyLabel;
+}
+
+/**
+ * 探测 `/api/health` 延迟与健康态；网络恢复且存在待同步脏记录时自动静默执行带退避重试的双向增量同步。
+ * @param {object} [options] - 探针选项。
+ * @param {boolean} [options.silent=true] - 为 false 时在探测后向用户弹出明确状态提示。
+ * @param {boolean} [options.autoSyncOnRecover=false] - 探测连通且已登录时是否自动触发待同步数据合并。
+ * @returns {Promise<{ok: boolean, latencyMs: number}>} 探测结果摘要。
+ */
+export async function runHealthProbe({ silent = true, autoSyncOnRecover = false } = {}) {
+  const prevHealthy = state.connection.serverHealthy;
+  const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  state.connection.online = onlineNow;
+
+  const canReachServer = state.backendAvailable || Boolean(state.cloudServerUrl) || /^https?:$/i.test(window.location.protocol);
+  if (!onlineNow || !canReachServer) {
+    state.connection.serverHealthy = false;
+    updateConnectionStatusUi();
+    if (!silent) showToast(onlineNow ? '当前为纯单机离线本机暂存模式' : '当前处于离线状态，所有记录自动暂存于本机');
+    return { ok: false, latencyMs: 0 };
+  }
+
+  const base = state.backendAvailable ? '' : state.cloudServerUrl;
+  const res = await probeServerHealth(base);
+  state.connection.serverHealthy = res.ok;
+  state.connection.latencyMs = res.ok ? res.latencyMs : 0;
+  if (res.ok && res.data) {
+    state.connection.healthData = res.data;
+    if (!state.backendAvailable && !base) state.backendAvailable = true;
+  }
+  updateConnectionStatusUi();
+
+  const activeUser = getActiveUser();
+  const hasPending = Number(state.storagePrefs.pendingSyncCount || 0) > 0;
+  const shouldAutoSync = Boolean(
+    res.ok
+    && activeUser
+    && !state.connection.autoSyncing
+    && (hasPending || (autoSyncOnRecover && !prevHealthy))
+  );
+
+  if (shouldAutoSync) {
+    state.connection.autoSyncing = true;
+    updateConnectionStatusUi();
+    try {
+      if (state.backendAvailable && state.serverSyncState?.connected) {
+        const syncRes = await apiJson('/api/sync/run', { syncAiKeys: state.storagePrefs.syncAiKeys });
+        const syncedAt = syncRes.serverTime || new Date().toISOString();
+        state.serverSyncState = { ...state.serverSyncState, lastSyncedAt: syncedAt };
+        state.storagePrefs = saveStoragePrefs({ lastSyncedAt: syncedAt, pendingSyncCount: 0 });
+      } else if (state.storagePrefs.token) {
+        await syncWithAccountServer({
+          localClient: state.localClient,
+          serverUrl: base,
+          token: state.storagePrefs.token,
+          since: '',
+          syncAiKeys: state.storagePrefs.syncAiKeys,
+          maxRetries: 3
+        });
+        state.storagePrefs = loadStoragePrefs();
+      }
+      refreshAccountStatus();
+      showToast('网络恢复，已自动同步至云端账号');
+      if (state.activeView === 'ledger') await loadLedgerReadings();
+    } catch (err) {
+      if (err.status === 401) handleAuthExpiredSession();
+      else if (err.status === 429) notifyRateLimit(err.retryAfterSec || 10);
+    } finally {
+      state.connection.autoSyncing = false;
+      updateConnectionStatusUi();
+    }
+  } else if (!silent) {
+    showToast(res.ok
+      ? `服务健康在线（延迟 ${res.latencyMs} ms）`
+      : '服务端暂不可达，已自动保持本机暂存模式');
+  }
+
+  return { ok: res.ok, latencyMs: res.latencyMs };
+}
+
+/**
  * 同步顶栏右上角登录/用户中心按钮、管理后台导航显隐、侧栏状态与用户中心抽屉内容。
  * @returns {void}
  */
@@ -723,12 +1069,7 @@ export function refreshAccountStatus() {
   document.getElementById('account-role-badge').classList.toggle('is-hidden', !isAdmin);
   document.getElementById('btn-account-goto-admin').classList.toggle('is-hidden', !isAdmin);
 
-  const sidebarStatusEl = document.getElementById('sidebar-status-text');
-  if (sidebarStatusEl) {
-    sidebarStatusEl.textContent = isAdmin
-      ? '管理员模式 · 在线'
-      : (activeUser ? `${getStorageLabel()} · 在线` : `${getStorageLabel()}就绪`);
-  }
+  updateConnectionStatusUi();
 
   const ledgerBadge = document.getElementById('ledger-storage-badge');
   if (ledgerBadge) ledgerBadge.textContent = getStorageLabel();
@@ -754,7 +1095,10 @@ export function refreshAccountStatus() {
       ? '本机数据库已关联云端同步'
       : (isBrowserStorageMode() ? '本机暂存已关联云端同步' : '已连接云端账号');
     document.getElementById('account-conn-badge').textContent = connText;
-    document.getElementById('account-sync-status').textContent = lastSync ? '已同步' : '云端在线';
+    const pending = Number(prefs.pendingSyncCount || 0);
+    document.getElementById('account-sync-status').textContent = pending > 0
+      ? `待同步 ${pending} 条`
+      : (lastSync ? '已同步' : '云端在线');
     document.getElementById('account-last-sync').textContent = lastSync ? String(lastSync).slice(0, 19).replace('T', ' ') : '尚未同步';
     document.getElementById('account-sync-ai-keys').checked = Boolean(prefs.syncAiKeys);
     document.getElementById('profile-display-name').value = displayName;
@@ -1320,11 +1664,11 @@ function acquireDrawerScrollLock() {
 }
 
 /**
- * 当且仅当所有右侧抽屉均已关闭时释放页面滚动锁与宽度补偿。
+ * 当且仅当所有右侧抽屉与内置确认框均已关闭时释放页面滚动锁与宽度补偿。
  * @returns {void}
  */
 function releaseDrawerScrollLockIfIdle() {
-  if (!state.aiDrawerOpen && !state.accountDrawerOpen) {
+  if (!state.aiDrawerOpen && !state.accountDrawerOpen && !state.confirmModalOpen) {
     document.documentElement.classList.remove('drawer-scroll-lock');
     document.documentElement.style.removeProperty('--drawer-scrollbar-comp');
   }
@@ -1445,7 +1789,7 @@ export async function openAccountDrawer() {
   const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
   if (state.backendAvailable && (state.storagePrefs.user || isDesktop)) {
     try {
-      const meRes = await apiJson('/api/auth/me');
+      const meRes = await apiJson('/api/auth/me', undefined, 'GET', { skipAuthReset: true });
       if (meRes.authenticated && meRes.user) {
         state.storagePrefs = saveStoragePrefs({ user: meRes.user });
       } else if (!meRes.sync?.connected && (state.storagePrefs.token || state.storagePrefs.user)) {
@@ -1456,6 +1800,10 @@ export async function openAccountDrawer() {
     } catch {
       // 网络波动时保留已渲染状态
     }
+  }
+  runHealthProbe({ silent: true });
+  if (getActiveUser()) {
+    loadAccountSessions();
   }
 }
 
@@ -1602,13 +1950,17 @@ export async function handleAuthSubmit(evt) {
     }
     refreshAccountStatus();
     await loadAiConfigs();
+    runHealthProbe({ silent: true });
     if (isCurrentUserAdmin()) {
       closeAccountDrawer();
       switchView('admin', 'users');
-    } else if (state.activeView === 'ledger') {
-      await loadLedgerReadings();
-    } else if (state.activeView === 'strategy') {
-      await loadStrategyCenter();
+    } else {
+      loadAccountSessions();
+      if (state.activeView === 'ledger') {
+        await loadLedgerReadings();
+      } else if (state.activeView === 'strategy') {
+        await loadStrategyCenter();
+      }
     }
   } catch (err) {
     msgEl.className = 'ai-test-result is-err';
@@ -1646,14 +1998,15 @@ export async function handleSyncNow() {
       stats = res.stats || { pushed: 0, pulled: 0, merged: 0 };
       const syncedAt = res.serverTime || new Date().toISOString();
       state.serverSyncState = { ...state.serverSyncState, lastSyncedAt: syncedAt };
-      state.storagePrefs = saveStoragePrefs({ lastSyncedAt: syncedAt });
+      state.storagePrefs = saveStoragePrefs({ lastSyncedAt: syncedAt, pendingSyncCount: 0 });
     } else {
       const res = await syncWithAccountServer({
         localClient: state.localClient,
         serverUrl: state.backendAvailable ? '' : state.cloudServerUrl,
         token: state.storagePrefs.token,
         since: '',
-        syncAiKeys
+        syncAiKeys,
+        maxRetries: 3
       });
       stats = res.stats;
       state.storagePrefs = loadStoragePrefs();
@@ -1666,9 +2019,16 @@ export async function handleSyncNow() {
     else if (state.activeView === 'strategy') await loadStrategyCenter();
     showToast(`云端同步完成（上传 ${stats.pushed} / 拉取 ${stats.pulled}）`);
   } catch (err) {
+    let msg = err.message;
+    if (err.status === 401) {
+      handleAuthExpiredSession();
+      msg = '登录凭证已失效，本机记录已保留，请重新登录';
+    } else if (err.status === 429) {
+      msg = notifyRateLimit(err.retryAfterSec || 10);
+    }
     reportEl.className = 'ai-test-result is-err';
-    reportEl.textContent = `同步失败：${err.message}`;
-    showToast(`同步失败：${err.message}`);
+    reportEl.textContent = `同步失败：${msg}`;
+    showToast(`同步失败：${msg}`);
   } finally {
     btn.disabled = false;
     btn.textContent = '立即同步';
@@ -1714,6 +2074,116 @@ export async function handleProfileUpdate(evt) {
 }
 
 /**
+ * 拉取并渲染当前登录账号的全部在线设备会话列表（对接 `GET /api/auth/sessions`）。
+ * @returns {Promise<void>}
+ */
+export async function loadAccountSessions() {
+  const listEl = document.getElementById('account-sessions-list');
+  const countEl = document.getElementById('account-sessions-count');
+  if (!listEl || !countEl) return;
+
+  const activeUser = getActiveUser();
+  const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+  if (!activeUser || (!state.backendAvailable && !base)) {
+    state.accountSessions = [];
+    countEl.textContent = '0 台';
+    listEl.innerHTML = '<div class="ai-empty-hint">纯本机模式下无云端多设备会话。</div>';
+    return;
+  }
+
+  listEl.innerHTML = '<div class="ai-empty-hint">正在读取在线设备会话…</div>';
+  try {
+    const res = await apiJson(`${base}/api/auth/sessions`, undefined, 'GET', { token: state.storagePrefs.token });
+    const items = Array.isArray(res.items) ? res.items : [];
+    state.accountSessions = items;
+    countEl.textContent = `${items.length} 台`;
+
+    if (!items.length) {
+      listEl.innerHTML = '<div class="ai-empty-hint">暂未查询到活跃云端会话。</div>';
+      return;
+    }
+
+    listEl.innerHTML = items.map((s) => {
+      const deviceText = s.deviceLabel || (s.userAgent ? String(s.userAgent).slice(0, 64) : '未知终端设备');
+      const lastSeen = s.lastSeenAt ? String(s.lastSeenAt).slice(0, 19).replace('T', ' ') : (s.createdAt ? String(s.createdAt).slice(0, 19).replace('T', ' ') : '刚刚');
+      const ipText = s.ip || '本地回环';
+      return `<div class="session-device-card${s.isCurrent ? ' is-current' : ''}" data-session-id="${escapeHtml(s.id)}">`
+        + `<div class="session-device-info">`
+        + `<div class="session-device-title-row">`
+        + `<span class="session-device-name">${escapeHtml(deviceText)}</span>`
+        + (s.isCurrent ? '<span class="verify-status-pill is-accurate">当前会话</span>' : '<span class="cat-pill">其他设备</span>')
+        + `</div>`
+        + `<div class="session-device-meta">IP：${escapeHtml(ipText)} · 活跃：${escapeHtml(lastSeen)}</div>`
+        + `</div>`
+        + (!s.isCurrent
+          ? `<div class="session-device-actions"><button type="button" class="btn-danger-outline btn-xs btn-session-revoke">下线该设备</button></div>`
+          : '')
+        + `</div>`;
+    }).join('');
+  } catch (err) {
+    countEl.textContent = '—';
+    listEl.innerHTML = `<div class="ai-empty-hint">获取会话列表暂不可用：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+/**
+ * 导出当前账号或本机全部数据（已登录优先调 `GET /api/account/export`，未登录或离线导出本机 IndexedDB 脱敏完整备份）。
+ * @returns {Promise<void>}
+ */
+export async function handleExportAccountData() {
+  const activeUser = getActiveUser();
+  const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+  const dateTag = new Date().toISOString().slice(0, 10);
+
+  try {
+    let jsonText = '';
+    let sourceLabel = '本机完整备份';
+
+    if (activeUser && (state.backendAvailable || base) && state.connection.online) {
+      const headers = { Accept: 'application/json' };
+      if (state.storagePrefs.token && !state.serverSyncState?.connected) {
+        headers.Authorization = `Bearer ${state.storagePrefs.token}`;
+      }
+      const res = await fetch(`${base}/api/account/export`, {
+        method: 'GET',
+        headers,
+        credentials: base ? 'omit' : 'same-origin'
+      });
+      if (res.status === 401) {
+        handleAuthExpiredSession();
+        return;
+      }
+      if (res.status === 429) {
+        const sec = Number.parseInt(res.headers.get('retry-after') || '', 10) || 10;
+        showToast(notifyRateLimit(sec));
+        return;
+      }
+      if (res.ok) {
+        jsonText = await res.text();
+        sourceLabel = '云端账号全量备份';
+      }
+    }
+
+    if (!jsonText) {
+      const bundle = await state.localClient.exportAccountBundle();
+      jsonText = JSON.stringify(bundle, null, 2);
+      sourceLabel = '本机完整脱敏备份';
+    }
+
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `易道卷宗-个人数据备份-${dateTag}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast(`已导出${sourceLabel} JSON（密钥已脱敏）`);
+  } catch (err) {
+    showToast(`导出个人数据失败：${err.message}`);
+  }
+}
+
+/**
  * 退出当前账号会话，平滑回退至本机存储并完整保留本机副本。
  * @returns {Promise<void>}
  */
@@ -1731,6 +2201,7 @@ export async function handleAuthLogout() {
   }
 
   state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+  state.accountSessions = [];
   state.aiConfigsLoaded = false;
   resetAdminRuntimeState();
   document.getElementById('account-sync-report').classList.add('is-hidden');
@@ -2254,12 +2725,23 @@ export async function submitDivine(extra = {}) {
 
   try {
     let chart;
+    let offlineDegraded = false;
     if (isBrowserStorageMode()) {
       const activeStrat = state.activeStrategy || await state.localClient.getActiveStrategy();
       chart = await divineOffline({ ...body, strategy: activeStrat });
       await state.localClient.saveReading(chart, activeStrat?.id ?? 1);
     } else {
-      chart = await apiJson('/api/divine', body);
+      try {
+        chart = await apiJson('/api/divine', body);
+      } catch (err) {
+        if (!err.isNetworkError) throw err;
+        const activeStrat = state.activeStrategy || await state.localClient.getActiveStrategy();
+        chart = await divineOffline({ ...body, strategy: activeStrat });
+        await state.localClient.saveReading(chart, activeStrat?.id ?? 1);
+        state.storagePrefs = saveStoragePrefs({ pendingSyncCount: Number(state.storagePrefs.pendingSyncCount || 0) + 1 });
+        offlineDegraded = true;
+        updateConnectionStatusUi();
+      }
     }
     state.currentChart = chart;
     state.currentInterpretations = [];
@@ -2272,7 +2754,9 @@ export async function submitDivine(extra = {}) {
     const bianSuffix = chart.hexagrams.bian && chart.hexagrams.bian.number !== chart.hexagrams.ben.number
       ? ` 之 ${chart.hexagrams.bian.fullName}`
       : '';
-    showToast(`已排定原盘并存入${getStorageLabel()}：${chart.hexagrams.ben.fullName}${bianSuffix}`);
+    showToast(offlineDegraded
+      ? `离线暂存原盘（待同步 ${state.storagePrefs.pendingSyncCount} 条）：${chart.hexagrams.ben.fullName}${bianSuffix}`
+      : `已排定原盘并存入${getStorageLabel()}：${chart.hexagrams.ben.fullName}${bianSuffix}`);
 
     if (document.getElementById('cast-auto-ai').checked) {
       switchWorkbenchTab('ai');
@@ -2459,7 +2943,7 @@ export function renderAiReadingPanel() {
     return;
   }
 
-  threadEl.innerHTML = state.currentInterpretations.map((msg) => {
+  threadEl.innerHTML = state.currentInterpretations.map((msg, idx) => {
     const isUser = msg.role === 'user';
     const timeStr = msg.createdAt ? String(msg.createdAt).slice(0, 19).replace('T', ' ') : '';
     const modelLabel = isUser
@@ -2468,7 +2952,10 @@ export function renderAiReadingPanel() {
     return `<article class="ai-msg-card ${isUser ? 'is-user' : 'is-assistant'}">`
       + `<div class="ai-msg-meta">`
       + `<span class="ai-msg-role">${escapeHtml(modelLabel)}</span>`
+      + `<div class="ai-msg-meta-right">`
       + `<span>${escapeHtml(timeStr)}</span>`
+      + (!isUser ? `<button type="button" class="btn-copy-ai-msg" data-copy-ai-idx="${idx}" aria-label="复制此段 AI 解卦内容" title="复制此段 Markdown">复制此段</button>` : '')
+      + `</div>`
       + `</div>`
       + (isUser
         ? `<div>${escapeHtml(msg.content)}</div>`
@@ -2507,7 +2994,7 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
   const streamCard = document.createElement('article');
   streamCard.className = 'ai-msg-card is-assistant is-streaming';
   streamCard.innerHTML =
-    `<div class="ai-msg-meta"><span class="ai-msg-role" id="ai-stream-role">AI 宗师直解 · 连接推演中…</span><span id="ai-stream-status">SSE 流式接收</span></div>`
+    `<div class="ai-msg-meta"><span class="ai-msg-role"><span class="ai-stream-pulse" aria-hidden="true"></span><span id="ai-stream-role">AI 宗师直解 · 连接推演中…</span></span><span id="ai-stream-status">SSE 流式接收</span></div>`
     + `<div class="md-body" id="ai-stream-body"><span class="ai-streaming-cursor"></span></div>`;
   threadEl.appendChild(streamCard);
   threadEl.scrollTop = threadEl.scrollHeight;
@@ -2596,7 +3083,15 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
 
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok) {
-      const errJson = await res.json();
+      const errJson = contentType.includes('application/json') ? await res.json() : {};
+      if (res.status === 429) {
+        const waitSec = Number.parseInt(res.headers.get('retry-after') || '', 10) || Number(errJson.retryAfterSec || 10);
+        throw new Error(notifyRateLimit(waitSec));
+      }
+      if (res.status === 401) {
+        handleAuthExpiredSession();
+        throw new Error('登录凭证已失效，本机记录已保留，请重新登录');
+      }
       throw new Error(errJson.error || `AI 解卦失败（HTTP ${res.status}）`);
     }
 
@@ -2829,16 +3324,27 @@ export async function submitVerificationForm(formBox, chartId) {
       return;
     }
 
+    let offlineDegraded = false;
     if (isBrowserStorageMode()) {
       const saved = await state.localClient.upsertVerification(chartId, { outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes });
       const analytics = await state.localClient.getAnalytics();
       res = { verification: saved, suggestOptimize: analytics.suggestOptimize };
     } else {
-      res = await apiJson(
-        `/api/readings/${encodeURIComponent(chartId)}/verify`,
-        { outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes },
-        'PUT'
-      );
+      try {
+        res = await apiJson(
+          `/api/readings/${encodeURIComponent(chartId)}/verify`,
+          { outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes },
+          'PUT'
+        );
+      } catch (err) {
+        if (!err.isNetworkError) throw err;
+        const saved = await state.localClient.upsertVerification(chartId, { outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes });
+        const analytics = await state.localClient.getAnalytics();
+        state.storagePrefs = saveStoragePrefs({ pendingSyncCount: Number(state.storagePrefs.pendingSyncCount || 0) + 1 });
+        offlineDegraded = true;
+        updateConnectionStatusUi();
+        res = { verification: saved, suggestOptimize: analytics.suggestOptimize };
+      }
     }
     const savedV = res.verification || { outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes };
 
@@ -2871,7 +3377,9 @@ export async function submitVerificationForm(formBox, chartId) {
     } else if (suggestSlot) {
       suggestSlot.innerHTML = '';
     }
-    showToast(`验卦反馈已持久化写入${getStorageLabel()}`);
+    showToast(offlineDegraded
+      ? `离线暂存验卦反馈（待同步 ${state.storagePrefs.pendingSyncCount} 条）`
+      : `验卦反馈已持久化写入${getStorageLabel()}`);
   } catch (err) {
     showToast(`保存验卦失败：${err.message}`);
   } finally {
@@ -3965,6 +4473,14 @@ export async function handleAiConfigCardAction(evt) {
       showToast(`激活失败：${err.message}`);
     }
   } else if (evt.target.closest('.btn-cfg-delete')) {
+    const confirmed = await openConfirmDialog({
+      title: '删除 AI 模型档案',
+      message: `确定要删除 AI 模型配置「${cfg.name}」吗？`,
+      detail: `服务商：${cfg.provider} · 模型：${cfg.model || '未设置'}。删除后需重新录入配置与 API Key。`,
+      confirmText: '确认删除',
+      danger: true
+    });
+    if (!confirmed) return;
     try {
       if (isBrowserStorageMode()) await state.localClient.deleteAiConfig(cfgId);
       else await apiJson(`/api/ai/configs/${cfgId}`, undefined, 'DELETE');
@@ -3993,22 +4509,23 @@ export function resetAdminRuntimeState() {
   state.admin.readings = [];
   state.admin.readingsTotal = 0;
   state.admin.optimizations = [];
+  state.admin.auditLogs = [];
+  state.admin.auditTotal = 0;
   state.admin.selectedUserIds = [];
   state.admin.selectedChartIds = [];
   state.admin.selectedChartMeta = {};
   state.admin.expandedResetUserId = null;
   state.admin.expandedVerifyChartKey = null;
-  state.admin.confirmDeleteKey = null;
 }
 
 /**
- * 切换管理后台三大功能子页签（用户管理 / 用户数据稽核 / 选定样本决策更新）。
- * @param {'users'|'data'|'decision'} tabId - 目标管理子页签标识。
+ * 切换管理后台四大功能子页签（用户管理 / 用户数据稽核 / 选定样本决策更新 / 安全审计日志）。
+ * @param {'users'|'data'|'decision'|'audit'} tabId - 目标管理子页签标识。
  * @param {boolean} [autoLoad=true] - 切换后是否自动刷新该子页签数据。
  * @returns {void}
  */
 export function switchAdminTab(tabId, autoLoad = true) {
-  const nextTab = ['users', 'data', 'decision'].includes(tabId) ? tabId : 'users';
+  const nextTab = ['users', 'data', 'decision', 'audit'].includes(tabId) ? tabId : 'users';
   state.admin.tab = nextTab;
   document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
     const active = btn.dataset.adminTab === nextTab;
@@ -4026,6 +4543,7 @@ export function switchAdminTab(tabId, autoLoad = true) {
   if (nextTab === 'users') loadAdminUsers();
   else if (nextTab === 'data') loadAdminReadings();
   else if (nextTab === 'decision') loadAdminOptimizations();
+  else if (nextTab === 'audit') loadAdminAuditLogs();
 }
 
 /**
@@ -4056,7 +4574,7 @@ export async function loadAdminOverviewOnly() {
 }
 
 /**
- * 并发拉取管理后台全部核心数据（总览 KPI、用户列表、数据稽核列表、定向决策审计日志）。
+ * 并发拉取管理后台全部核心数据（总览 KPI、用户列表、数据稽核列表、定向决策审计、安全审计日志）。
  * @returns {Promise<void>}
  */
 export async function loadAdminDashboard() {
@@ -4066,7 +4584,8 @@ export async function loadAdminDashboard() {
       loadAdminOverviewOnly(),
       loadAdminUsers(),
       loadAdminReadings(),
-      loadAdminOptimizations()
+      loadAdminOptimizations(),
+      loadAdminAuditLogs()
     ]);
     renderAdminCohortSummary();
   } catch (err) {
@@ -4126,6 +4645,149 @@ export async function loadAdminOptimizations() {
   const res = await apiJson('/api/admin/strategy/optimizations');
   state.admin.optimizations = Array.isArray(res.items) ? res.items : (Array.isArray(res) ? res : []);
   renderAdminOptimizations();
+}
+
+/**
+ * 按操作类型、执行状态与关键词拉取全站安全审计日志（对接 `GET /api/admin/audit-logs`）。
+ * @returns {Promise<void>}
+ */
+export async function loadAdminAuditLogs() {
+  if (!isCurrentUserAdmin()) return;
+  const f = state.admin.auditFilter;
+  const params = new URLSearchParams();
+  if (f.action) params.set('action', f.action);
+  if (f.status) params.set('status', f.status);
+  if (f.search.trim()) params.set('search', f.search.trim());
+  params.set('limit', '100');
+
+  try {
+    const res = await apiJson(`/api/admin/audit-logs?${params.toString()}`);
+    state.admin.auditLogs = Array.isArray(res.items) ? res.items : (Array.isArray(res) ? res : []);
+    state.admin.auditTotal = Number.isFinite(res.total) ? res.total : state.admin.auditLogs.length;
+    renderAdminAuditLogs();
+  } catch (err) {
+    state.admin.auditLogs = [];
+    state.admin.auditTotal = 0;
+    renderAdminAuditLogs(err.message);
+  }
+}
+
+/**
+ * 渲染管理后台第 4 子页签「安全审计日志」紧凑表格与语义动作徽章。
+ * @param {string} [errorMsg=''] - 可选拉取异常文案。
+ * @returns {void}
+ */
+export function renderAdminAuditLogs(errorMsg = '') {
+  const logs = state.admin.auditLogs || [];
+  const total = state.admin.auditTotal || logs.length;
+  const badgeEl = document.getElementById('admin-tab-audit-badge');
+  const summaryEl = document.getElementById('admin-audit-summary');
+  const tbodyEl = document.getElementById('admin-audit-table-body');
+  const emptyEl = document.getElementById('admin-audit-empty');
+  const wrapEl = tbodyEl?.closest('.admin-audit-table-wrap');
+  if (!tbodyEl || !emptyEl) return;
+
+  badgeEl.textContent = String(total);
+  summaryEl.textContent = errorMsg ? `加载提示：${errorMsg}` : `共 ${total} 条审计记录`;
+
+  if (!logs.length) {
+    tbodyEl.innerHTML = '';
+    if (wrapEl) wrapEl.classList.add('is-hidden');
+    emptyEl.classList.remove('is-hidden');
+    return;
+  }
+
+  if (wrapEl) wrapEl.classList.remove('is-hidden');
+  emptyEl.classList.add('is-hidden');
+
+  tbodyEl.innerHTML = logs.map((row) => {
+    const timeText = (row.createdAt || row.created_at || '').slice(0, 19).replace('T', ' ');
+    const actor = row.actorUsername || row.actor_username || row.actorId || row.actor_id || '系统';
+    const actionKey = row.action || '';
+    const actionMeta = AUDIT_ACTION_META[actionKey] || { label: actionKey || '未知动作', tone: '' };
+    const statusRaw = String(row.status || 'ok').toLowerCase();
+    const isOk = statusRaw === 'ok' || statusRaw === 'success';
+    const targetType = row.targetType || row.target_type || '';
+    const targetId = row.targetId || row.target_id || '';
+    const targetText = targetType || targetId ? `${targetType}${targetType && targetId ? ':' : ''}${targetId}` : '—';
+    const ipText = row.ip || '—';
+    const reqId = row.requestId || row.request_id || '';
+    const shortReqId = reqId ? reqId.slice(0, 8) : '';
+    const rawDetail = row.detail !== undefined
+      ? row.detail
+      : (row.detail_json ? row.detail_json : '');
+    let detailSummary = '—';
+    if (rawDetail && typeof rawDetail === 'object') {
+      const pairs = Object.entries(rawDetail)
+        .filter(([, v]) => v !== undefined && v !== null && v !== '')
+        .slice(0, 5)
+        .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
+      detailSummary = pairs.length ? pairs.join(' · ') : '—';
+    } else if (typeof rawDetail === 'string' && rawDetail.trim()) {
+      detailSummary = rawDetail.trim();
+    }
+
+    return `<tr>`
+      + `<td class="audit-time-cell">${escapeHtml(timeText || '—')}</td>`
+      + `<td class="audit-actor-cell">${escapeHtml(actor)}</td>`
+      + `<td><span class="audit-action-badge${actionMeta.tone ? ` tone-${actionMeta.tone}` : ''}" title="${escapeHtml(actionKey)}">${escapeHtml(actionMeta.label)}</span></td>`
+      + `<td><span class="audit-status-pill ${isOk ? 'is-ok' : 'is-failed'}">${isOk ? '成功' : '失败'}</span></td>`
+      + `<td class="audit-target-cell">${escapeHtml(targetText)}</td>`
+      + `<td class="audit-trace-cell" title="${escapeHtml(reqId ? `Request-ID: ${reqId}` : ipText)}">${escapeHtml(ipText)}${shortReqId ? ` · #${escapeHtml(shortReqId)}` : ''}</td>`
+      + `<td class="audit-detail-cell">${escapeHtml(detailSummary)}</td>`
+      + `</tr>`;
+  }).join('');
+}
+
+/**
+ * 调用 `GET /api/admin/backup` 导出全站脱敏备份 JSON 快照（不含密码哈希与会话令牌）。
+ * @returns {Promise<void>}
+ */
+export async function handleAdminExportBackup() {
+  if (!isCurrentUserAdmin()) return;
+  const btn = document.getElementById('btn-admin-backup-export');
+  btn.disabled = true;
+  btn.textContent = '正在导出备份…';
+  try {
+    const headers = { Accept: 'application/json' };
+    if (state.storagePrefs.token && !state.serverSyncState?.connected) {
+      headers.Authorization = `Bearer ${state.storagePrefs.token}`;
+    }
+    const res = await fetch('/api/admin/backup', {
+      method: 'GET',
+      headers,
+      credentials: 'same-origin'
+    });
+    if (res.status === 401) {
+      handleAuthExpiredSession();
+      return;
+    }
+    if (res.status === 429) {
+      const waitSec = Number.parseInt(res.headers.get('retry-after') || '', 10) || 10;
+      showToast(notifyRateLimit(waitSec));
+      return;
+    }
+    if (!res.ok) {
+      const ct = res.headers.get('content-type') || '';
+      const errData = ct.includes('application/json') ? await res.json() : {};
+      throw new Error(errData.error || `备份导出失败（HTTP ${res.status}）`);
+    }
+    const jsonText = await res.text();
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `易道卷宗-全站脱敏备份-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast('已导出全站脱敏备份 JSON（不含密码哈希与会话令牌）');
+    loadAdminAuditLogs();
+  } catch (err) {
+    showToast(`导出全站备份失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '导出全站脱敏备份';
+  }
 }
 
 /**
@@ -4194,7 +4856,7 @@ export function renderAdminUsers() {
   const selSet = new Set(state.admin.selectedUserIds);
 
   if (!state.admin.users.length) {
-    container.innerHTML = '<div class="folio-box empty-stage" style="grid-column:1/-1;margin:0;"><h3 class="empty-title">暂无匹配用户</h3><p class="empty-desc">调整搜索条件，或点击上方「+ 新建用户账号」创建测试或成员账号。</p></div>';
+    container.innerHTML = '<div class="folio-box empty-stage" style="grid-column:1/-1;margin:0;"><p class="empty-symbol" aria-hidden="true">䷌</p><h3 class="empty-title">暂无匹配用户</h3><p class="empty-desc">调整上方关键词、角色或状态筛选条件，或点击「+ 新建用户账号」创建新成员。</p><button type="button" class="btn-outline btn-xs btn-admin-reset-user-filters">重置筛选条件</button></div>';
     return;
   }
 
@@ -4207,8 +4869,6 @@ export function renderAdminUsers() {
     const stratVer = u.activeStrategyVersion ?? 1;
     const initial = (u.displayName || u.username || '易').slice(0, 1).toUpperCase();
     const resetOpen = state.admin.expandedResetUserId === u.id;
-    const delConfirmKey = `user:${u.id}`;
-    const isDelArmed = state.admin.confirmDeleteKey === delConfirmKey;
 
     return `<article class="admin-user-card${isSel ? ' is-selected' : ''}${isDisabled ? ' is-disabled-card' : ''}" data-admin-user-id="${escapeHtml(u.id)}">`
       + `<div class="admin-user-card-head">`
@@ -4237,7 +4897,7 @@ export function renderAdminUsers() {
       + `<button type="button" class="btn-outline btn-xs btn-admin-user-role"${isSelf ? ' disabled title="不可降权自身"' : ''}>${isAdminUser ? '降为普通' : '升为管理员'}</button>`
       + `<button type="button" class="btn-outline btn-xs btn-admin-user-status"${isSelf ? ' disabled title="不可禁用自身"' : ''}>${isDisabled ? '启用账号' : '禁用账号'}</button>`
       + `<button type="button" class="btn-outline btn-xs btn-admin-user-reset-toggle">重置密码</button>`
-      + (!isSelf ? `<button type="button" class="${isDelArmed ? 'btn-danger-outline' : 'btn-ghost'} btn-xs btn-admin-user-delete">${isDelArmed ? '再次点击确认删除' : '删除'}</button>` : '')
+      + (!isSelf ? `<button type="button" class="btn-ghost btn-xs btn-admin-user-delete">删除</button>` : '')
       + `</div>`
       + (resetOpen
         ? `<div class="admin-inline-reset-box">`
@@ -4277,7 +4937,7 @@ export function renderAdminReadings() {
   const selCharts = new Set(state.admin.selectedChartIds);
 
   if (!state.admin.readings.length) {
-    container.innerHTML = '<div class="folio-box empty-stage" style="margin:0;"><h3 class="empty-title">暂无匹配的跨用户卦录</h3><p class="empty-desc">调整上方用户、流派或验卦状态筛选条件，或让测试用户起卦验卦后刷新查看。</p></div>';
+    container.innerHTML = '<div class="folio-box empty-stage" style="margin:0;"><p class="empty-symbol" aria-hidden="true">䷿</p><h3 class="empty-title">暂无匹配的跨用户卦录</h3><p class="empty-desc">调整上方用户、流派或验卦状态筛选条件，或让用户完成起卦验卦后刷新查看。</p><button type="button" class="btn-outline btn-xs btn-admin-reset-data-filters">重置筛选条件</button></div>';
     return;
   }
 
@@ -4300,8 +4960,6 @@ export function renderAdminReadings() {
     const createdText = item.createdAt ? String(item.createdAt).slice(0, 16).replace('T', ' ') : '';
     const ownerLabel = item.ownerDisplayName || item.ownerUsername || ownerId || '本地';
     const verifyOpen = state.admin.expandedVerifyChartKey === rowKey;
-    const delKey = `reading:${rowKey}`;
-    const isDelArmed = state.admin.confirmDeleteKey === delKey;
 
     return `<article class="admin-reading-card${isSel ? ' is-selected' : ''}" data-admin-chart-id="${escapeHtml(cid)}" data-admin-owner-id="${escapeHtml(ownerId)}">`
       + `<div class="admin-reading-main">`
@@ -4318,7 +4976,7 @@ export function renderAdminReadings() {
       + `</div>`
       + `<div class="admin-reading-actions">`
       + `<button type="button" class="btn-outline btn-xs btn-admin-reading-verify">${verifyOpen ? '收起验卦编辑' : '查看/编辑验卦'}</button>`
-      + `<button type="button" class="${isDelArmed ? 'btn-danger-outline' : 'btn-ghost'} btn-xs btn-admin-reading-delete">${isDelArmed ? '确认删除记录' : '删除记录'}</button>`
+      + `<button type="button" class="btn-ghost btn-xs btn-admin-reading-delete">删除记录</button>`
       + `</div>`
       + `</div>`
       + `<h4 class="admin-reading-title">${escapeHtml(hexDesc)} — ${escapeHtml(item.question || '未填写占问')}</h4>`
@@ -4583,6 +5241,7 @@ export async function runAdminDecisionOptimize(apply) {
  */
 export function bindAdminEvents() {
   document.getElementById('btn-admin-refresh').addEventListener('click', () => loadAdminDashboard());
+  document.getElementById('btn-admin-backup-export').addEventListener('click', handleAdminExportBackup);
   document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchAdminTab(btn.dataset.adminTab));
   });
@@ -4606,6 +5265,16 @@ export function bindAdminEvents() {
 
   document.getElementById('btn-admin-select-all-users').addEventListener('click', () => {
     state.admin.selectedUserIds = state.admin.users.map((u) => u.id);
+    renderAdminUsers();
+    renderAdminCohortSummary();
+  });
+  document.getElementById('btn-admin-invert-users').addEventListener('click', () => {
+    const selSet = new Set(state.admin.selectedUserIds);
+    state.admin.users.forEach((u) => {
+      if (selSet.has(u.id)) selSet.delete(u.id);
+      else selSet.add(u.id);
+    });
+    state.admin.selectedUserIds = [...selSet];
     renderAdminUsers();
     renderAdminCohortSummary();
   });
@@ -4641,6 +5310,15 @@ export function bindAdminEvents() {
   });
 
   document.getElementById('admin-users-list').addEventListener('click', async (evt) => {
+    if (evt.target.closest('.btn-admin-reset-user-filters')) {
+      state.admin.userFilter = { search: '', role: '', status: '' };
+      document.getElementById('admin-user-search').value = '';
+      document.getElementById('admin-user-role-filter').value = '';
+      document.getElementById('admin-user-status-filter').value = '';
+      loadAdminUsers();
+      return;
+    }
+
     const card = evt.target.closest('[data-admin-user-id]');
     if (!card) return;
     const userId = card.dataset.adminUserId;
@@ -4709,22 +5387,21 @@ export function bindAdminEvents() {
     }
 
     if (evt.target.closest('.btn-admin-user-delete')) {
-      const delKey = `user:${userId}`;
-      if (state.admin.confirmDeleteKey !== delKey) {
-        state.admin.confirmDeleteKey = delKey;
-        renderAdminUsers();
-        return;
-      }
+      const confirmed = await openConfirmDialog({
+        title: '永久删除用户账号',
+        message: `确定要删除用户「${user.displayName || user.username}」(@${user.username}) 吗？`,
+        detail: `将同步清除该用户名下 ${user.readingsCount ?? 0} 条卦录、验卦复盘与全部登录会话，此操作不可恢复。`,
+        confirmText: '确认删除用户',
+        danger: true
+      });
+      if (!confirmed) return;
       try {
         await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, undefined, 'DELETE');
-        state.admin.confirmDeleteKey = null;
         state.admin.selectedUserIds = state.admin.selectedUserIds.filter((id) => id !== userId);
         showToast(`已删除用户「${user.displayName || user.username}」及其名下数据`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings()]);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings(), loadAdminAuditLogs()]);
       } catch (err) {
-        state.admin.confirmDeleteKey = null;
         showToast(`删除用户失败：${err.message}`);
-        renderAdminUsers();
       }
     }
   });
@@ -4754,6 +5431,41 @@ export function bindAdminEvents() {
   });
   document.getElementById('btn-admin-data-refresh').addEventListener('click', () => loadAdminReadings());
 
+  document.getElementById('btn-admin-select-all-charts').addEventListener('click', () => {
+    const set = new Set(state.admin.selectedChartIds);
+    state.admin.readings.forEach((item) => {
+      set.add(item.chartId);
+      state.admin.selectedChartMeta[item.chartId] = {
+        ownerId: item.ownerId,
+        ownerUsername: item.ownerUsername,
+        ownerDisplayName: item.ownerDisplayName,
+        benName: item.benName
+      };
+    });
+    state.admin.selectedChartIds = [...set];
+    renderAdminReadings();
+    renderAdminCohortSummary();
+  });
+  document.getElementById('btn-admin-invert-charts').addEventListener('click', () => {
+    const set = new Set(state.admin.selectedChartIds);
+    state.admin.readings.forEach((item) => {
+      if (set.has(item.chartId)) {
+        set.delete(item.chartId);
+        delete state.admin.selectedChartMeta[item.chartId];
+      } else {
+        set.add(item.chartId);
+        state.admin.selectedChartMeta[item.chartId] = {
+          ownerId: item.ownerId,
+          ownerUsername: item.ownerUsername,
+          ownerDisplayName: item.ownerDisplayName,
+          benName: item.benName
+        };
+      }
+    });
+    state.admin.selectedChartIds = [...set];
+    renderAdminReadings();
+    renderAdminCohortSummary();
+  });
   document.getElementById('btn-admin-select-verified-charts').addEventListener('click', () => {
     const set = new Set(state.admin.selectedChartIds);
     state.admin.readings.forEach((item) => {
@@ -4808,6 +5520,17 @@ export function bindAdminEvents() {
   });
 
   document.getElementById('admin-readings-list').addEventListener('click', async (evt) => {
+    if (evt.target.closest('.btn-admin-reset-data-filters')) {
+      state.admin.dataFilter = { userScope: 'all', mode: '', outcome: '', onlyVerified: false, search: '' };
+      document.getElementById('admin-data-user-filter').value = 'all';
+      document.getElementById('admin-data-mode-filter').value = '';
+      document.getElementById('admin-data-outcome-filter').value = '';
+      document.getElementById('admin-data-only-verified').checked = false;
+      document.getElementById('admin-data-search').value = '';
+      loadAdminReadings();
+      return;
+    }
+
     const card = evt.target.closest('[data-admin-chart-id]');
     if (!card) return;
     const cid = card.dataset.adminChartId;
@@ -4821,24 +5544,24 @@ export function bindAdminEvents() {
     }
 
     if (evt.target.closest('.btn-admin-reading-delete')) {
-      const delKey = `reading:${rowKey}`;
-      if (state.admin.confirmDeleteKey !== delKey) {
-        state.admin.confirmDeleteKey = delKey;
-        renderAdminReadings();
-        return;
-      }
+      const targetItem = state.admin.readings.find((r) => r.chartId === cid && (r.ownerId || '') === ownerId);
+      const confirmed = await openConfirmDialog({
+        title: '删除用户卦录记录',
+        message: `确定要删除卦录「${targetItem?.benName || cid}」吗？`,
+        detail: `编号：#${cid}${targetItem?.question ? ` · 占问：${targetItem.question}` : ''}。删除后将同时移除其关联验卦与 AI 对话。`,
+        confirmText: '确认删除记录',
+        danger: true
+      });
+      if (!confirmed) return;
       try {
         const qs = ownerId ? `?ownerId=${encodeURIComponent(ownerId)}` : '';
         await apiJson(`/api/admin/readings/${encodeURIComponent(cid)}${qs}`, undefined, 'DELETE');
-        state.admin.confirmDeleteKey = null;
         state.admin.selectedChartIds = state.admin.selectedChartIds.filter((id) => id !== cid);
         delete state.admin.selectedChartMeta[cid];
         showToast(`已删除卦录 #${cid}`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings()]);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings(), loadAdminAuditLogs()]);
       } catch (err) {
-        state.admin.confirmDeleteKey = null;
         showToast(`删除记录失败：${err.message}`);
-        renderAdminReadings();
       }
     }
   });
@@ -4922,6 +5645,30 @@ export function bindAdminEvents() {
       }
     }
   });
+
+  // 子页签 4：安全审计日志筛选与刷新
+  document.getElementById('admin-audit-action-filter').addEventListener('change', (evt) => {
+    state.admin.auditFilter.action = evt.target.value;
+    loadAdminAuditLogs();
+  });
+  document.getElementById('admin-audit-status-filter').addEventListener('change', (evt) => {
+    state.admin.auditFilter.status = evt.target.value;
+    loadAdminAuditLogs();
+  });
+  let auditSearchTimer = null;
+  document.getElementById('admin-audit-search').addEventListener('input', (evt) => {
+    state.admin.auditFilter.search = evt.target.value;
+    window.clearTimeout(auditSearchTimer);
+    auditSearchTimer = window.setTimeout(() => loadAdminAuditLogs(), 200);
+  });
+  document.getElementById('btn-admin-audit-refresh').addEventListener('click', () => loadAdminAuditLogs());
+  document.getElementById('btn-admin-audit-reset').addEventListener('click', () => {
+    state.admin.auditFilter = { action: '', status: '', search: '' };
+    document.getElementById('admin-audit-action-filter').value = '';
+    document.getElementById('admin-audit-status-filter').value = '';
+    document.getElementById('admin-audit-search').value = '';
+    loadAdminAuditLogs();
+  });
 }
 
 /**
@@ -4972,11 +5719,65 @@ export async function initApp() {
   document.getElementById('btn-auth-mode-register').addEventListener('click', () => setAuthFormMode('register'));
   document.getElementById('auth-form').addEventListener('submit', handleAuthSubmit);
   document.getElementById('btn-sync-now').addEventListener('click', handleSyncNow);
+  document.getElementById('btn-account-export-data').addEventListener('click', handleExportAccountData);
+  document.getElementById('btn-guest-export-data').addEventListener('click', handleExportAccountData);
+  document.getElementById('btn-refresh-sessions').addEventListener('click', () => loadAccountSessions());
+  document.getElementById('account-sessions-details').addEventListener('toggle', (evt) => {
+    if (evt.target.open) loadAccountSessions();
+  });
+  document.getElementById('account-sessions-list').addEventListener('click', async (evt) => {
+    const revokeBtn = evt.target.closest('.btn-session-revoke');
+    if (!revokeBtn) return;
+    const card = revokeBtn.closest('[data-session-id]');
+    if (!card) return;
+    const sessionId = card.dataset.sessionId;
+    const targetSession = state.accountSessions.find((s) => String(s.id) === String(sessionId));
+    const confirmed = await openConfirmDialog({
+      title: '强制下线该设备',
+      message: `确定要吊销「${targetSession?.deviceLabel || '该登录设备'}」的会话凭证吗？`,
+      detail: `来源 IP：${targetSession?.ip || '未知'}。下线后该设备需重新输入密码登录。`,
+      confirmText: '确认下线',
+      danger: true
+    });
+    if (!confirmed) return;
+    revokeBtn.disabled = true;
+    revokeBtn.textContent = '下线中…';
+    try {
+      const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+      await apiJson(`${base}/api/auth/sessions/${encodeURIComponent(sessionId)}`, undefined, 'DELETE', { token: state.storagePrefs.token });
+      showToast('已远程下线该设备');
+      await loadAccountSessions();
+    } catch (err) {
+      showToast(`下线设备失败：${err.message}`);
+      revokeBtn.disabled = false;
+      revokeBtn.textContent = '下线该设备';
+    }
+  });
   document.getElementById('account-sync-ai-keys').addEventListener('change', (evt) => {
     state.storagePrefs = saveStoragePrefs({ syncAiKeys: evt.target.checked });
   });
   document.getElementById('profile-update-form').addEventListener('submit', handleProfileUpdate);
   document.getElementById('btn-auth-logout').addEventListener('click', handleAuthLogout);
+
+  // 内置企业级确认对话框与连接探针监听
+  document.getElementById('btn-confirm-ok').addEventListener('click', () => closeConfirmDialog(true));
+  document.getElementById('btn-confirm-cancel').addEventListener('click', () => closeConfirmDialog(false));
+  document.getElementById('btn-confirm-close').addEventListener('click', () => closeConfirmDialog(false));
+  document.getElementById('app-confirm-backdrop').addEventListener('click', () => closeConfirmDialog(false));
+  document.getElementById('sidebar-status-card').addEventListener('click', () => {
+    runHealthProbe({ silent: false, autoSyncOnRecover: true });
+  });
+  window.addEventListener('online', () => {
+    state.connection.online = true;
+    updateConnectionStatusUi();
+    runHealthProbe({ silent: true, autoSyncOnRecover: true });
+  });
+  window.addEventListener('offline', () => {
+    state.connection.online = false;
+    state.connection.serverHealthy = false;
+    updateConnectionStatusUi();
+    showToast('网络已断开，已自动切入本机暂存保护');
+  });
 
   document.getElementById('btn-ai-status').addEventListener('click', () => openAiDrawer());
   document.getElementById('btn-ai-drawer-close').addEventListener('click', closeAiDrawer);
@@ -5167,10 +5968,29 @@ export async function initApp() {
       link.download = `易道卷宗-${state.currentChart.hexagrams.ben.fullName}-${state.currentChart.chartId}.html`;
       link.click();
       URL.revokeObjectURL(url);
-      showToast('已导出独立古典卷宗 HTML');
+      const stratVer = state.currentChart.strategy?.version || state.activeStrategy?.version || 1;
+      const aiCount = state.currentInterpretations.filter((m) => m.role === 'assistant').length;
+      showToast(`已导出古典卷宗 HTML（策略 v${stratVer} · ${aiCount ? `含 ${aiCount} 段 AI 解卦` : '完整盘面与古籍证据链'}）`);
     } catch (err) {
       showToast(`导出 HTML 失败：${err.message}`);
     }
+  });
+
+  document.getElementById('ai-chat-thread').addEventListener('click', async (evt) => {
+    const copyBtn = evt.target.closest('.btn-copy-ai-msg');
+    if (!copyBtn) return;
+    const idx = Number(copyBtn.dataset.copyAiIdx);
+    const msg = state.currentInterpretations[idx];
+    if (!msg?.content) return;
+    await copyText(msg.content, '已复制此段 AI 解卦内容');
+    copyBtn.classList.add('is-copied');
+    copyBtn.textContent = '已复制';
+    window.setTimeout(() => {
+      if (copyBtn.isConnected) {
+        copyBtn.classList.remove('is-copied');
+        copyBtn.textContent = '复制此段';
+      }
+    }, 1600);
   });
 
   document.getElementById('btn-ai-interpret').addEventListener('click', () => {
@@ -5211,17 +6031,18 @@ export async function initApp() {
     bindBidirectionalHighlight();
   });
 
-  // 4. 全局快捷键（Ctrl/Cmd+Enter 快捷起卦或发追问，Esc 关闭抽屉/浮窗）与验卦表单委托
+  // 4. 全局快捷键（Ctrl/Cmd+Enter 快捷起卦或发追问，Esc 关闭确认框/抽屉/浮窗）与验卦表单委托
   document.addEventListener('keydown', (evt) => {
     if (evt.key === 'Escape') {
-      if (state.accountDrawerOpen) closeAccountDrawer();
+      if (state.confirmModalOpen) closeConfirmDialog(false);
+      else if (state.accountDrawerOpen) closeAccountDrawer();
       else if (state.aiDrawerOpen) closeAiDrawer();
       else closeRulePopover();
       return;
     }
 
     if ((evt.ctrlKey || evt.metaKey) && evt.key === 'Enter') {
-      if (state.aiDrawerOpen || state.accountDrawerOpen) return;
+      if (state.confirmModalOpen || state.aiDrawerOpen || state.accountDrawerOpen) return;
       if (state.activeView === 'cast') {
         evt.preventDefault();
         if (state.method === 'manual') {
@@ -5378,6 +6199,15 @@ export async function initApp() {
     const delBtn = evt.target.closest('.btn-ledger-del');
     if (delBtn) {
       const chartId = delBtn.dataset.chartId;
+      const targetRow = state.readings.find((r) => r.chartId === chartId);
+      const confirmed = await openConfirmDialog({
+        title: '删除历史卦录',
+        message: `确定要从${getStorageLabel()}删除卦录「${targetRow?.benName || chartId}」吗？`,
+        detail: `编号：#${chartId}${targetRow?.question ? ` · 占问：${targetRow.question}` : ''}。关联的验卦反馈与 AI 对话记录也将一并移除。`,
+        confirmText: '确认删除',
+        danger: true
+      });
+      if (!confirmed) return;
       try {
         if (isBrowserStorageMode()) await state.localClient.deleteReading(chartId);
         else await apiJson(`/api/readings/${encodeURIComponent(chartId)}`, undefined, 'DELETE');
@@ -5630,13 +6460,22 @@ export async function initApp() {
     }
     installSkillTargets({ customDir });
   });
-  document.getElementById('skill-harness-list').addEventListener('click', (evt) => {
+  document.getElementById('skill-harness-list').addEventListener('click', async (evt) => {
     const card = evt.target.closest('[data-harness-id]');
     if (!card) return;
     const id = card.dataset.harnessId;
     if (evt.target.closest('.btn-skill-install-one')) {
       installSkillTargets({ targets: [id] });
     } else if (evt.target.closest('.btn-skill-uninstall-one')) {
+      const targetHarness = (state.skillData?.harnesses || []).find((h) => h.id === id);
+      const confirmed = await openConfirmDialog({
+        title: '卸载本机 Harness Skill',
+        message: `确定要从「${targetHarness?.name || id}」卸载 yijing-divination Skill 吗？`,
+        detail: targetHarness?.targetDir ? `目标目录：${targetHarness.targetDir}` : '仅移除易道卷宗 Skill 副本，不影响该工具其他配置。',
+        confirmText: '确认卸载',
+        danger: true
+      });
+      if (!confirmed) return;
       uninstallSkillTarget(id);
     }
   });
@@ -5676,6 +6515,15 @@ export async function initApp() {
     const item = evt.target.closest('[data-version-id]');
     if (!item || !evt.target.closest('.btn-rollback-version')) return;
     const verId = Number(item.dataset.versionId);
+    const verObj = state.strategyVersions.find((v) => Number(v.id) === verId);
+    const confirmed = await openConfirmDialog({
+      title: '确认回滚并激活策略版本',
+      message: `确定要将当前生效策略切换为「v${verObj?.version || verId} · ${verObj?.name || '历史策略'}」吗？`,
+      detail: verObj?.changeSummary ? `版本摘要：${verObj.changeSummary}。历史卦录快照不受影响。` : '所有历史卦录将永久保留各自排盘时的策略快照。',
+      confirmText: '确认回滚激活',
+      danger: false
+    });
+    if (!confirmed) return;
     try {
       const res = isBrowserStorageMode()
         ? { strategy: await state.localClient.activateStrategyVersion(verId) }
@@ -5786,6 +6634,15 @@ export async function initApp() {
     refreshAccountStatus();
     await loadAiConfigs();
     checkLegacyLocalLedger();
+    runHealthProbe({ silent: true, autoSyncOnRecover: true });
+    if (state.backendAvailable || state.cloudServerUrl) {
+      window.clearInterval(state.connection.healthTimer);
+      state.connection.healthTimer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          runHealthProbe({ silent: true, autoSyncOnRecover: false });
+        }
+      }, 45000);
+    }
     if (isCurrentUserAdmin()) {
       switchView('admin', 'users');
     }

@@ -371,9 +371,10 @@ export function renderBronzeCoinSvg(face) {
         + `<text x="20" y="43" text-anchor="middle" font-size="11" font-family="var(--font-serif)" fill="#3B2912" font-weight="700">宝</text>`;
 
   return `<svg width="78" height="78" viewBox="0 0 80 80" aria-hidden="true">`
-    + `<circle cx="40" cy="40" r="37" fill="${outerFill}" stroke="${stroke}" stroke-width="2.5" />`
+    + `<circle cx="40" cy="40" r="37" fill="${outerFill}" stroke="${stroke}" stroke-width="2.4" />`
+    + `<circle cx="40" cy="40" r="34.2" fill="none" stroke="rgba(255,244,218,0.28)" stroke-width="0.9" />`
     + `<circle cx="40" cy="40" r="31" fill="none" stroke="${innerRim}" stroke-width="1.6" />`
-    + `<rect x="29" y="29" width="22" height="22" fill="${holeFill}" stroke="${stroke}" stroke-width="2" />`
+    + `<rect x="29" y="29" width="22" height="22" rx="1.2" fill="${holeFill}" stroke="${stroke}" stroke-width="2" />`
     + glyphs
     + `</svg>`;
 }

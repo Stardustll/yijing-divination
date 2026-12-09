@@ -17,7 +17,8 @@ const DEFAULT_PREFS = {
   token: '',
   user: null,
   lastSyncedAt: '',
-  syncAiKeys: false
+  syncAiKeys: false,
+  pendingSyncCount: 0
 };
 
 /**
@@ -34,7 +35,7 @@ export function maskLocalApiKey(key) {
 
 /**
  * 读取浏览器 localStorage 中保存的账号会话与同步偏好。
- * @returns {{token: string, user: object|null, lastSyncedAt: string, syncAiKeys: boolean}} 偏好对象。
+ * @returns {{token: string, user: object|null, lastSyncedAt: string, syncAiKeys: boolean, pendingSyncCount: number}} 偏好对象。
  */
 export function loadStoragePrefs() {
   const raw = localStorage.getItem(STORAGE_PREFS_KEY);
@@ -44,14 +45,15 @@ export function loadStoragePrefs() {
     token: String(parsed.token || ''),
     user: parsed.user || null,
     lastSyncedAt: String(parsed.lastSyncedAt || ''),
-    syncAiKeys: Boolean(parsed.syncAiKeys)
+    syncAiKeys: Boolean(parsed.syncAiKeys),
+    pendingSyncCount: Math.max(0, Number(parsed.pendingSyncCount || 0))
   };
 }
 
 /**
  * 局部更新并持久化账号会话与同步偏好至 localStorage。
  * @param {object} patch - 待合并的字段补丁。
- * @returns {{token: string, user: object|null, lastSyncedAt: string, syncAiKeys: boolean}} 更新后的完整偏好对象。
+ * @returns {{token: string, user: object|null, lastSyncedAt: string, syncAiKeys: boolean, pendingSyncCount: number}} 更新后的完整偏好对象。
  */
 export function saveStoragePrefs(patch) {
   const next = { ...loadStoragePrefs(), ...patch };
@@ -897,6 +899,26 @@ export function createLocalDataClient() {
     return { pulled };
   };
 
+  const exportAccountBundle = async () => {
+    const [readings, verifications, interpretations, strategies, aiConfigs] = await Promise.all([
+      getAll('readings'),
+      getAll('verifications'),
+      getAll('interpretations'),
+      getAll('strategies'),
+      getAll('aiConfigs')
+    ]);
+    return {
+      exportedAt: new Date().toISOString(),
+      version: '1.0.0',
+      source: 'local-indexeddb',
+      readings: readings.filter((r) => !r.deletedAt),
+      verifications: verifications.filter((v) => !v.deletedAt),
+      interpretations,
+      strategies: strategies.sort((a, b) => Number(a.version) - Number(b.version)),
+      aiConfigs: aiConfigs.filter((c) => !c.deletedAt).map((c) => formatAiConfig(c, false))
+    };
+  };
+
   return {
     listReadings,
     getReading,
@@ -922,49 +944,125 @@ export function createLocalDataClient() {
     applyLocalOptimization,
     rejectLocalOptimization,
     exportAllForSync,
-    applyRemoteSyncChanges
+    applyRemoteSyncChanges,
+    exportAccountBundle
   };
 }
 
 /**
- * 执行纯浏览器 IndexedDB ↔ 远程或当前账号服务器的双向增量合并同步（调用 `POST /api/sync/merge`）。
+ * 探测服务端 `/api/health` 健康状态与往返延迟（毫秒）。
+ * @param {string} [serverUrl=''] - 服务器基址（留空走同源）。
+ * @param {number} [timeoutMs=4500] - 单次探测超时毫秒数。
+ * @returns {Promise<{ok: boolean, latencyMs: number, status: number, data: object|null}>} 探针结果。
+ */
+export async function probeServerHealth(serverUrl = '', timeoutMs = 4500) {
+  const base = normalizeServerUrl(serverUrl);
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const start = globalThis.performance ? globalThis.performance.now() : Date.now();
+  try {
+    const res = await fetch(`${base}/api/health`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      credentials: base ? 'omit' : 'same-origin',
+      signal: controller.signal
+    });
+    const end = globalThis.performance ? globalThis.performance.now() : Date.now();
+    const latencyMs = Math.max(1, Math.round(end - start));
+    const ct = res.headers.get('content-type') || '';
+    const data = ct.includes('application/json') ? await res.json() : null;
+    return {
+      ok: Boolean(res.ok && (data ? data.ok !== false : true)),
+      latencyMs,
+      status: res.status,
+      data
+    };
+  } catch {
+    return { ok: false, latencyMs: 0, status: 0, data: null };
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+/**
+ * 执行纯浏览器 IndexedDB ↔ 远程或当前账号服务器的双向增量合并同步（支持指数退避重试与 401/429 状态透传）。
  * @param {object} options - 同步参数。
  * @param {object} options.localClient - `createLocalDataClient()` 返回的本地客户端。
  * @param {string} [options.serverUrl=''] - 同步服务器基址（留空走当前同源站点）。
  * @param {string} [options.token=''] - 账号 Bearer Token。
  * @param {string} [options.since=''] - 上次同步时间戳。
  * @param {boolean} [options.syncAiKeys=false] - 是否显式同步 AI API 密钥（默认关闭）。
- * @returns {Promise<{ok: boolean, serverTime: string, stats: {pushed: number, pulled: number, merged: number}}>} 同步结果报告。
+ * @param {number} [options.maxRetries=3] - 网络波动或 5xx/429 时的最大指数退避重试次数。
+ * @returns {Promise<{ok: boolean, serverTime: string, stats: {pushed: number, pulled: number, merged: number}, attempts: number}>} 同步结果报告。
  */
 export async function syncWithAccountServer({
   localClient,
   serverUrl = '',
   token = '',
   since = '',
-  syncAiKeys = false
+  syncAiKeys = false,
+  maxRetries = 3
 }) {
   const base = normalizeServerUrl(serverUrl);
   const items = await localClient.exportAllForSync({ since, syncAiKeys });
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
+  const body = JSON.stringify({ since: since || undefined, items, syncAiKeys: Boolean(syncAiKeys) });
 
-  const res = await fetch(`${base}/api/sync/merge`, {
-    method: 'POST',
-    headers,
-    credentials: base ? 'omit' : 'same-origin',
-    body: JSON.stringify({ since: since || undefined, items, syncAiKeys: Boolean(syncAiKeys) })
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `云端同步失败（HTTP ${res.status}）`);
+  let lastError = null;
+  let data = null;
+  let attempts = 0;
+
+  for (let attempt = 1; attempt <= Math.max(1, maxRetries); attempt += 1) {
+    attempts = attempt;
+    try {
+      const res = await fetch(`${base}/api/sync/merge`, {
+        method: 'POST',
+        headers,
+        credentials: base ? 'omit' : 'same-origin',
+        body
+      });
+      const ct = res.headers.get('content-type') || '';
+      const parsed = ct.includes('application/json') ? await res.json() : {};
+      if (res.ok) {
+        data = parsed;
+        lastError = null;
+        break;
+      }
+
+      const retryAfterHeader = Number.parseInt(res.headers.get('retry-after') || '', 10);
+      const retryAfterSec = Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
+        ? retryAfterHeader
+        : Math.max(0, Number(parsed.retryAfterSec || 0));
+      const err = new Error(parsed.error || `云端同步失败（HTTP ${res.status}）`);
+      err.status = res.status;
+      if (retryAfterSec > 0) err.retryAfterSec = retryAfterSec;
+
+      const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+      if (!retryable || attempt >= maxRetries) throw err;
+      const delayMs = res.status === 429 && retryAfterSec > 0
+        ? Math.min(retryAfterSec * 1000, 6000)
+        : 600 * (2 ** (attempt - 1));
+      await new Promise((resolve) => globalThis.setTimeout(resolve, delayMs));
+    } catch (err) {
+      lastError = err;
+      if (err.status && ![429, 502, 503, 504].includes(err.status)) throw err;
+      if (attempt >= maxRetries) throw err;
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 600 * (2 ** (attempt - 1))));
+    }
+  }
+
+  if (lastError || !data) throw lastError || new Error('云端同步失败');
 
   const applied = await localClient.applyRemoteSyncChanges(data.changes || {}, { syncAiKeys });
   const serverTime = data.serverTime || new Date().toISOString();
-  saveStoragePrefs({ lastSyncedAt: serverTime });
+  saveStoragePrefs({ lastSyncedAt: serverTime, pendingSyncCount: 0 });
 
   const stats = {
     pushed: data.stats?.pushed ?? (items.readings.length + items.verifications.length + items.interpretations.length),
     pulled: data.stats?.pulled ?? applied.pulled,
     merged: data.stats?.merged ?? (applied.pulled + (data.stats?.pushed ?? 0))
   };
-  return { ok: true, serverTime, stats };
+  return { ok: true, serverTime, stats, attempts };
 }

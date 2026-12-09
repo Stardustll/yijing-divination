@@ -81,10 +81,10 @@
       </nav>
 
       <div class="sidebar-footer">
-        <div class="sidebar-status-card" id="sidebar-status-card" title="当前引擎状态">
-          <span class="status-dot is-online" aria-hidden="true"></span>
-          <span class="sidebar-status-text" id="sidebar-status-text">正统排盘就绪</span>
-        </div>
+        <button type="button" class="sidebar-status-card sidebar-status-pill" id="sidebar-status-card" aria-label="探测服务连接状态与延迟" title="点击探测服务健康状态与延迟">
+          <span class="status-dot is-online" id="sidebar-status-dot" aria-hidden="true"></span>
+          <span class="sidebar-status-text" id="sidebar-status-text">本机暂存就绪</span>
+        </button>
       </div>
     </aside>
 
@@ -444,10 +444,10 @@
             <div class="workbench-top-actions">
               <div id="spacetime-header-slot" class="spacetime-header-slot"></div>
               <div class="workbench-toolbar">
-                <button type="button" id="btn-recast" class="btn-primary-sm">再起一卦</button>
-                <button type="button" id="btn-copy-text" class="btn-outline">复制文本</button>
-                <button type="button" id="btn-copy-prompt" class="btn-outline">复制 Prompt</button>
-                <button type="button" id="btn-export-html" class="btn-outline">导出卷宗 HTML</button>
+                <button type="button" id="btn-recast" class="btn-primary-sm" title="返回诚心起卦页重新起卦">再起一卦</button>
+                <button type="button" id="btn-copy-text" class="btn-outline" title="复制纯文本结构化卦盘">复制文本</button>
+                <button type="button" id="btn-copy-prompt" class="btn-outline" title="复制零幻觉 AI 解卦专用 Prompt">复制 Prompt</button>
+                <button type="button" id="btn-export-html" class="btn-outline" title="导出离线独立古典卷宗 HTML（含当前策略版本、完整盘面与 AI 解卦记录）">导出卷宗 HTML</button>
               </div>
             </div>
             <div id="spacetime-banner-pillars" class="ganzhi-strip"></div>
@@ -771,14 +771,15 @@
             <p class="box-hint">面向管理员的多用户治理、跨用户卦录验卦稽核，以及基于选定样本的精准决策策略更新。</p>
           </div>
           <div class="strategy-top-actions">
-            <button type="button" id="btn-admin-refresh" class="btn-outline">刷新全局数据</button>
+            <button type="button" id="btn-admin-backup-export" class="btn-secondary" title="导出全站脱敏备份 JSON（不含密码哈希与会话令牌）">导出全站脱敏备份</button>
+            <button type="button" id="btn-admin-refresh" class="btn-outline" title="刷新管理后台全部统计与列表">刷新全局数据</button>
           </div>
         </div>
 
         <!-- 顶部 4 格 Bento KPI 卡 -->
         <div id="admin-kpi-grid" class="kpi-grid admin-kpi-grid"></div>
 
-        <!-- 管理后台三大清爽子页签 -->
+        <!-- 管理后台四大企业级子页签 -->
         <div class="subtab-bar admin-subtabs" role="tablist" aria-label="管理后台功能子页签">
           <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-admin-tab="users">
             <span>用户管理</span>
@@ -791,6 +792,10 @@
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="decision">
             <span>选定样本决策更新</span>
             <span id="admin-tab-decision-badge" class="subtab-badge">0</span>
+          </button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="audit">
+            <span>安全审计日志</span>
+            <span id="admin-tab-audit-badge" class="subtab-badge">0</span>
           </button>
         </div>
 
@@ -854,7 +859,8 @@
               <span id="admin-selected-users-text">已选 0 位用户（用于筛选数据或定向决策更新）</span>
             </div>
             <div class="admin-selection-actions">
-              <button type="button" id="btn-admin-select-all-users" class="btn-outline btn-xs">全选当前列表</button>
+              <button type="button" id="btn-admin-select-all-users" class="btn-outline btn-xs">全选当前页</button>
+              <button type="button" id="btn-admin-invert-users" class="btn-outline btn-xs">反选</button>
               <button type="button" id="btn-admin-clear-users" class="btn-ghost btn-xs">清空已选</button>
               <button type="button" id="btn-admin-view-selected-data" class="btn-secondary btn-xs">稽核所选用户数据</button>
               <button type="button" id="btn-admin-goto-decision-from-users" class="btn-primary-sm btn-xs">前往定向决策更新</button>
@@ -903,6 +909,8 @@
               <span id="admin-selected-charts-text">已选 0 条举证记录（勾选特定卦录以精准驱动定向决策更新）</span>
             </div>
             <div class="admin-selection-actions">
+              <button type="button" id="btn-admin-select-all-charts" class="btn-outline btn-xs">全选当前页</button>
+              <button type="button" id="btn-admin-invert-charts" class="btn-outline btn-xs">反选</button>
               <button type="button" id="btn-admin-select-verified-charts" class="btn-outline btn-xs">勾选当前页已验卦</button>
               <button type="button" id="btn-admin-clear-charts" class="btn-ghost btn-xs">清空勾选</button>
               <button type="button" id="btn-admin-goto-decision-from-data" class="btn-primary-sm btn-xs">去生成定向决策更新</button>
@@ -991,6 +999,74 @@
             <div id="admin-optimizations-list" class="optimization-runs-list"></div>
           </section>
         </div>
+
+        <!-- 管理子页签 4：安全审计日志 -->
+        <div id="admin-panel-audit" class="admin-tab-panel" role="tabpanel">
+          <section class="folio-box admin-toolbar-box">
+            <div class="admin-data-filters">
+              <select id="admin-audit-action-filter" class="select-input admin-compact-select" aria-label="按操作类型筛选">
+                <option value="">全部操作类型</option>
+                <option value="auth.login">登录成功</option>
+                <option value="auth.login_failed">登录失败</option>
+                <option value="auth.register">账号注册</option>
+                <option value="auth.logout">退出登录</option>
+                <option value="auth.password_change">密码变更</option>
+                <option value="auth.session_revoke">设备会话吊销</option>
+                <option value="account.export">个人数据导出</option>
+                <option value="sync.merge">云端增量同步</option>
+                <option value="admin.user_create">新建用户</option>
+                <option value="admin.user_update">变更用户状态/角色</option>
+                <option value="admin.user_delete">删除用户</option>
+                <option value="admin.reading_delete">删除卦录</option>
+                <option value="admin.strategy_optimize">生成定向优化提案</option>
+                <option value="admin.strategy_apply">下发定向策略</option>
+                <option value="admin.backup_export">导出全站脱敏备份</option>
+                <option value="skill.install">安装 Skill</option>
+                <option value="skill.uninstall">卸载 Skill</option>
+              </select>
+              <select id="admin-audit-status-filter" class="select-input admin-compact-select" aria-label="按执行状态筛选">
+                <option value="">全部状态</option>
+                <option value="ok">成功</option>
+                <option value="failed">失败</option>
+              </select>
+              <input type="search" id="admin-audit-search" class="text-input admin-search-input" placeholder="检索操作人、目标对象、来源 IP 或追踪 ID…">
+              <button type="button" id="btn-admin-audit-refresh" class="btn-outline btn-xs" title="刷新安全审计日志">刷新日志</button>
+            </div>
+          </section>
+
+          <section class="folio-box admin-audit-box">
+            <div class="box-header compact-header">
+              <div>
+                <h3 class="box-title">全站安全与运维审计轨迹</h3>
+                <p class="box-hint">实时留痕认证事件、权限变更、策略下发、全站备份与 Skill 操作，支持追踪 ID 精准溯源。</p>
+              </div>
+              <span id="admin-audit-summary" class="lib-count">共 0 条记录</span>
+            </div>
+
+            <div class="admin-audit-table-wrap">
+              <table class="admin-audit-table">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>操作人</th>
+                    <th>动作</th>
+                    <th>状态</th>
+                    <th>目标对象</th>
+                    <th>来源 IP / 追踪 ID</th>
+                    <th>摘要详情</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-audit-table-body"></tbody>
+              </table>
+            </div>
+            <div id="admin-audit-empty" class="empty-stage admin-audit-empty is-hidden">
+              <p class="empty-symbol" aria-hidden="true">䷀</p>
+              <h4 class="empty-title">暂无匹配的审计日志</h4>
+              <p class="empty-desc">调整上方筛选条件，或稍后点击「刷新日志」查看最新安全与运维事件。</p>
+              <button type="button" id="btn-admin-audit-reset" class="btn-outline btn-xs">重置筛选条件</button>
+            </div>
+          </section>
+        </div>
       </section>
         </main>
       </div>
@@ -999,27 +1075,27 @@
 
   <!-- 手机端专属底部固定导航栏（<=768px 自动显示，含安全区适配） -->
   <nav class="mobile-tabbar" id="mobile-tabbar" role="tablist" aria-label="移动端主导航">
-    <button type="button" class="mobile-tab-btn is-active" role="tab" aria-selected="true" data-view="cast">
+    <button type="button" class="mobile-tab-btn is-active" role="tab" aria-selected="true" data-view="cast" aria-label="诚心起卦" title="诚心起卦">
       <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a4.5 4.5 0 0 1 0 9 4.5 4.5 0 0 0 0 9"/><circle cx="12" cy="7.5" r="1" fill="currentColor"/><circle cx="12" cy="16.5" r="1" fill="currentColor"/></svg>
       <span>起卦</span>
     </button>
-    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="workbench">
+    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="workbench" aria-label="排盘解卦" title="排盘解卦">
       <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 10h7M13 10h7M4 14h16M4 18h7M13 18h7"/></svg>
       <span>排盘</span>
     </button>
-    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="library">
+    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="library" aria-label="六十四卦典籍" title="六十四卦典籍">
       <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
       <span>典籍</span>
     </button>
-    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="ledger">
+    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="ledger" aria-label="卦簿与验卦" title="卦簿与验卦">
       <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 14 2 2 4-4"/></svg>
       <span>卦簿</span>
     </button>
-    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="strategy">
+    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="strategy" aria-label="策略演进" title="策略演进">
       <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 7-8"/><path d="M14 7h6v6"/></svg>
       <span>演进</span>
     </button>
-    <button type="button" id="mobile-nav-admin-btn" class="mobile-tab-btn is-admin-mobile-tab is-hidden" role="tab" aria-selected="false" data-view="admin">
+    <button type="button" id="mobile-nav-admin-btn" class="mobile-tab-btn is-admin-mobile-tab is-hidden" role="tab" aria-selected="false" data-view="admin" aria-label="管理后台" title="管理后台">
       <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z"/><path d="m9.5 12 1.8 1.8 3.5-3.6"/></svg>
       <span>管理</span>
     </button>
@@ -1033,7 +1109,7 @@
         <h2 id="account-drawer-title" class="box-title">登录 / 注册</h2>
         <div id="account-drawer-sub" class="drawer-active-sub">未登录时记录自动保存于本机浏览器，登录后自动同步至云端账号</div>
       </div>
-      <button type="button" id="btn-account-drawer-close" class="drawer-close-btn" aria-label="关闭用户中心抽屉">×</button>
+      <button type="button" id="btn-account-drawer-close" class="drawer-close-btn" aria-label="关闭用户中心抽屉" title="关闭（Esc）">×</button>
     </div>
 
     <div class="drawer-body">
@@ -1086,6 +1162,14 @@
           </div>
           <div id="auth-form-msg" class="ai-test-result is-hidden" aria-live="polite"></div>
         </form>
+
+        <div class="account-portable-box">
+          <div class="account-portable-info">
+            <span class="field-label" style="margin-bottom:2px;">本机数据可携带导出</span>
+            <span class="box-hint">未登录也可随时导出本机完整卦录、验卦、策略与脱敏配置快照。</span>
+          </div>
+          <button type="button" id="btn-guest-export-data" class="btn-outline btn-full">导出我的全部数据</button>
+        </div>
       </section>
 
       <!-- 已登录态：雅致用户中心 -->
@@ -1109,6 +1193,10 @@
             <strong id="account-sync-status">云端在线</strong>
           </div>
           <div class="sync-meta-row">
+            <span>服务连接延迟</span>
+            <strong id="account-health-latency" class="mono-text">探测中…</strong>
+          </div>
+          <div class="sync-meta-row">
             <span>上次同步时间</span>
             <strong id="account-last-sync" class="mono-text">尚未同步</strong>
           </div>
@@ -1119,9 +1207,26 @@
             </span>
             <span>同步 AI API 密钥（默认关闭）</span>
           </label>
-          <button type="button" id="btn-sync-now" class="btn-primary btn-full">立即同步</button>
+          <div class="account-sync-actions">
+            <button type="button" id="btn-sync-now" class="btn-primary">立即同步</button>
+            <button type="button" id="btn-account-export-data" class="btn-outline" title="导出当前账号全部卦录、验卦、AI 解卦与脱敏配置 JSON">导出我的全部数据</button>
+          </div>
           <div id="account-sync-report" class="ai-test-result is-hidden" aria-live="polite"></div>
         </div>
+
+        <details id="account-sessions-details" class="cuo-zong-details account-sessions-details">
+          <summary class="cuo-zong-summary account-sessions-summary">
+            <span>在线设备与会话管理</span>
+            <span id="account-sessions-count" class="subtab-badge">0 台</span>
+          </summary>
+          <div class="account-sessions-body">
+            <div class="account-sessions-bar">
+              <span class="box-hint">查看当前账号所有活跃登录设备，异常设备可一键远程下线。</span>
+              <button type="button" id="btn-refresh-sessions" class="btn-outline btn-xs">刷新设备</button>
+            </div>
+            <div id="account-sessions-list" class="account-sessions-list"></div>
+          </div>
+        </details>
 
         <details class="cuo-zong-details account-profile-details">
           <summary class="cuo-zong-summary">修改昵称与密码</summary>
@@ -1157,7 +1262,7 @@
         <h2 id="ai-drawer-title" class="box-title">AI 快捷配置</h2>
         <div id="ai-drawer-active-badge" class="drawer-active-sub">当前未激活外部模型</div>
       </div>
-      <button type="button" id="btn-ai-drawer-close" class="drawer-close-btn" aria-label="关闭 AI 配置抽屉">×</button>
+      <button type="button" id="btn-ai-drawer-close" class="drawer-close-btn" aria-label="关闭 AI 配置抽屉" title="关闭（Esc）">×</button>
     </div>
 
     <div class="drawer-body">
@@ -1292,11 +1397,31 @@
   <div id="rule-popover" class="rule-popover is-hidden" role="dialog" aria-modal="false" aria-labelledby="popover-title">
     <div class="popover-header">
       <h3 id="popover-title" class="popover-title"></h3>
-      <button type="button" id="popover-close" class="popover-close" aria-label="关闭注释">×</button>
+      <button type="button" id="popover-close" class="popover-close" aria-label="关闭注释" title="关闭注释">×</button>
     </div>
     <p id="popover-source" class="popover-source"></p>
     <blockquote id="popover-quote" class="popover-quote"></blockquote>
     <p id="popover-desc" class="popover-desc"></p>
+  </div>
+
+  <!-- 企业级内置确认对话框（替代全部原生 confirm / alert / prompt） -->
+  <div id="app-confirm-backdrop" class="confirm-backdrop is-hidden" aria-hidden="true"></div>
+  <div id="app-confirm-modal" class="confirm-modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-message" aria-hidden="true" tabindex="-1">
+    <div class="confirm-modal-header">
+      <div class="confirm-modal-heading">
+        <span id="confirm-modal-badge" class="confirm-modal-badge" aria-hidden="true">慎</span>
+        <h3 id="confirm-modal-title" class="confirm-modal-title">确认操作</h3>
+      </div>
+      <button type="button" id="btn-confirm-close" class="drawer-close-btn" aria-label="关闭确认对话框" title="关闭（Esc）">×</button>
+    </div>
+    <div class="confirm-modal-body">
+      <p id="confirm-modal-message" class="confirm-modal-message"></p>
+      <div id="confirm-modal-detail" class="confirm-modal-detail is-hidden"></div>
+    </div>
+    <div class="confirm-modal-actions">
+      <button type="button" id="btn-confirm-cancel" class="btn-ghost">取消</button>
+      <button type="button" id="btn-confirm-ok" class="btn-primary">确认执行</button>
+    </div>
   </div>
 
   <!-- 轻提示通知 -->
