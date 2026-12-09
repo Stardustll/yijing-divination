@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_SKILL_NAME = 'yijing-divination';
 const REQUIRED_SRC_MODULES = ['core', 'data', 'db', 'ai'];
-const OPTIONAL_SRC_MODULES = ['auth', 'sync', 'installer'];
+const OPTIONAL_SRC_MODULES = ['auth', 'sync', 'installer', 'server'];
 
 export const HARNESS_REGISTRY = [
   {

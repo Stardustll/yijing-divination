@@ -33,7 +33,9 @@ const BOOL_FLAGS = new Set([
 
 const OPTIONAL_VALUE_FLAGS = new Set([
   'install-skill',
-  'uninstall-skill'
+  'uninstall-skill',
+  'audit-logs',
+  'backup'
 ]);
 
 /**
@@ -138,6 +140,8 @@ SQLite 卦簿、直连 AI 解卦与策略优化选项:
   --sync-ai-keys                        搭配 --sync-run 显式允许同步明文 AI API 密钥
   --create-admin <username> <password>  在 SQLite 中创建新的管理员账号（可搭配 --email / --display-name）
   --promote-admin <username>            将已有用户提升为活跃管理员账号
+  --audit-logs [limit]                  查询安全审计日志（支持 --action / --actor / --status / --search / --limit / --format json）
+  --backup [文件路径]                    导出全站脱敏 JSON 备份（绝不含密码哈希、会话令牌与明文 API 密钥，可搭配 --out）
   -h, --help                            显示本帮助`);
 }
 
@@ -251,6 +255,8 @@ export async function main(argv = process.argv.slice(2)) {
     || args['sync-run']
     || args['create-admin']
     || args['promote-admin']
+    || args['audit-logs']
+    || args.backup
   );
   const db = needsDb ? createDatabase(args.db || getDefaultDbPath()) : null;
 
@@ -290,6 +296,50 @@ export async function main(argv = process.argv.slice(2)) {
         return;
       }
       console.log(`已将用户 @${user.username}（${user.displayName}）提升为活跃管理员（SQLite=${db.dbPath}）`);
+      return;
+    }
+
+    if (args['audit-logs']) {
+      const limitArg = typeof args['audit-logs'] === 'string' && /^\d+$/.test(args['audit-logs'])
+        ? Number(args['audit-logs'])
+        : (args.limit ? Number(args.limit) : 50);
+      const result = db.listAuditLogs({
+        action: args.action || undefined,
+        actor: args.actor || undefined,
+        status: args.status || undefined,
+        search: args.search || undefined,
+        limit: limitArg,
+        offset: args.offset ? Number(args.offset) : 0
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, dbPath: db.dbPath, ...result }, null, 2));
+        return;
+      }
+      console.log(`安全审计日志（共 ${result.total} 条，展示最近 ${result.items.length} 条 | SQLite: ${db.dbPath}）：`);
+      for (const item of result.items) {
+        const actor = item.actorUsername || item.actorId || 'anonymous';
+        const target = item.targetType ? `${item.targetType}:${item.targetId || '-'}` : '-';
+        console.log(`  [${item.createdAt}] [${item.status}] ${item.action} | 操作人=${actor} | 目标=${target} | IP=${item.ip || '-'}`);
+      }
+      return;
+    }
+
+    if (args.backup) {
+      db.recordAuditLog({
+        actorUsername: 'cli',
+        action: 'admin.backup_export',
+        targetType: 'backup',
+        targetId: 'cli-full-site'
+      });
+      const snapshot = db.exportAdminBackup();
+      const serialized = JSON.stringify(snapshot, null, 2);
+      const outPath = args.out || (typeof args.backup === 'string' ? args.backup : '');
+      if (outPath) {
+        writeFileSync(outPath, serialized, 'utf8');
+        console.log(`全站脱敏备份已写入：${outPath}（用户 ${snapshot.users.length} 个，卦录 ${snapshot.readings.length} 条，审计日志 ${snapshot.recentAuditLogs.length} 条）`);
+        return;
+      }
+      console.log(serialized);
       return;
     }
 

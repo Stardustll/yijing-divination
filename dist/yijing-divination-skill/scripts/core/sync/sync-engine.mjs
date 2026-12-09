@@ -1,20 +1,26 @@
+export const SYNC_PROTOCOL_VERSION = 2;
+
 /**
- * 服务器端多端双向增量同步合并核心：
+ * 服务器端多端双向增量同步合并核心（协议版本 v2）：
  * 基于 updated_at 执行 Last-Write-Wins（含软删除墓碑传播）、对话记录按 client_uid 幂等去重、
  * 合并策略版本历史且不破坏对方激活策略，并严守 syncAiKeys !== true 不向外下发或入库明文 API 密钥的安全红线。
  *
  * @param {object} db createDatabase() 返回的数据库实例
  * @param {string} ownerId 当前已认证用户 ID
  * @param {object} [payload] 客户端同步载荷
+ * @param {number} [payload.protocolVersion=1] 客户端声明的同步协议版本
  * @param {string|null} [payload.since] 上次同步服务端时间戳（为空则全量下发）
  * @param {object} [payload.items] 客户端推送的各类增量记录
  * @param {boolean} [payload.syncAiKeys=false] 是否显式允许同步明文 AI API 密钥
- * @returns {{ ok: boolean, serverTime: string, stats: { pushed: number, pulled: number, merged: number }, changes: object }} 合并结果与下发增量
+ * @returns {{ ok: boolean, protocolVersion: number, clientProtocolVersion: number, serverTime: string, stats: { pushed: number, pulled: number, merged: number }, report: object, changes: object }} 合并结果、批量幂等报告与下发增量
  */
 export function mergeSyncPayload(db, ownerId, payload = {}) {
   if (!ownerId || ownerId === 'local') {
     throw new Error('双向云同步必须绑定已登录用户账号');
   }
+  const clientProtocolVersion = Number.isInteger(Number(payload.protocolVersion)) && Number(payload.protocolVersion) >= 1
+    ? Number(payload.protocolVersion)
+    : 1;
   const syncAiKeys = payload.syncAiKeys === true;
   const since = payload.since && String(payload.since).trim() ? String(payload.since).trim() : null;
   const incoming = payload.items && typeof payload.items === 'object' ? payload.items : {};
@@ -63,23 +69,77 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
     + changes.strategies.length
     + changes.aiConfigs.length;
 
+  const byEntity = {
+    readings: {
+      accepted: applyResult.acceptedKeys.readings.size,
+      unchanged: applyResult.unchangedKeys.readings.size,
+      serverWins: applyResult.serverWins.readings.size,
+      pulled: changes.readings.length
+    },
+    verifications: {
+      accepted: applyResult.acceptedKeys.verifications.size,
+      unchanged: applyResult.unchangedKeys.verifications.size,
+      serverWins: applyResult.serverWins.verifications.size,
+      pulled: changes.verifications.length
+    },
+    interpretations: {
+      accepted: applyResult.acceptedKeys.interpretations.size,
+      unchanged: applyResult.unchangedKeys.interpretations.size,
+      serverWins: 0,
+      pulled: changes.interpretations.length
+    },
+    strategies: {
+      accepted: applyResult.acceptedKeys.strategies.size,
+      unchanged: applyResult.unchangedKeys.strategies.size,
+      serverWins: applyResult.serverWins.strategies.size,
+      pulled: changes.strategies.length
+    },
+    aiConfigs: {
+      accepted: applyResult.acceptedKeys.aiConfigs.size,
+      unchanged: applyResult.unchangedKeys.aiConfigs.size,
+      serverWins: applyResult.serverWins.aiConfigs.size,
+      pulled: changes.aiConfigs.length
+    }
+  };
+
+  const conflictCount = byEntity.readings.serverWins
+    + byEntity.verifications.serverWins
+    + byEntity.strategies.serverWins
+    + byEntity.aiConfigs.serverWins;
+  const unchangedCount = byEntity.readings.unchanged
+    + byEntity.verifications.unchanged
+    + byEntity.interpretations.unchanged
+    + byEntity.strategies.unchanged
+    + byEntity.aiConfigs.unchanged;
+
   return {
     ok: true,
+    protocolVersion: SYNC_PROTOCOL_VERSION,
+    clientProtocolVersion,
     serverTime,
     stats: { pushed, pulled, merged: pushed + pulled },
+    report: {
+      byEntity,
+      conflictCount,
+      unchangedCount,
+      idempotent: pushed === 0 && pulled === 0
+    },
     changes
   };
 }
 
 /**
- * 执行本地运行版 SQLite（owner_id='local'）与已连接远程账号服务器之间的一次完整双向增量同步。
+ * 执行本地运行版 SQLite（owner_id='local'）与已连接远程账号服务器之间的一次完整双向增量同步（协议 v2 + 指数退避重试）。
+ * 针对瞬时网络抖动、HTTP 429（遵循 Retry-After）与 5xx 服务端错误执行指数退避重试；401/4xx 客户端错误立即返回不重试。
  *
  * @param {object} localDb 本地桌面/运行版 SQLite 数据库实例
  * @param {object} [options] 同步选项
  * @param {boolean} [options.syncAiKeys] 可选覆盖是否同步 AI API 密钥（默认沿用 sync_state 配置）
- * @returns {Promise<{ ok: boolean, remoteUrl: string, user: object, syncedAt: string, stats: { pushed: number, pulled: number, merged: number }, serverStats: object, sync: object }>} 同步报告
+ * @param {number} [options.maxRetries=3] 瞬时错误最大重试次数
+ * @param {number} [options.baseDelayMs=300] 指数退避基础间隔毫秒数
+ * @returns {Promise<{ ok: boolean, protocolVersion: number, attempts: number, remoteUrl: string, user: object, syncedAt: string, serverTime: string, stats: { pushed: number, pulled: number, merged: number }, serverStats: object, report: object|null, sync: object }>} 同步报告
  */
-export async function syncLocalDbWithRemote(localDb, { syncAiKeys } = {}) {
+export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 3, baseDelayMs = 300 } = {}) {
   const state = localDb.getSyncState({ includeToken: true });
   if (!state.connected || !state.remoteUrl || !state.authToken) {
     throw new Error('尚未连接远程账号服务器，请先登录或注册远程同步账号');
@@ -88,27 +148,62 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys } = {}) {
   const effectiveSyncAiKeys = syncAiKeys !== undefined ? Boolean(syncAiKeys) : Boolean(state.syncAiKeys);
   const remoteUrl = state.remoteUrl.replace(/\/+$/, '');
   const localSnapshot = localDb.exportSyncSnapshot('local', null, { syncAiKeys: effectiveSyncAiKeys });
-
-  const res = await fetch(`${remoteUrl}/api/sync/merge`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${state.authToken}`
-    },
-    body: JSON.stringify({
-      since: state.lastSyncedAt,
-      items: localSnapshot,
-      syncAiKeys: effectiveSyncAiKeys
-    }),
-    signal: AbortSignal.timeout(30000)
+  const bodyJson = JSON.stringify({
+    protocolVersion: SYNC_PROTOCOL_VERSION,
+    since: state.lastSyncedAt,
+    items: localSnapshot,
+    syncAiKeys: effectiveSyncAiKeys
   });
 
-  const rawText = await res.text();
-  const data = rawText.trim().startsWith('{') ? JSON.parse(rawText) : {};
-  if (res.status === 401) {
-    throw new Error(data.error || '远程账号会话已过期，请重新登录连接');
-  }
-  if (!res.ok) {
+  const retryLimit = Math.max(0, Math.min(5, Math.floor(Number(maxRetries) || 0)));
+  const delayBase = Math.max(50, Number(baseDelayMs) || 300);
+  let res = null;
+  let data = {};
+  let attempts = 0;
+
+  for (let attempt = 0; attempt <= retryLimit; attempt++) {
+    attempts = attempt + 1;
+    let fetchError = null;
+    try {
+      res = await fetch(`${remoteUrl}/api/sync/merge`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${state.authToken}`
+        },
+        body: bodyJson,
+        signal: AbortSignal.timeout(30000)
+      });
+    } catch (err) {
+      fetchError = err;
+    }
+
+    if (fetchError) {
+      if (attempt < retryLimit) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, delayBase * (2 ** attempt)));
+        continue;
+      }
+      throw new Error(`远程同步网络请求失败（已重试 ${attempt} 次）: ${fetchError.message}`);
+    }
+
+    const rawText = await res.text();
+    data = rawText.trim().startsWith('{') ? JSON.parse(rawText) : {};
+    if (res.ok) break;
+
+    if (res.status === 401) {
+      throw new Error(data.error || '远程账号会话已过期，请重新登录连接');
+    }
+
+    const retryable = res.status === 429 || res.status >= 500;
+    if (retryable && attempt < retryLimit) {
+      const retryAfterHeader = Number(res.headers.get('retry-after'));
+      const waitMs = res.status === 429 && Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
+        ? Math.min(10000, retryAfterHeader * 1000)
+        : delayBase * (2 ** attempt);
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, waitMs));
+      continue;
+    }
+
     throw new Error(data.error || `远程同步失败 (HTTP ${res.status})`);
   }
 
@@ -120,12 +215,15 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys } = {}) {
 
   return {
     ok: true,
+    protocolVersion: Number(data.protocolVersion || SYNC_PROTOCOL_VERSION),
+    attempts,
     remoteUrl,
     user: state.user,
     syncedAt,
     serverTime: syncedAt,
     stats: { pushed, pulled, merged: pushed + pulled },
     serverStats: data.stats || { pushed, pulled, merged: pushed + pulled },
+    report: data.report || null,
     sync
   };
 }
@@ -145,7 +243,7 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys } = {}) {
  * @param {boolean} [options.syncAiKeys=false] 是否同步明文 AI API 密钥
  * @param {boolean} [options.autoSync=true] 是否开启自动同步标记
  * @param {string} [options.deviceLabel='desktop-local-app'] 设备标识
- * @returns {Promise<{ ok: boolean, connected: boolean, remoteUrl: string, user: object, sync: object, syncResult: object }>} 连接与首次同步结果
+ * @returns {Promise<{ ok: boolean, connected: boolean, protocolVersion: number, remoteUrl: string, user: object, serverTime: string, sync: object, syncResult: object }>} 连接与首次同步结果
  */
 export async function connectRemoteAccount(localDb, {
   remoteUrl,
@@ -208,6 +306,7 @@ export async function connectRemoteAccount(localDb, {
   return {
     ok: true,
     connected: true,
+    protocolVersion: syncResult.protocolVersion,
     remoteUrl: cleanUrl,
     user: authData.user,
     serverTime: syncResult.syncedAt,

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_STRATEGY_CONFIG } from '../ai/strategy-schema.mjs';
 import { PROVIDER_PRESETS } from '../ai/provider.mjs';
 import { hashPassword, hashToken } from '../auth/auth.mjs';
+import { decryptSecret, encryptSecret, isEncryptedSecret } from '../server/crypto-vault.mjs';
 
 const DEFAULT_OWNER = 'local';
 const GLOBAL_STRATEGY_OWNER = '__global_default__';
@@ -382,7 +383,7 @@ function aggregateVerificationRows(rows, { includeOwner = false, caseLimit = 30 
 }
 
 /**
- * 将数据库 ai_configs 表行映射为对外标准 AI 服务配置对象（默认对 API Key 脱敏）。
+ * 将数据库 ai_configs 表行映射为对外标准 AI 服务配置对象（默认对 API Key 脱敏，读明文时自动调用静态加密解密）。
  *
  * @param {object|undefined} row SQLite 查询行
  * @param {boolean} [includeSecret=false] 是否返回明文 API Key（仅内部服务端调用使用）
@@ -390,7 +391,26 @@ function aggregateVerificationRows(rows, { includeOwner = false, caseLimit = 30 
  */
 function formatAiConfigRow(row, includeSecret = false) {
   if (!row) return null;
-  const rawKey = row.api_key || '';
+  const storedKey = row.api_key || '';
+  const encrypted = isEncryptedSecret(storedKey);
+  let apiKeyValue = '';
+  if (includeSecret) {
+    apiKeyValue = decryptSecret(storedKey);
+  } else if (storedKey) {
+    if (encrypted) {
+      if (String(process.env.YIJING_MASTER_KEY || '').trim()) {
+        try {
+          apiKeyValue = maskApiKey(decryptSecret(storedKey));
+        } catch {
+          apiKeyValue = 'enc****(vault)';
+        }
+      } else {
+        apiKeyValue = 'enc****(vault)';
+      }
+    } else {
+      apiKeyValue = maskApiKey(storedKey);
+    }
+  }
   const maxOutputTokens = row.max_output_tokens !== null && row.max_output_tokens !== undefined
     ? Number(row.max_output_tokens)
     : Number(row.max_tokens ?? 8192);
@@ -399,8 +419,9 @@ function formatAiConfigRow(row, includeSecret = false) {
     name: row.name,
     provider: row.provider,
     baseUrl: row.base_url,
-    apiKey: includeSecret ? rawKey : maskApiKey(rawKey),
-    hasApiKey: Boolean(rawKey),
+    apiKey: apiKeyValue,
+    hasApiKey: Boolean(storedKey),
+    encryptedAtRest: encrypted,
     model: row.model,
     contextWindow: Number(row.context_window || 1048576),
     maxOutputTokens,
@@ -411,6 +432,29 @@ function formatAiConfigRow(row, includeSecret = false) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at ?? null
+  };
+}
+
+/**
+ * 将数据库 audit_logs 表行映射为对外标准安全审计日志对象。
+ *
+ * @param {object|undefined} row SQLite 查询行
+ * @returns {object|null} 安全审计日志对象
+ */
+function formatAuditLogRow(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id),
+    actorId: row.actor_id ?? null,
+    actorUsername: row.actor_username ?? null,
+    action: row.action,
+    targetType: row.target_type ?? null,
+    targetId: row.target_id ?? null,
+    ip: row.ip ?? null,
+    requestId: row.request_id ?? null,
+    status: row.status || 'ok',
+    detail: row.detail_json ? JSON.parse(row.detail_json) : null,
+    createdAt: row.created_at
   };
 }
 
@@ -579,6 +623,31 @@ function migrateLegacySchema(sqlite, runInTransaction) {
       sqlite.exec('ALTER TABLE ai_configs ADD COLUMN deleted_at TEXT');
     }
   }
+
+  // 7. sessions 补齐公开会话 id、ip、user_agent 与 last_seen_at（绝不对外暴露 token_hash）
+  const sessionCols = getCols('sessions');
+  if (!sessionCols.has('id')) {
+    sqlite.exec('ALTER TABLE sessions ADD COLUMN id TEXT');
+  }
+  if (!sessionCols.has('last_seen_at')) {
+    sqlite.exec('ALTER TABLE sessions ADD COLUMN last_seen_at TEXT');
+  }
+  if (!sessionCols.has('ip')) {
+    sqlite.exec('ALTER TABLE sessions ADD COLUMN ip TEXT');
+  }
+  if (!sessionCols.has('user_agent')) {
+    sqlite.exec('ALTER TABLE sessions ADD COLUMN user_agent TEXT');
+  }
+  const missingSessionIds = sqlite.prepare('SELECT token_hash, created_at FROM sessions WHERE id IS NULL').all();
+  if (missingSessionIds.length > 0) {
+    runInTransaction(() => {
+      const updateStmt = sqlite.prepare('UPDATE sessions SET id = ?, last_seen_at = COALESCE(last_seen_at, ?) WHERE token_hash = ?');
+      for (const row of missingSessionIds) {
+        updateStmt.run(`sess_${randomBytes(10).toString('hex')}`, row.created_at, row.token_hash);
+      }
+    });
+  }
+  sqlite.exec('UPDATE sessions SET last_seen_at = created_at WHERE last_seen_at IS NULL');
 }
 
 /**
@@ -639,9 +708,27 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
 
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
+      id TEXT,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       device_label TEXT,
+      ip TEXT,
+      user_agent TEXT,
+      last_seen_at TEXT,
       expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_id TEXT,
+      actor_username TEXT,
+      action TEXT NOT NULL,
+      target_type TEXT,
+      target_id TEXT,
+      ip TEXT,
+      request_id TEXT,
+      status TEXT NOT NULL DEFAULT 'ok',
+      detail_json TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -778,6 +865,9 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     CREATE INDEX IF NOT EXISTS idx_opt_runs_scope ON optimization_runs(scope_type, id DESC);
     CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_id ON sessions(id);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
   `);
 
   const legacyTempNotNull = Boolean(
@@ -1496,7 +1586,9 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
 
     const incomingKey = data.apiKey === undefined || data.apiKey === null ? '' : String(data.apiKey).trim();
     const isMaskedOrEmpty = !incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey);
-    const finalApiKey = existing && isMaskedOrEmpty ? existing.api_key : (isMaskedOrEmpty ? '' : incomingKey);
+    const finalApiKey = existing && isMaskedOrEmpty
+      ? existing.api_key
+      : (isMaskedOrEmpty ? '' : encryptSecret(incomingKey));
 
     const totalCount = Number(sqlite.prepare('SELECT COUNT(*) AS cnt FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL').get(owner).cnt);
     const shouldActivate = data.isActive === true
@@ -1697,34 +1789,43 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     return formatUserRow(sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId), false);
   });
 
-  const createSession = (userId, { tokenHash, deviceLabel = '', ttlDays = 30 }) => {
+  const createSession = (userId, { tokenHash, deviceLabel = '', ttlDays = 30, ip = '', userAgent = '' }) => {
+    const id = `sess_${randomBytes(10).toString('hex')}`;
     const nowMs = Date.now();
     const createdAt = new Date(nowMs).toISOString();
     const expiresAt = new Date(nowMs + Math.max(1, Number(ttlDays) || 30) * 86400000).toISOString();
+    const safeDevice = String(deviceLabel || '').slice(0, 120);
+    const safeIp = String(ip || '').slice(0, 64);
+    const safeUa = String(userAgent || '').slice(0, 240);
     sqlite.prepare(`
-      INSERT INTO sessions (token_hash, user_id, device_label, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(tokenHash, userId, String(deviceLabel || '').slice(0, 120), expiresAt, createdAt);
-    return { userId, deviceLabel, expiresAt, createdAt };
+      INSERT INTO sessions (token_hash, id, user_id, device_label, ip, user_agent, last_seen_at, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(tokenHash, id, userId, safeDevice, safeIp, safeUa, createdAt, expiresAt, createdAt);
+    return { id, userId, deviceLabel: safeDevice, ip: safeIp, userAgent: safeUa, lastSeenAt: createdAt, expiresAt, createdAt };
   };
 
   const getSessionUser = (token) => {
     if (!token) return null;
     const tokenHash = hashToken(token);
     const row = sqlite.prepare(`
-      SELECT u.*, s.expires_at
+      SELECT u.*, s.expires_at, s.last_seen_at
       FROM sessions s
       JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?
     `).get(tokenHash);
     if (!row) return null;
-    if (Date.parse(row.expires_at) <= Date.now()) {
+    const nowMs = Date.now();
+    if (Date.parse(row.expires_at) <= nowMs) {
       sqlite.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
       return null;
     }
     if (row.status && row.status !== 'active') {
       sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
       return null;
+    }
+    const lastSeenMs = row.last_seen_at ? Date.parse(row.last_seen_at) : 0;
+    if (!lastSeenMs || nowMs - lastSeenMs > 30000) {
+      sqlite.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(new Date(nowMs).toISOString(), tokenHash);
     }
     return formatUserRow(row, false);
   };
@@ -1733,6 +1834,38 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     if (!token) return { deleted: false };
     const res = sqlite.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
     return { deleted: Number(res.changes) > 0 };
+  };
+
+  const listUserSessions = (userId, currentTokenHash = null) => {
+    const nowIso = new Date().toISOString();
+    const rows = sqlite.prepare(`
+      SELECT id, token_hash, device_label, ip, user_agent, created_at, last_seen_at, expires_at
+      FROM sessions
+      WHERE user_id = ? AND expires_at > ?
+      ORDER BY COALESCE(last_seen_at, created_at) DESC, created_at DESC
+    `).all(userId, nowIso);
+    return rows.map((row) => ({
+      id: row.id,
+      deviceLabel: row.device_label || 'web',
+      ip: row.ip || '',
+      userAgent: row.user_agent || '',
+      createdAt: row.created_at,
+      lastSeenAt: row.last_seen_at || row.created_at,
+      expiresAt: row.expires_at,
+      isCurrent: Boolean(currentTokenHash && row.token_hash === currentTokenHash)
+    }));
+  };
+
+  const revokeUserSession = (userId, sessionId) => {
+    const sid = String(sessionId || '').trim();
+    if (!sid) return { ok: true, revoked: false };
+    const res = sqlite.prepare('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(userId, sid);
+    return { ok: true, revoked: Number(res.changes) > 0 };
+  };
+
+  const purgeExpiredSessions = () => {
+    const res = sqlite.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
+    return Number(res.changes);
   };
 
   const claimLocalDataToUser = (userId) => runInTransaction(() => {
@@ -2019,7 +2152,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
         deletedAt: row.deleted_at ?? null
       };
       if (syncAiKeys === true && row.api_key) {
-        base.apiKey = row.api_key;
+        base.apiKey = decryptSecret(row.api_key);
       }
       return base;
     });
@@ -2336,7 +2469,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
 
       const rawKey = syncAiKeys === true && cfg.apiKey ? String(cfg.apiKey).trim() : '';
       const isValidIncomingKey = Boolean(rawKey && !rawKey.includes('****') && !/^\*+$/.test(rawKey));
-      const finalApiKey = isValidIncomingKey ? rawKey : (existing ? existing.api_key : '');
+      const finalApiKey = isValidIncomingKey ? encryptSecret(rawKey) : (existing ? existing.api_key : '');
 
       const preset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.custom;
       const contextWindow = Number.isFinite(Number(cfg.contextWindow)) && Number(cfg.contextWindow) > 0
@@ -3021,6 +3154,223 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     });
   };
 
+  // ==================== 安全审计日志、账号数据导出、全站备份与运维健康 ====================
+
+  const recordAuditLog = ({
+    actorId = null,
+    actorUsername = null,
+    action,
+    targetType = null,
+    targetId = null,
+    ip = null,
+    requestId = null,
+    status = 'ok',
+    detail = null
+  }) => {
+    const cleanAction = String(action || '').trim();
+    if (!cleanAction) {
+      throw new Error('审计日志缺少必填动作标识 action');
+    }
+    const createdAt = nextTimestamp();
+    const detailJson = detail !== null && detail !== undefined ? JSON.stringify(detail) : null;
+    const res = sqlite.prepare(`
+      INSERT INTO audit_logs (
+        actor_id, actor_username, action, target_type, target_id,
+        ip, request_id, status, detail_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      actorId ? String(actorId) : null,
+      actorUsername ? String(actorUsername) : null,
+      cleanAction,
+      targetType ? String(targetType) : null,
+      targetId !== null && targetId !== undefined ? String(targetId) : null,
+      ip ? String(ip).slice(0, 64) : null,
+      requestId ? String(requestId).slice(0, 64) : null,
+      String(status || 'ok'),
+      detailJson,
+      createdAt
+    );
+    return formatAuditLogRow(sqlite.prepare('SELECT * FROM audit_logs WHERE id = ?').get(res.lastInsertRowid));
+  };
+
+  const listAuditLogs = ({ action, actor, status, search, limit = 80, offset = 0 } = {}) => {
+    const where = [];
+    const params = [];
+    if (action && String(action).trim()) {
+      const act = String(action).trim();
+      if (act.includes('.')) {
+        where.push('action = ?');
+        params.push(act);
+      } else {
+        where.push('(action = ? OR action LIKE ?)');
+        params.push(act, `${act}.%`);
+      }
+    }
+    if (actor && String(actor).trim()) {
+      const kw = String(actor).trim();
+      where.push('(actor_id = ? OR LOWER(COALESCE(actor_username, \'\')) LIKE LOWER(?))');
+      params.push(kw, `%${kw}%`);
+    }
+    if (status && String(status).trim()) {
+      where.push('status = ?');
+      params.push(String(status).trim());
+    }
+    if (search && String(search).trim()) {
+      const kw = `%${String(search).trim()}%`;
+      where.push(`(
+        action LIKE ? OR COALESCE(actor_username, '') LIKE ? OR COALESCE(actor_id, '') LIKE ?
+        OR COALESCE(target_type, '') LIKE ? OR COALESCE(target_id, '') LIKE ?
+        OR COALESCE(ip, '') LIKE ? OR COALESCE(request_id, '') LIKE ? OR COALESCE(detail_json, '') LIKE ?
+      )`);
+      params.push(kw, kw, kw, kw, kw, kw, kw, kw);
+    }
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = Number(sqlite.prepare(`SELECT COUNT(*) AS cnt FROM audit_logs ${whereSql}`).get(...params).cnt);
+    const safeLimit = Math.min(500, Math.max(1, Number(limit) || 80));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const rows = sqlite.prepare(`
+      SELECT * FROM audit_logs
+      ${whereSql}
+      ORDER BY id DESC
+      LIMIT ? OFFSET ?
+    `).all(...params, safeLimit, safeOffset);
+
+    return { items: rows.map(formatAuditLogRow), total };
+  };
+
+  const exportAccountBundle = (ownerId = DEFAULT_OWNER) => {
+    const owner = ownerId || DEFAULT_OWNER;
+    const readingRows = sqlite.prepare(`
+      SELECT * FROM readings
+      WHERE owner_id = ? AND deleted_at IS NULL
+      ORDER BY created_at DESC
+    `).all(owner);
+    const readings = readingRows.map((row) => ({
+      chartId: row.chart_id,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at || row.created_at,
+      mode: row.mode,
+      method: row.method,
+      question: row.question,
+      categoryId: row.category_id,
+      categoryName: row.category_name,
+      benName: row.ben_name,
+      bianName: row.bian_name,
+      ruleSummary: row.rule_summary,
+      strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id),
+      chart: JSON.parse(row.chart_json)
+    }));
+
+    const verifications = sqlite.prepare(`
+      SELECT v.* FROM verifications v
+      JOIN readings r ON r.chart_id = v.chart_id AND r.owner_id = v.owner_id
+      WHERE v.owner_id = ? AND v.deleted_at IS NULL AND r.deleted_at IS NULL
+      ORDER BY v.updated_at DESC
+    `).all(owner).map(formatVerificationRow);
+
+    const interpretations = sqlite.prepare(`
+      SELECT ai.* FROM ai_interpretations ai
+      JOIN readings r ON r.chart_id = ai.chart_id AND r.owner_id = ai.owner_id
+      WHERE ai.owner_id = ? AND r.deleted_at IS NULL
+      ORDER BY ai.id ASC
+    `).all(owner).map(formatInterpretationRow);
+
+    const strategies = listStrategies(owner);
+    const aiConfigs = listAiConfigs(owner);
+
+    return {
+      exportedAt: new Date().toISOString(),
+      version: '1.0.0',
+      ownerId: owner,
+      user: owner !== DEFAULT_OWNER ? getUserById(owner) : null,
+      readings,
+      verifications,
+      interpretations,
+      strategies,
+      aiConfigs
+    };
+  };
+
+  const exportAdminBackup = () => {
+    const readingRows = sqlite.prepare(`
+      SELECT * FROM readings
+      WHERE deleted_at IS NULL
+      ORDER BY created_at DESC
+    `).all();
+    const readings = readingRows.map((row) => ({
+      chartId: row.chart_id,
+      ownerId: row.owner_id,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at || row.created_at,
+      mode: row.mode,
+      method: row.method,
+      question: row.question,
+      categoryId: row.category_id,
+      categoryName: row.category_name,
+      benName: row.ben_name,
+      bianName: row.bian_name,
+      ruleSummary: row.rule_summary,
+      strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id),
+      chart: JSON.parse(row.chart_json)
+    }));
+
+    const verifications = sqlite.prepare(`
+      SELECT v.* FROM verifications v
+      JOIN readings r ON r.chart_id = v.chart_id AND r.owner_id = v.owner_id
+      WHERE v.deleted_at IS NULL AND r.deleted_at IS NULL
+      ORDER BY v.updated_at DESC
+    `).all().map((row) => ({ ownerId: row.owner_id, ...formatVerificationRow(row) }));
+
+    const interpretations = sqlite.prepare(`
+      SELECT ai.* FROM ai_interpretations ai
+      JOIN readings r ON r.chart_id = ai.chart_id AND r.owner_id = ai.owner_id
+      WHERE r.deleted_at IS NULL
+      ORDER BY ai.id ASC
+    `).all().map((row) => ({ ownerId: row.owner_id, ...formatInterpretationRow(row) }));
+
+    const strategies = sqlite.prepare('SELECT * FROM strategy_profiles ORDER BY owner_id ASC, version ASC')
+      .all()
+      .map((row) => ({ ownerId: row.owner_id, ...formatStrategyRow(row) }));
+
+    const optimizationRuns = sqlite.prepare('SELECT * FROM optimization_runs ORDER BY id DESC')
+      .all()
+      .map(formatOptimizationRow);
+
+    const aiConfigs = sqlite.prepare('SELECT * FROM ai_configs WHERE deleted_at IS NULL ORDER BY owner_id ASC, id ASC')
+      .all()
+      .map((row) => ({ ownerId: row.owner_id, ...formatAiConfigRow(row, false) }));
+
+    return {
+      exportedAt: new Date().toISOString(),
+      version: '1.0.0',
+      type: 'admin-full-backup',
+      overview: getAdminOverview(),
+      users: listUsersAdmin(),
+      readings,
+      verifications,
+      interpretations,
+      strategies,
+      optimizationRuns,
+      aiConfigs,
+      recentAuditLogs: listAuditLogs({ limit: 200, offset: 0 }).items
+    };
+  };
+
+  const ping = () => {
+    if (closed) return false;
+    const row = sqlite.prepare('SELECT 1 AS ok').get();
+    return Number(row?.ok) === 1;
+  };
+
+  const checkpointWal = () => {
+    if (closed || targetPath === ':memory:') {
+      return { ok: true, skipped: true };
+    }
+    const row = sqlite.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get();
+    return { ok: true, result: row || null };
+  };
+
   const close = () => {
     if (!closed) {
       closed = true;
@@ -3031,6 +3381,8 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
   const baseDb = {
     dbPath: targetPath,
     close,
+    ping,
+    checkpointWal,
     nextTimestamp,
     ensureDefaultAdmin,
     ensureOwnerBaselineStrategy,
@@ -3067,6 +3419,9 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     createSession,
     getSessionUser,
     deleteSession,
+    listUserSessions,
+    revokeUserSession,
+    purgeExpiredSessions,
     claimLocalDataToUser,
     getAdminOverview,
     listUsersAdmin,
@@ -3084,6 +3439,10 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     clearSyncState,
     exportSyncSnapshot,
     applySyncRecords,
+    recordAuditLog,
+    listAuditLogs,
+    exportAccountBundle,
+    exportAdminBackup,
     maskApiKey
   };
 
@@ -3123,7 +3482,8 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       activateAiConfig: (id) => activateAiConfig(id, owner),
       deleteAiConfig: (id, opts) => deleteAiConfig(id, owner, opts),
       exportSyncSnapshot: (since, opts) => exportSyncSnapshot(owner, since, opts),
-      applySyncRecords: (incoming, opts) => applySyncRecords(owner, incoming, opts)
+      applySyncRecords: (incoming, opts) => applySyncRecords(owner, incoming, opts),
+      exportAccountBundle: () => exportAccountBundle(owner)
     };
   };
 
