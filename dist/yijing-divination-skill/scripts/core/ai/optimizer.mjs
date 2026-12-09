@@ -344,6 +344,170 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
   };
 }
 
+const VALID_ADMIN_TARGET_SCOPES = new Set(['global_default', 'selected_users', 'all_users']);
+
+/**
+ * 规范化传入的 ID 列表（支持数组或逗号分隔字符串，自动去重与去空白）。
+ *
+ * @param {string[]|string|undefined} value 原始 ID 列表
+ * @returns {string[]} 清洗后的唯一 ID 数组
+ */
+function normalizeIdArray(value) {
+  const raw = Array.isArray(value) ? value : (typeof value === 'string' ? value.split(',') : []);
+  return [...new Set(raw.map((item) => String(item || '').trim()).filter(Boolean))];
+}
+
+/**
+ * 运行统计优化器 + 外部 AI 双引擎诊断并执行不可篡改安全边界裁剪。
+ *
+ * @param {object|null} aiConfig 解析后的 AI 服务配置（不可用时自动走离线统计引擎）
+ * @param {object} currentStrategy 基线策略对象
+ * @param {object} analytics 统计指标对象
+ * @param {Array<object>} verifiedCases 已验卦或含反馈样本列表
+ * @param {object} [options] 附加参数
+ * @param {string} [options.focusNote=''] 针对性优化诉求
+ * @param {object|null} [options.cohortSummary=null] 可选管理员群体样本摘要
+ * @returns {Promise<{ finalProposal: object, analyzerMode: 'ai'|'statistical', aiFallbackReason: string|null }>} 最终安全提案与执行模式
+ */
+async function buildDualEngineProposal(aiConfig, currentStrategy, analytics, verifiedCases, {
+  focusNote = '',
+  cohortSummary = null
+} = {}) {
+  const statProposal = computeStatisticalProposal(currentStrategy, analytics, verifiedCases);
+  if (cohortSummary) {
+    const scopeLine = `> **定向样本范围**：覆盖 ${cohortSummary.matchedUserCount} 位用户、共 ${cohortSummary.totalReadings} 卦（纳入有效反馈样本 ${cohortSummary.sampleCount} 条），基线策略 v${cohortSummary.baseStrategyVersion}。\n\n`;
+    statProposal.diagnosisMarkdown = `${scopeLine}${statProposal.diagnosisMarkdown}`;
+  }
+
+  let finalProposal = statProposal;
+  let analyzerMode = 'statistical';
+  let aiFallbackReason = null;
+
+  const preset = aiConfig ? (PROVIDER_PRESETS[aiConfig.provider] || PROVIDER_PRESETS.custom) : null;
+  const canUseAi = Boolean(
+    aiConfig
+    && aiConfig.provider !== 'local-rule'
+    && (!preset?.requiresApiKey || Boolean(aiConfig.apiKey))
+  );
+
+  if (canUseAi) {
+    const systemPrompt = [
+      '你是严谨的易学排盘与解卦系统策略优化架构师。请依据真实历史验卦统计、具体偏差案例与用户反馈，提出针对性的、温和可解释的策略参数调优方案。',
+      '',
+      '【绝对不可篡改铁律（严禁在 proposedPatch 中触碰）】',
+      ...IMMUTABLE_LAWS.map((law, i) => `${i + 1}. ${law}`),
+      '',
+      '【输出格式要求（严格单 JSON 对象，禁止输出多余解释）】',
+      '{',
+      '  "diagnosisMarkdown": "Markdown 格式中文深度诊断报告（指出具体偏差模式、引用真实 chartId）",',
+      '  "proposedPatch": { "castingStrategy?": {}, "liuyaoWeights?": {}, "meihuaWeights?": {}, "zhouyiStrategy?": {}, "aiReadingStyle?": {} },',
+      '  "changeSummary": "一句话概括本次优化核心改动",',
+      '  "rationale": "核心数据与古籍理法依据",',
+      '  "targetedIssues": ["问题1", "问题2"],',
+      '  "evidenceChartIds": ["YJ-..."]',
+      '}'
+    ].join('\n');
+
+    const caseBudget = (aiConfig.contextWindow || 0) >= 262144 ? 25 : 12;
+    const userPayload = {
+      currentStrategyVersion: currentStrategy.version,
+      currentStrategyConfig: currentStrategy.config,
+      allowedBounds: STRATEGY_BOUNDS,
+      cohortScope: cohortSummary,
+      analyticsSummary: {
+        totalReadings: analytics.totalReadings,
+        verifiedCount: analytics.verifiedCount,
+        accuracyRate: analytics.accuracyRate,
+        averageScore: analytics.averageScore,
+        outcomeDistribution: analytics.outcomeDistribution,
+        timingDistribution: analytics.timingDistribution,
+        feedbackTagCounts: analytics.feedbackTagCounts,
+        byMode: analytics.byMode,
+        byCategory: analytics.byCategory,
+        byStrategyVersion: analytics.byStrategyVersion
+      },
+      verifiedCases: verifiedCases.slice(0, caseBudget).map((c) => ({
+        chartId: c.chartId,
+        ownerUsername: c.ownerUsername || undefined,
+        mode: c.mode,
+        categoryId: c.categoryId,
+        categoryName: c.categoryName,
+        question: c.question,
+        hexagram: c.bianName ? `${c.benName} 之 ${c.bianName}` : c.benName,
+        outcome: c.outcome,
+        accuracyScore: c.accuracyScore,
+        timingMatch: c.timingMatch,
+        feedbackTags: c.feedbackTags,
+        actualEvent: c.actualEvent,
+        userNotes: c.userNotes
+      })),
+      statisticalSignalsReference: statProposal.targetedIssues,
+      userFocusNote: String(focusNote || '').trim() || null
+    };
+
+    try {
+      const aiRes = await callAiCompletion(aiConfig, {
+        systemPrompt,
+        messages: [{ role: 'user', content: JSON.stringify(userPayload, null, 2) }],
+        maxOutputTokens: aiConfig.maxOutputTokens,
+        reasoningEffort: aiConfig.reasoningEffort,
+        responseFormatJson: true
+      });
+      const parsed = parseAiJsonObject(aiRes.text);
+      if (parsed && parsed.proposedPatch && typeof parsed.proposedPatch === 'object') {
+        const aiPatch = { ...parsed.proposedPatch };
+        if (Array.isArray(aiPatch.aiReadingStyle?.customGuidelines) && currentStrategy.config.aiReadingStyle?.customGuidelines?.length) {
+          const merged = new Map(
+            currentStrategy.config.aiReadingStyle.customGuidelines.map((g) => [g.id || g.rule, g])
+          );
+          for (const g of aiPatch.aiReadingStyle.customGuidelines) {
+            if (g && typeof g === 'object' && g.rule) {
+              merged.set(g.id || g.rule, g);
+            }
+          }
+          aiPatch.aiReadingStyle = { ...aiPatch.aiReadingStyle, customGuidelines: [...merged.values()] };
+        }
+
+        const validated = validateAndClampStrategyPatch(currentStrategy.config, aiPatch);
+        const diff = computeStrategyDiff(currentStrategy.config, validated.config);
+
+        if (diff.length > 0 || validated.warnings.length > 0) {
+          let diagnosisMarkdown = String(parsed.diagnosisMarkdown || '').trim()
+            || `## AI 策略诊断报告（基线：v${currentStrategy.version}）\n\n${parsed.rationale || ''}`;
+          if (validated.warnings.length > 0) {
+            diagnosisMarkdown += `\n\n### 安全边界护栏自动校验记录\n${validated.warnings.map((w) => `- ${w}`).join('\n')}`;
+          }
+          const evidenceChartIds = Array.isArray(parsed.evidenceChartIds) && parsed.evidenceChartIds.length
+            ? [...new Set(parsed.evidenceChartIds.map((x) => String(x || '').trim()).filter(Boolean))]
+            : verifiedCases.slice(0, 10).map((c) => c.chartId);
+
+          finalProposal = {
+            proposedPatch: aiPatch,
+            proposedConfig: validated.config,
+            diff,
+            warnings: validated.warnings,
+            clampedFields: validated.clampedFields,
+            diagnosisMarkdown,
+            changeSummary: String(parsed.changeSummary || '').trim() || `AI 针对性校准 ${diff.length} 项策略参数`,
+            rationale: String(parsed.rationale || '').trim() || 'AI 基于验卦统计与用户反馈生成的针对性优化建议。',
+            targetedIssues: Array.isArray(parsed.targetedIssues) ? parsed.targetedIssues.map(String) : [],
+            evidenceChartIds
+          };
+          analyzerMode = 'ai';
+        } else {
+          aiFallbackReason = 'AI 提案未产生有效参数变更，已自动回退至确定性统计优化器';
+        }
+      } else {
+        aiFallbackReason = 'AI 输出未包含合法 JSON 策略补丁，已自动回退至确定性统计优化器';
+      }
+    } catch (err) {
+      aiFallbackReason = `AI 优化调用失败（${err.message}），已自动回退至确定性统计优化器`;
+    }
+  }
+
+  return { finalProposal, analyzerMode, aiFallbackReason };
+}
+
 /**
  * 运行基于本地验卦结果与用户反馈的策略自优化（支持外部 AI 深度诊断与离线统计优化器双引擎，全程经安全边界裁剪）。
  *
@@ -379,133 +543,14 @@ export async function runStrategyOptimization(db, {
     };
   }
 
-  const statProposal = computeStatisticalProposal(currentStrategy, analytics, verifiedCases);
-
-  let finalProposal = statProposal;
-  let analyzerMode = 'statistical';
-  let aiFallbackReason = null;
-
   const aiConfig = preferAi !== false ? resolveActiveAiConfig(db, aiConfigOverride) : null;
-  const preset = aiConfig ? (PROVIDER_PRESETS[aiConfig.provider] || PROVIDER_PRESETS.custom) : null;
-  const canUseAi = Boolean(
-    aiConfig
-    && aiConfig.provider !== 'local-rule'
-    && (!preset?.requiresApiKey || Boolean(aiConfig.apiKey))
+  const { finalProposal, analyzerMode, aiFallbackReason } = await buildDualEngineProposal(
+    aiConfig,
+    currentStrategy,
+    analytics,
+    verifiedCases,
+    { focusNote }
   );
-
-  if (canUseAi) {
-    const systemPrompt = [
-      '你是严谨的易学排盘与解卦系统策略优化架构师。请依据本地真实历史验卦统计、具体偏差案例与用户反馈，提出针对性的、温和可解释的策略参数调优方案。',
-      '',
-      '【绝对不可篡改铁律（严禁在 proposedPatch 中触碰）】',
-      ...IMMUTABLE_LAWS.map((law, i) => `${i + 1}. ${law}`),
-      '',
-      '【输出格式要求（严格单 JSON 对象，禁止输出多余解释）】',
-      '{',
-      '  "diagnosisMarkdown": "Markdown 格式中文深度诊断报告（指出具体偏差模式、引用真实 chartId）",',
-      '  "proposedPatch": { "castingStrategy?": {}, "liuyaoWeights?": {}, "meihuaWeights?": {}, "zhouyiStrategy?": {}, "aiReadingStyle?": {} },',
-      '  "changeSummary": "一句话概括本次优化核心改动",',
-      '  "rationale": "核心数据与古籍理法依据",',
-      '  "targetedIssues": ["问题1", "问题2"],',
-      '  "evidenceChartIds": ["YJ-..."]',
-      '}'
-    ].join('\n');
-
-    const caseBudget = (aiConfig.contextWindow || 0) >= 262144 ? 25 : 12;
-    const userPayload = {
-      currentStrategyVersion: currentStrategy.version,
-      currentStrategyConfig: currentStrategy.config,
-      allowedBounds: STRATEGY_BOUNDS,
-      analyticsSummary: {
-        totalReadings: analytics.totalReadings,
-        verifiedCount: analytics.verifiedCount,
-        accuracyRate: analytics.accuracyRate,
-        averageScore: analytics.averageScore,
-        outcomeDistribution: analytics.outcomeDistribution,
-        timingDistribution: analytics.timingDistribution,
-        feedbackTagCounts: analytics.feedbackTagCounts,
-        byMode: analytics.byMode,
-        byCategory: analytics.byCategory,
-        byStrategyVersion: analytics.byStrategyVersion
-      },
-      verifiedCases: verifiedCases.slice(0, caseBudget).map((c) => ({
-        chartId: c.chartId,
-        mode: c.mode,
-        categoryId: c.categoryId,
-        categoryName: c.categoryName,
-        question: c.question,
-        hexagram: c.bianName ? `${c.benName} 之 ${c.bianName}` : c.benName,
-        outcome: c.outcome,
-        accuracyScore: c.accuracyScore,
-        timingMatch: c.timingMatch,
-        feedbackTags: c.feedbackTags,
-        actualEvent: c.actualEvent,
-        userNotes: c.userNotes
-      })),
-      statisticalSignalsReference: statProposal.targetedIssues,
-      userFocusNote: String(focusNote || '').trim() || null
-    };
-
-    try {
-      const aiRes = await callAiCompletion(aiConfig, {
-        systemPrompt,
-        messages: [{ role: 'user', content: JSON.stringify(userPayload, null, 2) }],
-        maxOutputTokens: aiConfig.maxOutputTokens,
-        reasoningEffort: aiConfig.reasoningEffort,
-        responseFormatJson: true
-      });
-      const parsed = parseAiJsonObject(aiRes.text);
-      if (parsed && parsed.proposedPatch && typeof parsed.proposedPatch === 'object') {
-        const aiPatch = { ...parsed.proposedPatch };
-        // 若 AI 返回了新增 customGuidelines，合并保留当前有效准则避免无意清空历史经验
-        if (Array.isArray(aiPatch.aiReadingStyle?.customGuidelines) && currentStrategy.config.aiReadingStyle?.customGuidelines?.length) {
-          const merged = new Map(
-            currentStrategy.config.aiReadingStyle.customGuidelines.map((g) => [g.id || g.rule, g])
-          );
-          for (const g of aiPatch.aiReadingStyle.customGuidelines) {
-            if (g && typeof g === 'object' && g.rule) {
-              merged.set(g.id || g.rule, g);
-            }
-          }
-          aiPatch.aiReadingStyle = { ...aiPatch.aiReadingStyle, customGuidelines: [...merged.values()] };
-        }
-
-        const validated = validateAndClampStrategyPatch(currentStrategy.config, aiPatch);
-        const diff = computeStrategyDiff(currentStrategy.config, validated.config);
-
-        if (diff.length > 0 || validated.warnings.length > 0) {
-          let diagnosisMarkdown = String(parsed.diagnosisMarkdown || '').trim()
-            || `## AI 策略诊断报告（基线：v${currentStrategy.version}）\n\n${parsed.rationale || ''}`;
-          if (validated.warnings.length > 0) {
-            diagnosisMarkdown += `\n\n### 安全边界护栏自动校验记录\n${validated.warnings.map((w) => `- ${w}`).join('\n')}`;
-          }
-          const evidenceChartIds = Array.isArray(parsed.evidenceChartIds) && parsed.evidenceChartIds.length
-            ? [...new Set(parsed.evidenceChartIds.map((x) => String(x || '').trim()).filter(Boolean))]
-            : verifiedCases.slice(0, 10).map((c) => c.chartId);
-
-          finalProposal = {
-            proposedPatch: aiPatch,
-            proposedConfig: validated.config,
-            diff,
-            warnings: validated.warnings,
-            clampedFields: validated.clampedFields,
-            diagnosisMarkdown,
-            changeSummary: String(parsed.changeSummary || '').trim() || `AI 针对性校准 ${diff.length} 项策略参数`,
-            rationale: String(parsed.rationale || '').trim() || 'AI 基于本地验卦统计与用户反馈生成的针对性优化建议。',
-            targetedIssues: Array.isArray(parsed.targetedIssues) ? parsed.targetedIssues.map(String) : [],
-            evidenceChartIds
-          };
-          analyzerMode = 'ai';
-        } else {
-          aiFallbackReason = 'AI 提案未产生有效参数变更，已自动回退至确定性统计优化器';
-        }
-      } else {
-        aiFallbackReason = 'AI 输出未包含合法 JSON 策略补丁，已自动回退至确定性统计优化器';
-      }
-    } catch (err) {
-      aiFallbackReason = `AI 优化调用失败（${err.message}），已自动回退至确定性统计优化器`;
-    }
-  }
 
   const runMetrics = {
     totalReadings: analytics.totalReadings,
@@ -524,6 +569,7 @@ export async function runStrategyOptimization(db, {
   const createdRun = db.createOptimizationRun({
     triggerType,
     analyzerMode,
+    scopeType: 'self',
     sampleCount: verifiedCases.length,
     metrics: runMetrics,
     diagnosisMarkdown: finalProposal.diagnosisMarkdown,
@@ -617,6 +663,266 @@ export function rejectOptimizationProposal(db, runId) {
   }
   if (run.status === 'applied') {
     throw new Error('该优化提案已采纳生效，如需撤销请使用策略版本回滚');
+  }
+
+  const updatedRun = db.updateOptimizationRun(run.id, {
+    status: 'rejected',
+    resolvedAt: new Date().toISOString()
+  });
+  return { run: updatedRun };
+}
+
+/**
+ * 管理员定向群体决策优化：仅基于选定的用户与/或卦录验卦样本执行偏差分析与安全边界策略调优，
+ * 支持生成待审阅提案或立即按 targetScope（global_default / selected_users / all_users）下发生效。
+ *
+ * @param {object} db createDatabase() 返回的根数据库实例
+ * @param {object} [options] 定向优化参数
+ * @param {string} [options.adminUserId] 发起操作的管理员用户 ID
+ * @param {string[]|string} [options.userIds=[]] 选定用户 ID 列表
+ * @param {string[]|string} [options.chartIds=[]] 选定卦盘 chartId 列表
+ * @param {'global_default'|'selected_users'|'all_users'} [options.targetScope='global_default'] 策略下发范围
+ * @param {boolean} [options.apply=false] 是否立即下发生效
+ * @param {boolean} [options.preferAi=true] 当外部 AI 可用时是否优先启用 AI 诊断
+ * @param {string} [options.focusNote=''] 管理员补充的定向校准指令
+ * @param {object|number|string} [options.aiConfigOverride] 可选指定 AI 配置
+ * @returns {Promise<object>} 定向优化结果（含 ok、run、appliedResult、warnings、clampedFields、analyzerMode、cohortSummary）
+ */
+export async function runAdminTargetedOptimization(db, {
+  adminUserId,
+  userIds = [],
+  chartIds = [],
+  targetScope = 'global_default',
+  apply = false,
+  preferAi = true,
+  focusNote = '',
+  aiConfigOverride
+} = {}) {
+  const cleanScope = targetScope || 'global_default';
+  if (!VALID_ADMIN_TARGET_SCOPES.has(cleanScope)) {
+    throw new Error(`无效的下发范围 targetScope: ${cleanScope}`);
+  }
+
+  const cleanUserIds = normalizeIdArray(userIds);
+  const cleanChartIds = normalizeIdArray(chartIds);
+  const analytics = db.getCohortAnalytics({ userIds: cleanUserIds, chartIds: cleanChartIds });
+  const verifiedCases = analytics.verifiedCases || [];
+
+  const effectiveTargetUserIds = cleanUserIds.length > 0
+    ? cleanUserIds
+    : (analytics.distinctUserIds || []).filter((uid) => uid !== 'local');
+
+  const singleSelectedUser = cleanScope === 'selected_users' && effectiveTargetUserIds.length === 1
+    ? effectiveTargetUserIds[0]
+    : null;
+  const baseStrategy = singleSelectedUser
+    ? db.getActiveStrategy(singleSelectedUser)
+    : db.getGlobalDefaultStrategy();
+
+  const cohortSummary = {
+    selectedUserIds: cleanUserIds,
+    selectedChartIds: cleanChartIds,
+    matchedUserIds: analytics.distinctUserIds || [],
+    matchedUserCount: (analytics.distinctUserIds || []).length,
+    totalReadings: analytics.totalReadings,
+    verifiedCount: analytics.verifiedCount,
+    sampleCount: verifiedCases.length,
+    accuracyRate: analytics.accuracyRate,
+    averageScore: analytics.averageScore,
+    baseStrategyVersion: baseStrategy?.version ?? 1,
+    baseStrategyName: baseStrategy?.name ?? '全局默认策略 v1',
+    targetScope: cleanScope
+  };
+
+  if (verifiedCases.length === 0) {
+    return {
+      ok: false,
+      needsFeedback: true,
+      message: '所选用户/记录中暂无已验卦反馈样本，请先筛选含验卦记录的用户或补充验卦反馈。',
+      run: null,
+      appliedResult: null,
+      warnings: [],
+      clampedFields: [],
+      analyzerMode: null,
+      cohortSummary
+    };
+  }
+
+  let aiConfig = null;
+  if (preferAi !== false) {
+    const adminScopedDb = adminUserId && typeof db.forOwner === 'function' ? db.forOwner(adminUserId) : db;
+    aiConfig = resolveActiveAiConfig(adminScopedDb, aiConfigOverride);
+    const preset = aiConfig ? (PROVIDER_PRESETS[aiConfig.provider] || PROVIDER_PRESETS.custom) : null;
+    const isUsableExternal = Boolean(
+      aiConfig && aiConfig.provider !== 'local-rule' && (!preset?.requiresApiKey || Boolean(aiConfig.apiKey))
+    );
+    if (!isUsableExternal && !aiConfigOverride && adminUserId && adminUserId !== 'local' && typeof db.forOwner === 'function') {
+      aiConfig = resolveActiveAiConfig(db.forOwner('local'));
+    }
+  }
+
+  const { finalProposal, analyzerMode, aiFallbackReason } = await buildDualEngineProposal(
+    aiConfig,
+    baseStrategy,
+    analytics,
+    verifiedCases,
+    { focusNote, cohortSummary }
+  );
+
+  const runMetrics = {
+    totalReadings: analytics.totalReadings,
+    verifiedCount: analytics.verifiedCount,
+    accuracyRate: analytics.accuracyRate,
+    averageScore: analytics.averageScore,
+    timingDistribution: analytics.timingDistribution,
+    feedbackTagCounts: analytics.feedbackTagCounts.slice(0, 10),
+    targetedIssues: finalProposal.targetedIssues,
+    warnings: finalProposal.warnings,
+    clampedFields: finalProposal.clampedFields,
+    changeSummary: finalProposal.changeSummary,
+    focusNote: String(focusNote || '').trim() || null,
+    aiFallbackReason,
+    cohortSummary
+  };
+
+  const storedSelectedUsers = cleanScope === 'selected_users' && cleanUserIds.length === 0
+    ? effectiveTargetUserIds
+    : cleanUserIds;
+
+  const createdRun = db.createOptimizationRun({
+    ownerId: adminUserId || 'local',
+    triggerType: 'admin',
+    analyzerMode,
+    scopeType: 'admin_cohort',
+    targetScope: cleanScope,
+    selectedUserIds: storedSelectedUsers,
+    selectedChartIds: cleanChartIds,
+    sampleCount: verifiedCases.length,
+    metrics: runMetrics,
+    diagnosisMarkdown: finalProposal.diagnosisMarkdown,
+    proposedConfig: finalProposal.proposedConfig,
+    diff: finalProposal.diff,
+    rationale: finalProposal.rationale,
+    evidenceChartIds: finalProposal.evidenceChartIds,
+    appliedStrategyId: null,
+    status: 'proposed'
+  });
+
+  if (apply && finalProposal.diff.length > 0) {
+    const applied = applyAdminOptimizationProposal(db, createdRun.id, {
+      targetScope: cleanScope,
+      userIds: effectiveTargetUserIds
+    });
+    return {
+      ok: true,
+      run: applied.run,
+      appliedResult: applied.appliedResult,
+      warnings: finalProposal.warnings,
+      clampedFields: finalProposal.clampedFields,
+      analyzerMode,
+      cohortSummary
+    };
+  }
+
+  return {
+    ok: true,
+    run: createdRun,
+    appliedResult: null,
+    warnings: finalProposal.warnings,
+    clampedFields: finalProposal.clampedFields,
+    analyzerMode,
+    cohortSummary
+  };
+}
+
+/**
+ * 采纳并下发指定的管理员定向优化提案，经安全边界二次校验后写入目标范围策略并记录审计结果。
+ *
+ * @param {object} db createDatabase() 返回的根数据库实例
+ * @param {number} runId optimization_runs 表主键 ID
+ * @param {object} [options] 下发覆盖选项
+ * @param {'global_default'|'selected_users'|'all_users'} [options.targetScope] 可选覆盖下发范围
+ * @param {string[]|string} [options.userIds] 可选覆盖目标用户 ID 列表（targetScope 为 selected_users 时生效）
+ * @returns {{ run: object, appliedResult: object }} 更新后的优化提案与下发生效结果
+ */
+export function applyAdminOptimizationProposal(db, runId, { targetScope, userIds } = {}) {
+  const run = db.getOptimizationRun(runId);
+  if (!run) {
+    throw new Error(`未找到优化提案 ID: ${runId}`);
+  }
+  if (run.scopeType !== 'admin_cohort') {
+    throw new Error(`优化提案 #${runId} 不属于管理员定向优化提案`);
+  }
+  if (run.status === 'applied') {
+    return { run, appliedResult: run.metrics?.appliedResult || null };
+  }
+  if (run.status === 'rejected') {
+    throw new Error('该优化提案已被驳回，无法采纳生效');
+  }
+
+  const finalScope = targetScope || run.targetScope || 'global_default';
+  if (!VALID_ADMIN_TARGET_SCOPES.has(finalScope)) {
+    throw new Error(`无效的下发范围 targetScope: ${finalScope}`);
+  }
+
+  const incomingUserIds = normalizeIdArray(userIds);
+  const fallbackUserIds = run.selectedUserIds?.length
+    ? run.selectedUserIds
+    : (run.metrics?.cohortSummary?.matchedUserIds || []).filter((uid) => uid !== 'local');
+  const finalUserIds = incomingUserIds.length > 0 ? incomingUserIds : fallbackUserIds;
+
+  const validated = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, run.proposedConfig);
+  const briefTag = run.metrics?.changeSummary
+    ? run.metrics.changeSummary.slice(0, 28)
+    : `${run.analyzerMode === 'ai' ? 'AI' : '统计'}定向决策优化`;
+
+  const appliedResult = db.applyStrategyToTargetScope({
+    config: validated.config,
+    name: `定向决策 #${run.id} · ${briefTag}`,
+    changeSummary: run.metrics?.changeSummary || `管理员定向策略优化 #${run.id}（变更 ${run.diff.length} 项）`,
+    rationale: run.rationale,
+    evidenceChartIds: run.evidenceChartIds,
+    targetScope: finalScope,
+    userIds: finalUserIds,
+    createdBy: run.analyzerMode === 'ai' ? 'admin-ai-optimizer' : 'admin-stat-optimizer'
+  });
+
+  const primaryStrategyId = appliedResult.globalStrategy?.id
+    ?? appliedResult.appliedStrategies?.[0]?.strategyId
+    ?? null;
+
+  const updatedRun = db.updateOptimizationRun(run.id, {
+    status: 'applied',
+    targetScope: finalScope,
+    selectedUserIds: finalScope === 'selected_users' ? appliedResult.affectedUserIds : run.selectedUserIds,
+    appliedStrategyId: primaryStrategyId,
+    metrics: {
+      ...(run.metrics || {}),
+      appliedResult
+    },
+    resolvedAt: new Date().toISOString()
+  });
+
+  return { run: updatedRun, appliedResult };
+}
+
+/**
+ * 驳回指定的管理员定向优化提案，保留历史审阅审计记录。
+ *
+ * @param {object} db createDatabase() 返回的根数据库实例
+ * @param {number} runId optimization_runs 表主键 ID
+ * @returns {{ run: object }} 更新后的已驳回提案记录
+ */
+export function rejectAdminOptimizationProposal(db, runId) {
+  const run = db.getOptimizationRun(runId);
+  if (!run) {
+    throw new Error(`未找到优化提案 ID: ${runId}`);
+  }
+  if (run.scopeType !== 'admin_cohort') {
+    throw new Error(`优化提案 #${runId} 不属于管理员定向优化提案`);
+  }
+  if (run.status === 'applied') {
+    throw new Error('该优化提案已采纳下发，无法驳回');
   }
 
   const updatedRun = db.updateOptimizationRun(run.id, {

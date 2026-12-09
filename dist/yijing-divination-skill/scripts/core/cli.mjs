@@ -50,6 +50,13 @@ function parseArgs(argv) {
     if (token === '--true-solar') { opts.useTrueSolarTime = true; continue; }
     if (token === '--no-true-solar') { opts.useTrueSolarTime = false; continue; }
     if (token === '-q' || token === '--question') { opts.question = argv[++i]; continue; }
+    if (token === '--create-admin') {
+      opts['create-admin'] = argv[++i];
+      if (argv[i + 1] && !argv[i + 1].startsWith('-')) {
+        opts['create-admin-password'] = argv[++i];
+      }
+      continue;
+    }
     if (token.startsWith('--')) {
       const eqIdx = token.indexOf('=');
       if (eqIdx > 2) {
@@ -129,6 +136,8 @@ SQLite 卦簿、直连 AI 解卦与策略优化选项:
   --sync-status                         查看本地 SQLite 与远程账号服务器连接和同步状态
   --sync-run                            立即执行一次本地 SQLite ↔ 远程账号服务器双向同步
   --sync-ai-keys                        搭配 --sync-run 显式允许同步明文 AI API 密钥
+  --create-admin <username> <password>  在 SQLite 中创建新的管理员账号（可搭配 --email / --display-name）
+  --promote-admin <username>            将已有用户提升为活跃管理员账号
   -h, --help                            显示本帮助`);
 }
 
@@ -240,10 +249,50 @@ export async function main(argv = process.argv.slice(2)) {
     || args['strategy-rollback']
     || args['sync-status']
     || args['sync-run']
+    || args['create-admin']
+    || args['promote-admin']
   );
   const db = needsDb ? createDatabase(args.db || getDefaultDbPath()) : null;
 
   try {
+    // -1. 管理员账号创建与提权运维命令
+    if (args['create-admin']) {
+      const username = String(args['create-admin'] || '').trim();
+      const password = String(args['create-admin-password'] || args.password || '');
+      if (!username || !password) {
+        throw new Error('用法：node src/cli.mjs --create-admin <username> <password> [--email <邮箱>] [--display-name <昵称>]');
+      }
+      const user = db.adminCreateUser({
+        username,
+        password,
+        email: args.email || null,
+        displayName: args['display-name'] || username,
+        role: 'admin',
+        status: 'active'
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, user }, null, 2));
+        return;
+      }
+      console.log(`已创建管理员账号：@${user.username}（${user.displayName}，ID=${user.id}，角色=${user.role}，SQLite=${db.dbPath}）`);
+      return;
+    }
+
+    if (args['promote-admin']) {
+      const account = String(args['promote-admin'] || '').trim();
+      const found = db.findUserByAccount(account);
+      if (!found) {
+        throw new Error(`未找到用户账号: ${account}`);
+      }
+      const user = db.adminUpdateUser(found.id, { role: 'admin', status: 'active' });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, user }, null, 2));
+        return;
+      }
+      console.log(`已将用户 @${user.username}（${user.displayName}）提升为活跃管理员（SQLite=${db.dbPath}）`);
+      return;
+    }
+
     // 0. 双向云同步状态与立即同步命令
     if (args['sync-status']) {
       const status = db.getSyncState();

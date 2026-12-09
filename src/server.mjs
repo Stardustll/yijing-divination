@@ -41,8 +41,11 @@ import {
 } from './ai/provider.mjs';
 import { interpretReading } from './ai/interpreter.mjs';
 import {
+  applyAdminOptimizationProposal,
   applyOptimizationProposal,
+  rejectAdminOptimizationProposal,
   rejectOptimizationProposal,
+  runAdminTargetedOptimization,
   runStrategyOptimization
 } from './ai/optimizer.mjs';
 
@@ -302,6 +305,10 @@ export function createAppServer(options = {}) {
         const found = db.findUserByAccount(account);
         if (!found || !verifyPassword(password, found.passwordHash)) {
           replyJson(401, { error: '账号或密码错误' });
+          return;
+        }
+        if (found.status !== 'active') {
+          replyJson(403, { error: '该账号已被管理员禁用，请联系系统管理员处理' });
           return;
         }
         const claimed = body.claimLocalData === true ? db.claimLocalDataToUser(found.id) : null;
@@ -799,6 +806,163 @@ export function createAppServer(options = {}) {
       const optRejectMatch = pathname.match(/^\/api\/strategy\/optimizations\/(\d+)\/reject$/);
       if (method === 'POST' && optRejectMatch) {
         replyJson(200, rejectOptimizationProposal(scopedDb, Number(optRejectMatch[1])));
+        return;
+      }
+
+      // 8.5 管理员后台 RBAC 鉴权、用户/数据管理与选定用户样本定向策略更新 API
+      if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
+        if (!authUser) {
+          replyJson(401, { error: '请先使用管理员账号登录' });
+          return;
+        }
+        if (authUser.role !== 'admin' || authUser.status !== 'active') {
+          replyJson(403, { error: '无权访问管理后台，仅限活跃管理员操作' });
+          return;
+        }
+
+        if (method === 'GET' && pathname === '/api/admin/overview') {
+          replyJson(200, db.getAdminOverview());
+          return;
+        }
+        if (method === 'GET' && pathname === '/api/admin/users') {
+          const users = db.listUsersAdmin({
+            search: url.searchParams.get('search') || undefined,
+            role: url.searchParams.get('role') || undefined,
+            status: url.searchParams.get('status') || undefined
+          });
+          replyJson(200, { items: users, users, total: users.length });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/admin/users') {
+          const body = await readJsonBody(req);
+          const user = db.adminCreateUser(body);
+          replyJson(200, { ok: true, user });
+          return;
+        }
+        const adminUserDataMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/data$/);
+        if (method === 'GET' && adminUserDataMatch) {
+          const userId = adminUserDataMatch[1];
+          const user = db.getUserById(userId);
+          if (!user) {
+            replyJson(404, { error: `未找到用户账号: ${userId}` });
+            return;
+          }
+          const readingsRes = db.listReadings({ ownerId: userId, limit: 200, offset: 0 });
+          replyJson(200, {
+            user,
+            readings: readingsRes.items,
+            readingsTotal: readingsRes.total,
+            analytics: db.getVerificationAnalytics(userId),
+            activeStrategy: db.getActiveStrategy(userId),
+            strategies: db.listStrategies(userId)
+          });
+          return;
+        }
+        const adminUserMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
+        if (adminUserMatch) {
+          const userId = adminUserMatch[1];
+          if (method === 'PUT') {
+            const body = await readJsonBody(req);
+            const user = db.adminUpdateUser(userId, body, { operatorId: authUser.id });
+            replyJson(200, { ok: true, user });
+            return;
+          }
+          if (method === 'DELETE') {
+            const result = db.adminDeleteUser(userId, { operatorId: authUser.id });
+            replyJson(200, { ok: true, ...result });
+            return;
+          }
+        }
+        if (method === 'GET' && pathname === '/api/admin/readings') {
+          const onlyVerifiedParam = url.searchParams.get('onlyVerified');
+          const result = db.listReadingsAdmin({
+            userIds: url.searchParams.get('userIds') || undefined,
+            chartIds: url.searchParams.get('chartIds') || undefined,
+            mode: url.searchParams.get('mode') || undefined,
+            category: url.searchParams.get('category') || undefined,
+            outcome: url.searchParams.get('outcome') || undefined,
+            onlyVerified: onlyVerifiedParam === 'true' || onlyVerifiedParam === '1',
+            search: url.searchParams.get('search') || undefined,
+            limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 50,
+            offset: url.searchParams.get('offset') ? Number(url.searchParams.get('offset')) : 0
+          });
+          replyJson(200, result);
+          return;
+        }
+        const adminVerifyMatch = pathname.match(/^\/api\/admin\/readings\/([^/]+)\/verify$/);
+        if (method === 'PUT' && adminVerifyMatch) {
+          const chartId = adminVerifyMatch[1];
+          const body = await readJsonBody(req);
+          const timingMatch = body.timingMatch === 'on_time' ? 'exact' : body.timingMatch;
+          const verification = db.adminUpsertVerification(chartId, body.ownerId || null, {
+            ...body,
+            timingMatch
+          });
+          replyJson(200, { ok: true, verification });
+          return;
+        }
+        const adminReadingMatch = pathname.match(/^\/api\/admin\/readings\/([^/]+)$/);
+        if (adminReadingMatch) {
+          const chartId = adminReadingMatch[1];
+          const targetOwnerId = url.searchParams.get('ownerId') || null;
+          if (method === 'GET') {
+            const detail = db.getReadingAdmin(chartId, targetOwnerId);
+            if (!detail) {
+              replyJson(404, { error: `未找到对应卦盘记录: ${chartId}` });
+              return;
+            }
+            replyJson(200, detail);
+            return;
+          }
+          if (method === 'DELETE') {
+            const result = db.adminDeleteReading(chartId, targetOwnerId);
+            if (!result.deleted) {
+              replyJson(404, { error: `未找到对应卦盘记录: ${chartId}` });
+              return;
+            }
+            replyJson(200, { ok: true, ...result });
+            return;
+          }
+        }
+        if (method === 'GET' && pathname === '/api/admin/strategy/optimizations') {
+          const limit = url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 50;
+          const items = db.listAdminOptimizationRuns(limit);
+          replyJson(200, { items, runs: items, globalStrategy: db.getGlobalDefaultStrategy() });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/admin/strategy/optimize') {
+          const body = await readJsonBody(req);
+          const result = await runAdminTargetedOptimization(db, {
+            adminUserId: authUser.id,
+            userIds: body.userIds,
+            chartIds: body.chartIds,
+            targetScope: body.targetScope || 'global_default',
+            apply: Boolean(body.apply),
+            preferAi: body.preferAi !== false,
+            focusNote: body.focusNote || '',
+            aiConfigOverride: body.aiConfigId ?? body.aiConfig
+          });
+          replyJson(200, result);
+          return;
+        }
+        const adminOptApplyMatch = pathname.match(/^\/api\/admin\/strategy\/optimizations\/(\d+)\/apply$/);
+        if (method === 'POST' && adminOptApplyMatch) {
+          const body = await readJsonBody(req);
+          const result = applyAdminOptimizationProposal(db, Number(adminOptApplyMatch[1]), {
+            targetScope: body.targetScope,
+            userIds: body.userIds
+          });
+          replyJson(200, { ok: true, ...result, globalStrategy: db.getGlobalDefaultStrategy() });
+          return;
+        }
+        const adminOptRejectMatch = pathname.match(/^\/api\/admin\/strategy\/optimizations\/(\d+)\/reject$/);
+        if (method === 'POST' && adminOptRejectMatch) {
+          const result = rejectAdminOptimizationProposal(db, Number(adminOptRejectMatch[1]));
+          replyJson(200, { ok: true, ...result });
+          return;
+        }
+
+        replyJson(404, { error: 'Not Found', path: pathname });
         return;
       }
 

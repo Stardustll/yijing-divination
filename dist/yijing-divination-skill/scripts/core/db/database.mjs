@@ -5,9 +5,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_STRATEGY_CONFIG } from '../ai/strategy-schema.mjs';
 import { PROVIDER_PRESETS } from '../ai/provider.mjs';
-import { hashToken } from '../auth/auth.mjs';
+import { hashPassword, hashToken } from '../auth/auth.mjs';
 
 const DEFAULT_OWNER = 'local';
+const GLOBAL_STRATEGY_OWNER = '__global_default__';
+const VALID_ROLES = new Set(['user', 'admin']);
+const VALID_USER_STATUSES = new Set(['active', 'disabled']);
+const VALID_SCOPE_TYPES = new Set(['self', 'admin_cohort']);
+const VALID_TARGET_SCOPES = new Set(['global_default', 'selected_users', 'all_users']);
 
 const LEGACY_STATUS_MAP = {
   '待验': 'pending',
@@ -81,6 +86,8 @@ function formatUserRow(row, includePasswordHash = false) {
     username: row.username,
     email: row.email ?? null,
     displayName: row.display_name,
+    role: VALID_ROLES.has(row.role) ? row.role : 'user',
+    status: VALID_USER_STATUSES.has(row.status) ? row.status : 'active',
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -167,10 +174,15 @@ function formatInterpretationRow(row) {
  */
 function formatOptimizationRow(row) {
   if (!row) return null;
-  return {
+  const formatted = {
     id: Number(row.id),
+    ownerId: row.owner_id ?? DEFAULT_OWNER,
     triggerType: row.trigger_type,
     analyzerMode: row.analyzer_mode,
+    scopeType: VALID_SCOPE_TYPES.has(row.scope_type) ? row.scope_type : 'self',
+    targetScope: row.target_scope ?? null,
+    selectedUserIds: row.selected_user_ids_json ? JSON.parse(row.selected_user_ids_json) : [],
+    selectedChartIds: row.selected_chart_ids_json ? JSON.parse(row.selected_chart_ids_json) : [],
     sampleCount: Number(row.sample_count),
     metrics: JSON.parse(row.metrics_json || '{}'),
     diagnosisMarkdown: row.diagnosis_markdown,
@@ -182,6 +194,190 @@ function formatOptimizationRow(row) {
     status: row.status,
     createdAt: row.created_at,
     resolvedAt: row.resolved_at ?? null
+  };
+  if (row.operator_username !== undefined) {
+    formatted.operatorUsername = row.operator_username || null;
+    formatted.operatorDisplayName = row.operator_display_name || row.operator_username || null;
+  }
+  return formatted;
+}
+
+/**
+ * 将卦录与验卦联表结果聚合为完整的准确率、应期、标签、分流派与分占类统计指标。
+ *
+ * @param {Array<object>} rows SQLite 联表查询行
+ * @param {object} [options] 聚合选项
+ * @param {boolean} [options.includeOwner=false] 是否在案例明细中附带所属用户信息
+ * @param {number} [options.caseLimit=30] 返回的有效反馈案例上限
+ * @returns {object} 聚合统计指标与案例明细
+ */
+function aggregateVerificationRows(rows, { includeOwner = false, caseLimit = 30 } = {}) {
+  const makeBucket = () => ({ total: 0, verified: 0, accurate: 0, partial: 0, inaccurate: 0, scoreSum: 0, scoreCount: 0 });
+  const finalizeBucket = (b) => ({
+    total: b.total,
+    verified: b.verified,
+    accurate: b.accurate,
+    partial: b.partial,
+    inaccurate: b.inaccurate,
+    accuracyRate: b.verified > 0 ? Math.round(((b.accurate + b.partial * 0.5) / b.verified) * 10000) / 10000 : 0,
+    averageScore: b.scoreCount > 0 ? Math.round((b.scoreSum / b.scoreCount) * 100) / 100 : null
+  });
+
+  const overall = makeBucket();
+  const outcomeDistribution = { accurate: 0, partial: 0, inaccurate: 0, pending: 0 };
+  const timingDistribution = { early: 0, exact: 0, late: 0, missed: 0, na: 0 };
+  const modeMap = new Map([['liuyao', makeBucket()], ['meihua', makeBucket()], ['zhouyi', makeBucket()]]);
+  const categoryMap = new Map();
+  const strategyMap = new Map();
+  const tagCountMap = {};
+  const recentVerifiedCases = [];
+  const distinctUsers = new Set();
+
+  for (const row of rows) {
+    overall.total++;
+    if (row.owner_id) distinctUsers.add(row.owner_id);
+    const outcome = row.outcome || 'pending';
+    const isVerified = outcome === 'accurate' || outcome === 'partial' || outcome === 'inaccurate';
+    const score = row.accuracy_score === null || row.accuracy_score === undefined ? null : Number(row.accuracy_score);
+    const timing = row.timing_match || 'na';
+    const tags = row.feedback_tags_json ? JSON.parse(row.feedback_tags_json) : [];
+
+    outcomeDistribution[outcome] = (outcomeDistribution[outcome] || 0) + 1;
+
+    const recordBucket = (b) => {
+      b.total++;
+      if (isVerified) {
+        b.verified++;
+        b[outcome]++;
+      }
+      if (score !== null) {
+        b.scoreSum += score;
+        b.scoreCount++;
+      }
+    };
+
+    if (isVerified) {
+      overall.verified++;
+      overall[outcome]++;
+    }
+    if (score !== null) {
+      overall.scoreSum += score;
+      overall.scoreCount++;
+    }
+
+    if (!modeMap.has(row.mode)) modeMap.set(row.mode, makeBucket());
+    recordBucket(modeMap.get(row.mode));
+
+    if (!categoryMap.has(row.category_id)) {
+      categoryMap.set(row.category_id, {
+        categoryId: row.category_id,
+        categoryName: row.category_name,
+        bucket: makeBucket(),
+        modeBuckets: new Map()
+      });
+    }
+    const catEntry = categoryMap.get(row.category_id);
+    recordBucket(catEntry.bucket);
+    if (!catEntry.modeBuckets.has(row.mode)) catEntry.modeBuckets.set(row.mode, makeBucket());
+    recordBucket(catEntry.modeBuckets.get(row.mode));
+
+    const sid = row.strategy_version_id === null ? 0 : Number(row.strategy_version_id);
+    if (!strategyMap.has(sid)) {
+      strategyMap.set(sid, {
+        strategyVersionId: sid || null,
+        version: row.strategy_version === null ? null : Number(row.strategy_version),
+        name: row.strategy_name || '未标记策略版本',
+        bucket: makeBucket()
+      });
+    }
+    recordBucket(strategyMap.get(sid).bucket);
+
+    if (row.outcome) {
+      timingDistribution[timing] = (timingDistribution[timing] || 0) + 1;
+      for (const tag of tags) {
+        tagCountMap[tag] = (tagCountMap[tag] || 0) + 1;
+      }
+      const hasSubstantiveFeedback = isVerified || tags.length > 0 || Boolean(row.user_notes) || Boolean(row.actual_event);
+      if (hasSubstantiveFeedback && recentVerifiedCases.length < caseLimit) {
+        const item = {
+          chartId: row.chart_id,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at || row.created_at,
+          mode: row.mode,
+          method: row.method,
+          question: row.question,
+          categoryId: row.category_id,
+          categoryName: row.category_name,
+          benName: row.ben_name,
+          bianName: row.bian_name,
+          ruleSummary: row.rule_summary,
+          strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id),
+          outcome,
+          accuracyScore: score,
+          timingMatch: timing,
+          actualEvent: row.actual_event || '',
+          feedbackTags: tags,
+          userNotes: row.user_notes || ''
+        };
+        if (includeOwner) {
+          item.ownerId = row.owner_id || DEFAULT_OWNER;
+          item.ownerUsername = row.owner_username || (item.ownerId === DEFAULT_OWNER ? DEFAULT_OWNER : item.ownerId);
+          item.ownerDisplayName = row.owner_display_name || (item.ownerId === DEFAULT_OWNER ? '本地离线空间' : item.ownerUsername);
+        }
+        recentVerifiedCases.push(item);
+      }
+    }
+  }
+
+  const feedbackTagCounts = Object.entries(tagCountMap)
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count);
+
+  const byMode = [...modeMap.entries()].map(([mode, b]) => ({ mode, ...finalizeBucket(b) }));
+  const byCategory = [...categoryMap.values()].map((c) => {
+    const perMode = {};
+    for (const [m, mb] of c.modeBuckets.entries()) {
+      perMode[m] = finalizeBucket(mb);
+    }
+    return {
+      categoryId: c.categoryId,
+      categoryName: c.categoryName,
+      ...finalizeBucket(c.bucket),
+      byMode: perMode
+    };
+  }).sort((a, b) => b.total - a.total);
+
+  const byStrategyVersion = [...strategyMap.values()]
+    .map((s) => ({
+      strategyVersionId: s.strategyVersionId,
+      version: s.version,
+      name: s.name,
+      ...finalizeBucket(s.bucket)
+    }))
+    .sort((a, b) => (a.version ?? 0) - (b.version ?? 0));
+
+  const overallStats = finalizeBucket(overall);
+  const hasImprovementSignal = outcomeDistribution.inaccurate + outcomeDistribution.partial > 0
+    || timingDistribution.early + timingDistribution.late > 0
+    || feedbackTagCounts.some((t) => !POSITIVE_ONLY_TAGS.has(t.tag));
+
+  return {
+    totalReadings: overall.total,
+    verifiedCount: overall.verified,
+    pendingCount: overall.total - overall.verified,
+    accuracyRate: overallStats.accuracyRate,
+    strictAccuracyRate: overall.verified > 0 ? Math.round((overall.accurate / overall.verified) * 10000) / 10000 : 0,
+    averageScore: overallStats.averageScore,
+    outcomeDistribution,
+    byMode,
+    byCategory,
+    timingDistribution,
+    feedbackTagCounts,
+    tagCountMap,
+    byStrategyVersion,
+    recentVerifiedCases,
+    distinctUserIds: [...distinctUsers],
+    suggestOptimize: recentVerifiedCases.length >= 2 && hasImprovementSignal
   };
 }
 
@@ -258,10 +454,31 @@ function migrateLegacySchema(sqlite, runInTransaction) {
     sqlite.exec('ALTER TABLE ai_interpretations ADD COLUMN client_uid TEXT');
   }
 
-  // 4. optimization_runs 补齐 owner_id
+  // 4. optimization_runs 补齐 owner_id 与管理员定向群体优化字段
   const optCols = getCols('optimization_runs');
   if (!optCols.has('owner_id')) {
     sqlite.exec("ALTER TABLE optimization_runs ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'");
+  }
+  if (!optCols.has('scope_type')) {
+    sqlite.exec("ALTER TABLE optimization_runs ADD COLUMN scope_type TEXT NOT NULL DEFAULT 'self'");
+  }
+  if (!optCols.has('target_scope')) {
+    sqlite.exec('ALTER TABLE optimization_runs ADD COLUMN target_scope TEXT');
+  }
+  if (!optCols.has('selected_user_ids_json')) {
+    sqlite.exec('ALTER TABLE optimization_runs ADD COLUMN selected_user_ids_json TEXT');
+  }
+  if (!optCols.has('selected_chart_ids_json')) {
+    sqlite.exec('ALTER TABLE optimization_runs ADD COLUMN selected_chart_ids_json TEXT');
+  }
+
+  // 4.5 users 补齐 role 与 status
+  const userCols = getCols('users');
+  if (!userCols.has('role')) {
+    sqlite.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'");
+  }
+  if (!userCols.has('status')) {
+    sqlite.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
   }
 
   // 5. strategy_profiles 升级唯一约束为 UNIQUE(owner_id, version) 并补齐 updated_at
@@ -387,14 +604,19 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     return new Date(lastTimestampMs).toISOString();
   };
 
+  let txDepth = 0;
   const runInTransaction = (fn) => {
-    sqlite.exec('BEGIN');
+    const isOuter = txDepth === 0;
+    if (isOuter) sqlite.exec('BEGIN');
+    txDepth += 1;
     try {
       const result = fn();
-      sqlite.exec('COMMIT');
+      txDepth -= 1;
+      if (isOuter) sqlite.exec('COMMIT');
       return result;
     } catch (err) {
-      sqlite.exec('ROLLBACK');
+      txDepth -= 1;
+      if (isOuter) sqlite.exec('ROLLBACK');
       throw err;
     }
   };
@@ -409,6 +631,8 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       email TEXT UNIQUE,
       display_name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user',
+      status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -501,6 +725,10 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       owner_id TEXT NOT NULL DEFAULT 'local',
       trigger_type TEXT NOT NULL DEFAULT 'manual',
       analyzer_mode TEXT NOT NULL DEFAULT 'statistical',
+      scope_type TEXT NOT NULL DEFAULT 'self',
+      target_scope TEXT,
+      selected_user_ids_json TEXT,
+      selected_chart_ids_json TEXT,
       sample_count INTEGER NOT NULL DEFAULT 0,
       metrics_json TEXT NOT NULL DEFAULT '{}',
       diagnosis_markdown TEXT NOT NULL DEFAULT '',
@@ -547,6 +775,8 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     CREATE INDEX IF NOT EXISTS idx_strategy_owner_ver ON strategy_profiles(owner_id, version);
     CREATE INDEX IF NOT EXISTS idx_ai_configs_owner ON ai_configs(owner_id, is_active DESC);
     CREATE INDEX IF NOT EXISTS idx_opt_runs_owner ON optimization_runs(owner_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_opt_runs_scope ON optimization_runs(scope_type, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   `);
 
@@ -554,10 +784,51 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     sqlite.prepare('PRAGMA table_info(ai_configs)').all().find((c) => c.name === 'temperature')?.notnull
   );
 
+  const ensureGlobalDefaultStrategy = () => {
+    const count = Number(sqlite.prepare('SELECT COUNT(*) AS cnt FROM strategy_profiles WHERE owner_id = ?').get(GLOBAL_STRATEGY_OWNER).cnt);
+    if (count === 0) {
+      const now = nextTimestamp();
+      sqlite.prepare(`
+        INSERT INTO strategy_profiles (
+          owner_id, version, name, is_active, parent_version_id, config_json,
+          change_summary, rationale, evidence_chart_ids_json, created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        GLOBAL_STRATEGY_OWNER,
+        1,
+        '全局默认策略 v1',
+        1,
+        null,
+        JSON.stringify(DEFAULT_STRATEGY_CONFIG),
+        '初始正统古法全局基线（《增删卜易》《卜筮正宗》《梅花易数》《易学启蒙》默认权重）',
+        '系统默认初始化全局策略模板，供新注册用户与全站默认排盘继承。',
+        '[]',
+        'system',
+        now,
+        now
+      );
+    }
+  };
+
+  const getGlobalDefaultStrategy = () => {
+    ensureGlobalDefaultStrategy();
+    const row = sqlite.prepare('SELECT * FROM strategy_profiles WHERE owner_id = ? AND is_active = 1 ORDER BY version DESC LIMIT 1').get(GLOBAL_STRATEGY_OWNER)
+      || sqlite.prepare('SELECT * FROM strategy_profiles WHERE owner_id = ? ORDER BY version ASC LIMIT 1').get(GLOBAL_STRATEGY_OWNER);
+    return formatStrategyRow(row);
+  };
+
   const ensureOwnerBaselineStrategy = (ownerId = DEFAULT_OWNER) => {
     const owner = ownerId || DEFAULT_OWNER;
+    if (owner === GLOBAL_STRATEGY_OWNER) {
+      ensureGlobalDefaultStrategy();
+      return;
+    }
     const count = Number(sqlite.prepare('SELECT COUNT(*) AS cnt FROM strategy_profiles WHERE owner_id = ?').get(owner).cnt);
     if (count === 0) {
+      const globalRow = sqlite.prepare('SELECT * FROM strategy_profiles WHERE owner_id = ? AND is_active = 1 ORDER BY version DESC LIMIT 1').get(GLOBAL_STRATEGY_OWNER);
+      const globalTpl = formatStrategyRow(globalRow);
+      const inheritUpdatedGlobal = Boolean(globalTpl && globalTpl.version > 1);
+      const baseConfig = globalTpl?.config || DEFAULT_STRATEGY_CONFIG;
       const now = nextTimestamp();
       sqlite.prepare(`
         INSERT INTO strategy_profiles (
@@ -567,21 +838,51 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       `).run(
         owner,
         1,
-        '正统基线策略 v1',
+        inheritUpdatedGlobal ? `正统基线策略 v1（继承全局 v${globalTpl.version}）` : '正统基线策略 v1',
         1,
         null,
-        JSON.stringify(DEFAULT_STRATEGY_CONFIG),
-        '初始正统古法基线（《增删卜易》《卜筮正宗》《梅花易数》《易学启蒙》默认权重）',
-        '系统默认初始化基线，所有流派权重与解卦风格保持均衡正统口径。',
-        '[]',
-        'system',
+        JSON.stringify(baseConfig),
+        inheritUpdatedGlobal
+          ? `初始继承最新全局默认策略 v${globalTpl.version}：${globalTpl.changeSummary || globalTpl.name}`
+          : '初始正统古法基线（《增删卜易》《卜筮正宗》《梅花易数》《易学启蒙》默认权重）',
+        inheritUpdatedGlobal
+          ? (globalTpl.rationale || '新注册账号自动继承管理员发布的最新全局默认策略。')
+          : '系统默认初始化基线，所有流派权重与解卦风格保持均衡正统口径。',
+        inheritUpdatedGlobal ? JSON.stringify(globalTpl.evidenceChartIds || []) : '[]',
+        inheritUpdatedGlobal ? 'global-template' : 'system',
         now,
         now
       );
     }
   };
 
+  const ensureDefaultAdmin = () => runInTransaction(() => {
+    const existingAdmin = sqlite.prepare("SELECT * FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1").get();
+    if (existingAdmin) {
+      return { created: false, admin: formatUserRow(existingAdmin, false) };
+    }
+    const username = String(process.env.YIJING_ADMIN_USERNAME || 'admin').trim() || 'admin';
+    const password = String(process.env.YIJING_ADMIN_PASSWORD || 'admin123456');
+    const displayName = String(process.env.YIJING_ADMIN_NAME || '系统管理员').trim() || '系统管理员';
+    const now = nextTimestamp();
+    const sameName = sqlite.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1').get(username);
+    if (sameName) {
+      sqlite.prepare("UPDATE users SET role = 'admin', status = 'active', updated_at = ? WHERE id = ?").run(now, sameName.id);
+      return { created: false, promoted: true, admin: formatUserRow(sqlite.prepare('SELECT * FROM users WHERE id = ?').get(sameName.id), false) };
+    }
+    const id = `usr_${randomBytes(12).toString('hex')}`;
+    const passwordHash = hashPassword(password);
+    sqlite.prepare(`
+      INSERT INTO users (id, username, email, display_name, password_hash, role, status, created_at, updated_at)
+      VALUES (?, ?, NULL, ?, ?, 'admin', 'active', ?, ?)
+    `).run(id, username, displayName, passwordHash, now, now);
+    ensureOwnerBaselineStrategy(id);
+    return { created: true, admin: formatUserRow(sqlite.prepare('SELECT * FROM users WHERE id = ?').get(id), false) };
+  });
+
   ensureOwnerBaselineStrategy(DEFAULT_OWNER);
+  ensureGlobalDefaultStrategy();
+  ensureDefaultAdmin();
 
   const getActiveStrategy = (ownerId = DEFAULT_OWNER) => {
     const owner = ownerId || DEFAULT_OWNER;
@@ -1024,7 +1325,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     const owner = ownerId || DEFAULT_OWNER;
     const rows = sqlite.prepare(`
       SELECT
-        r.chart_id, r.created_at, r.mode, r.method, r.question,
+        r.chart_id, r.owner_id, r.created_at, r.mode, r.method, r.question,
         r.category_id, r.category_name, r.ben_name, r.bian_name,
         r.rule_summary, r.strategy_version_id,
         sp.version AS strategy_version, sp.name AS strategy_name,
@@ -1037,171 +1338,21 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       ORDER BY COALESCE(v.updated_at, r.created_at) DESC
     `).all(owner);
 
-    const makeBucket = () => ({ total: 0, verified: 0, accurate: 0, partial: 0, inaccurate: 0, scoreSum: 0, scoreCount: 0 });
-    const finalizeBucket = (b) => ({
-      total: b.total,
-      verified: b.verified,
-      accurate: b.accurate,
-      partial: b.partial,
-      inaccurate: b.inaccurate,
-      accuracyRate: b.verified > 0 ? Math.round(((b.accurate + b.partial * 0.5) / b.verified) * 10000) / 10000 : 0,
-      averageScore: b.scoreCount > 0 ? Math.round((b.scoreSum / b.scoreCount) * 100) / 100 : null
-    });
-
-    const overall = makeBucket();
-    const outcomeDistribution = { accurate: 0, partial: 0, inaccurate: 0, pending: 0 };
-    const timingDistribution = { early: 0, exact: 0, late: 0, missed: 0, na: 0 };
-    const modeMap = new Map([['liuyao', makeBucket()], ['meihua', makeBucket()], ['zhouyi', makeBucket()]]);
-    const categoryMap = new Map();
-    const strategyMap = new Map();
-    const tagCountMap = {};
-    const recentVerifiedCases = [];
-
-    for (const row of rows) {
-      overall.total++;
-      const outcome = row.outcome || 'pending';
-      const isVerified = outcome === 'accurate' || outcome === 'partial' || outcome === 'inaccurate';
-      const score = row.accuracy_score === null || row.accuracy_score === undefined ? null : Number(row.accuracy_score);
-      const timing = row.timing_match || 'na';
-      const tags = row.feedback_tags_json ? JSON.parse(row.feedback_tags_json) : [];
-
-      outcomeDistribution[outcome] = (outcomeDistribution[outcome] || 0) + 1;
-
-      const recordBucket = (b) => {
-        b.total++;
-        if (isVerified) {
-          b.verified++;
-          b[outcome]++;
-        }
-        if (score !== null) {
-          b.scoreSum += score;
-          b.scoreCount++;
-        }
-      };
-
-      if (isVerified) {
-        overall.verified++;
-        overall[outcome]++;
-      }
-      if (score !== null) {
-        overall.scoreSum += score;
-        overall.scoreCount++;
-      }
-
-      if (!modeMap.has(row.mode)) modeMap.set(row.mode, makeBucket());
-      recordBucket(modeMap.get(row.mode));
-
-      if (!categoryMap.has(row.category_id)) {
-        categoryMap.set(row.category_id, {
-          categoryId: row.category_id,
-          categoryName: row.category_name,
-          bucket: makeBucket(),
-          modeBuckets: new Map()
-        });
-      }
-      const catEntry = categoryMap.get(row.category_id);
-      recordBucket(catEntry.bucket);
-      if (!catEntry.modeBuckets.has(row.mode)) catEntry.modeBuckets.set(row.mode, makeBucket());
-      recordBucket(catEntry.modeBuckets.get(row.mode));
-
-      const sid = row.strategy_version_id === null ? 0 : Number(row.strategy_version_id);
-      if (!strategyMap.has(sid)) {
-        strategyMap.set(sid, {
-          strategyVersionId: sid || null,
-          version: row.strategy_version === null ? null : Number(row.strategy_version),
-          name: row.strategy_name || '未标记策略版本',
-          bucket: makeBucket()
-        });
-      }
-      recordBucket(strategyMap.get(sid).bucket);
-
-      if (row.outcome) {
-        timingDistribution[timing] = (timingDistribution[timing] || 0) + 1;
-        for (const tag of tags) {
-          tagCountMap[tag] = (tagCountMap[tag] || 0) + 1;
-        }
-        const hasSubstantiveFeedback = isVerified || tags.length > 0 || Boolean(row.user_notes) || Boolean(row.actual_event);
-        if (hasSubstantiveFeedback && recentVerifiedCases.length < 30) {
-          recentVerifiedCases.push({
-            chartId: row.chart_id,
-            createdAt: row.created_at,
-            updatedAt: row.updated_at || row.created_at,
-            mode: row.mode,
-            method: row.method,
-            question: row.question,
-            categoryId: row.category_id,
-            categoryName: row.category_name,
-            benName: row.ben_name,
-            bianName: row.bian_name,
-            ruleSummary: row.rule_summary,
-            strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id),
-            outcome,
-            accuracyScore: score,
-            timingMatch: timing,
-            actualEvent: row.actual_event || '',
-            feedbackTags: tags,
-            userNotes: row.user_notes || ''
-          });
-        }
-      }
-    }
-
-    const feedbackTagCounts = Object.entries(tagCountMap)
-      .map(([tag, count]) => ({ tag, count }))
-      .sort((a, b) => b.count - a.count);
-
-    const byMode = [...modeMap.entries()].map(([mode, b]) => ({ mode, ...finalizeBucket(b) }));
-    const byCategory = [...categoryMap.values()].map((c) => {
-      const perMode = {};
-      for (const [m, mb] of c.modeBuckets.entries()) {
-        perMode[m] = finalizeBucket(mb);
-      }
-      return {
-        categoryId: c.categoryId,
-        categoryName: c.categoryName,
-        ...finalizeBucket(c.bucket),
-        byMode: perMode
-      };
-    }).sort((a, b) => b.total - a.total);
-
-    const byStrategyVersion = [...strategyMap.values()]
-      .map((s) => ({
-        strategyVersionId: s.strategyVersionId,
-        version: s.version,
-        name: s.name,
-        ...finalizeBucket(s.bucket)
-      }))
-      .sort((a, b) => (a.version ?? 0) - (b.version ?? 0));
-
-    const overallStats = finalizeBucket(overall);
-    const hasImprovementSignal = outcomeDistribution.inaccurate + outcomeDistribution.partial > 0
-      || timingDistribution.early + timingDistribution.late > 0
-      || feedbackTagCounts.some((t) => !POSITIVE_ONLY_TAGS.has(t.tag));
+    const agg = aggregateVerificationRows(rows, { includeOwner: false, caseLimit: 30 });
     const activeStrategy = getActiveStrategy(owner);
-
     return {
-      totalReadings: overall.total,
-      verifiedCount: overall.verified,
-      pendingCount: overall.total - overall.verified,
-      accuracyRate: overallStats.accuracyRate,
-      strictAccuracyRate: overall.verified > 0 ? Math.round((overall.accurate / overall.verified) * 10000) / 10000 : 0,
-      averageScore: overallStats.averageScore,
-      outcomeDistribution,
-      byMode,
-      byCategory,
-      timingDistribution,
-      feedbackTagCounts,
-      tagCountMap,
-      byStrategyVersion,
-      recentVerifiedCases,
-      activeStrategy: activeStrategy ? { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name } : null,
-      suggestOptimize: recentVerifiedCases.length >= 2 && hasImprovementSignal
+      ...agg,
+      activeStrategy: activeStrategy ? { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name } : null
     };
   };
 
   const createOptimizationRun = ({
     triggerType = 'manual',
     analyzerMode = 'statistical',
+    scopeType = 'self',
+    targetScope = null,
+    selectedUserIds = [],
+    selectedChartIds = [],
     sampleCount = 0,
     metrics = {},
     diagnosisMarkdown = '',
@@ -1215,17 +1366,25 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     ownerId = DEFAULT_OWNER
   }) => {
     const owner = ownerId || DEFAULT_OWNER;
+    const normalizedScopeType = VALID_SCOPE_TYPES.has(scopeType) ? scopeType : 'self';
+    const normalizedTargetScope = targetScope && VALID_TARGET_SCOPES.has(targetScope) ? targetScope : null;
     const now = nextTimestamp();
     const res = sqlite.prepare(`
       INSERT INTO optimization_runs (
-        owner_id, trigger_type, analyzer_mode, sample_count, metrics_json,
-        diagnosis_markdown, proposed_config_json, diff_json, rationale,
-        evidence_chart_ids_json, applied_strategy_id, status, created_at, resolved_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        owner_id, trigger_type, analyzer_mode, scope_type, target_scope,
+        selected_user_ids_json, selected_chart_ids_json,
+        sample_count, metrics_json, diagnosis_markdown, proposed_config_json,
+        diff_json, rationale, evidence_chart_ids_json, applied_strategy_id,
+        status, created_at, resolved_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       owner,
       triggerType,
       analyzerMode,
+      normalizedScopeType,
+      normalizedTargetScope,
+      selectedUserIds && selectedUserIds.length ? JSON.stringify(selectedUserIds) : null,
+      selectedChartIds && selectedChartIds.length ? JSON.stringify(selectedChartIds) : null,
       sampleCount,
       JSON.stringify(metrics),
       diagnosisMarkdown,
@@ -1243,8 +1402,20 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
 
   const listOptimizationRuns = (limit = 30, ownerId = DEFAULT_OWNER) => {
     const owner = ownerId || DEFAULT_OWNER;
-    const rows = sqlite.prepare('SELECT * FROM optimization_runs WHERE owner_id = ? ORDER BY id DESC LIMIT ?')
+    const rows = sqlite.prepare("SELECT * FROM optimization_runs WHERE owner_id = ? AND scope_type = 'self' ORDER BY id DESC LIMIT ?")
       .all(owner, Math.max(1, Number(limit) || 30));
+    return rows.map(formatOptimizationRow);
+  };
+
+  const listAdminOptimizationRuns = (limit = 50) => {
+    const rows = sqlite.prepare(`
+      SELECT o.*, u.username AS operator_username, u.display_name AS operator_display_name
+      FROM optimization_runs o
+      LEFT JOIN users u ON u.id = o.owner_id
+      WHERE o.scope_type = 'admin_cohort'
+      ORDER BY o.id DESC
+      LIMIT ?
+    `).all(Math.max(1, Math.min(200, Number(limit) || 50)));
     return rows.map(formatOptimizationRow);
   };
 
@@ -1269,6 +1440,9 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     if (patch.status !== undefined) bindField('status', patch.status);
     if (patch.appliedStrategyId !== undefined) bindField('applied_strategy_id', patch.appliedStrategyId);
     if (patch.resolvedAt !== undefined) bindField('resolved_at', patch.resolvedAt);
+    if (patch.targetScope !== undefined) bindField('target_scope', patch.targetScope);
+    if (patch.selectedUserIds !== undefined) bindField('selected_user_ids_json', patch.selectedUserIds, true);
+    if (patch.selectedChartIds !== undefined) bindField('selected_chart_ids_json', patch.selectedChartIds, true);
     if (patch.diagnosisMarkdown !== undefined) bindField('diagnosis_markdown', patch.diagnosisMarkdown);
     if (patch.proposedConfig !== undefined) bindField('proposed_config_json', patch.proposedConfig, true);
     if (patch.diff !== undefined) bindField('diff_json', patch.diff, true);
@@ -1446,10 +1620,12 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
 
   // ==================== 账号与会话管理 ====================
 
-  const createUser = ({ username, email = null, displayName = '', passwordHash }) => runInTransaction(() => {
+  const createUser = ({ username, email = null, displayName = '', passwordHash, role = 'user', status = 'active' }) => runInTransaction(() => {
     const cleanUsername = String(username || '').trim();
     const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : null;
     const cleanDisplayName = String(displayName || '').trim() || cleanUsername;
+    const cleanRole = VALID_ROLES.has(role) ? role : 'user';
+    const cleanStatus = VALID_USER_STATUSES.has(status) ? status : 'active';
     if (!cleanUsername) {
       throw new Error('用户名不能为空');
     }
@@ -1467,9 +1643,9 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     const id = `usr_${randomBytes(12).toString('hex')}`;
     const now = nextTimestamp();
     sqlite.prepare(`
-      INSERT INTO users (id, username, email, display_name, password_hash, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, cleanUsername, cleanEmail, cleanDisplayName, passwordHash, now, now);
+      INSERT INTO users (id, username, email, display_name, password_hash, role, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, cleanUsername, cleanEmail, cleanDisplayName, passwordHash, cleanRole, cleanStatus, now, now);
 
     ensureOwnerBaselineStrategy(id);
     return formatUserRow(sqlite.prepare('SELECT * FROM users WHERE id = ?').get(id), false);
@@ -1544,6 +1720,10 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     if (!row) return null;
     if (Date.parse(row.expires_at) <= Date.now()) {
       sqlite.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      return null;
+    }
+    if (row.status && row.status !== 'active') {
+      sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
       return null;
     }
     return formatUserRow(row, false);
@@ -1634,7 +1814,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       claimedInterpretations += Number(iRes.changes);
     }
 
-    sqlite.prepare('UPDATE optimization_runs SET owner_id = ? WHERE owner_id = ?').run(userId, DEFAULT_OWNER);
+    sqlite.prepare("UPDATE optimization_runs SET owner_id = ? WHERE owner_id = ? AND scope_type = 'self'").run(userId, DEFAULT_OWNER);
 
     // 3. 安全复制本地 AI 配置至账号（保留 local 副本，同名跳过）
     const localConfigs = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL').all(DEFAULT_OWNER);
@@ -2235,6 +2415,612 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     return { acceptedCount, acceptedKeys, unchangedKeys, serverWins };
   });
 
+  // ==================== 管理员后台：全局概览、用户与数据管理、群体统计与策略下发 ====================
+
+  const normalizeIdList = (val) => {
+    const raw = Array.isArray(val) ? val : (typeof val === 'string' ? val.split(',') : []);
+    return [...new Set(raw.map((item) => String(item || '').trim()).filter(Boolean))];
+  };
+
+  const getAdminOverview = () => {
+    const userRow = sqlite.prepare(`
+      SELECT
+        COUNT(*) AS total_users,
+        SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_users,
+        SUM(CASE WHEN status = 'disabled' THEN 1 ELSE 0 END) AS disabled_users,
+        SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END) AS admin_count
+      FROM users
+    `).get();
+
+    const readingRow = sqlite.prepare(`
+      SELECT
+        COUNT(r.chart_id) AS total_readings,
+        SUM(CASE WHEN v.outcome IN ('accurate', 'partial', 'inaccurate') THEN 1 ELSE 0 END) AS verified_readings,
+        SUM(CASE WHEN v.outcome = 'accurate' THEN 1 ELSE 0 END) AS accurate_count,
+        SUM(CASE WHEN v.outcome = 'partial' THEN 1 ELSE 0 END) AS partial_count,
+        AVG(CASE WHEN v.accuracy_score IS NOT NULL THEN v.accuracy_score END) AS avg_score
+      FROM readings r
+      LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
+      WHERE r.deleted_at IS NULL
+    `).get();
+
+    const optRow = sqlite.prepare("SELECT COUNT(*) AS cnt FROM optimization_runs WHERE scope_type = 'admin_cohort'").get();
+    const verifiedReadings = Number(readingRow?.verified_readings || 0);
+    const accurateCount = Number(readingRow?.accurate_count || 0);
+    const partialCount = Number(readingRow?.partial_count || 0);
+
+    return {
+      totalUsers: Number(userRow?.total_users || 0),
+      activeUsers: Number(userRow?.active_users || 0),
+      disabledUsers: Number(userRow?.disabled_users || 0),
+      adminCount: Number(userRow?.admin_count || 0),
+      totalReadings: Number(readingRow?.total_readings || 0),
+      verifiedReadings,
+      globalAccuracyRate: verifiedReadings > 0
+        ? Math.round(((accurateCount + partialCount * 0.5) / verifiedReadings) * 10000) / 10000
+        : 0,
+      averageScore: readingRow?.avg_score !== null && readingRow?.avg_score !== undefined
+        ? Math.round(Number(readingRow.avg_score) * 100) / 100
+        : null,
+      activeGlobalStrategy: getGlobalDefaultStrategy(),
+      recentOptimizationsCount: Number(optRow?.cnt || 0)
+    };
+  };
+
+  const listUsersAdmin = ({ search, role, status } = {}) => {
+    const where = [];
+    const params = [];
+    if (role && VALID_ROLES.has(role)) {
+      where.push('u.role = ?');
+      params.push(role);
+    }
+    if (status && VALID_USER_STATUSES.has(status)) {
+      where.push('u.status = ?');
+      params.push(status);
+    }
+    if (search && String(search).trim()) {
+      const kw = `%${String(search).trim()}%`;
+      where.push("(u.username LIKE ? OR u.display_name LIKE ? OR COALESCE(u.email, '') LIKE ? OR u.id LIKE ?)");
+      params.push(kw, kw, kw, kw);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const rows = sqlite.prepare(`
+      SELECT
+        u.*,
+        COUNT(r.chart_id) AS readings_count,
+        SUM(CASE WHEN v.outcome IN ('accurate', 'partial', 'inaccurate') THEN 1 ELSE 0 END) AS verified_count,
+        SUM(CASE WHEN v.outcome = 'accurate' THEN 1 ELSE 0 END) AS accurate_count,
+        SUM(CASE WHEN v.outcome = 'partial' THEN 1 ELSE 0 END) AS partial_count,
+        AVG(CASE WHEN v.accuracy_score IS NOT NULL THEN v.accuracy_score END) AS avg_score,
+        MAX(r.created_at) AS last_reading_at,
+        (SELECT sp.version FROM strategy_profiles sp WHERE sp.owner_id = u.id AND sp.is_active = 1 ORDER BY sp.version DESC LIMIT 1) AS active_strategy_version,
+        (SELECT sp.name FROM strategy_profiles sp WHERE sp.owner_id = u.id AND sp.is_active = 1 ORDER BY sp.version DESC LIMIT 1) AS active_strategy_name
+      FROM users u
+      LEFT JOIN readings r ON r.owner_id = u.id AND r.deleted_at IS NULL
+      LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
+      ${whereSql}
+      GROUP BY u.id
+      ORDER BY CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END, u.created_at DESC
+    `).all(...params);
+
+    return rows.map((row) => {
+      const verifiedCount = Number(row.verified_count || 0);
+      const accurateCount = Number(row.accurate_count || 0);
+      const partialCount = Number(row.partial_count || 0);
+      return {
+        id: row.id,
+        username: row.username,
+        email: row.email ?? null,
+        displayName: row.display_name,
+        role: VALID_ROLES.has(row.role) ? row.role : 'user',
+        status: VALID_USER_STATUSES.has(row.status) ? row.status : 'active',
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        readingsCount: Number(row.readings_count || 0),
+        verifiedCount,
+        accuracyRate: verifiedCount > 0
+          ? Math.round(((accurateCount + partialCount * 0.5) / verifiedCount) * 10000) / 10000
+          : 0,
+        averageScore: row.avg_score !== null && row.avg_score !== undefined
+          ? Math.round(Number(row.avg_score) * 100) / 100
+          : null,
+        activeStrategyVersion: row.active_strategy_version === null || row.active_strategy_version === undefined
+          ? 1
+          : Number(row.active_strategy_version),
+        activeStrategyName: row.active_strategy_name || '正统基线策略 v1',
+        lastReadingAt: row.last_reading_at || null
+      };
+    });
+  };
+
+  const adminCreateUser = ({ username, email = null, password, displayName = '', role = 'user', status = 'active' } = {}) => {
+    const cleanUsername = String(username || '').trim();
+    const rawPassword = String(password || '');
+    const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : null;
+    if (cleanUsername.length < 2 || cleanUsername.length > 32 || /\s/.test(cleanUsername)) {
+      throw new Error('用户名须为 2~32 位非空白字符');
+    }
+    if (rawPassword.length < 6) {
+      throw new Error('密码长度不能少于 6 位');
+    }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('邮箱格式不正确');
+    }
+    if (!VALID_ROLES.has(role)) {
+      throw new Error('无效的用户角色（仅支持 user 或 admin）');
+    }
+    if (!VALID_USER_STATUSES.has(status)) {
+      throw new Error('无效的账号状态（仅支持 active 或 disabled）');
+    }
+    const passwordHash = hashPassword(rawPassword);
+    return createUser({
+      username: cleanUsername,
+      email: cleanEmail,
+      displayName: displayName || cleanUsername,
+      passwordHash,
+      role,
+      status
+    });
+  };
+
+  const adminUpdateUser = (userId, { displayName, email, role, status, resetPassword } = {}, { operatorId } = {}) => runInTransaction(() => {
+    const current = sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    if (!current) {
+      throw new Error(`未找到用户账号: ${userId}`);
+    }
+
+    const nextRole = role !== undefined ? role : current.role;
+    const nextStatus = status !== undefined ? status : current.status;
+    if (!VALID_ROLES.has(nextRole)) {
+      throw new Error('无效的用户角色（仅支持 user 或 admin）');
+    }
+    if (!VALID_USER_STATUSES.has(nextStatus)) {
+      throw new Error('无效的账号状态（仅支持 active 或 disabled）');
+    }
+    if (operatorId && operatorId === userId && nextStatus === 'disabled') {
+      throw new Error('禁止管理员禁用当前登录的自身账号');
+    }
+    if (current.role === 'admin' && current.status === 'active' && (nextRole !== 'admin' || nextStatus !== 'active')) {
+      const activeAdmins = Number(sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active'").get().cnt);
+      if (activeAdmins <= 1) {
+        throw new Error('系统至少需保留 1 名活跃管理员，禁止降权或禁用最后一个管理员');
+      }
+    }
+
+    const sets = [];
+    const params = [];
+    if (displayName !== undefined) {
+      const trimmed = String(displayName || '').trim();
+      if (!trimmed) throw new Error('昵称不能为空');
+      sets.push('display_name = ?');
+      params.push(trimmed);
+    }
+    if (email !== undefined) {
+      const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : null;
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error('邮箱格式不正确');
+      }
+      if (cleanEmail) {
+        const dup = sqlite.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id != ?').get(cleanEmail, userId);
+        if (dup) throw new Error('该邮箱已被其他账号使用');
+      }
+      sets.push('email = ?');
+      params.push(cleanEmail);
+    }
+    if (role !== undefined) {
+      sets.push('role = ?');
+      params.push(nextRole);
+    }
+    if (status !== undefined) {
+      sets.push('status = ?');
+      params.push(nextStatus);
+    }
+    const shouldResetPassword = resetPassword !== undefined && String(resetPassword).length > 0;
+    if (shouldResetPassword) {
+      const pwd = String(resetPassword);
+      if (pwd.length < 6) {
+        throw new Error('重置密码长度不能少于 6 位');
+      }
+      sets.push('password_hash = ?');
+      params.push(hashPassword(pwd));
+    }
+
+    if (sets.length > 0) {
+      sets.push('updated_at = ?');
+      params.push(nextTimestamp(), userId);
+      sqlite.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    }
+    if (nextStatus === 'disabled' || shouldResetPassword) {
+      sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    }
+    return formatUserRow(sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId), false);
+  });
+
+  const adminDeleteUser = (userId, { operatorId } = {}) => runInTransaction(() => {
+    const current = sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+    if (!current) {
+      throw new Error(`未找到用户账号: ${userId}`);
+    }
+    if (operatorId && operatorId === userId) {
+      throw new Error('禁止管理员删除当前登录的自身账号');
+    }
+    if (current.role === 'admin') {
+      const activeAdmins = Number(sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active'").get().cnt);
+      const totalAdmins = Number(sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'").get().cnt);
+      if ((current.status === 'active' && activeAdmins <= 1) || totalAdmins <= 1) {
+        throw new Error('系统至少需保留 1 名活跃管理员，禁止删除最后一个管理员');
+      }
+    }
+
+    sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    sqlite.prepare('DELETE FROM ai_interpretations WHERE owner_id = ?').run(userId);
+    sqlite.prepare('DELETE FROM verifications WHERE owner_id = ?').run(userId);
+    sqlite.prepare('DELETE FROM readings WHERE owner_id = ?').run(userId);
+    sqlite.prepare('DELETE FROM strategy_profiles WHERE owner_id = ?').run(userId);
+    sqlite.prepare('DELETE FROM optimization_runs WHERE owner_id = ?').run(userId);
+    sqlite.prepare('DELETE FROM ai_configs WHERE owner_id = ?').run(userId);
+    sqlite.prepare('DELETE FROM users WHERE id = ?').run(userId);
+
+    return { deleted: true, userId, username: current.username };
+  });
+
+  const listReadingsAdmin = ({
+    userIds,
+    chartIds,
+    mode,
+    category,
+    outcome,
+    onlyVerified = false,
+    search,
+    limit = 50,
+    offset = 0
+  } = {}) => {
+    const where = ['r.deleted_at IS NULL'];
+    const params = [];
+    const cleanUserIds = normalizeIdList(userIds);
+    const cleanChartIds = normalizeIdList(chartIds);
+
+    if (cleanUserIds.length > 0) {
+      where.push(`r.owner_id IN (${cleanUserIds.map(() => '?').join(',')})`);
+      params.push(...cleanUserIds);
+    }
+    if (cleanChartIds.length > 0) {
+      where.push(`r.chart_id IN (${cleanChartIds.map(() => '?').join(',')})`);
+      params.push(...cleanChartIds);
+    }
+    if (mode) {
+      where.push('r.mode = ?');
+      params.push(mode);
+    }
+    if (category) {
+      where.push('r.category_id = ?');
+      params.push(category);
+    }
+    if (onlyVerified === true || onlyVerified === 'true' || onlyVerified === '1') {
+      where.push("v.outcome IN ('accurate', 'partial', 'inaccurate')");
+    }
+    if (outcome) {
+      if (outcome === 'pending') {
+        where.push("(v.outcome IS NULL OR v.outcome = 'pending')");
+      } else {
+        where.push('v.outcome = ?');
+        params.push(outcome);
+      }
+    }
+    if (search && String(search).trim()) {
+      const kw = `%${String(search).trim()}%`;
+      where.push(`(
+        r.chart_id LIKE ? OR r.question LIKE ? OR r.ben_name LIKE ?
+        OR r.bian_name LIKE ? OR r.category_name LIKE ? OR r.rule_summary LIKE ?
+        OR COALESCE(u.username, '') LIKE ? OR COALESCE(u.display_name, '') LIKE ?
+        OR COALESCE(v.actual_event, '') LIKE ? OR COALESCE(v.user_notes, '') LIKE ?
+      )`);
+      params.push(kw, kw, kw, kw, kw, kw, kw, kw, kw, kw);
+    }
+
+    const whereSql = `WHERE ${where.join(' AND ')}`;
+    const total = Number(sqlite.prepare(`
+      SELECT COUNT(*) AS cnt
+      FROM readings r
+      LEFT JOIN users u ON u.id = r.owner_id
+      LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
+      ${whereSql}
+    `).get(...params).cnt);
+
+    const safeLimit = Math.min(500, Math.max(1, Number(limit) || 50));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const rows = sqlite.prepare(`
+      SELECT
+        r.chart_id, r.owner_id, r.created_at, r.updated_at, r.mode, r.method, r.question,
+        r.category_id, r.category_name, r.ben_name, r.bian_name,
+        r.rule_summary, r.strategy_version_id,
+        u.username AS owner_username, u.display_name AS owner_display_name,
+        sp.version AS strategy_version, sp.name AS strategy_name,
+        v.outcome AS v_outcome, v.accuracy_score AS v_score, v.timing_match AS v_timing,
+        v.actual_event AS v_actual_event, v.feedback_tags_json AS v_tags,
+        v.user_notes AS v_notes, v.created_at AS v_created_at, v.updated_at AS v_updated_at,
+        (SELECT COUNT(*) FROM ai_interpretations ai WHERE ai.chart_id = r.chart_id AND ai.owner_id = r.owner_id AND ai.role = 'assistant') AS ai_count
+      FROM readings r
+      LEFT JOIN users u ON u.id = r.owner_id
+      LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
+      LEFT JOIN strategy_profiles sp ON sp.id = r.strategy_version_id
+      ${whereSql}
+      ORDER BY r.created_at DESC
+      LIMIT ? OFFSET ?
+    `).all(...params, safeLimit, safeOffset);
+
+    const items = rows.map((row) => ({
+      chartId: row.chart_id,
+      ownerId: row.owner_id,
+      ownerUsername: row.owner_username || (row.owner_id === DEFAULT_OWNER ? DEFAULT_OWNER : row.owner_id),
+      ownerDisplayName: row.owner_display_name || (row.owner_id === DEFAULT_OWNER ? '本地离线空间' : row.owner_id),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at || row.created_at,
+      mode: row.mode,
+      method: row.method,
+      question: row.question,
+      categoryId: row.category_id,
+      categoryName: row.category_name,
+      benName: row.ben_name,
+      bianName: row.bian_name,
+      ruleSummary: row.rule_summary,
+      strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id),
+      strategyVersion: row.strategy_version === null ? null : Number(row.strategy_version),
+      strategyName: row.strategy_name || null,
+      interpretationsCount: Number(row.ai_count || 0),
+      verification: row.v_outcome
+        ? {
+          chartId: row.chart_id,
+          outcome: row.v_outcome,
+          accuracyScore: row.v_score === null ? null : Number(row.v_score),
+          timingMatch: row.v_timing,
+          actualEvent: row.v_actual_event,
+          feedbackTags: JSON.parse(row.v_tags || '[]'),
+          userNotes: row.v_notes,
+          createdAt: row.v_created_at,
+          updatedAt: row.v_updated_at
+        }
+        : null
+    }));
+
+    return { items, total };
+  };
+
+  const getReadingAdmin = (chartId, ownerId = null) => {
+    const row = ownerId
+      ? sqlite.prepare('SELECT * FROM readings WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL').get(chartId, ownerId)
+      : sqlite.prepare('SELECT * FROM readings WHERE chart_id = ? AND deleted_at IS NULL').get(chartId);
+    if (!row) return null;
+
+    const owner = row.owner_id;
+    const ownerRow = sqlite.prepare('SELECT id, username, display_name, role, status FROM users WHERE id = ?').get(owner);
+    const verificationRow = sqlite.prepare('SELECT * FROM verifications WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL').get(chartId, owner);
+    const strategyVersion = row.strategy_version_id ? getStrategyById(row.strategy_version_id, owner) : null;
+    return {
+      owner: ownerRow
+        ? {
+          id: ownerRow.id,
+          username: ownerRow.username,
+          displayName: ownerRow.display_name,
+          role: ownerRow.role,
+          status: ownerRow.status
+        }
+        : {
+          id: owner,
+          username: owner === DEFAULT_OWNER ? DEFAULT_OWNER : owner,
+          displayName: owner === DEFAULT_OWNER ? '本地离线空间' : owner,
+          role: 'user',
+          status: 'active'
+        },
+      reading: {
+        chartId: row.chart_id,
+        ownerId: owner,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at || row.created_at,
+        mode: row.mode,
+        method: row.method,
+        question: row.question,
+        categoryId: row.category_id,
+        categoryName: row.category_name,
+        benName: row.ben_name,
+        bianName: row.bian_name,
+        ruleSummary: row.rule_summary,
+        strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id)
+      },
+      chart: JSON.parse(row.chart_json),
+      verification: formatVerificationRow(verificationRow),
+      interpretations: listInterpretations(chartId, owner),
+      strategyVersion,
+      strategy: strategyVersion
+    };
+  };
+
+  const adminUpsertVerification = (chartId, ownerId, payload = {}) => {
+    const target = ownerId
+      ? sqlite.prepare('SELECT owner_id FROM readings WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL').get(chartId, ownerId)
+      : sqlite.prepare('SELECT owner_id FROM readings WHERE chart_id = ? AND deleted_at IS NULL').get(chartId);
+    if (!target) {
+      throw new Error(`未找到对应卦盘记录: ${chartId}`);
+    }
+    return upsertVerification(chartId, payload, target.owner_id);
+  };
+
+  const adminDeleteReading = (chartId, ownerId = null) => {
+    const target = ownerId
+      ? sqlite.prepare('SELECT owner_id FROM readings WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL').get(chartId, ownerId)
+      : sqlite.prepare('SELECT owner_id FROM readings WHERE chart_id = ? AND deleted_at IS NULL').get(chartId);
+    if (!target) {
+      return { deleted: false, chartId };
+    }
+    return deleteReading(chartId, target.owner_id);
+  };
+
+  const getCohortAnalytics = ({ userIds = [], chartIds = [] } = {}) => {
+    const cleanUserIds = normalizeIdList(userIds);
+    const cleanChartIds = normalizeIdList(chartIds);
+    const where = ['r.deleted_at IS NULL'];
+    const params = [];
+
+    if (cleanUserIds.length > 0) {
+      where.push(`r.owner_id IN (${cleanUserIds.map(() => '?').join(',')})`);
+      params.push(...cleanUserIds);
+    }
+    if (cleanChartIds.length > 0) {
+      where.push(`r.chart_id IN (${cleanChartIds.map(() => '?').join(',')})`);
+      params.push(...cleanChartIds);
+    }
+
+    const rows = sqlite.prepare(`
+      SELECT
+        r.chart_id, r.owner_id, r.created_at, r.mode, r.method, r.question,
+        r.category_id, r.category_name, r.ben_name, r.bian_name,
+        r.rule_summary, r.strategy_version_id,
+        u.username AS owner_username, u.display_name AS owner_display_name,
+        sp.version AS strategy_version, sp.name AS strategy_name,
+        v.outcome, v.accuracy_score, v.timing_match, v.actual_event,
+        v.feedback_tags_json, v.user_notes, v.updated_at
+      FROM readings r
+      LEFT JOIN users u ON u.id = r.owner_id
+      LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
+      LEFT JOIN strategy_profiles sp ON sp.id = r.strategy_version_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY COALESCE(v.updated_at, r.created_at) DESC
+    `).all(...params);
+
+    const agg = aggregateVerificationRows(rows, { includeOwner: true, caseLimit: 200 });
+    return {
+      ...agg,
+      verifiedCases: agg.recentVerifiedCases,
+      selectedUserIds: cleanUserIds,
+      selectedChartIds: cleanChartIds
+    };
+  };
+
+  const applyStrategyToTargetScope = ({
+    config,
+    name,
+    changeSummary = '',
+    rationale = '',
+    evidenceChartIds = [],
+    targetScope = 'global_default',
+    userIds = [],
+    createdBy = 'admin-optimizer'
+  } = {}) => {
+    if (!VALID_TARGET_SCOPES.has(targetScope)) {
+      throw new Error(`无效的下发范围 targetScope: ${targetScope}`);
+    }
+    return runInTransaction(() => {
+      if (targetScope === 'global_default') {
+        const globalStrategy = createStrategyVersion({
+          name: name || `全局默认策略 · 定向更新`,
+          config,
+          changeSummary,
+          rationale,
+          evidenceChartIds,
+          createdBy,
+          activate: true,
+          ownerId: GLOBAL_STRATEGY_OWNER
+        });
+        const localStrategy = createStrategyVersion({
+          name: name || `全局默认策略 v${globalStrategy.version}`,
+          config,
+          changeSummary,
+          rationale,
+          evidenceChartIds,
+          createdBy,
+          activate: true,
+          ownerId: DEFAULT_OWNER
+        });
+        return {
+          targetScope,
+          affectedUserCount: 0,
+          affectedUserIds: [],
+          globalStrategy,
+          localStrategy
+        };
+      }
+
+      if (targetScope === 'selected_users') {
+        const requestedIds = normalizeIdList(userIds);
+        if (requestedIds.length === 0) {
+          throw new Error('选择推送至指定用户时，请至少选定 1 位用户');
+        }
+        const validUsers = sqlite.prepare(
+          `SELECT id FROM users WHERE id IN (${requestedIds.map(() => '?').join(',')})`
+        ).all(...requestedIds).map((r) => r.id);
+        if (validUsers.length === 0) {
+          throw new Error('未找到有效的目标用户');
+        }
+        const appliedStrategies = [];
+        for (const uid of validUsers) {
+          const created = createStrategyVersion({
+            name: name || `管理员定向策略更新`,
+            config,
+            changeSummary,
+            rationale,
+            evidenceChartIds,
+            createdBy,
+            activate: true,
+            ownerId: uid
+          });
+          appliedStrategies.push({
+            userId: uid,
+            strategyId: created.id,
+            version: created.version,
+            name: created.name
+          });
+        }
+        return {
+          targetScope,
+          affectedUserCount: validUsers.length,
+          affectedUserIds: validUsers,
+          appliedStrategies
+        };
+      }
+
+      // all_users：同步升级全局默认模板、本地默认空间与全站全部注册用户
+      const globalStrategy = createStrategyVersion({
+        name: name || `全站同步策略更新`,
+        config,
+        changeSummary,
+        rationale,
+        evidenceChartIds,
+        createdBy,
+        activate: true,
+        ownerId: GLOBAL_STRATEGY_OWNER
+      });
+      createStrategyVersion({
+        name: name || `全站同步策略 v${globalStrategy.version}`,
+        config,
+        changeSummary,
+        rationale,
+        evidenceChartIds,
+        createdBy,
+        activate: true,
+        ownerId: DEFAULT_OWNER
+      });
+      const allUsers = sqlite.prepare('SELECT id FROM users ORDER BY created_at ASC').all().map((r) => r.id);
+      for (const uid of allUsers) {
+        createStrategyVersion({
+          name: name || `全站同步策略 v${globalStrategy.version}`,
+          config,
+          changeSummary,
+          rationale,
+          evidenceChartIds,
+          createdBy,
+          activate: true,
+          ownerId: uid
+        });
+      }
+      return {
+        targetScope,
+        affectedUserCount: allUsers.length,
+        affectedUserIds: allUsers,
+        globalStrategy
+      };
+    });
+  };
+
   const close = () => {
     if (!closed) {
       closed = true;
@@ -2246,7 +3032,9 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     dbPath: targetPath,
     close,
     nextTimestamp,
+    ensureDefaultAdmin,
     ensureOwnerBaselineStrategy,
+    getGlobalDefaultStrategy,
     saveReading,
     listReadings,
     getReading,
@@ -2263,6 +3051,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     activateStrategyVersion,
     createOptimizationRun,
     listOptimizationRuns,
+    listAdminOptimizationRuns,
     getOptimizationRun,
     updateOptimizationRun,
     listAiConfigs,
@@ -2279,6 +3068,17 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     getSessionUser,
     deleteSession,
     claimLocalDataToUser,
+    getAdminOverview,
+    listUsersAdmin,
+    adminCreateUser,
+    adminUpdateUser,
+    adminDeleteUser,
+    listReadingsAdmin,
+    getReadingAdmin,
+    adminUpsertVerification,
+    adminDeleteReading,
+    getCohortAnalytics,
+    applyStrategyToTargetScope,
     getSyncState,
     setSyncState,
     clearSyncState,
