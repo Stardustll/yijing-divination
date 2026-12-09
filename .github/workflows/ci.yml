@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: yijing-divination
+
+      - name: Prepare workspace temp directory
+        shell: bash
+        run: mkdir -p temp
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run full unit test suite
+        working-directory: yijing-divination
+        run: npm test
+
+      - name: Run CLI selfcheck
+        working-directory: yijing-divination
+        run: npm run selfcheck
+
+      - name: Bundle standalone portable Skill
+        working-directory: yijing-divination
+        run: npm run bundle-skill
+
+      - name: Verify isolated Skill copy selfcheck
+        shell: bash
+        working-directory: yijing-divination
+        run: |
+          node --input-type=module - <<'EOF'
+          import { execFileSync } from 'node:child_process';
+          import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join, resolve } from 'node:path';
+
+          const isolated = mkdtempSync(join(tmpdir(), 'yijing-ci-skill-'));
+          try {
+            cpSync(resolve('dist/yijing-divination-skill'), isolated, { recursive: true });
+            const out = execFileSync(process.execPath, [join(isolated, 'scripts', 'divine.mjs'), '--selfcheck'], {
+              cwd: isolated,
+              encoding: 'utf8'
+            });
+            process.stdout.write(out);
+          } finally {
+            rmSync(isolated, { recursive: true, force: true });
+          }
+          EOF
+
+      - name: Build and check web-offline static bundle
+        shell: bash
+        working-directory: yijing-divination
+        run: |
+          node packaging/scripts/build-release.mjs --target web-offline
+          node --input-type=module - <<'EOF'
+          import { existsSync } from 'node:fs';
+
+          const required = [
+            'dist/web-offline/index.html',
+            'dist/web-offline/app.js',
+            'dist/web-offline/data/hexagrams.json',
+            'dist/web-offline/data/trigrams.json',
+            'dist/web-offline/data/ganzhi-rules.json',
+            'dist/web-offline/data/yongshen-categories.json'
+          ];
+          for (const file of required) {
+            if (!existsSync(file)) throw new Error('Missing offline asset: ' + file);
+          }
+          console.log('web-offline assets verified:', required.length);
+          EOF

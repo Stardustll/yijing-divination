@@ -1,0 +1,412 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发行版本号（如 1.0.0，留空则读取 package.json）'
+        required: false
+        default: ''
+      prerelease:
+        description: '是否标记为预发行版（Pre-release）'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify & Resolve Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: yijing-divination
+
+      - name: Prepare workspace temp directory
+        run: mkdir -p temp
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        working-directory: yijing-divination
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          node --input-type=module - <<'EOF'
+          import { appendFileSync, readFileSync } from 'node:fs';
+
+          const pkgVer = JSON.parse(readFileSync('package.json', 'utf8')).version;
+          const inputVer = (process.env.INPUT_VERSION || '').trim();
+          const refName = (process.env.GITHUB_REF_NAME || '').trim();
+          const raw = inputVer || (refName.startsWith('v') ? refName.slice(1) : pkgVer);
+          const version = raw.replace(/^v/, '');
+          const tag = `v${version}`;
+          const nums = version.split('-')[0].split('.').map((n) => Number.parseInt(n, 10) || 0);
+          const versionCode = Math.max(1, (nums[0] || 0) * 10000 + (nums[1] || 0) * 100 + (nums[2] || 0));
+
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `version_code=${versionCode}\n`);
+          console.log({ version, tag, versionCode });
+          EOF
+
+      - name: Run unit tests & selfcheck
+        working-directory: yijing-divination
+        run: |
+          npm test
+          npm run selfcheck
+          npm run bundle-skill
+
+  build-desktop:
+    name: Desktop (${{ matrix.target }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win-x64
+            os: windows-latest
+            node_platform: win-x64
+            node_ext: zip
+            archive_ext: zip
+          - target: macos-arm64
+            os: macos-latest
+            node_platform: darwin-arm64
+            node_ext: tar.gz
+            archive_ext: tar.gz
+          - target: macos-x64
+            os: macos-latest
+            node_platform: darwin-x64
+            node_ext: tar.gz
+            archive_ext: tar.gz
+          - target: linux-x64
+            os: ubuntu-latest
+            node_platform: linux-x64
+            node_ext: tar.gz
+            archive_ext: tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download official portable Node 24 runtime
+        id: portable-node
+        shell: bash
+        env:
+          NODE_PLATFORM: ${{ matrix.node_platform }}
+          NODE_EXT: ${{ matrix.node_ext }}
+        run: |
+          node --input-type=module - <<'EOF'
+          import { execFileSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+          import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+          import { join, resolve } from 'node:path';
+
+          const sumsRes = await fetch('https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt');
+          if (!sumsRes.ok) throw new Error(`Failed to fetch Node 24 SHASUMS256.txt: ${sumsRes.status}`);
+          const sumsText = await sumsRes.text();
+          const escapedExt = process.env.NODE_EXT.replace('.', '\\.');
+          const pattern = new RegExp(`^([0-9a-f]{64})\\s+(node-v24\\.\\d+\\.\\d+-${process.env.NODE_PLATFORM}\\.${escapedExt})$`, 'm');
+          const match = sumsText.match(pattern);
+          if (!match) throw new Error(`Unable to match portable Node 24 archive for ${process.env.NODE_PLATFORM}`);
+
+          const [, expectedHash, filename] = match;
+          const downloadUrl = `https://nodejs.org/dist/latest-v24.x/${filename}`;
+          console.log('Downloading', downloadUrl);
+
+          const binRes = await fetch(downloadUrl);
+          if (!binRes.ok) throw new Error(`Download failed: ${binRes.status}`);
+          const buf = Buffer.from(await binRes.arrayBuffer());
+          const actualHash = createHash('sha256').update(buf).digest('hex');
+          if (actualHash !== expectedHash) {
+            throw new Error(`SHA-256 mismatch for ${filename}`);
+          }
+
+          const workDir = resolve('.portable-node');
+          mkdirSync(workDir, { recursive: true });
+          const archivePath = join(workDir, filename);
+          writeFileSync(archivePath, buf);
+
+          if (process.env.NODE_EXT === 'zip') {
+            execFileSync(
+              'powershell.exe',
+              [
+                '-NoProfile',
+                '-Command',
+                `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${workDir.replace(/'/g, "''")}' -Force`
+              ],
+              { stdio: 'inherit' }
+            );
+          } else {
+            execFileSync('tar', ['-xzf', archivePath, '-C', workDir], { stdio: 'inherit' });
+          }
+
+          const extractedDir = join(workDir, filename.replace(/\.(zip|tar\.gz)$/, ''));
+          appendFileSync(process.env.GITHUB_OUTPUT, `node_dir=${extractedDir}\n`);
+          console.log('Portable Node extracted to:', extractedDir);
+          EOF
+
+      - name: Build desktop release package
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          TARGET_NAME: ${{ matrix.target }}
+          PORTABLE_NODE_DIR: ${{ steps.portable-node.outputs.node_dir }}
+        run: |
+          node packaging/scripts/build-release.mjs \
+            --target "$TARGET_NAME" \
+            --version "$RELEASE_VERSION" \
+            --node-dir "$PORTABLE_NODE_DIR"
+
+      - name: Smoke test desktop package (--no-browser)
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          TARGET_NAME: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+        run: |
+          node --input-type=module - <<'EOF'
+          import { execFileSync, spawn } from 'node:child_process';
+          import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+          import { arch, tmpdir } from 'node:os';
+          import { join, resolve } from 'node:path';
+
+          const ver = process.env.RELEASE_VERSION;
+          const target = process.env.TARGET_NAME;
+          const ext = process.env.ARCHIVE_EXT;
+          const folder = `yijing-divination-v${ver}-${target}`;
+          const archivePath = resolve('dist/releases', `${folder}.${ext}`);
+          const extractRoot = mkdtempSync(join(tmpdir(), 'yijing-smoke-'));
+
+          if (ext === 'zip') {
+            execFileSync(
+              'powershell.exe',
+              [
+                '-NoProfile',
+                '-Command',
+                `Expand-Archive -LiteralPath '${archivePath.replace(/'/g, "''")}' -DestinationPath '${extractRoot.replace(/'/g, "''")}' -Force`
+              ],
+              { stdio: 'inherit' }
+            );
+          } else {
+            execFileSync('tar', ['-xzf', archivePath, '-C', extractRoot], { stdio: 'inherit' });
+          }
+
+          const pkgDir = join(extractRoot, folder);
+          let launcherPath;
+          let nodeBin = process.execPath;
+          if (target === 'win-x64') {
+            launcherPath = join(pkgDir, 'app', 'packaging', 'desktop', 'launcher.mjs');
+            const embedded = join(pkgDir, 'runtime', 'node.exe');
+            if (!existsSync(embedded)) throw new Error('Missing embedded node.exe');
+            nodeBin = embedded;
+          } else if (target.startsWith('macos-')) {
+            const resDir = join(pkgDir, '易道卷宗.app', 'Contents', 'Resources');
+            launcherPath = join(resDir, 'app', 'packaging', 'desktop', 'launcher.mjs');
+            const embedded = join(resDir, 'runtime', 'bin', 'node');
+            if (!existsSync(embedded)) throw new Error('Missing embedded macOS node binary');
+            const targetArch = target.endsWith('arm64') ? 'arm64' : 'x64';
+            if (arch() === targetArch) nodeBin = embedded;
+          } else {
+            launcherPath = join(pkgDir, 'app', 'packaging', 'desktop', 'launcher.mjs');
+            const embedded = join(pkgDir, 'runtime', 'bin', 'node');
+            if (!existsSync(embedded)) throw new Error('Missing embedded Linux node binary');
+            nodeBin = embedded;
+          }
+
+          const smokeDb = join(extractRoot, 'smoke.db');
+          const child = spawn(nodeBin, [launcherPath, '--no-browser', '--port', '0', '--db', smokeDb], {
+            stdio: ['ignore', 'pipe', 'pipe']
+          });
+
+          let stdoutBuf = '';
+          let stderrBuf = '';
+          let handled = false;
+          const timer = setTimeout(() => {
+            child.kill();
+            console.error('Smoke test timed out. stderr:', stderrBuf);
+            process.exit(1);
+          }, 25000);
+
+          child.stderr.on('data', (chunk) => { stderrBuf += chunk.toString(); });
+          child.stdout.on('data', async (chunk) => {
+            if (handled) return;
+            stdoutBuf += chunk.toString();
+            const match = stdoutBuf.match(/YIJING_DESKTOP_URL=(http:\/\/[^\s]+)/);
+            if (!match) return;
+            handled = true;
+            clearTimeout(timer);
+            try {
+              const baseUrl = match[1];
+              const health = await (await fetch(`${baseUrl}/api/health`)).json();
+              const meta = await (await fetch(`${baseUrl}/api/meta`)).json();
+              if (!health.ok) throw new Error('Health check failed');
+              if (meta.runtimeMode !== 'local-app') throw new Error(`Unexpected runtimeMode: ${meta.runtimeMode}`);
+              console.log('Desktop smoke test PASS:', { target, baseUrl, runtimeMode: meta.runtimeMode });
+              child.kill();
+              setTimeout(() => {
+                rmSync(extractRoot, { recursive: true, force: true });
+                process.exit(0);
+              }, 400);
+            } catch (err) {
+              child.kill();
+              console.error(err);
+              process.exit(1);
+            }
+          });
+          EOF
+
+      - name: Upload desktop release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/releases/yijing-divination-v${{ needs.verify.outputs.version }}-${{ matrix.target }}.${{ matrix.archive_ext }}
+          if-no-files-found: error
+
+  build-android:
+    name: Android APK
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Android WebView offline assets
+        run: node packaging/scripts/build-release.mjs --target android-assets
+
+      - name: Build Android APK
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          VERSION_CODE: ${{ needs.verify.outputs.version_code }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist/releases
+          gradle -p packaging/android assembleDebug \
+            -PversionName="$RELEASE_VERSION" \
+            -PversionCode="$VERSION_CODE"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            export ANDROID_KEYSTORE_PATH="/tmp/yijing-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
+            gradle -p packaging/android assembleRelease \
+              -PversionName="$RELEASE_VERSION" \
+              -PversionCode="$VERSION_CODE"
+            cp packaging/android/app/build/outputs/apk/release/app-release.apk \
+              "dist/releases/yijing-divination-v${RELEASE_VERSION}-android.apk"
+          else
+            cp packaging/android/app/build/outputs/apk/debug/app-debug.apk \
+              "dist/releases/yijing-divination-v${RELEASE_VERSION}-android.apk"
+          fi
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/releases/yijing-divination-v${{ needs.verify.outputs.version }}-android.apk
+          if-no-files-found: error
+
+  build-skill:
+    name: Portable Agent Skill
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Build standalone Skill archive
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: node packaging/scripts/build-release.mjs --target skill --version "$RELEASE_VERSION"
+
+      - name: Upload Skill artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-skill
+          path: dist/releases/yijing-divination-skill-v${{ needs.verify.outputs.version }}.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [verify, build-desktop, build-android, build-skill]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum yijing-divination-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          name: 易道卷宗 ${{ needs.verify.outputs.tag }}（跨平台运行版与便携 Skill）
+          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
+          files: release-assets/*
+          body: |
+            ## 易道卷宗（Yijing Divination）${{ needs.verify.outputs.tag }}
+
+            ### 跨平台发行产物
+            - **Windows x64 桌面运行版**：`yijing-divination-v${{ needs.verify.outputs.version }}-win-x64.zip`（内置便携 Node 24，解压后双击 `YijingDivination.vbs` 无黑框启动，或运行 `启动易道卷宗.cmd`；双击 `install-skill.cmd` 一键安装本机 AI Harness Skill）
+            - **macOS Apple Silicon 运行版**：`yijing-divination-v${{ needs.verify.outputs.version }}-macos-arm64.tar.gz`（内置 `易道卷宗.app` 与 `install-skill.command`）
+            - **macOS Intel 运行版**：`yijing-divination-v${{ needs.verify.outputs.version }}-macos-x64.tar.gz`（内置 `易道卷宗.app` 与 `install-skill.command`）
+            - **Linux x64 桌面运行版**：`yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.tar.gz`（运行 `./yijing-divination.sh` 启动，运行 `./install-desktop-entry.sh` 创建桌面菜单项）
+            - **Android 安装包**：`yijing-divination-v${{ needs.verify.outputs.version }}-android.apk`（离线可用、IndexedDB 本地保存，支持在「账号与数据同步」抽屉填入自建服务器地址双向同步）
+            - **独立便携 Agent Skill**：`yijing-divination-skill-v${{ needs.verify.outputs.version }}.zip`（零外部依赖，适配 Antigravity / Claude Code / Codex / Cursor / OpenClaw / Windsurf / Cline）
+            - **完整性校验文件**：`SHA256SUMS.txt`
+
+            ### 数据存储与多端同步说明
+            - **桌面运行版**：数据默认持久化于本机 SQLite 数据库（Windows `%LOCALAPPDATA%\YijingDivination\yijing.db`、macOS `~/Library/Application Support/YijingDivination/yijing.db`、Linux `~/.local/share/yijing-divination/yijing.db`），无需联网即可完整排盘、验卦与策略演进；在界面右上角登录自建/云端账号即可开启双向增量同步（默认不同步明文 AI API 密钥）。
+            - **Android / 浏览器离线版**：内置纯浏览器离线排盘引擎与 IndexedDB 本地卦簿，零服务器依赖即可随时起卦；登录后同样支持与服务器双向同步。

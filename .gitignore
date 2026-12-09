@@ -1,0 +1,29 @@
+# 运行态 SQLite 数据库文件
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db-journal
+*.db
+*.db-wal
+*.db-shm
+
+# 跨平台离线构建与发行归档中间产物（保留受控的 dist/yijing-divination-skill/）
+dist/web-offline/
+dist/releases/
+dist/.stage/
+.portable-node/
+
+# Android 同步生成的离线前端资源、Gradle 缓存与签名文件
+packaging/android/app/src/main/assets/www/
+packaging/android/.gradle/
+packaging/android/build/
+packaging/android/app/build/
+packaging/android/local.properties
+packaging/android/*.jks
+packaging/android/*.keystore
+
+# 系统与编辑器缓存
+.DS_Store
+Thumbs.db
+*.log
+node_modules/

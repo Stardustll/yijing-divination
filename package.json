@@ -4,13 +4,19 @@
   "description": "正统易学排盘与解卦引擎（京房纳甲六爻、梅花易数、周易古筮与天文历法）",
   "type": "module",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "start": "node src/server.mjs",
     "cli": "node src/cli.mjs",
     "test": "node --test tests/*.test.mjs",
     "selfcheck": "node src/cli.mjs --selfcheck",
-    "bundle-skill": "node skill/scripts/bundle-skill.mjs"
+    "bundle-skill": "node skill/scripts/bundle-skill.mjs",
+    "desktop": "node packaging/desktop/launcher.mjs",
+    "build:offline": "node packaging/scripts/build-release.mjs --target web-offline",
+    "build:android-assets": "node packaging/scripts/build-release.mjs --target android-assets",
+    "build:release": "node packaging/scripts/build-release.mjs",
+    "detect-harnesses": "node src/cli.mjs --detect-harnesses",
+    "install-skill": "node src/cli.mjs --install-skill detected"
   }
 }

@@ -1,7 +1,7 @@
-# 易经正统占卜排盘引擎与 AI Agent Skill（Yijing Divination）
+# 易经正统占卜排盘引擎与 AI Agent Skill（Yijing Divination / 易道卷宗）
 
 > **“代码管排盘，模型管推演，古籍管依据，验卦促演进。”**  
-> 一套**零外部运行依赖**（纯 Node.js 24 ESM + 原生 `node:sqlite` + 原生 HTML5/CSS3/SVG）、严格考据正统易学典籍的全链路排盘解卦系统，集成 **多服务商 AI 直接流式解卦**、**SQLite 持久化卦簿与验卦复盘**、**AI 策略针对性优化与版本回滚**，同源交付 **便携 AI Agent Skill**、**CLI 命令行工具** 与 **宣纸松烟美学 Web 交互工作台**。
+> 一套**零外部运行依赖**（纯 Node.js 24 ESM + 原生 `node:sqlite` + 原生 HTML5/CSS3/SVG）、严格考据正统易学典籍的全链路排盘解卦系统，集成 **多服务商 AI 直接流式解卦**、**账号系统与多端双向云同步**、**纯浏览器离线 IndexedDB 模式**、**移动端/PWA 与 Android APK 深度适配**、**本机 AI Harness Skill 一键安装** 以及 **Windows / macOS / Linux / Android 跨平台运行版与 CI 自动发布**。
 
 ---
 
@@ -18,16 +18,20 @@
    - 儒略日 JDN 零误差日干支 + 五虎遁月干 + 五鼠遁时干 + 1900–2100 农历对照（含闰月）；
    - 支持**真太阳时校正**（经度时差 + Spencer/Meeus 均时差 `EoT`）与**早晚子时换日口径切换**（`zi_23` 子初 23:00 换日 vs `midnight_00` 子正 00:00 换日）。
 3. **忠于古法的真随机起卦数学**：
-   - 全部起卦基于 `node:crypto` 密码学安全随机源（CSPRNG），大衍筮法严格收敛于 **`6: 6.25% (1/16), 7: 31.25% (5/16), 8: 43.75% (7/16), 9: 18.75% (3/16)`**；三钱金钱卦严格遵循正统古法（背=阳3、字=阴2：一背单7、两背拆8、三背重9、三字交6），严格收敛于 **`12.5% : 37.5% : 37.5% : 12.5%`**；支持线下手摇录爻自下而上防录反回显。
+   - 全部起卦基于 `node:crypto`（或浏览器 `window.crypto.getRandomValues`）密码学安全随机源（CSPRNG），大衍筮法严格收敛于 **`6: 6.25% (1/16), 7: 31.25% (5/16), 8: 43.75% (7/16), 9: 18.75% (3/16)`**；三钱金钱卦严格遵循正统古法（背=阳3、字=阴2：一背单7、两背拆8、三背重9、三字交6），严格收敛于 **`12.5% : 37.5% : 37.5% : 12.5%`**；支持线下手摇录爻自下而上防录反回显。
 4. **经过程序校验的零幻觉古籍语料**：
    - 内置 `src/data/` 四大静态 JSON 底座（八卦类象与纳甲、64 卦 384 爻 + 乾用九/坤用六经传原文与古注白话精解、60 甲子与干支规则、10 大占问类别用神与古诀），经全量不变量验证与 **6 个《增删卜易》/《卜筮正宗》真实古例**端到端自动化回归。
-5. **直连 AI 深度解卦 + 原生 SQLite 持久化 + 策略自优化闭环**：
-   - **多服务商现代化 AI 直解与同盘追问**：原生支持 DeepSeek、OpenAI、Google Gemini、Anthropic Claude、通义千问、智谱 GLM、Kimi、Ollama 本地模型与任意 OpenAI 兼容网关；遵循现代旗舰/推理模型接口规范（默认不发送过时 `temperature`，支持在线拉取模型列表、`1M / 512K / 256K / 128K / 64K / 32K` 上下文窗口预设并按窗口自动扩展多轮追问与同类验卦参考预算、`自动 / 4K~64K` 输出上限与思考深度 400 优雅降级、SSE 流式实时输出与中断停止），以及离线本地策略规则深度推演兜底；
-   - **Node 24 原生 SQLite 数据库持久化**（`data/yijing.db`，支持 `YIJING_DB_PATH` 覆盖）：6 张规范化表存储卦盘、AI 多轮对话、结构化验卦反馈、AI 服务配置（对外严格掩码脱敏）、策略演进版本与优化诊断日志，支持一键迁移旧版 `localStorage` 卦簿；
-   - **基于本地验卦反馈的策略针对性优化**：统计各流派/占类准确率、应期偏早/吻合/偏晚分布与高频反馈标签，由 AI（或离线统计优化器）生成带字段级 Diff 对比的策略优化提案，经安全上下界裁剪后支持先审阅再采纳、版本演进对比与任意历史版本一键回滚，**绝对锁定古籍经文、纳甲世应、起卦概率、节气天文与流派隔离铁律不可篡改**。
-6. **同源双形态交付**：
-   - **便携 AI Agent Skill**（`skill/` 与一键打包的 `dist/yijing-divination-skill/`）：零依赖适配 Claude Code、Codex、Antigravity、OpenClaw 等客户端，内置 `SKILL.md` 零幻觉契约、5 册渐进披露典籍手册与完整 SQLite/AI/策略优化内核；
-   - **宣纸松烟美学 Web 工作台**（`web/`）：零前端构建步骤，支持逐爻亲摇铜钱动画、大衍分策演练、高精度 SVG 本/互/变/错/综卦画、**左盘右断双向高亮联动**、AI 宗师实时流式直解与同盘追问、SQLite 卦簿与结构化验卦、策略演进仪表盘与一键版本回滚。
+5. **直连 AI 深度解卦 + 策略自优化闭环**：
+   - **多服务商现代化 AI 直解与同盘追问**：原生支持 DeepSeek、OpenAI、Google Gemini、Anthropic Claude、通义千问、智谱 GLM、Kimi、Ollama 本地模型与任意 OpenAI 兼容网关；遵循现代旗舰/推理模型接口规范（默认不发送过时 `temperature`，支持在线拉取模型列表、`1M / 512K / 256K / 128K / 64K / 32K` 上下文窗口预设、`自动 / 4K~64K` 输出上限与思考深度 400 优雅降级、SSE 流式实时输出与中断停止），以及离线本地策略规则深度推演兜底；
+   - **基于验卦反馈的策略针对性优化**：统计各流派/占类准确率、应期偏早/吻合/偏晚分布与高频反馈标签，生成带字段级 Diff 对比的策略优化提案，经安全上下界裁剪后支持先审阅再采纳与任意历史版本一键回滚，**绝对锁定古籍经文、纳甲世应、起卦概率、节气天文与流派隔离铁律不可篡改**。
+6. **三模式自由存储 + 账号系统与多端双向云同步**：
+   - **纯浏览器离线模式（IndexedDB）**：无需启动服务器、无需注册账号，前端内嵌同源离线排盘引擎与 IndexedDB 持久化卦簿，所有数据仅留在本地浏览器；
+   - **桌面运行版 / 本机数据库模式（SQLite）**：基于 Node 24 原生 `node:sqlite`，桌面版自动保存至系统标准数据目录（无需联网即可使用全部功能）；
+   - **多租户账号与双向增量云同步**：密码采用 `scrypt` 随机盐哈希与 `timingSafeEqual` 校验，会话表仅存 Token SHA-256 哈希，多用户数据与策略版本完全隔离；支持桌面 SQLite、纯浏览器 IndexedDB 或 Android APK 登录自建/远程服务器实现基于 `updated_at` 的 Last-Write-Wins 双向合并与软删除墓碑传播（**默认不同步明文 AI API 密钥**，隐私开关可自主控制）。
+7. **全端形态与本机 AI Harness Skill 一键安装**：
+   - **移动端与 PWA 深度适配**：针对 `360px–480px` 手机竖屏与 `768px` 平板定制底部固定 5 格导航栏、大触控目标、单列流式排盘、手机列表↔详情切换与 Service Worker 离线缓存，严守 0 横向溢出与 0 滚动闪烁；
+   - **一键安装本机 AI Harness Skill**：自动扫描本机已安装的 Antigravity（`.agents` / `.gemini/antigravity`）、Claude Code、Codex、Cursor、OpenClaw、Windsurf、Cline 与当前项目目录，支持 Web 界面与 CLI 一键安装/更新/卸载并自动运行独立 `--selfcheck` 验证；
+   - **跨平台发行版与 GitHub Actions CI/CD**：内置 Windows x64、macOS（Apple Silicon / Intel `.app`）、Linux x64（内嵌便携 Node 24 开箱即用）与 Android WebView 原生 APK 工程，推送 `v*.*.*` Tag 或手动触发即可自动构建并发布完整 GitHub Release。
 
 ---
 
@@ -45,84 +49,155 @@
 
 ---
 
-## 三、快速开始：Web 交互排盘工作台
+## 三、快速开始：Web / 桌面工作台、账号同步与离线使用
 
-### 运行环境
-- **Node.js >= 24**（内置原生 `node:sqlite` 与全局 `fetch`），**无需执行 `npm install`**，零外部 npm 运行依赖！
+### 3.1 从源码启动（Node.js >= 24，零外部依赖）
 
-### 启动本地工作台
+无需执行 `npm install`，直接运行：
 
 ```bash
 cd yijing-divination
+
+# 启动标准本地 Web / API 服务（默认 http://127.0.0.1:3864，本地数据存 ./data/yijing.db）
 npm start
-# 或直接运行：
-node src/server.mjs
-# 指定自定义端口或 SQLite 数据库路径：
-node src/server.mjs --port 3864 --db ./data/yijing.db
-# 亦可通过环境变量预配 SQLite 路径与现代化外部 AI 服务：
-# YIJING_DB_PATH / YIJING_AI_PROVIDER / YIJING_AI_BASE_URL / YIJING_AI_API_KEY / YIJING_AI_MODEL
-# YIJING_AI_CONTEXT_WINDOW（如 1048576 或 1m / 512k）/ YIJING_AI_MAX_OUTPUT_TOKENS / YIJING_AI_REASONING_EFFORT（auto/low/medium/high/off）
+
+# 以跨平台桌面软件模式启动（自动存 OS 标准本地 SQLite、冲突自动换端口、自动弹出独立 App 窗口）
+npm run desktop
+# 仅启动服务不自动弹浏览器（适合自动化脚本 / 冒烟测试）：
+node packaging/desktop/launcher.mjs --no-browser --port 0
+
+# 部署为远程多用户云端同步服务器（关闭本机 Harness 安装入口，支持浏览器/桌面/Android 跨域同步）
+YIJING_SERVER_MODE=cloud node src/server.mjs --host 0.0.0.0 --port 3864 --db ./data/cloud.db
 ```
 
-浏览器访问 **`http://127.0.0.1:3864`** 即可进入宣纸松烟美学交互工作台（支持一键切换暗夜曜墨素银主题）：
-1. **诚心起卦舞台**：切换六爻 / 梅花 / 周易古筮三大流派（按占类自动展示经验优化流派建议），支持三钱逐爻亲摇、大衍五十策分策推演、梅花时间/报数/汉字起卦、线下手摇防录反手动录爻，默认遵循当前激活策略的真太阳时与子时换日口径，排盘结果自动落盘 SQLite。
-2. **左盘右断双向联动 + AI 宗师直解**：左侧呈现高精度 SVG 本/互/变/错/综卦画与专属排盘表，右侧集成规则总断、证据链联动与**「AI 宗师直解 · 同盘多轮追问」**面板（SSE 逐字流式输出、对话自动存库、支持本地规则深度推演兜底与导出内嵌 AI 解卦/验卦的古典卷宗 HTML）。
-3. **SQLite 卦簿与结构化验卦**：支持多维筛选、旧 `localStorage` 记录一键迁入 SQLite、快捷与深度验卦反馈（应验结论、1~5 星准确度、应期偏早/吻合/偏晚对照、标准反馈标签与实况复盘）。
-4. **策略演进中心**：多档位 AI 服务接入与连通性探测、验卦统计洞察仪表盘、AI 诊断与字段级 Diff 优化提案审阅、不可篡改古法铁律锁牌、策略版本时间线与任意历史版本一键回滚。
-5. **六十四卦典籍藏经阁**：离线浏览、按卦名/拼音/八宫/六冲/六合检索全部 64 卦完整经传原文与静态纳甲盘。
+### 3.2 存储模式、账号系统与双向云同步
+
+点击顶栏右侧 **「账号 / 存储」胶囊** 即可滑出 **「账号与数据同步」抽屉**：
+
+1. **纯浏览器离线模式（IndexedDB）**：
+   - 直接静态部署 `npm run build:offline` 生成的 `dist/web-offline/`，或在工作台内主动切换为「浏览器本地存储 (IndexedDB)」；
+   - 基于浏览器内置 `offline-engine.js` 与静态 `./data/*.json` 完成六爻、梅花、周易古筮排盘、64 卦查经、验卦复盘与离线统计策略优化，**零数据上传服务器**。
+2. **本地软件数据库（SQLite）**：
+   - 桌面运行版默认自动定位系统持久化路径（支持 `YIJING_DB_PATH` 或 `--db` 覆盖）：
+     - **Windows**：`%LOCALAPPDATA%\YijingDivination\yijing.db`
+     - **macOS**：`~/Library/Application Support/YijingDivination/yijing.db`
+     - **Linux**：`${XDG_DATA_HOME:-~/.local/share}/yijing-divination/yijing.db`
+3. **登录账号与多端双向云同步**：
+   - 未登录时所有卦盘安全保存在本地；随时可注册/登录账号（桌面版、Android APK 或纯静态页面可填写自建同步服务器地址，如 `https://your-server.example.com`）；
+   - 登录时支持勾选 **「合并当前本地离线数据到账号」**，并支持随时点击 **「立即双向同步」** 执行增量推送/拉取与 Last-Write-Wins 冲突合并（默认关闭「同步 AI API 密钥」，保护本地密钥不外传）。
+
+### 3.3 移动端与 PWA 支持
+
+- 在手机浏览器（`360px–480px` 竖屏）或安装为 PWA 后，自动切换为**底部 5 格固定导航栏**（起卦 / 排盘 / 典籍 / 卦簿 / 演进）、紧凑单行顶栏、三列微缩卦画、列表↔详情单手视图切换与安全区适配；
+- 支持浏览器「添加到主屏幕」离线运行（内置 `manifest.webmanifest` 与 `sw.js`，跳过 `/api/*` 缓存确保数据实时准确）。
 
 ---
 
-## 四、AI Agent Skill 安装与使用指南
+## 四、AI Agent Skill 一键安装到本机常用 Harness
 
-本项目提供符合 Agent Skills 开放标准的便携技能包，支持 **Claude Code、Codex、Antigravity、OpenClaw** 等主流 AI Agent 客户端。
+本项目支持零依赖一键将自包含便携 Skill 安装到本机检测到的主流 AI Harness 工具，并在安装后自动执行脱离原项目的 `--selfcheck` 验证。
 
-### 4.1 一键打包完全自包含的便携 Skill
+### 4.1 支持的本机 AI Harness 列表
+
+| Harness ID | 工具名称 | 默认探测与安装目录 |
+| :--- | :--- | :--- |
+| `antigravity-agents` | Antigravity / 通用 Agent Skills | `~/.agents/skills/yijing-divination` |
+| `antigravity-gemini` | Antigravity Gemini | `~/.gemini/antigravity/skills/yijing-divination` |
+| `claude-code` | Claude Code | `~/.claude/skills/yijing-divination` |
+| `codex` | OpenAI Codex | `~/.codex/skills/yijing-divination` |
+| `cursor` | Cursor | `~/.cursor/skills/yijing-divination` |
+| `openclaw` | OpenClaw | `~/.openclaw/skills/yijing-divination` |
+| `windsurf` | Windsurf / Codeium | `~/.codeium/windsurf/skills/yijing-divination` |
+| `cline` | Cline / Roo Code | `~/.cline/skills/yijing-divination` |
+| `project-agents` | 当前项目 `.agents/skills` | `<cwd>/.agents/skills/yijing-divination` |
+
+> **安全边界说明**：本机 Harness 探测仅通过 `fs.existsSync` 检查上述公开标准目录是否存在，**绝不读取任何用户配置文件、密钥或无关个人目录内容**。
+
+### 4.2 图形界面与 CLI 一键安装
+
+- **Web / 桌面工作台一键安装**：进入 **「策略演进 → Skill 安装」** 子页签，自动列出本机检测到的 Harness 与安装状态，点击 **「一键安装到全部已检测工具」** 或单独安装/更新/卸载，并实时展示 `--selfcheck` 校验结果；亦支持填写自定义目录安装。
+- **CLI 一键检测与安装**：
 
 ```bash
 cd yijing-divination
+
+# 1. 扫描本机已安装的常用 AI Harness
+npm run detect-harnesses
+# 或：node src/cli.mjs --detect-harnesses
+
+# 2. 一键安装到全部已检测到的本机 Harness（自动重新打包最新自包含副本并执行 --selfcheck）
+npm run install-skill
+# 或：node src/cli.mjs --install-skill detected
+
+# 3. 精准安装到指定 Harness 或自定义目录
+node src/cli.mjs --install-skill claude-code,codex,antigravity-agents
+node src/cli.mjs --install-skill all
+node src/cli.mjs --install-skill --custom-dir /path/to/custom/skills
+
+# 4. 安全卸载指定 Harness 下的 Skill（严格校验末级目录名，绝不误删父目录）
+node src/cli.mjs --uninstall-skill claude-code
+
+# 5. 单独生成便携目录包与验证脱离仓库独立运行
 npm run bundle-skill
-# 或直接运行：
-node skill/scripts/bundle-skill.mjs
-```
-
-打包完成后将在 `dist/yijing-divination-skill/` 生成**零外部依赖、可脱离本仓库独立运行**的完整技能目录：
-
-```text
-dist/yijing-divination-skill/
-├── SKILL.md                             # 零幻觉契约、流派路由与五段式输出规范
-├── references/
-│   ├── 01-ritual-and-casting.md         # 占卜古礼、四大起卦概率、手动防录反与历法口径
-│   ├── 02-liuyao-najia-rules.md         # 京房纳甲六爻铁律、用神原忌仇、暗动日破、飞伏与应期
-│   ├── 03-meihua-yishu-rules.md         # 梅花易数独立断法、乾坤无互、体用生克与万物类象
-│   ├── 04-zhouyi-classic-rules.md       # 朱熹《易学启蒙》七法、前十后十卦与高岛切事范式
-│   └── 05-bibliography-and-cases.md     # 权威古籍书目索引与 6 大经典古例解构示范
-└── scripts/
-    ├── divine.mjs                       # 统一薄封装执行入口
-    └── core/                            # 自包含零依赖排盘引擎与四大 JSON 语料库
-```
-
-### 4.2 安装到各 AI Agent 客户端
-
-将打包后的 `dist/yijing-divination-skill/` 复制并重命名为 `yijing-divination` 放入对应技能目录即可：
-
-- **Antigravity / Codex / 通用 Agent Skills**：复制到 `~/.agents/skills/yijing-divination/`（或项目 `.agents/skills/yijing-divination/`）
-- **Claude Code**：复制到 `~/.claude/skills/yijing-divination/`（或项目 `.claude/skills/yijing-divination/`）
-- **验证便携包可脱离仓库独立运行**：
-
-```bash
 node dist/yijing-divination-skill/scripts/divine.mjs --selfcheck
 ```
 
-安装后直接在对话中自然提问（如“帮我用六爻摇一卦看下月跳槽是否顺利”“用梅花易数报数 18、27 测一下失物方位”“用大衍筮法起一卦看今年创业方向”），Agent 将自动遵循 `SKILL.md` 契约调用脚本排盘、按需读取对应典籍手册并输出带原典双锚点的专业解读。
+---
+
+## 五、跨平台运行版打包（Windows / macOS / Linux / Android）与 GitHub Actions CI/CD
+
+### 5.1 本地一键构建脚本（`packaging/scripts/build-release.mjs`）
+
+```bash
+cd yijing-divination
+
+# 1. 构建纯浏览器静态离线包（dist/web-offline/）
+npm run build:offline
+
+# 2. 构建并同步 Android WebView 离线资源（packaging/android/app/src/main/assets/www/）
+npm run build:android-assets
+
+# 3. 构建独立便携 Skill ZIP 发行包（dist/releases/yijing-divination-skill-v<ver>.zip）
+node packaging/scripts/build-release.mjs --target skill
+
+# 4. 构建各平台桌面运行版（可选传入 --node-dir <便携Node24解压目录> 内嵌零依赖运行时）
+node packaging/scripts/build-release.mjs --target win-x64 [--node-dir /path/to/node-v24-win-x64]
+node packaging/scripts/build-release.mjs --target macos-arm64 [--node-dir /path/to/node-v24-darwin-arm64]
+node packaging/scripts/build-release.mjs --target macos-x64 [--node-dir /path/to/node-v24-darwin-x64]
+node packaging/scripts/build-release.mjs --target linux-x64 [--node-dir /path/to/node-v24-linux-x64]
+```
+
+各平台桌面运行版特性：
+- **Windows x64**（`.zip`）：内置 `YijingDivination.vbs`（无黑框双击启动）、`启动易道卷宗.cmd`（日志终端启动）与 `install-skill.cmd`（一键安装本机 Skill）；
+- **macOS arm64 / x64**（`.tar.gz`）：标准 `易道卷宗.app` Bundle（`Info.plist` + `MacOS/YijingDivination` + `Resources/`）与 `install-skill.command`；
+- **Linux x64**（`.tar.gz`）：内置 `yijing-divination.sh`、`install-skill.sh`、`yijing-divination.desktop` 与 `install-desktop-entry.sh` 桌面菜单安装脚本；
+- **Android APK**（`packaging/android/`）：Kotlin + AndroidX WebKit（minSdk 24 / targetSdk 35 / compileSdk 35），通过 `WebViewAssetLoader` 映射 `https://appassets.androidplatform.net/assets/www/index.html`，支持离线排盘、IndexedDB 持久保存、明暗主题状态栏联动、物理返回键与局域网/公网自建服务器账号双向同步。
+
+### 5.2 GitHub Actions 自动测试与跨平台发布
+
+仓库内置两套开箱即用的 GitHub Actions 工作流：
+
+1. **持续集成（`.github/workflows/ci.yml`）**：
+   - 在 `push` / `pull_request` 时于 `ubuntu-latest`、`windows-latest`、`macos-latest` 三平台矩阵自动运行 Node 24 `npm test`、`npm run selfcheck`、`npm run bundle-skill`、隔离临时目录 `--selfcheck` 验证及 `web-offline` 静态离线包构建检查。
+2. **跨平台自动发布（`.github/workflows/release.yml`）**：
+   - 推送语义化版本标签（如 `git tag v1.0.0 && git push origin v1.0.0`）或在 GitHub Actions 页面手动触发 `workflow_dispatch`；
+   - 自动依次完成全量测试校验、下载官方便携 Node 24（含 SHA-256 校验）打入 4 平台桌面包并执行 `--no-browser` 启动冒烟测试、使用 JDK 17 + Gradle 8.10 编译 Android APK、打包独立 Skill ZIP，最后汇总生成统一 `SHA256SUMS.txt` 并自动发布包含全部 6 项产物的 GitHub Release：
+     - `yijing-divination-v<ver>-win-x64.zip`
+     - `yijing-divination-v<ver>-macos-arm64.tar.gz`
+     - `yijing-divination-v<ver>-macos-x64.tar.gz`
+     - `yijing-divination-v<ver>-linux-x64.tar.gz`
+     - `yijing-divination-v<ver>-android.apk`
+     - `yijing-divination-skill-v<ver>.zip`
+     - `SHA256SUMS.txt`
+   - **可选 Android 正式签名 Secrets**：未配置签名密钥时自动构建并发布可安装的 Debug APK；在仓库 Secrets 中配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 后自动构建并发布正式签名 Release APK。
 
 ---
 
-## 五、CLI 命令行与 HTTP API 使用文档
+## 六、CLI 命令行与 HTTP API 使用文档
 
-### 5.1 CLI 命令行用法
+### 6.1 CLI 命令行用法
 
-可通过项目入口 `node src/cli.mjs` 或 Skill 封装入口 `node skill/scripts/divine.mjs` 调用（两者参数完全一致）：
+可通过 `node src/cli.mjs` 或 Skill 封装入口 `node skill/scripts/divine.mjs` 调用：
 
 ```bash
 # 运行内置自检（节气边界、大衍/铜钱概率、64卦不变量与6大古例）
@@ -145,102 +220,79 @@ node src/cli.mjs --mode meihua --method text --text "春风得意" --question "�
 # 4. 周易古筮 · 严格大衍筮法（输出零幻觉 AI 解卦提示词）
 node src/cli.mjs --mode zhouyi --method dayan --question "未来一年是否适合转行创业" --format prompt
 
-# 5. 导出宣纸卷宗离线 HTML（支持 --out 直接落盘）
+# 5. 导出宣纸卷宗离线 HTML 与直接查经
 node src/cli.mjs --mode liuyao --method coins --category career --question "晋升评估" --format html --out chart.html
-
-# 6. 直接查阅《周易》64 卦经传原文与静态纳甲（不摇卦）
 node src/cli.mjs --lookup 水山蹇
-node src/cli.mjs --lookup 1 --format json
 
-# 7. 复现古籍验案（覆盖月建与日辰，如《增删卜易》古例 1：申月戊午日天山遁二爻动）
-node src/cli.mjs --mode liuyao --method manual --lines 8,6,7,7,7,7 --month-branch 申 --day-ganzhi 戊午 --category health -q "自占病"
-
-# 8. 排盘入库 SQLite 并直连已配置 AI 输出解卦（或加 --allow-local-fallback 走本地策略规则）
+# 6. 排盘入库 SQLite、直连 AI 解卦、验卦与策略优化
 node src/cli.mjs --mode liuyao --method coins --category career -q "晋升答辩能否顺利通过" --save --ai
-
-# 9. 记录本地验卦结果与反馈标签
-node src/cli.mjs --verify partial --chart-id YJ-20260512-A1B2C3 --score 4 --timing late --tags "用神准确,应期偏晚,忽视空破" --actual "延后一周尘埃落定" --notes "待用神出空填实方应"
-
-# 10. 运行策略针对性优化、查看策略版本与回滚历史版本
+node src/cli.mjs --verify partial --chart-id YJ-20260512-A1B2C3 --score 4 --timing late --tags "用神准确,应期偏晚" --actual "延后一周尘埃落定"
 node src/cli.mjs --optimize --focus "针对近期应期偏晚与空破反馈校准"
-node src/cli.mjs --optimize --apply
 node src/cli.mjs --strategy-list
 node src/cli.mjs --strategy-rollback 1
+
+# 7. 本机 Harness Skill 检测/安装/卸载 与 云端双向同步
+node src/cli.mjs --detect-harnesses
+node src/cli.mjs --install-skill detected
+node src/cli.mjs --uninstall-skill claude-code
+node src/cli.mjs --sync-status
+node src/cli.mjs --sync-run
 ```
 
-**常用 CLI 参数一览**：
-- `--mode`：`liuyao`（默认）\| `meihua` \| `zhouyi`
-- `--method`：`coins` \| `dayan` \| `time` \| `numbers` \| `text` \| `manual`
-- `--category`：`wealth` \| `career` \| `marriage_male` \| `marriage_female` \| `exam` \| `health` \| `travel` \| `missing` \| `lawsuit` \| `house` \| `general`
-- `-q`, `--question <文本>`：占问事项
-- `--lines <6个数>`：手动录爻，逗号分隔自下而上（`6`老阴、`7`少阳、`8`少阴、`9`老阳）
-- `--numbers <数字>` / `--text <汉字>` / `--omen <外应>`：梅花专用参数
-- `--datetime <时间>` / `--true-solar` / `--no-true-solar` / `--longitude <东经>` / `--day-boundary <zi_23|midnight_00>`：时空与历法口径
-- `--month-branch <地支>` / `--day-ganzhi <干支>`：古例回归干支覆盖
-- `--lookup <1..64或卦名>`：直接查询《周易》64 卦原文与静态纳甲
-- `--seed <种子>`：可选确定性种子（用于复现或测试）
-- `--format <text|json|prompt|html>` / `--out <文件路径>`：输出格式与落盘路径
-- `--save` / `--db <路径>`：写入 SQLite 卦簿数据库并遵循当前激活策略
-- `--ai` / `--follow-up <追问>` / `--allow-local-fallback`：直连已激活 AI 服务输出深度解卦或同盘追问
-- `--verify <accurate|partial|inaccurate|pending>` + `--chart-id <编号>` + `--score <1..5>` + `--timing <early|exact|late|missed|na>` + `--tags <标签>` + `--actual <实况>` + `--notes <备注>`：记录本地验卦反馈
-- `--optimize` + `--apply` / `--focus <诉求>` / `--prefer-ai` / `--no-ai`：运行策略诊断与优化
-- `--strategy-list` / `--strategy-rollback <id>`：列出策略演进版本或一键回滚激活指定版本
-- `--selfcheck`：运行全套快速自检
-
-### 5.2 HTTP API 端点一览（`node src/server.mjs`，默认 `http://127.0.0.1:3864`）
+### 6.2 HTTP API 端点一览（`node src/server.mjs`，默认 `http://127.0.0.1:3864`）
 
 | 方法与路径 | 用途说明 |
 | :--- | :--- |
 | `GET /api/health` | 服务健康检查 |
-| `GET /api/meta` | 返回占问类别、八卦、64 卦摘要、典籍、流派说明，以及 `feedbackTags`、`providerPresets`、`aiPresets`（上下文窗口/输出上限/思考深度预设）、`immutableLaws`、`activeStrategy`、`aiStatus` |
+| `GET /api/meta` | 返回占问类别、八卦、64 卦摘要、典籍、AI/策略预设、当前策略、AI 状态，以及 `runtimeMode`、`auth`、`sync`、`supportsLocalHarnessInstall` |
+| `GET /data/:file.json` | 静态提供 `src/data/` 四大古籍与历法 JSON（供纯浏览器本地模式离线引擎使用） |
 | `GET /api/hexagram/:number` | 返回文王序 `1..64` 指定卦的完整经传原文、静态纳甲排盘及互/错/综卦摘要 |
 | `POST /api/cast-step` | 单爻 CSPRNG 真随机摇钱/大衍分策过程 |
-| `POST /api/divine` | 依当前 SQLite 激活策略排盘并默认落盘（`save: false` 跳过存库），返回完整盘面、`strategy` 与 `saved` 标记 |
-| `POST /api/export-html` | 导出宣纸卷宗离线 HTML（传 `chartId` 且库中有 AI 解卦/验卦记录时自动一并渲染） |
-| `GET /api/readings` | 分页与多维检索 SQLite 卦簿（支持 `mode` / `category` / `outcome` / `search` / `limit` / `offset`） |
-| `GET /api/readings/:chartId` | 读取单卦完整记录（含 `reading`, `chart`, `verification`, `interpretations`, `strategy`） |
-| `DELETE /api/readings/:chartId` | 删除卦盘并级联清理其 AI 解卦与验卦记录 |
-| `POST /api/readings/import` | 批量迁移旧版 `localStorage` 卦簿数组至 SQLite |
-| `PUT /api/readings/:chartId/verify` | 保存/更新本地验卦结果与用户反馈标签，返回 `{ verification, analytics, suggestOptimize }` |
-| `GET /api/analytics` | 返回全量验卦统计、流派/占类准确率、应期分布、高频反馈标签与策略版本对比 |
-| `GET /api/ai/configs` | 获取全部 AI 服务配置（API Key 严格掩码脱敏） |
-| `POST /api/ai/configs` | 新增或更新现代化 AI 服务配置（支持 `contextWindow` / `maxOutputTokens` / `reasoningEffort`，编辑留空或传掩码保留原库密钥，支持 `isActive`） |
-| `POST /api/ai/configs/:id/activate` | 切换激活指定 AI 服务配置 |
-| `DELETE /api/ai/configs/:id` | 删除指定 AI 服务配置 |
-| `POST /api/ai/models` | 在线拉取服务商可用模型列表（支持传 `id`/`configId` 自动复用库中密钥，兼容 OpenAI `/models`、Ollama `/api/tags`、Gemini、Anthropic） |
-| `POST /api/ai/test` | 探测待测或当前激活 AI 服务连通性与响应延迟（不发送过时 `temperature`） |
-| `POST /api/ai/interpret` | 直连 AI 深度解卦与同盘多轮追问；`stream: true` 时返回 SSE（`meta`/`delta`/`done`/`error`，支持客户端断开实时中止上游流并在事件中返回 `contextWindow`/`reasoningEffort`/`maxOutputTokens`/`latencyMs`），对话自动留库 |
-| `GET /api/strategy/current` | 获取当前激活策略、不可篡改古法铁律与参数安全边界 |
-| `GET /api/strategy/versions` | 获取全部策略演进版本列表 |
-| `PUT /api/strategy/current` | 人工微调策略，经 `validateAndClampStrategyPatch` 安全裁剪后生成并激活新版本 |
-| `POST /api/strategy/versions/:id/activate` | 一键回滚/切换激活任意历史策略版本 |
-| `GET /api/strategy/optimizations` | 查看历史策略优化诊断与提案记录 |
-| `POST /api/strategy/optimize` | 基于本地验卦统计与反馈运行 AI/统计策略优化（`apply: false` 生成提案审阅，`apply: true` 立即生效） |
-| `POST /api/strategy/optimizations/:id/apply` | 采纳并生效某条策略优化提案 |
-| `POST /api/strategy/optimizations/:id/reject` | 驳回某条策略优化提案 |
+| `POST /api/divine` | 依当前账号/本地激活策略排盘并默认落盘 SQLite |
+| `POST /api/export-html` | 导出宣纸卷宗离线 HTML（自动附带同卦 AI 解卦与验卦记录） |
+| `GET /api/readings` / `GET\|DELETE /api/readings/:chartId` | 多维检索、查看或软删除当前归属账号的卦簿记录 |
+| `POST /api/readings/import` | 批量迁移旧版 `localStorage` 卦簿至 SQLite |
+| `PUT /api/readings/:chartId/verify` | 保存/更新结构化验卦结果与反馈标签 |
+| `GET /api/analytics` | 返回全量验卦统计、流派/占类准确率与策略版本对比 |
+| `GET\|POST /api/ai/configs` / `POST /api/ai/configs/:id/activate` / `DELETE /api/ai/configs/:id` | 多租户隔离的 AI 服务配置管理（API Key 掩码脱敏） |
+| `POST /api/ai/models` / `POST /api/ai/test` / `POST /api/ai/interpret` | 在线拉取模型列表、连通性探测与 SSE 流式/同步直解追问 |
+| `GET\|PUT /api/strategy/current` / `GET /api/strategy/versions` / `POST /api/strategy/versions/:id/activate` | 当前策略查看、人工微调与任意历史版本一键回滚 |
+| `GET /api/strategy/optimizations` / `POST /api/strategy/optimize` / `POST /api/strategy/optimizations/:id/(apply\|reject)` | 基于验卦反馈的策略诊断、提案审阅与采纳/驳回 |
+| `POST /api/auth/register` / `POST /api/auth/login` / `POST /api/auth/logout` / `GET /api/auth/me` / `PUT /api/auth/profile` | 账号注册、登录（支持 `claimLocalData` 合并本地数据）、登出、身份查询与资料/密码修改 |
+| `POST /api/sync/merge` | 客户端（浏览器/桌面/Android）与已登录账号服务器的双向增量合并接口 |
+| `GET /api/sync/status` / `POST /api/sync/connect` / `POST /api/sync/run` / `POST /api/sync/disconnect` | 桌面运行版/本机 SQLite 连接远程服务器账号并执行双向云同步 |
+| `GET /api/skill/harnesses` / `POST /api/skill/install` / `POST /api/skill/uninstall` | 本机 AI Harness 目录探测、一键安装（含 `--selfcheck` 验证）与安全卸载（仅本地运行版开放） |
 
 ---
 
-## 六、项目目录结构与自动化测试
+## 七、项目目录结构与自动化测试
 
 ```text
 yijing-divination/
-├── package.json                     # 纯 ESM 配置与 scripts (start/cli/test/selfcheck/bundle-skill)
-├── README.md                        # 本项目总览与使用文档
+├── package.json                     # 纯 ESM 配置与构建/桌面/安装/测试脚本
+├── .gitignore                       # 屏蔽运行态 DB、构建缓存与 Android/发行中间产物
+├── README.md                        # 本项目总览与全端使用文档
+├── .github/workflows/
+│   ├── ci.yml                       # 三平台（Ubuntu/Windows/macOS）Node 24 CI 校验
+│   └── release.yml                  # 跨平台桌面（Win/macOS/Linux）+ Android APK + Skill 自动发布
 ├── research/                        # 调研与典籍考据报告
-│   ├── online-skills-and-projects.md
-│   └── classical-books-and-rules.md
 ├── src/
 │   ├── data/                        # 经过 100% 不变量校验的四大正统静态 JSON 底座
 │   ├── core/                        # 同源纯 ESM 计算核（calendar/casting/liuyao/meihua/zhouyi/divine）
-│   ├── db/                          # Node 24 原生 SQLite 持久化层（database.mjs）
+│   ├── db/                          # Node 24 原生多租户 SQLite 持久化层（database.mjs）
+│   ├── auth/                        # scrypt 密码哈希与 Session Token 鉴权（auth.mjs）
+│   ├── sync/                        # 跨端增量双向同步引擎（sync-engine.mjs）
+│   ├── installer/                   # 本机 AI Harness Skill 探测与一键安装器（harness-installer.mjs）
 │   ├── ai/                          # 多服务商 AI 调用、零幻觉直解、策略安全边界与闭环优化器
-│   ├── cli.mjs                      # 命令行排盘、入库、直连 AI 解卦、验卦与策略优化入口
-│   └── server.mjs                   # 零依赖本地 HTTP/SSE API 与静态托管服务
-├── data/                            # 默认本地 SQLite 数据库目录（yijing.db，运行时自动生成）
-├── web/                             # 宣纸松烟美学交互前端（零构建纯 HTML/CSS/ESM/SVG）
+│   ├── cli.mjs                      # 命令行排盘、入库、AI 解卦、验卦、同步与 Skill 安装入口
+│   └── server.mjs                   # 零依赖本地/云端 HTTP/SSE API、CORS 与静态托管服务
+├── web/                             # 宣纸松烟美学交互前端（含 IndexedDB 本地层、离线引擎、移动端适配与 PWA）
+├── packaging/
+│   ├── desktop/launcher.mjs         # 跨平台桌面启动器（OS 标准 SQLite 路径、端口自愈、独立 App 窗口）
+│   ├── scripts/build-release.mjs    # 统一跨平台打包器（offline / android-assets / skill / win / macos / linux）
+│   └── android/                     # 原生 Android Gradle Kotlin WebView APK 工程（minSdk 24 / targetSdk 35）
 ├── skill/                           # AI Agent Skill 源码（SKILL.md + 5 册 references + scripts）
-├── dist/                            # 一键打包产出的完全自包含便携 Skill 包
+├── dist/                            # 便携 Skill 包（dist/yijing-divination-skill/）与本地构建发行目录
 └── tests/                           # Node.js 原生 node:test 自动化测试套件
 ```
 
@@ -252,15 +304,9 @@ npm test
 npm run selfcheck
 ```
 
-测试套件涵盖四大核心自动化门禁：
-1. **天文历法与真太阳时测试**：2024 立春前后精确换年换月建、多节气边界、日干支金标（`2000-01-01` 戊午、`2024-01-01` 甲子）、晚子时 `zi_23` vs `midnight_00`、西部经度时差与均时差（2 月 `-14.2 min` / 11 月 `+16.4 min`）、闰月农历转换。
-2. **起卦大样本蒙特卡洛概率测试**：大衍筮法 10 万次收敛于 `6.25% / 31.25% / 43.75% / 18.75%`、金钱卦 10 万次收敛于 `12.5% / 37.5% / 37.5% / 12.5%`、梅花余 0 取 8/6 边界。
-3. **京房纳甲全 64 卦不变量与 6 大古例端到端回归**：验证《增删卜易》（5 例）与《卜筮正宗》（1 例）全部宫位、世应、旬空、六神、变爻依本宫六亲、飞伏神、暗动、化退、化合与三合局。
-4. **梅花易数、周易古筮与独立 Skill 包验证**：验证“乾坤无互，互其变卦”、梅花无六亲六神混入、朱熹 0~6 爻变占七法及便携 Skill 脱离仓库独立执行。
-
 ---
 
-## 七、古礼原则与现代理性声明
+## 八、古礼原则与现代理性声明
 
 - **传统占筮古礼四律**：**不诚不占**（诚心专念）、**不义不占**（合于道义法规）、**不疑不占**（决疑而占）、**一事不二占**（《周易·蒙》“初筮告，再三渎，渎则不告”）。
 - **文化研究与理性决策边界声明**：本项目严格遵循《周易》《增删卜易》《卜筮正宗》《梅花易数》及现代天文历算规范构建，旨在传承中华传统易学文化、提供古典象数研习工具与多视角辅助决策框架。所有排盘与解卦内容**不构成医疗诊断、法律意见、金融投资建议或绝对宿命预言**；重大现实抉择请始终结合客观事实、科学依据与专业人士意见独立审慎判断。
