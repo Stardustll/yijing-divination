@@ -6,9 +6,9 @@
   "description": "易道卷宗 Tauri 2 原生跨平台桌面壳工程",
   "scripts": {
     "prepare-assets": "node ./scripts/prepare-assets.mjs",
-    "tauri": "tauri",
-    "dev": "tauri dev",
-    "build": "tauri build"
+    "tauri": "node ./scripts/run-tauri.mjs",
+    "dev": "node ./scripts/run-tauri.mjs dev",
+    "build": "node ./scripts/run-tauri.mjs build"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

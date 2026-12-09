@@ -334,7 +334,11 @@ test('门禁3A：CI/CD 流水线、根脚本、.gitignore 与前端原生菜单�
   assert.equal(rootPkg.scripts['desktop:tauri:prepare'], 'node packaging/tauri/scripts/prepare-assets.mjs');
   assert.equal(rootPkg.scripts['desktop:tauri'], 'npm --prefix packaging/tauri run dev');
   assert.equal(rootPkg.scripts['build:tauri'], 'npm --prefix packaging/tauri run build');
-  assert.ok(tauriPkg.scripts?.dev && tauriPkg.scripts?.build && tauriPkg.devDependencies?.['@tauri-apps/cli']);
+  assert.equal(tauriPkg.scripts?.tauri, 'node ./scripts/run-tauri.mjs');
+  assert.equal(tauriPkg.scripts?.dev, 'node ./scripts/run-tauri.mjs dev');
+  assert.equal(tauriPkg.scripts?.build, 'node ./scripts/run-tauri.mjs build');
+  assert.ok(tauriPkg.devDependencies?.['@tauri-apps/cli']);
+  assert.ok(existsSync(join(TAURI_ROOT, 'scripts', 'run-tauri.mjs')), '缺少 Tauri 零摩擦引导脚本 scripts/run-tauri.mjs');
 
   const gitignore = readFileSync(join(PROJECT_ROOT, '.gitignore'), 'utf8');
   for (const rule of [
