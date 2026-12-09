@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#F5F0E6" id="meta-theme-color">
+  <meta name="theme-color" content="#F4EFE6" id="meta-theme-color">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>易道卷宗 · 正统易学排盘与典籍研习台</title>
@@ -13,50 +13,151 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <div class="folio-frame">
-    <header class="masthead">
-      <div class="masthead-brand">
-        <span class="seal-stamp" aria-hidden="true">易</span>
-        <div class="brand-text">
-          <h1 class="brand-title">易道卷宗</h1>
-          <p class="brand-sub">京房六爻 · 梅花易数 · 周易古筮</p>
+  <div class="app-shell" id="app-shell">
+    <!-- FlClash 风格左侧可折叠圆角导航栏（桌面端 > 768px 显示） -->
+    <aside class="app-sidebar" id="app-sidebar" aria-label="主侧边导航栏">
+      <div class="sidebar-head" data-tauri-drag-region>
+        <button type="button" id="btn-sidebar-toggle" class="sidebar-toggle-btn" aria-label="展开或收起侧边导航栏" aria-expanded="true" title="收起侧栏">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+            <path d="M9 4v16"></path>
+          </svg>
+        </button>
+        <div class="sidebar-brand">
+          <span class="seal-stamp" aria-hidden="true">易</span>
+          <div class="sidebar-brand-text">
+            <span class="brand-title">易道卷宗</span>
+            <span class="brand-sub">六爻 · 梅花 · 周易</span>
+          </div>
         </div>
       </div>
 
-      <nav class="main-nav" role="tablist" aria-label="主功能页签">
-        <button type="button" class="nav-tab is-active" role="tab" aria-selected="true" data-view="cast">诚心起卦</button>
-        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-view="workbench">排盘解卦</button>
-        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-view="library">六十四卦典籍</button>
-        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-view="ledger">卦簿与验卦</button>
-        <button type="button" class="nav-tab" role="tab" aria-selected="false" data-view="strategy">策略演进</button>
+      <nav class="main-nav sidebar-nav" role="tablist" aria-label="主功能页签">
+        <button type="button" class="nav-tab sidebar-nav-item is-active" role="tab" aria-selected="true" data-view="cast" title="诚心起卦">
+          <svg class="sidebar-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="M12 3a4.5 4.5 0 0 1 0 9 4.5 4.5 0 0 0 0 9"></path>
+            <circle cx="12" cy="7.5" r="1" fill="currentColor"></circle>
+            <circle cx="12" cy="16.5" r="1" fill="currentColor"></circle>
+          </svg>
+          <span class="sidebar-nav-label">诚心起卦</span>
+        </button>
+        <button type="button" class="nav-tab sidebar-nav-item" role="tab" aria-selected="false" data-view="workbench" title="排盘解卦">
+          <svg class="sidebar-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 6h16M4 10h7M13 10h7M4 14h16M4 18h7M13 18h7"></path>
+          </svg>
+          <span class="sidebar-nav-label">排盘解卦</span>
+        </button>
+        <button type="button" class="nav-tab sidebar-nav-item" role="tab" aria-selected="false" data-view="library" title="六十四卦">
+          <svg class="sidebar-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+          </svg>
+          <span class="sidebar-nav-label">六十四卦</span>
+        </button>
+        <button type="button" class="nav-tab sidebar-nav-item" role="tab" aria-selected="false" data-view="ledger" title="卦簿验卦">
+          <svg class="sidebar-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"></path>
+            <rect x="9" y="3" width="6" height="4" rx="1"></rect>
+            <path d="m9 14 2 2 4-4"></path>
+          </svg>
+          <span class="sidebar-nav-label">卦簿验卦</span>
+        </button>
+        <button type="button" class="nav-tab sidebar-nav-item" role="tab" aria-selected="false" data-view="strategy" title="策略演进">
+          <svg class="sidebar-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 17l6-6 4 4 7-8"></path>
+            <path d="M14 7h6v6"></path>
+          </svg>
+          <span class="sidebar-nav-label">策略演进</span>
+        </button>
+        <button type="button" id="nav-admin-btn" class="nav-tab sidebar-nav-item is-admin-nav is-hidden" role="tab" aria-selected="false" data-view="admin" title="管理后台">
+          <svg class="sidebar-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z"></path>
+            <path d="m9.5 12 1.8 1.8 3.5-3.6"></path>
+          </svg>
+          <span class="sidebar-nav-label">管理后台</span>
+          <span class="admin-seal-mini" aria-hidden="true">管</span>
+        </button>
       </nav>
 
-      <div class="masthead-actions">
-        <button type="button" id="active-chart-pill" class="chart-lock-pill is-hidden" title="回到当前锁定原盘">
-          <span class="lock-dot"></span>
-          <span id="active-chart-pill-text">原盘已锁定</span>
-        </button>
-        <button type="button" id="btn-account-status" class="account-status-pill" aria-haspopup="dialog" aria-controls="account-drawer" aria-label="登录" title="登录 / 注册">
-          <svg class="account-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="8" r="4"></circle>
-            <path d="M5 20a7 7 0 0 1 14 0"></path>
-          </svg>
-          <span id="masthead-account-dot" class="status-dot is-account is-hidden" aria-hidden="true"></span>
-          <span id="masthead-account-label">登录</span>
-        </button>
-        <button type="button" id="btn-ai-status" class="ai-status-pill" aria-haspopup="dialog" aria-controls="ai-drawer" title="打开右侧 AI 快捷配置抽屉">
-          <span id="masthead-ai-dot" class="status-dot"></span>
-          <span id="masthead-ai-label">配置 AI</span>
-          <span id="masthead-strategy-badge" class="strategy-mini-badge">v1</span>
-        </button>
-        <button type="button" id="theme-toggle" class="btn-icon-pill" aria-label="切换日间宣纸与暗夜曜墨主题" title="切换宣纸日间 / 曜墨暗夜">
-          <span class="theme-icon" aria-hidden="true">◐</span>
-          <span id="theme-toggle-label">曜墨</span>
-        </button>
+      <div class="sidebar-footer">
+        <div class="sidebar-status-card" id="sidebar-status-card" title="当前引擎状态">
+          <span class="status-dot is-online" aria-hidden="true"></span>
+          <span class="sidebar-status-text" id="sidebar-status-text">正统排盘就绪</span>
+        </div>
       </div>
-    </header>
+    </aside>
 
-    <main class="workspace">
+    <!-- 主内容壳：顶部融合无边框栏 + 滚动工作区 -->
+    <div class="app-main-wrap">
+      <header class="app-topbar masthead" id="app-topbar" data-tauri-drag-region>
+        <div class="topbar-left" data-tauri-drag-region>
+          <div class="topbar-mobile-brand" id="topbar-mobile-brand">
+            <span class="seal-stamp" aria-hidden="true">易</span>
+            <h1 class="brand-title">易道卷宗</h1>
+          </div>
+          <div class="topbar-view-heading" data-tauri-drag-region>
+            <h1 id="topbar-view-title" class="topbar-title" data-tauri-drag-region>诚心起卦</h1>
+            <span id="topbar-view-sub" class="topbar-sub" data-tauri-drag-region>京房六爻 · 梅花易数 · 周易古筮</span>
+          </div>
+        </div>
+
+        <div class="masthead-actions topbar-actions" data-no-drag>
+          <button type="button" id="active-chart-pill" class="chart-lock-pill is-hidden" title="回到当前锁定原盘">
+            <span class="lock-dot"></span>
+            <span id="active-chart-pill-text">原盘已锁定</span>
+          </button>
+          <button type="button" id="btn-ai-status" class="ai-status-pill" aria-haspopup="dialog" aria-controls="ai-drawer" title="打开右侧 AI 快捷配置抽屉">
+            <span id="masthead-ai-dot" class="status-dot"></span>
+            <span id="masthead-ai-label">配置 AI</span>
+            <span id="masthead-strategy-badge" class="strategy-mini-badge">v1</span>
+          </button>
+          <button type="button" id="btn-account-status" class="account-status-pill" aria-haspopup="dialog" aria-controls="account-drawer" aria-label="登录" title="登录 / 注册">
+            <svg class="account-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="8" r="4"></circle>
+              <path d="M5 20a7 7 0 0 1 14 0"></path>
+            </svg>
+            <span id="masthead-account-dot" class="status-dot is-account is-hidden" aria-hidden="true"></span>
+            <span id="masthead-account-label">登录</span>
+          </button>
+          <button type="button" id="theme-toggle" class="btn-icon-pill" aria-label="切换日间宣纸与暗夜曜墨主题" title="切换宣纸日间 / 曜墨暗夜">
+            <span class="theme-icon" aria-hidden="true">◐</span>
+            <span id="theme-toggle-label">曜墨</span>
+          </button>
+
+          <!-- Tauri 2 专属原生无边框窗口控制组（仅桌面无边框运行时显示） -->
+          <div id="desktop-window-controls" class="window-controls is-hidden" role="group" aria-label="桌面窗口控制" data-no-drag>
+            <button type="button" id="btn-win-pin" class="win-ctrl-btn win-ctrl-pin" aria-pressed="false" aria-label="窗口置顶" title="窗口置顶">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 17v5"></path>
+                <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1h.5a.5.5 0 0 0 0-1h-9a.5.5 0 0 0 0 1H8a1 1 0 0 1 1 1v4.76z"></path>
+              </svg>
+            </button>
+            <button type="button" id="btn-win-min" class="win-ctrl-btn" aria-label="最小化窗口" title="最小化">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M5 12h14"></path>
+              </svg>
+            </button>
+            <button type="button" id="btn-win-max" class="win-ctrl-btn" aria-label="最大化或还原窗口" title="最大化">
+              <svg id="icon-win-max" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="5" y="5" width="14" height="14" rx="2"></rect>
+              </svg>
+              <svg id="icon-win-restore" class="is-hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="8" width="12" height="12" rx="2"></rect>
+                <path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"></path>
+              </svg>
+            </button>
+            <button type="button" id="btn-win-close" class="win-ctrl-btn win-ctrl-close" aria-label="关闭窗口" title="关闭">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18"></path>
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div class="folio-frame">
+        <main class="workspace">
       <!-- 视图一：诚心起卦舞台（1440×960 首屏一屏闭环） -->
       <section id="view-cast" class="view-panel is-active" role="tabpanel" aria-label="诚心起卦">
         <div class="cast-layout">
@@ -230,10 +331,13 @@
                 </div>
               </div>
 
-              <!-- 排盘后自动 AI 解卦开关栏 -->
+              <!-- 排盘后自动 AI 解卦现代胶囊开关栏 -->
               <div class="stage-auto-ai-bar">
-                <label class="checkbox-row auto-ai-toggle">
-                  <input type="checkbox" id="cast-auto-ai">
+                <label class="fl-switch-row auto-ai-toggle" for="cast-auto-ai">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="cast-auto-ai" class="fl-switch-input">
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
                   <span>排盘后自动 AI 解卦</span>
                 </label>
                 <span id="cast-auto-ai-hint" class="auto-ai-hint">未配外部 AI 时点击顶栏「配置 AI」或自动本地推演</span>
@@ -268,8 +372,11 @@
                 </div>
 
                 <div class="field-group compact-field">
-                  <label class="checkbox-row">
-                    <input type="checkbox" id="cal-use-tst">
+                  <label class="fl-switch-row" for="cal-use-tst">
+                    <span class="fl-switch">
+                      <input type="checkbox" id="cal-use-tst" class="fl-switch-input">
+                      <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                    </span>
                     <span>启用真太阳时校正（经度时差 + 均时差 EoT）</span>
                   </label>
                 </div>
@@ -562,8 +669,11 @@
                 >
               </div>
               <div class="opt-trigger-row">
-                <label class="checkbox-row">
-                  <input type="checkbox" id="opt-prefer-ai" checked>
+                <label class="fl-switch-row" for="opt-prefer-ai">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="opt-prefer-ai" class="fl-switch-input" checked>
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
                   <span>优先由当前激活 AI 诊断生成提案（未配置时自动采用本地确定性统计优化器）</span>
                 </label>
                 <div class="opt-trigger-btns">
@@ -652,11 +762,243 @@
           </section>
         </div>
       </section>
-    </main>
+
+      <!-- 视图六：Web 管理后台（仅 role === 'admin' 可见并自动进入） -->
+      <section id="view-admin" class="view-panel" role="tabpanel" aria-label="管理后台">
+        <div class="strategy-top-bar admin-top-bar">
+          <div>
+            <h2 class="box-title">Web 管理后台 · 用户数据与定向决策中枢</h2>
+            <p class="box-hint">面向管理员的多用户治理、跨用户卦录验卦稽核，以及基于选定样本的精准决策策略更新。</p>
+          </div>
+          <div class="strategy-top-actions">
+            <button type="button" id="btn-admin-refresh" class="btn-outline">刷新全局数据</button>
+          </div>
+        </div>
+
+        <!-- 顶部 4 格 Bento KPI 卡 -->
+        <div id="admin-kpi-grid" class="kpi-grid admin-kpi-grid"></div>
+
+        <!-- 管理后台三大清爽子页签 -->
+        <div class="subtab-bar admin-subtabs" role="tablist" aria-label="管理后台功能子页签">
+          <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-admin-tab="users">
+            <span>用户管理</span>
+            <span id="admin-tab-users-badge" class="subtab-badge">0</span>
+          </button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="data">
+            <span>用户数据稽核</span>
+            <span id="admin-tab-data-badge" class="subtab-badge">0</span>
+          </button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="decision">
+            <span>选定样本决策更新</span>
+            <span id="admin-tab-decision-badge" class="subtab-badge">0</span>
+          </button>
+        </div>
+
+        <!-- 管理子页签 1：用户管理 -->
+        <div id="admin-panel-users" class="admin-tab-panel is-active" role="tabpanel">
+          <section class="folio-box admin-toolbar-box">
+            <div class="admin-filter-bar">
+              <input type="search" id="admin-user-search" class="text-input admin-search-input" placeholder="检索用户名、昵称或邮箱…">
+              <select id="admin-user-role-filter" class="select-input admin-compact-select" aria-label="按角色筛选">
+                <option value="">全部角色</option>
+                <option value="admin">管理员</option>
+                <option value="user">普通用户</option>
+              </select>
+              <select id="admin-user-status-filter" class="select-input admin-compact-select" aria-label="按状态筛选">
+                <option value="">全部状态</option>
+                <option value="active">正常活跃</option>
+                <option value="disabled">已禁用</option>
+              </select>
+            </div>
+
+            <details id="admin-create-user-details" class="cuo-zong-details admin-create-details">
+              <summary class="cuo-zong-summary">+ 新建用户账号</summary>
+              <form id="admin-create-user-form" class="admin-create-form">
+                <div class="admin-create-grid">
+                  <div class="field-group compact-field">
+                    <label class="field-label" for="admin-new-username">用户名（必填）</label>
+                    <input type="text" id="admin-new-username" class="text-input mono-input" placeholder="2-32 位非空白字符" required>
+                  </div>
+                  <div class="field-group compact-field">
+                    <label class="field-label" for="admin-new-display-name">显示昵称</label>
+                    <input type="text" id="admin-new-display-name" class="text-input" placeholder="例：青囊居士">
+                  </div>
+                  <div class="field-group compact-field">
+                    <label class="field-label" for="admin-new-email">邮箱（可选）</label>
+                    <input type="email" id="admin-new-email" class="text-input mono-input" placeholder="user@example.com">
+                  </div>
+                  <div class="field-group compact-field">
+                    <label class="field-label" for="admin-new-password">初始密码（至少 6 位）</label>
+                    <input type="password" id="admin-new-password" class="text-input" placeholder="至少 6 位" required>
+                  </div>
+                  <div class="field-group compact-field">
+                    <label class="field-label" for="admin-new-role">账号角色</label>
+                    <select id="admin-new-role" class="select-input">
+                      <option value="user">普通用户</option>
+                      <option value="admin">系统管理员</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="admin-create-actions">
+                  <button type="submit" id="btn-admin-create-user" class="btn-primary-sm">确认新建用户</button>
+                  <span id="admin-create-user-msg" class="box-hint" aria-live="polite"></span>
+                </div>
+              </form>
+            </details>
+          </section>
+
+          <!-- 已选用户快捷操作条 -->
+          <div id="admin-selected-users-bar" class="folio-box admin-selection-bar">
+            <div class="admin-selection-info">
+              <span class="status-dot is-online" aria-hidden="true"></span>
+              <span id="admin-selected-users-text">已选 0 位用户（用于筛选数据或定向决策更新）</span>
+            </div>
+            <div class="admin-selection-actions">
+              <button type="button" id="btn-admin-select-all-users" class="btn-outline btn-xs">全选当前列表</button>
+              <button type="button" id="btn-admin-clear-users" class="btn-ghost btn-xs">清空已选</button>
+              <button type="button" id="btn-admin-view-selected-data" class="btn-secondary btn-xs">稽核所选用户数据</button>
+              <button type="button" id="btn-admin-goto-decision-from-users" class="btn-primary-sm btn-xs">前往定向决策更新</button>
+            </div>
+          </div>
+
+          <div id="admin-users-list" class="admin-users-grid"></div>
+        </div>
+
+        <!-- 管理子页签 2：用户数据稽核 -->
+        <div id="admin-panel-data" class="admin-tab-panel" role="tabpanel">
+          <section class="folio-box admin-toolbar-box">
+            <div class="admin-data-filters">
+              <select id="admin-data-user-filter" class="select-input admin-compact-select" aria-label="按用户筛选">
+                <option value="all">全部用户</option>
+              </select>
+              <select id="admin-data-mode-filter" class="select-input admin-compact-select" aria-label="按流派筛选">
+                <option value="">全部流派</option>
+                <option value="liuyao">京房六爻</option>
+                <option value="meihua">梅花易数</option>
+                <option value="zhouyi">周易古筮</option>
+              </select>
+              <select id="admin-data-outcome-filter" class="select-input admin-compact-select" aria-label="按验卦状态筛选">
+                <option value="">全部验卦状态</option>
+                <option value="accurate">准确</option>
+                <option value="partial">部分应验</option>
+                <option value="inaccurate">偏差</option>
+                <option value="pending">待验证</option>
+              </select>
+              <input type="search" id="admin-data-search" class="text-input admin-search-input" placeholder="检索占问、卦名、用户名或编号…">
+              <label class="fl-switch-row admin-inline-switch" for="admin-data-only-verified">
+                <span class="fl-switch">
+                  <input type="checkbox" id="admin-data-only-verified" class="fl-switch-input">
+                  <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                </span>
+                <span>仅看已验卦</span>
+              </label>
+              <button type="button" id="btn-admin-data-refresh" class="btn-outline btn-xs">刷新</button>
+            </div>
+          </section>
+
+          <!-- 已勾选卦录快捷操作条 -->
+          <div id="admin-selected-charts-bar" class="folio-box admin-selection-bar is-accent-bar">
+            <div class="admin-selection-info">
+              <span class="status-dot is-account" aria-hidden="true"></span>
+              <span id="admin-selected-charts-text">已选 0 条举证记录（勾选特定卦录以精准驱动定向决策更新）</span>
+            </div>
+            <div class="admin-selection-actions">
+              <button type="button" id="btn-admin-select-verified-charts" class="btn-outline btn-xs">勾选当前页已验卦</button>
+              <button type="button" id="btn-admin-clear-charts" class="btn-ghost btn-xs">清空勾选</button>
+              <button type="button" id="btn-admin-goto-decision-from-data" class="btn-primary-sm btn-xs">去生成定向决策更新</button>
+            </div>
+          </div>
+
+          <div id="admin-readings-list" class="admin-readings-list"></div>
+        </div>
+
+        <!-- 管理子页签 3：选定样本决策更新 -->
+        <div id="admin-panel-decision" class="admin-tab-panel" role="tabpanel">
+          <!-- 样本范围总览卡 -->
+          <section class="folio-box admin-cohort-card" id="admin-cohort-summary-box">
+            <div class="box-header compact-header">
+              <div>
+                <h3 class="box-title">定向决策样本范围总览</h3>
+                <p class="box-hint">精准限定本次策略优化所依赖的用户与举证卦录；留空则自动分析全站全部已验卦样本。</p>
+              </div>
+              <div class="admin-selection-actions">
+                <button type="button" id="btn-admin-back-to-users" class="btn-outline btn-xs">去选用户</button>
+                <button type="button" id="btn-admin-back-to-data" class="btn-outline btn-xs">去挑卦录</button>
+                <button type="button" id="btn-admin-cohort-clear-all" class="btn-ghost btn-xs">改用全站全部已验样本</button>
+              </div>
+            </div>
+
+            <div class="admin-cohort-rows">
+              <div class="admin-cohort-group">
+                <span class="field-label">已选目标用户</span>
+                <div id="admin-cohort-users-chips" class="admin-chip-tray"></div>
+              </div>
+              <div class="admin-cohort-group">
+                <span class="field-label">已勾选举证卦录（chartId）</span>
+                <div id="admin-cohort-charts-chips" class="admin-chip-tray"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 下发目标范围分段器 + 定向指令触发卡 -->
+          <section class="folio-box admin-decision-card">
+            <div class="field-group">
+              <span class="field-label">下发目标范围</span>
+              <div class="fl-segmented admin-scope-segmented" role="radiogroup" aria-label="策略下发目标范围">
+                <button type="button" class="fl-segment-btn is-active" data-admin-target-scope="global_default" aria-checked="true">更新全局默认策略</button>
+                <button type="button" class="fl-segment-btn" data-admin-target-scope="selected_users" aria-checked="false">推送至所选用户</button>
+                <button type="button" class="fl-segment-btn" data-admin-target-scope="all_users" aria-checked="false">全站用户同步升级</button>
+              </div>
+              <p id="admin-target-scope-desc" class="param-helper-note">更新全局默认策略基线，新注册用户与本地默认排盘将自动继承最新优化版本。</p>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="admin-opt-focus-note">管理员定向优化指令（可选）</label>
+              <input
+                type="text"
+                id="admin-opt-focus-note"
+                class="text-input"
+                maxlength="280"
+                placeholder="例：重点校准所选高活跃用户反馈的应期偏晚与旬空月破提醒，保持古法铁律不变"
+              >
+            </div>
+
+            <div class="opt-trigger-row">
+              <label class="fl-switch-row" for="admin-opt-prefer-ai">
+                <span class="fl-switch">
+                  <input type="checkbox" id="admin-opt-prefer-ai" class="fl-switch-input" checked>
+                  <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                </span>
+                <span>优先由激活 AI 智能诊断（未配外部 AI 时自动走确定性统计优化器）</span>
+              </label>
+              <div class="opt-trigger-btns">
+                <button type="button" id="btn-admin-opt-propose" class="btn-primary">生成 AI 决策优化提案（先审阅）</button>
+                <button type="button" id="btn-admin-opt-apply" class="btn-secondary">一键分析并下发更新</button>
+              </div>
+            </div>
+
+            <div id="admin-opt-status-msg" class="opt-status-msg is-hidden" aria-live="polite"></div>
+          </section>
+
+          <!-- 提案审阅与管理员决策更新审计日志 -->
+          <section class="folio-box strategy-section">
+            <div class="box-header compact-header">
+              <div>
+                <h3 class="box-title">决策优化提案审阅与审计日志</h3>
+                <p class="box-hint">查看每次定向分析的样本摘要、AI 诊断、字段级 Diff 对照并决定采纳下发或驳回。</p>
+              </div>
+            </div>
+            <div id="admin-optimizations-list" class="optimization-runs-list"></div>
+          </section>
+        </div>
+      </section>
+        </main>
+      </div>
+    </div>
   </div>
 
   <!-- 手机端专属底部固定导航栏（<=768px 自动显示，含安全区适配） -->
-  <nav class="mobile-tabbar" role="tablist" aria-label="移动端主导航">
+  <nav class="mobile-tabbar" id="mobile-tabbar" role="tablist" aria-label="移动端主导航">
     <button type="button" class="mobile-tab-btn is-active" role="tab" aria-selected="true" data-view="cast">
       <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a4.5 4.5 0 0 1 0 9 4.5 4.5 0 0 0 0 9"/><circle cx="12" cy="7.5" r="1" fill="currentColor"/><circle cx="12" cy="16.5" r="1" fill="currentColor"/></svg>
       <span>起卦</span>
@@ -677,9 +1019,13 @@
       <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 7-8"/><path d="M14 7h6v6"/></svg>
       <span>演进</span>
     </button>
+    <button type="button" id="mobile-nav-admin-btn" class="mobile-tab-btn is-admin-mobile-tab is-hidden" role="tab" aria-selected="false" data-view="admin">
+      <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z"/><path d="m9.5 12 1.8 1.8 3.5-3.6"/></svg>
+      <span>管理</span>
+    </button>
   </nav>
 
-  <!-- 全局右侧滑出「登录 / 用户中心抽屉」（零 backdrop-filter、零闪烁） -->
+  <!-- 全局右侧滑出「登录 / 用户中心抽屉」（零毛玻璃滤镜、零闪烁） -->
   <div id="account-drawer-backdrop" class="drawer-backdrop is-hidden" aria-hidden="true"></div>
   <aside id="account-drawer" class="slide-drawer account-drawer" role="dialog" aria-modal="true" aria-labelledby="account-drawer-title" aria-hidden="true">
     <div class="drawer-header">
@@ -747,11 +1093,15 @@
         <div class="account-profile-card">
           <span id="account-avatar" class="account-avatar" aria-hidden="true">易</span>
           <div class="account-identity">
-            <div id="account-user-name" class="account-user-name">用户昵称</div>
+            <div class="account-name-row">
+              <div id="account-user-name" class="account-user-name">用户昵称</div>
+              <span id="account-role-badge" class="admin-role-badge is-hidden">管理员</span>
+            </div>
             <div id="account-user-meta" class="account-user-meta">@username</div>
             <div id="account-conn-badge" class="rule-tag tone-info" style="margin-top:4px;">已连接云端账号</div>
           </div>
         </div>
+        <button type="button" id="btn-account-goto-admin" class="btn-primary btn-full is-hidden" style="margin-bottom:10px;">进入管理后台</button>
 
         <div class="sync-center-box">
           <div class="sync-meta-row">
@@ -762,8 +1112,11 @@
             <span>上次同步时间</span>
             <strong id="account-last-sync" class="mono-text">尚未同步</strong>
           </div>
-          <label class="checkbox-row" style="margin:8px 0;">
-            <input type="checkbox" id="account-sync-ai-keys">
+          <label class="fl-switch-row" for="account-sync-ai-keys" style="margin:8px 0;">
+            <span class="fl-switch">
+              <input type="checkbox" id="account-sync-ai-keys" class="fl-switch-input">
+              <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+            </span>
             <span>同步 AI API 密钥（默认关闭）</span>
           </label>
           <button type="button" id="btn-sync-now" class="btn-primary btn-full">立即同步</button>
@@ -916,8 +1269,11 @@
         </div>
 
         <div class="field-group compact-field">
-          <label class="checkbox-row">
-            <input type="checkbox" id="ai-cfg-active" checked>
+          <label class="fl-switch-row" for="ai-cfg-active">
+            <span class="fl-switch">
+              <input type="checkbox" id="ai-cfg-active" class="fl-switch-input" checked>
+              <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+            </span>
             <span>保存后立即设为当前激活 AI 服务</span>
           </label>
         </div>

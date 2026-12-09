@@ -30,6 +30,31 @@ import {
 
 const LEGACY_LEDGER_STORAGE_KEY = 'yijing_divination_ledger_v1';
 const THEME_STORAGE_KEY = 'yijing_divination_theme_v1';
+const SIDEBAR_STORAGE_KEY = 'yijing_sidebar_collapsed_v1';
+
+const VIEW_META = {
+  cast: { title: '诚心起卦', sub: '京房六爻 · 梅花易数 · 周易古筮' },
+  workbench: { title: '排盘解卦', sub: '左盘右断 · 规则证据链 · AI 同盘追问' },
+  library: { title: '六十四卦典籍', sub: '《周易》本经十翼 · 八宫世应 · 静态纳甲' },
+  ledger: { title: '卦簿与验卦', sub: '历史卦录归档 · 结构化验卦复盘' },
+  strategy: { title: '策略演进', sub: '验卦洞察 · 古法铁律 · AI 策略自优化' },
+  admin: { title: '管理后台', sub: '多用户治理 · 数据稽核 · 选定样本定向决策更新' }
+};
+
+const ADMIN_SCOPE_META = {
+  global_default: {
+    label: '更新全局默认策略',
+    desc: '更新全局默认策略基线，新注册用户与本地默认排盘将自动继承最新优化版本。'
+  },
+  selected_users: {
+    label: '推送至所选用户',
+    desc: '仅将新决策策略精准推送激活至当前选定的目标用户，其他用户保持原策略不受影响。'
+  },
+  all_users: {
+    label: '全站用户同步升级',
+    desc: '同步为全站全部活跃用户创建并激活本次优化策略版本，实现全站统一决策升级。'
+  }
+};
 
 const SCHOOL_CONFIG = {
   liuyao: {
@@ -243,7 +268,40 @@ const state = {
   skillData: null,
   skillSelfcheckMap: {},
   mobileLibDetailOpen: false,
-  mobileLedgerDetailOpen: false
+  mobileLedgerDetailOpen: false,
+  sidebarCollapsed: false,
+  desktopWindow: {
+    available: false,
+    pinned: false,
+    maximized: false
+  },
+  admin: {
+    tab: 'users',
+    overview: null,
+    users: [],
+    readings: [],
+    readingsTotal: 0,
+    optimizations: [],
+    userFilter: {
+      search: '',
+      role: '',
+      status: ''
+    },
+    dataFilter: {
+      userScope: 'all',
+      mode: '',
+      outcome: '',
+      onlyVerified: false,
+      search: ''
+    },
+    selectedUserIds: [],
+    selectedChartIds: [],
+    selectedChartMeta: {},
+    targetScope: 'global_default',
+    expandedResetUserId: null,
+    expandedVerifyChartKey: null,
+    confirmDeleteKey: null
+  }
 };
 
 /**
@@ -595,14 +653,49 @@ export function updateCastStrategyHint() {
 }
 
 /**
- * 同步顶栏右上角登录/用户中心按钮、卦簿轻提示徽标以及用户中心抽屉内的全部状态显示。
+ * 判断当前登录用户是否为活跃系统管理员。
+ * @returns {boolean} true 表示具备服务端管理后台访问权限。
+ */
+export function isCurrentUserAdmin() {
+  const remoteUser = state.serverSyncState?.connected ? state.serverSyncState.user : null;
+  const activeUser = state.storagePrefs.user || remoteUser;
+  return Boolean(state.backendAvailable && activeUser && activeUser.role === 'admin' && activeUser.status !== 'disabled');
+}
+
+/**
+ * 获取当前已登录用户对象（兼顾同源 Web 会话与桌面关联云端会话）。
+ * @returns {object|null} 当前活跃用户信息或 null。
+ */
+export function getActiveUser() {
+  const remoteUser = state.serverSyncState?.connected ? state.serverSyncState.user : null;
+  return state.storagePrefs.user || remoteUser || null;
+}
+
+/**
+ * 将策略参数值格式化为易读中文文本（复用于策略演进与管理后台 Diff 对照表）。
+ * @param {*} val - 策略字段值。
+ * @returns {string} 格式化后的展示字符串。
+ */
+export function formatStrategyParamVal(val) {
+  if (val === null || val === undefined) return '无';
+  if (typeof val === 'boolean') return val ? '开启' : '关闭';
+  if (typeof val === 'string') return ENUM_LABELS[val] || val;
+  if (Array.isArray(val)) {
+    if (!val.length) return '空';
+    return val.map((item) => (typeof item === 'object' && item.rule ? `[${item.scope}] ${item.rule}` : String(item))).join('；');
+  }
+  return JSON.stringify(val);
+}
+
+/**
+ * 同步顶栏右上角登录/用户中心按钮、管理后台导航显隐、侧栏状态与用户中心抽屉内容。
  * @returns {void}
  */
 export function refreshAccountStatus() {
   const prefs = state.storagePrefs;
   const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
-  const remoteUser = state.serverSyncState?.connected ? state.serverSyncState.user : null;
-  const activeUser = prefs.user || remoteUser;
+  const activeUser = getActiveUser();
+  const isAdmin = isCurrentUserAdmin();
   const lastSync = prefs.lastSyncedAt || state.serverSyncState?.lastSyncedAt || '';
 
   const btn = document.getElementById('btn-account-status');
@@ -623,12 +716,26 @@ export function refreshAccountStatus() {
     label.textContent = '登录';
   }
 
+  // 同步管理后台入口显隐（桌面左侧栏 + 手机底栏 + 用户中心快捷按钮）
+  document.getElementById('nav-admin-btn').classList.toggle('is-hidden', !isAdmin);
+  document.getElementById('mobile-nav-admin-btn').classList.toggle('is-hidden', !isAdmin);
+  document.getElementById('mobile-tabbar').classList.toggle('has-admin', isAdmin);
+  document.getElementById('account-role-badge').classList.toggle('is-hidden', !isAdmin);
+  document.getElementById('btn-account-goto-admin').classList.toggle('is-hidden', !isAdmin);
+
+  const sidebarStatusEl = document.getElementById('sidebar-status-text');
+  if (sidebarStatusEl) {
+    sidebarStatusEl.textContent = isAdmin
+      ? '管理员模式 · 在线'
+      : (activeUser ? `${getStorageLabel()} · 在线` : `${getStorageLabel()}就绪`);
+  }
+
   const ledgerBadge = document.getElementById('ledger-storage-badge');
   if (ledgerBadge) ledgerBadge.textContent = getStorageLabel();
 
   document.getElementById('account-drawer-title').textContent = activeUser ? '用户中心' : '登录 / 注册';
   document.getElementById('account-drawer-sub').textContent = activeUser
-    ? '已登录云端账号，卦录与验卦数据自动跨端同步'
+    ? (isAdmin ? '当前为系统管理员账号，可直达管理后台治理用户与定向策略' : '已登录云端账号，卦录与验卦数据自动跨端同步')
     : (isDesktop
       ? '未登录时记录自动保存于本机数据库，登录后自动同步至云端'
       : '未登录时记录自动保存于本机浏览器，登录后自动同步至云端账号');
@@ -652,41 +759,192 @@ export function refreshAccountStatus() {
     document.getElementById('account-sync-ai-keys').checked = Boolean(prefs.syncAiKeys);
     document.getElementById('profile-display-name').value = displayName;
   }
+
+  if (!isAdmin && state.activeView === 'admin') {
+    resetAdminRuntimeState();
+    switchView('cast');
+  }
 }
 
 /**
- * 同步切换桌面顶栏导航与手机端底部固定导航栏的高亮状态，并按需刷新对应视图数据。
- * @param {'cast'|'workbench'|'library'|'ledger'|'strategy'} viewId - 目标主视图标识。
- * @param {string} [strategySubTab] - 进入策略视图时可选直达的子页签。
+ * 切换 FlClash 风格左侧导航栏的展开与收起状态，并记住偏好至浏览器本地存储。
+ * @param {boolean} collapsed - true 为紧凑图标栏（68px），false 为展开图文栏（204px）。
+ * @param {boolean} [persist=true] - 是否写入 localStorage 持久化。
  * @returns {void}
  */
-export function switchView(viewId, strategySubTab) {
-  state.activeView = viewId;
+export function applySidebarCollapsed(collapsed, persist = true) {
+  state.sidebarCollapsed = Boolean(collapsed);
+  document.getElementById('app-shell').classList.toggle('is-sidebar-collapsed', state.sidebarCollapsed);
+  const toggleBtn = document.getElementById('btn-sidebar-toggle');
+  toggleBtn.setAttribute('aria-expanded', String(!state.sidebarCollapsed));
+  toggleBtn.title = state.sidebarCollapsed ? '展开侧栏' : '收起侧栏';
+  if (persist) {
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, state.sidebarCollapsed ? '1' : '0');
+    } catch {
+      // 隐私浏览模式下忽略持久化写入
+    }
+  }
+}
+
+/**
+ * 调用 Tauri 2 原生 IPC 命令（同时兼容 `window.__TAURI__.core.invoke` 与 `window.__TAURI_INTERNALS__.invoke`）。
+ * @param {string} command - 注册在 Rust 侧的 Tauri 命令名。
+ * @param {object} [args={}] - 命令参数对象。
+ * @returns {Promise<any>} IPC 调用返回值；非 Tauri 环境返回 undefined。
+ */
+export async function invokeTauriCommand(command, args = {}) {
+  const invokeFn = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
+  if (typeof invokeFn !== 'function') return undefined;
+  return invokeFn(command, args);
+}
+
+/**
+ * 同步 Tauri 2 无边框窗口右上角置顶与最大化按钮的图标与无障碍状态。
+ * @returns {void}
+ */
+export function syncDesktopWindowButtons() {
+  const pinBtn = document.getElementById('btn-win-pin');
+  pinBtn.classList.toggle('is-pinned', state.desktopWindow.pinned);
+  pinBtn.setAttribute('aria-pressed', String(state.desktopWindow.pinned));
+  pinBtn.title = state.desktopWindow.pinned ? '取消窗口置顶' : '窗口置顶';
+
+  const maxBtn = document.getElementById('btn-win-max');
+  maxBtn.title = state.desktopWindow.maximized ? '还原窗口' : '最大化';
+  document.getElementById('icon-win-max').classList.toggle('is-hidden', state.desktopWindow.maximized);
+  document.getElementById('icon-win-restore').classList.toggle('is-hidden', !state.desktopWindow.maximized);
+}
+
+/**
+ * 检测 Tauri 2 无边框桌面运行时，按需显示 4 键原生窗口控制组并绑定拖动与窗口命令。
+ * @returns {Promise<void>}
+ */
+export async function initDesktopWindowControls() {
+  const isFramelessDesktop = Boolean(
+    window.__YIJING_DESKTOP__?.frameless
+    || window.__TAURI_INTERNALS__
+    || window.__TAURI__?.core?.invoke
+  );
+  state.desktopWindow.available = isFramelessDesktop;
+  const controlsEl = document.getElementById('desktop-window-controls');
+  controlsEl.classList.toggle('is-hidden', !isFramelessDesktop);
+  if (!isFramelessDesktop) return;
+
+  try {
+    const winState = await invokeTauriCommand('desktop_window_state');
+    if (winState && typeof winState === 'object') {
+      state.desktopWindow.maximized = Boolean(winState.maximized);
+      state.desktopWindow.pinned = Boolean(winState.alwaysOnTop);
+      syncDesktopWindowButtons();
+    }
+  } catch {
+    // 忽略启动早期状态查询异常
+  }
+
+  document.getElementById('btn-win-pin').addEventListener('click', async () => {
+    try {
+      const pinned = await invokeTauriCommand('desktop_window_toggle_pin');
+      state.desktopWindow.pinned = typeof pinned === 'boolean' ? pinned : !state.desktopWindow.pinned;
+      syncDesktopWindowButtons();
+    } catch (err) {
+      showToast(`切换窗口置顶失败：${err.message}`);
+    }
+  });
+
+  document.getElementById('btn-win-min').addEventListener('click', async () => {
+    try {
+      await invokeTauriCommand('desktop_window_minimize');
+    } catch (err) {
+      showToast(`最小化窗口失败：${err.message}`);
+    }
+  });
+
+  document.getElementById('btn-win-max').addEventListener('click', async () => {
+    try {
+      const maximized = await invokeTauriCommand('desktop_window_toggle_maximize');
+      state.desktopWindow.maximized = typeof maximized === 'boolean' ? maximized : !state.desktopWindow.maximized;
+      syncDesktopWindowButtons();
+    } catch (err) {
+      showToast(`切换窗口最大化失败：${err.message}`);
+    }
+  });
+
+  document.getElementById('btn-win-close').addEventListener('click', async () => {
+    try {
+      await invokeTauriCommand('desktop_window_close');
+    } catch (err) {
+      showToast(`关闭窗口失败：${err.message}`);
+    }
+  });
+
+  const dragHandler = (evt) => {
+    if (evt.button !== 0 || evt.detail > 1) return;
+    if (evt.target.closest('button, a, input, select, textarea, [data-no-drag]')) return;
+    invokeTauriCommand('desktop_window_start_drag').catch(() => {});
+  };
+  const dblClickHandler = async (evt) => {
+    if (evt.target.closest('button, a, input, select, textarea, [data-no-drag]')) return;
+    try {
+      const maximized = await invokeTauriCommand('desktop_window_toggle_maximize');
+      if (typeof maximized === 'boolean') {
+        state.desktopWindow.maximized = maximized;
+        syncDesktopWindowButtons();
+      }
+    } catch {
+      // 忽略双击最大化异常
+    }
+  };
+  document.getElementById('app-topbar').addEventListener('mousedown', dragHandler);
+  document.getElementById('app-topbar').addEventListener('dblclick', dblClickHandler);
+  document.querySelector('#app-sidebar .sidebar-head').addEventListener('mousedown', dragHandler);
+}
+
+/**
+ * 同步切换桌面侧栏导航、顶栏主副标题与手机端底部固定导航栏的高亮状态，并按需刷新对应视图数据。
+ * @param {'cast'|'workbench'|'library'|'ledger'|'strategy'|'admin'} viewId - 目标主视图标识。
+ * @param {string} [subTab] - 进入策略或管理视图时可选直达的子页签。
+ * @returns {void}
+ */
+export function switchView(viewId, subTab) {
+  let nextView = viewId;
+  if (nextView === 'admin' && !isCurrentUserAdmin()) {
+    showToast('仅活跃系统管理员可访问管理后台');
+    nextView = 'cast';
+  }
+
+  state.activeView = nextView;
   document.querySelectorAll('.nav-tab, .mobile-tab-btn').forEach((btn) => {
-    const active = btn.dataset.view === viewId;
+    const active = btn.dataset.view === nextView;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
   });
   document.querySelectorAll('.view-panel').forEach((panel) => {
-    panel.classList.toggle('is-active', panel.id === `view-${viewId}`);
+    panel.classList.toggle('is-active', panel.id === `view-${nextView}`);
   });
+
+  const meta = VIEW_META[nextView] || VIEW_META.cast;
+  document.getElementById('topbar-view-title').textContent = meta.title;
+  document.getElementById('topbar-view-sub').textContent = meta.sub;
   closeRulePopover();
 
   if (window.innerWidth <= 768) {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
-  if (viewId === 'ledger') {
+  if (nextView === 'ledger') {
     state.mobileLedgerDetailOpen = false;
     document.getElementById('ledger-master-detail').classList.remove('is-mobile-detail-open');
     checkLegacyLocalLedger();
     loadLedgerReadings();
-  } else if (viewId === 'library') {
+  } else if (nextView === 'library') {
     state.mobileLibDetailOpen = false;
     document.getElementById('library-layout').classList.remove('is-mobile-detail-open');
-  } else if (viewId === 'strategy') {
-    if (strategySubTab) switchStrategyTab(strategySubTab);
+  } else if (nextView === 'strategy') {
+    if (subTab) switchStrategyTab(subTab);
     loadStrategyCenter();
+  } else if (nextView === 'admin') {
+    if (subTab) switchAdminTab(subTab, false);
+    loadAdminDashboard();
   }
 }
 
@@ -1316,7 +1574,7 @@ export async function handleAuthSubmit(evt) {
       state.storagePrefs = saveStoragePrefs({ token, user });
 
       let syncNote = '';
-      if (!isDesktop && (claimLocalData || !state.backendAvailable)) {
+      if (!isDesktop && user?.role !== 'admin' && (claimLocalData || !state.backendAvailable)) {
         const synced = await syncWithAccountServer({
           localClient: state.localClient,
           serverUrl: base,
@@ -1344,8 +1602,14 @@ export async function handleAuthSubmit(evt) {
     }
     refreshAccountStatus();
     await loadAiConfigs();
-    if (state.activeView === 'ledger') await loadLedgerReadings();
-    else if (state.activeView === 'strategy') await loadStrategyCenter();
+    if (isCurrentUserAdmin()) {
+      closeAccountDrawer();
+      switchView('admin', 'users');
+    } else if (state.activeView === 'ledger') {
+      await loadLedgerReadings();
+    } else if (state.activeView === 'strategy') {
+      await loadStrategyCenter();
+    }
   } catch (err) {
     msgEl.className = 'ai-test-result is-err';
     msgEl.textContent = err.message;
@@ -1468,6 +1732,7 @@ export async function handleAuthLogout() {
 
   state.storagePrefs = saveStoragePrefs({ token: '', user: null });
   state.aiConfigsLoaded = false;
+  resetAdminRuntimeState();
   document.getElementById('account-sync-report').classList.add('is-hidden');
   if (isBrowserStorageMode()) {
     state.activeStrategy = await state.localClient.getActiveStrategy();
@@ -2443,12 +2708,13 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
 }
 
 /**
- * 构建结构化验卦反馈表单 HTML（复用于工作台快捷验卦子页签与卦簿右侧固定详情面板）。
+ * 构建结构化验卦反馈表单 HTML（复用于工作台快捷验卦、卦簿右侧详情与管理后台数据稽核）。
  * @param {string} chartId - 对应卦盘唯一编号。
  * @param {object|null} verification - 已有验卦反馈对象。
+ * @param {string} [adminOwnerId=''] - 若非空则表示管理员代编辑目标用户卦录。
  * @returns {string} 验卦表单 HTML 字符串。
  */
-export function buildVerifyFormHtml(chartId, verification) {
+export function buildVerifyFormHtml(chartId, verification, adminOwnerId = '') {
   const v = verification || {};
   const outcome = v.outcome || 'pending';
   const score = Number(v.accuracyScore) || 0;
@@ -2464,7 +2730,9 @@ export function buildVerifyFormHtml(chartId, verification) {
     `<button type="button" class="tag-toggle-chip${selectedTags.has(tag) ? ' is-selected' : ''}" data-feedback-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`
   )).join('');
 
-  return `<div class="verify-form-box" data-verify-chart="${escapeHtml(chartId)}" data-star-score="${score}">`
+  const ownerAttr = adminOwnerId ? ` data-verify-owner="${escapeHtml(adminOwnerId)}"` : '';
+
+  return `<div class="verify-form-box" data-verify-chart="${escapeHtml(chartId)}"${ownerAttr} data-star-score="${score}">`
     + `<div class="verify-row-top">`
     + `<div class="field-group" style="margin:0;">`
     + `<label class="field-label">应验结论</label>`
@@ -2547,7 +2815,20 @@ export async function submitVerificationForm(formBox, chartId) {
   saveBtn.textContent = '保存中…';
 
   try {
+    const adminOwnerId = formBox.dataset.verifyOwner || '';
     let res;
+    if (adminOwnerId) {
+      res = await apiJson(
+        `/api/admin/readings/${encodeURIComponent(chartId)}/verify`,
+        { ownerId: adminOwnerId, outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes },
+        'PUT'
+      );
+      showToast('管理员已更新该条验卦记录');
+      state.admin.expandedVerifyChartKey = null;
+      await Promise.all([loadAdminOverviewOnly(), loadAdminReadings(), loadAdminUsers()]);
+      return;
+    }
+
     if (isBrowserStorageMode()) {
       const saved = await state.localClient.upsertVerification(chartId, { outcome, accuracyScore, timingMatch, feedbackTags, actualEvent, userNotes });
       const analytics = await state.localClient.getAnalytics();
@@ -3698,26 +3979,984 @@ export async function handleAiConfigCardAction(evt) {
   }
 }
 
+/* ==========================================================================
+   视图六：Web 管理后台（多用户治理 / 数据稽核 / 选定样本定向决策更新）
+   ========================================================================== */
+
 /**
- * 启动前端应用：恢复主题、绑定全部五视图与全局侧滑 AI 抽屉、快捷键交互并拉取 /api/meta 元数据。
+ * 清空管理后台内存缓存与勾选态（登出或切换非管理员账号时调用）。
+ * @returns {void}
+ */
+export function resetAdminRuntimeState() {
+  state.admin.overview = null;
+  state.admin.users = [];
+  state.admin.readings = [];
+  state.admin.readingsTotal = 0;
+  state.admin.optimizations = [];
+  state.admin.selectedUserIds = [];
+  state.admin.selectedChartIds = [];
+  state.admin.selectedChartMeta = {};
+  state.admin.expandedResetUserId = null;
+  state.admin.expandedVerifyChartKey = null;
+  state.admin.confirmDeleteKey = null;
+}
+
+/**
+ * 切换管理后台三大功能子页签（用户管理 / 用户数据稽核 / 选定样本决策更新）。
+ * @param {'users'|'data'|'decision'} tabId - 目标管理子页签标识。
+ * @param {boolean} [autoLoad=true] - 切换后是否自动刷新该子页签数据。
+ * @returns {void}
+ */
+export function switchAdminTab(tabId, autoLoad = true) {
+  const nextTab = ['users', 'data', 'decision'].includes(tabId) ? tabId : 'users';
+  state.admin.tab = nextTab;
+  document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
+    const active = btn.dataset.adminTab === nextTab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  document.querySelectorAll('.admin-tab-panel').forEach((panel) => {
+    panel.classList.toggle('is-active', panel.id === `admin-panel-${nextTab}`);
+  });
+
+  if (nextTab === 'decision') {
+    renderAdminCohortSummary();
+  }
+  if (!autoLoad || !isCurrentUserAdmin()) return;
+  if (nextTab === 'users') loadAdminUsers();
+  else if (nextTab === 'data') loadAdminReadings();
+  else if (nextTab === 'decision') loadAdminOptimizations();
+}
+
+/**
+ * 设置管理员定向决策更新的下发目标范围（全局默认 / 所选用户 / 全站用户）。
+ * @param {'global_default'|'selected_users'|'all_users'} scope - 下发目标范围枚举。
+ * @returns {void}
+ */
+export function setAdminTargetScope(scope) {
+  const nextScope = ADMIN_SCOPE_META[scope] ? scope : 'global_default';
+  state.admin.targetScope = nextScope;
+  document.querySelectorAll('[data-admin-target-scope]').forEach((btn) => {
+    const active = btn.dataset.adminTargetScope === nextScope;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-checked', String(active));
+  });
+  document.getElementById('admin-target-scope-desc').textContent = ADMIN_SCOPE_META[nextScope].desc;
+}
+
+/**
+ * 仅拉取管理后台顶部 4 格总览 KPI 指标数据并刷新视图。
+ * @returns {Promise<void>}
+ */
+export async function loadAdminOverviewOnly() {
+  if (!isCurrentUserAdmin()) return;
+  const overview = await apiJson('/api/admin/overview');
+  state.admin.overview = overview;
+  renderAdminOverview();
+}
+
+/**
+ * 并发拉取管理后台全部核心数据（总览 KPI、用户列表、数据稽核列表、定向决策审计日志）。
+ * @returns {Promise<void>}
+ */
+export async function loadAdminDashboard() {
+  if (!isCurrentUserAdmin()) return;
+  try {
+    await Promise.all([
+      loadAdminOverviewOnly(),
+      loadAdminUsers(),
+      loadAdminReadings(),
+      loadAdminOptimizations()
+    ]);
+    renderAdminCohortSummary();
+  } catch (err) {
+    showToast(`加载管理后台失败：${err.message}`);
+  }
+}
+
+/**
+ * 按筛选条件拉取全站用户列表与统计指标。
+ * @returns {Promise<void>}
+ */
+export async function loadAdminUsers() {
+  if (!isCurrentUserAdmin()) return;
+  const params = new URLSearchParams();
+  const { search, role, status } = state.admin.userFilter;
+  if (search.trim()) params.set('search', search.trim());
+  if (role) params.set('role', role);
+  if (status) params.set('status', status);
+  const query = params.toString();
+  const res = await apiJson(`/api/admin/users${query ? `?${query}` : ''}`);
+  state.admin.users = Array.isArray(res) ? res : (Array.isArray(res.items) ? res.items : (Array.isArray(res.users) ? res.users : []));
+  renderAdminUsers();
+  renderAdminCohortSummary();
+}
+
+/**
+ * 按选定用户范围、流派、验卦状态与关键词拉取跨用户卦录稽核列表。
+ * @returns {Promise<void>}
+ */
+export async function loadAdminReadings() {
+  if (!isCurrentUserAdmin()) return;
+  const f = state.admin.dataFilter;
+  const params = new URLSearchParams();
+  if (f.userScope === 'selected' && state.admin.selectedUserIds.length) {
+    params.set('userIds', state.admin.selectedUserIds.join(','));
+  } else if (f.userScope.startsWith('user:')) {
+    params.set('userIds', f.userScope.slice(5));
+  }
+  if (f.mode) params.set('mode', f.mode);
+  if (f.outcome) params.set('outcome', f.outcome);
+  if (f.onlyVerified) params.set('onlyVerified', 'true');
+  if (f.search.trim()) params.set('search', f.search.trim());
+  params.set('limit', '120');
+
+  const res = await apiJson(`/api/admin/readings?${params.toString()}`);
+  state.admin.readings = Array.isArray(res.items) ? res.items : (Array.isArray(res) ? res : []);
+  state.admin.readingsTotal = Number.isFinite(res.total) ? res.total : state.admin.readings.length;
+  renderAdminReadings();
+}
+
+/**
+ * 拉取管理员定向决策优化提案与历史审计日志。
+ * @returns {Promise<void>}
+ */
+export async function loadAdminOptimizations() {
+  if (!isCurrentUserAdmin()) return;
+  const res = await apiJson('/api/admin/strategy/optimizations');
+  state.admin.optimizations = Array.isArray(res.items) ? res.items : (Array.isArray(res) ? res : []);
+  renderAdminOptimizations();
+}
+
+/**
+ * 渲染管理后台顶部 4 格 Bento KPI 卡片。
+ * @returns {void}
+ */
+export function renderAdminOverview() {
+  const ov = state.admin.overview || {};
+  const totalUsers = ov.totalUsers ?? 0;
+  const activeUsers = ov.activeUsers ?? 0;
+  const disabledUsers = ov.disabledUsers ?? 0;
+  const adminCount = ov.adminCount ?? 0;
+  const totalReadings = ov.totalReadings ?? 0;
+  const verifiedReadings = ov.verifiedReadings ?? 0;
+  const accText = ov.globalAccuracyRate != null ? `${Math.round(ov.globalAccuracyRate * 100)}%` : '—';
+  const avgText = ov.averageScore != null ? `均分 ${Number(ov.averageScore).toFixed(1)}★` : '尚无评分';
+  const globalVer = ov.activeGlobalStrategy?.version ?? 1;
+  const verifyCoverage = totalReadings > 0 ? `${Math.round((verifiedReadings / totalReadings) * 100)}%` : '0%';
+  const recentOpt = ov.recentOptimizationsCount ?? state.admin.optimizations.length;
+
+  document.getElementById('admin-kpi-grid').innerHTML =
+    `<div class="kpi-card"><div class="kpi-label">注册用户总数</div><div class="kpi-value">${escapeHtml(totalUsers)}</div><div class="kpi-sub">活跃 ${escapeHtml(activeUsers)} · 禁用 ${escapeHtml(disabledUsers)} · 管理员 ${escapeHtml(adminCount)}</div></div>`
+    + `<div class="kpi-card"><div class="kpi-label">全站累计卦例</div><div class="kpi-value">${escapeHtml(totalReadings)}</div><div class="kpi-sub">定向优化记录 ${escapeHtml(recentOpt)} 次</div></div>`
+    + `<div class="kpi-card"><div class="kpi-label">全站已验卦样本</div><div class="kpi-value">${escapeHtml(verifiedReadings)}</div><div class="kpi-sub">验卦覆盖率 ${escapeHtml(verifyCoverage)}</div></div>`
+    + `<div class="kpi-card is-accent"><div class="kpi-label">全站综合准确率</div><div class="kpi-value">${escapeHtml(accText)}</div><div class="kpi-sub">${escapeHtml(avgText)} · 全局默认 v${escapeHtml(globalVer)}</div></div>`;
+}
+
+/**
+ * 同步用户管理子页签中的已选状态栏、页签计数以及数据稽核页的用户下拉选项。
+ * @returns {void}
+ */
+export function syncAdminUserSelectionUi() {
+  const selCount = state.admin.selectedUserIds.length;
+  document.getElementById('admin-tab-users-badge').textContent = String(state.admin.users.length);
+  document.getElementById('admin-selected-users-text').textContent = selCount > 0
+    ? `已选 ${selCount} 位用户（可直接筛选数据或生成定向决策更新）`
+    : '已选 0 位用户（勾选用户即可筛选其数据或定向推送策略更新）';
+
+  const selectEl = document.getElementById('admin-data-user-filter');
+  const prevVal = state.admin.dataFilter.userScope || 'all';
+  const options = [
+    `<option value="all"${prevVal === 'all' ? ' selected' : ''}>全部用户</option>`,
+    selCount > 0
+      ? `<option value="selected"${prevVal === 'selected' ? ' selected' : ''}>当前已选用户（${selCount} 位）</option>`
+      : ''
+  ];
+  state.admin.users.forEach((u) => {
+    const val = `user:${u.id}`;
+    options.push(`<option value="${escapeHtml(val)}"${prevVal === val ? ' selected' : ''}>${escapeHtml(u.displayName || u.username)} (@${escapeHtml(u.username)})</option>`);
+  });
+  selectEl.innerHTML = options.join('');
+  if (prevVal === 'selected' && selCount === 0) {
+    state.admin.dataFilter.userScope = 'all';
+    selectEl.value = 'all';
+  }
+}
+
+/**
+ * 渲染管理后台「用户管理」多选卡片列表及行内操作（查看数据 / 角色 / 启禁 / 重置密码 / 删除）。
+ * @returns {void}
+ */
+export function renderAdminUsers() {
+  syncAdminUserSelectionUi();
+  const container = document.getElementById('admin-users-list');
+  const me = getActiveUser();
+  const selSet = new Set(state.admin.selectedUserIds);
+
+  if (!state.admin.users.length) {
+    container.innerHTML = '<div class="folio-box empty-stage" style="grid-column:1/-1;margin:0;"><h3 class="empty-title">暂无匹配用户</h3><p class="empty-desc">调整搜索条件，或点击上方「+ 新建用户账号」创建测试或成员账号。</p></div>';
+    return;
+  }
+
+  container.innerHTML = state.admin.users.map((u) => {
+    const isSel = selSet.has(u.id);
+    const isAdminUser = u.role === 'admin';
+    const isDisabled = u.status === 'disabled';
+    const isSelf = me && me.id === u.id;
+    const accStr = u.accuracyRate != null ? `${Math.round(u.accuracyRate * 100)}%` : '—';
+    const stratVer = u.activeStrategyVersion ?? 1;
+    const initial = (u.displayName || u.username || '易').slice(0, 1).toUpperCase();
+    const resetOpen = state.admin.expandedResetUserId === u.id;
+    const delConfirmKey = `user:${u.id}`;
+    const isDelArmed = state.admin.confirmDeleteKey === delConfirmKey;
+
+    return `<article class="admin-user-card${isSel ? ' is-selected' : ''}${isDisabled ? ' is-disabled-card' : ''}" data-admin-user-id="${escapeHtml(u.id)}">`
+      + `<div class="admin-user-card-head">`
+      + `<label class="admin-user-check-label">`
+      + `<input type="checkbox" class="admin-checkbox admin-user-checkbox" value="${escapeHtml(u.id)}"${isSel ? ' checked' : ''} aria-label="选定用户 ${escapeHtml(u.username)}">`
+      + `<span class="admin-user-avatar${isAdminUser ? ' is-admin' : ''}" aria-hidden="true">${escapeHtml(initial)}</span>`
+      + `<div class="admin-user-ident">`
+      + `<div class="admin-user-title-row">`
+      + `<span class="admin-user-display">${escapeHtml(u.displayName || u.username)}</span>`
+      + `<span class="admin-role-badge${isAdminUser ? '' : ' is-user'}">${isAdminUser ? '管理员' : '普通用户'}</span>`
+      + `<span class="admin-status-badge ${isDisabled ? 'is-disabled' : 'is-active'}">${isDisabled ? '已禁用' : '正常'}</span>`
+      + (isSelf ? '<span class="cat-pill">当前登录</span>' : '')
+      + `</div>`
+      + `<div class="admin-user-sub">@${escapeHtml(u.username)}${u.email ? ` · ${escapeHtml(u.email)}` : ''}</div>`
+      + `</div>`
+      + `</label>`
+      + `</div>`
+      + `<div class="admin-user-metrics">`
+      + `<div class="admin-metric-cell"><span class="admin-metric-k">卦录总数</span><span class="admin-metric-v">${escapeHtml(u.readingsCount ?? 0)}</span></div>`
+      + `<div class="admin-metric-cell"><span class="admin-metric-k">已验样本</span><span class="admin-metric-v">${escapeHtml(u.verifiedCount ?? 0)}</span></div>`
+      + `<div class="admin-metric-cell"><span class="admin-metric-k">准确率</span><span class="admin-metric-v">${escapeHtml(accStr)}</span></div>`
+      + `<div class="admin-metric-cell"><span class="admin-metric-k">当前策略</span><span class="admin-metric-v">v${escapeHtml(stratVer)}</span></div>`
+      + `</div>`
+      + `<div class="admin-user-actions">`
+      + `<button type="button" class="btn-outline btn-xs btn-admin-user-data">查看数据</button>`
+      + `<button type="button" class="btn-outline btn-xs btn-admin-user-role"${isSelf ? ' disabled title="不可降权自身"' : ''}>${isAdminUser ? '降为普通' : '升为管理员'}</button>`
+      + `<button type="button" class="btn-outline btn-xs btn-admin-user-status"${isSelf ? ' disabled title="不可禁用自身"' : ''}>${isDisabled ? '启用账号' : '禁用账号'}</button>`
+      + `<button type="button" class="btn-outline btn-xs btn-admin-user-reset-toggle">重置密码</button>`
+      + (!isSelf ? `<button type="button" class="${isDelArmed ? 'btn-danger-outline' : 'btn-ghost'} btn-xs btn-admin-user-delete">${isDelArmed ? '再次点击确认删除' : '删除'}</button>` : '')
+      + `</div>`
+      + (resetOpen
+        ? `<div class="admin-inline-reset-box">`
+          + `<input type="password" class="text-input admin-reset-pwd-input" placeholder="输入新密码（至少 6 位）" minlength="6">`
+          + `<button type="button" class="btn-primary-sm btn-xs btn-admin-user-reset-confirm">保存新密码</button>`
+          + `<button type="button" class="btn-ghost btn-xs btn-admin-user-reset-cancel">取消</button>`
+          + `</div>`
+        : '')
+      + `</article>`;
+  }).join('');
+}
+
+/**
+ * 同步用户数据稽核子页签的已勾选举证计数条与徽章。
+ * @returns {void}
+ */
+export function syncAdminChartSelectionUi() {
+  const count = state.admin.selectedChartIds.length;
+  document.getElementById('admin-tab-data-badge').textContent = String(state.admin.readingsTotal);
+  const ownerSet = new Set(
+    state.admin.selectedChartIds
+      .map((cid) => state.admin.selectedChartMeta[cid]?.ownerId)
+      .filter(Boolean)
+  );
+  document.getElementById('admin-selected-charts-text').textContent = count > 0
+    ? `已选 ${count} 条举证记录${ownerSet.size ? `（涉及 ${ownerSet.size} 位用户）` : ''} → 可直接生成定向决策更新`
+    : '已选 0 条举证记录（勾选特定卦录以精准驱动定向决策更新）';
+}
+
+/**
+ * 渲染管理后台「用户数据稽核」跨用户卦录列表、勾选举证复选框与内联验卦编辑器。
+ * @returns {void}
+ */
+export function renderAdminReadings() {
+  syncAdminChartSelectionUi();
+  const container = document.getElementById('admin-readings-list');
+  const selCharts = new Set(state.admin.selectedChartIds);
+
+  if (!state.admin.readings.length) {
+    container.innerHTML = '<div class="folio-box empty-stage" style="margin:0;"><h3 class="empty-title">暂无匹配的跨用户卦录</h3><p class="empty-desc">调整上方用户、流派或验卦状态筛选条件，或让测试用户起卦验卦后刷新查看。</p></div>';
+    return;
+  }
+
+  container.innerHTML = state.admin.readings.map((item) => {
+    const cid = item.chartId;
+    const ownerId = item.ownerId || '';
+    const rowKey = `${ownerId}|${cid}`;
+    const isSel = selCharts.has(cid);
+    const schoolName = SCHOOL_CONFIG[item.mode]?.shortName || item.mode || '易学';
+    const hexDesc = item.bianName && item.bianName !== item.benName
+      ? `${item.benName} 之 ${item.bianName}`
+      : `${item.benName || '卦盘'}（静卦）`;
+    const v = item.verification || null;
+    const outcome = v?.outcome || 'pending';
+    const scoreText = v?.accuracyScore ? ` · ${v.accuracyScore}★` : '';
+    const timingText = v?.timingMatch && v.timingMatch !== 'na' ? `应期：${TIMING_LABELS[v.timingMatch] || v.timingMatch}` : '';
+    const tags = Array.isArray(v?.feedbackTags) ? v.feedbackTags : [];
+    const aiCount = Number(item.interpretationsCount ?? item.aiCount ?? 0);
+    const stratVer = item.strategyVersion ?? item.strategyVersionId ?? 1;
+    const createdText = item.createdAt ? String(item.createdAt).slice(0, 16).replace('T', ' ') : '';
+    const ownerLabel = item.ownerDisplayName || item.ownerUsername || ownerId || '本地';
+    const verifyOpen = state.admin.expandedVerifyChartKey === rowKey;
+    const delKey = `reading:${rowKey}`;
+    const isDelArmed = state.admin.confirmDeleteKey === delKey;
+
+    return `<article class="admin-reading-card${isSel ? ' is-selected' : ''}" data-admin-chart-id="${escapeHtml(cid)}" data-admin-owner-id="${escapeHtml(ownerId)}">`
+      + `<div class="admin-reading-main">`
+      + `<input type="checkbox" class="admin-checkbox admin-reading-checkbox" value="${escapeHtml(cid)}"${isSel ? ' checked' : ''} aria-label="勾选卦录 ${escapeHtml(cid)}">`
+      + `<div class="admin-reading-body">`
+      + `<div class="admin-reading-head">`
+      + `<div class="admin-reading-tags">`
+      + `<span class="admin-owner-chip">${escapeHtml(ownerLabel)}${item.ownerUsername ? ` (@${escapeHtml(item.ownerUsername)})` : ''}</span>`
+      + `<span class="school-pill">${escapeHtml(schoolName)}</span>`
+      + `<span class="cat-pill">${escapeHtml(item.categoryName || item.categoryId || '综合')}</span>`
+      + `<span class="strategy-mini-badge">v${escapeHtml(stratVer)}</span>`
+      + `<span class="verify-status-pill is-${escapeHtml(outcome)}">${escapeHtml(OUTCOME_LABELS[outcome] || outcome)}${escapeHtml(scoreText)}</span>`
+      + (aiCount > 0 ? `<span class="rule-tag tone-good">AI · ${aiCount}</span>` : '')
+      + `</div>`
+      + `<div class="admin-reading-actions">`
+      + `<button type="button" class="btn-outline btn-xs btn-admin-reading-verify">${verifyOpen ? '收起验卦编辑' : '查看/编辑验卦'}</button>`
+      + `<button type="button" class="${isDelArmed ? 'btn-danger-outline' : 'btn-ghost'} btn-xs btn-admin-reading-delete">${isDelArmed ? '确认删除记录' : '删除记录'}</button>`
+      + `</div>`
+      + `</div>`
+      + `<h4 class="admin-reading-title">${escapeHtml(hexDesc)} — ${escapeHtml(item.question || '未填写占问')}</h4>`
+      + `<div class="admin-reading-meta">`
+      + `<span class="chart-id-code">#${escapeHtml(cid)}</span>`
+      + `<span>${escapeHtml(createdText)}</span>`
+      + (timingText ? `<span>${escapeHtml(timingText)}</span>` : '')
+      + (tags.length ? tags.map((t) => `<span class="rule-tag${POSITIVE_FEEDBACK_TAGS.has(t) ? ' tone-good' : ' tone-warn'}">${escapeHtml(t)}</span>`).join('') : '')
+      + `</div>`
+      + `</div>`
+      + `</div>`
+      + (verifyOpen
+        ? `<div class="admin-verify-editor">${buildVerifyFormHtml(cid, v, ownerId || 'local')}</div>`
+        : '')
+      + `</article>`;
+  }).join('');
+}
+
+/**
+ * 渲染管理后台「选定样本决策更新」顶部的样本范围芯片总览与下发目标状态。
+ * @returns {void}
+ */
+export function renderAdminCohortSummary() {
+  const userMap = new Map(state.admin.users.map((u) => [u.id, u]));
+  const usersEl = document.getElementById('admin-cohort-users-chips');
+  const chartsEl = document.getElementById('admin-cohort-charts-chips');
+
+  if (!state.admin.selectedUserIds.length) {
+    usersEl.innerHTML = '<span class="box-hint">未指定特定用户（默认纳入全站所有用户，或点击右上角去选用户）</span>';
+  } else {
+    usersEl.innerHTML = state.admin.selectedUserIds.map((uid) => {
+      const u = userMap.get(uid);
+      const label = u ? `${u.displayName || u.username} (@${u.username})` : uid;
+      return `<span class="admin-cohort-chip">${escapeHtml(label)}<button type="button" class="admin-chip-remove" data-remove-cohort-user="${escapeHtml(uid)}" aria-label="移除用户 ${escapeHtml(label)}">×</button></span>`;
+    }).join('');
+  }
+
+  if (!state.admin.selectedChartIds.length) {
+    chartsEl.innerHTML = '<span class="box-hint">未勾选单条卦录（将自动采用所选用户或全站的全部已验卦记录）</span>';
+  } else {
+    chartsEl.innerHTML = state.admin.selectedChartIds.map((cid) => {
+      const meta = state.admin.selectedChartMeta[cid];
+      const title = meta?.benName ? `${cid} · ${meta.benName}` : cid;
+      return `<span class="admin-cohort-chip is-chart" title="${escapeHtml(title)}">${escapeHtml(cid)}<button type="button" class="admin-chip-remove" data-remove-cohort-chart="${escapeHtml(cid)}" aria-label="移除卦录 ${escapeHtml(cid)}">×</button></span>`;
+    }).join('');
+  }
+
+  setAdminTargetScope(state.admin.targetScope);
+}
+
+/**
+ * 渲染管理后台「选定样本决策更新」的提案审阅卡片与历史审计日志。
+ * @returns {void}
+ */
+export function renderAdminOptimizations() {
+  const runs = state.admin.optimizations || [];
+  const pendingCount = runs.filter((r) => r.status === 'proposed').length;
+  const badgeEl = document.getElementById('admin-tab-decision-badge');
+  badgeEl.textContent = String(pendingCount > 0 ? pendingCount : runs.length);
+  badgeEl.className = `subtab-badge${pendingCount > 0 ? ' is-partial' : ''}`;
+
+  const listEl = document.getElementById('admin-optimizations-list');
+  if (!runs.length) {
+    listEl.innerHTML = '<div class="ai-empty-hint">尚无管理员定向决策优化记录。勾选目标用户或验卦记录后，点击上方「生成 AI 决策优化提案（先审阅）」即可生成带字段级 Diff 的优化方案。</div>';
+    return;
+  }
+
+  const userMap = new Map(state.admin.users.map((u) => [u.id, u]));
+
+  listEl.innerHTML = runs.map((run) => {
+    const statusText = run.status === 'applied' ? '已下发生效' : run.status === 'rejected' ? '已驳回' : '待审阅提案';
+    const statusCls = run.status === 'applied' ? 'is-accurate' : run.status === 'rejected' ? 'is-inaccurate' : 'is-partial';
+    const diffs = Array.isArray(run.diff) ? run.diff : [];
+    const evidenceIds = Array.isArray(run.evidenceChartIds)
+      ? run.evidenceChartIds
+      : (Array.isArray(run.selectedChartIds) ? run.selectedChartIds : []);
+    const selectedUserIds = Array.isArray(run.selectedUserIds) ? run.selectedUserIds : [];
+    const warnings = Array.isArray(run.warnings) ? run.warnings : (Array.isArray(run.metrics?.warnings) ? run.metrics.warnings : []);
+    const modeLabel = run.analyzerMode === 'ai' ? 'AI 智能诊断' : '确定性统计优化器';
+    const scopeKey = run.targetScope || 'global_default';
+    const scopeLabel = ADMIN_SCOPE_META[scopeKey]?.label || scopeKey;
+    const cohortSummary = run.metrics?.cohortSummary || run.cohortSummary || null;
+    const sampleCount = run.sampleCount ?? cohortSummary?.verifiedCount ?? evidenceIds.length;
+    const accText = cohortSummary?.accuracyRate != null ? ` · 样本准确率 ${Math.round(cohortSummary.accuracyRate * 100)}%` : '';
+    const avgScoreVal = cohortSummary?.averageScore ?? run.metrics?.averageScore;
+    const avgScoreText = avgScoreVal != null ? ` · 均分 ${Number(avgScoreVal).toFixed(1)}★` : '';
+    const operatorText = run.operatorDisplayName || run.operatorUsername || '';
+    const appliedAffected = run.metrics?.appliedResult?.affectedUserCount;
+
+    const diffTableHtml = diffs.length
+      ? `<div class="opt-diff-table-wrap"><table class="opt-diff-table">`
+        + `<thead><tr><th>策略参数项</th><th>原值 → 建议值</th></tr></thead>`
+        + `<tbody>${diffs.map((d) => (
+          `<tr>`
+          + `<td><strong>${escapeHtml(d.label || d.path)}</strong><div class="box-hint mono-input" style="font-size:0.72rem;">${escapeHtml(d.path)}</div></td>`
+          + `<td><span class="diff-before">${escapeHtml(formatStrategyParamVal(d.before))}</span><span class="diff-arrow">→</span><span class="diff-after">${escapeHtml(formatStrategyParamVal(d.after))}</span></td>`
+          + `</tr>`
+        )).join('')}</tbody></table></div>`
+      : '<p class="box-hint">本次定向分析未触发数值参数调整（当前参数已匹配选定样本表现）。</p>';
+
+    const userNames = selectedUserIds.map((uid) => {
+      const u = userMap.get(uid);
+      return u ? (u.displayName || u.username) : uid;
+    });
+
+    return `<article class="opt-run-card is-${escapeHtml(run.status || 'proposed')}" data-admin-run-id="${escapeHtml(run.id)}">`
+      + `<div class="opt-run-head">`
+      + `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:7px;">`
+      + `<strong>定向决策提案 #${escapeHtml(run.id)}</strong>`
+      + `<span class="verify-status-pill ${statusCls}">${statusText}</span>`
+      + `<span class="school-pill">${escapeHtml(scopeLabel)}</span>`
+      + `<span class="cat-pill">${escapeHtml(modeLabel)}</span>`
+      + `</div>`
+      + `<span class="box-hint">${escapeHtml(String(run.createdAt || '').slice(0, 19).replace('T', ' '))}</span>`
+      + `</div>`
+      + `<div class="admin-opt-meta-strip">`
+      + `<span><strong>分析样本：</strong>${escapeHtml(sampleCount)} 条已验卦${escapeHtml(accText)}${escapeHtml(avgScoreText)}</span>`
+      + `<span><strong>选定用户：</strong>${userNames.length ? escapeHtml(userNames.join('、')) : '全站范围'}</span>`
+      + (operatorText ? `<span><strong>操作管理员：</strong>${escapeHtml(operatorText)}</span>` : '')
+      + (appliedAffected ? `<span><strong>已下发更新：</strong>${escapeHtml(appliedAffected)} 位用户</span>` : '')
+      + `</div>`
+      + (run.diagnosisMarkdown ? `<div class="md-body" style="margin-bottom:9px;">${renderSafeMarkdown(run.diagnosisMarkdown)}</div>` : '')
+      + (run.rationale ? `<p class="box-hint" style="margin:0 0 8px;">核心诊断依据：${escapeHtml(run.rationale)}</p>` : '')
+      + diffTableHtml
+      + (warnings.length ? `<div class="opt-warnings-box"><strong>安全护栏裁剪提醒：</strong>${warnings.map(escapeHtml).join('；')}</div>` : '')
+      + `<div class="opt-actions-row">`
+      + `<div class="evidence-id-list">`
+      + `<span class="box-hint">举证样本：</span>`
+      + (evidenceIds.length
+        ? evidenceIds.map((cid) => `<span class="admin-cohort-chip is-chart">${escapeHtml(cid)}</span>`).join('')
+        : '<span class="box-hint">无</span>')
+      + `</div>`
+      + (run.status === 'proposed'
+        ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">`
+          + `<button type="button" class="btn-primary-sm btn-admin-apply-proposal">采纳并下发生效</button>`
+          + `<button type="button" class="btn-ghost btn-admin-reject-proposal">驳回提案</button>`
+          + `</div>`
+        : '')
+      + `</div>`
+      + `</article>`;
+  }).join('');
+}
+
+/**
+ * 处理管理员在「用户管理」中提交新建用户表单。
+ * @param {Event} evt - 表单提交事件。
+ * @returns {Promise<void>}
+ */
+export async function handleAdminCreateUser(evt) {
+  evt.preventDefault();
+  const btn = document.getElementById('btn-admin-create-user');
+  const msgEl = document.getElementById('admin-create-user-msg');
+  const username = document.getElementById('admin-new-username').value.trim();
+  const displayName = document.getElementById('admin-new-display-name').value.trim();
+  const email = document.getElementById('admin-new-email').value.trim();
+  const password = document.getElementById('admin-new-password').value;
+  const role = document.getElementById('admin-new-role').value;
+
+  if (!username || password.length < 6) {
+    msgEl.textContent = '请填写用户名与至少 6 位初始密码';
+    return;
+  }
+
+  btn.disabled = true;
+  msgEl.textContent = '正在创建用户…';
+  try {
+    await apiJson('/api/admin/users', {
+      username,
+      displayName: displayName || username,
+      email: email || undefined,
+      password,
+      role
+    });
+    document.getElementById('admin-create-user-form').reset();
+    document.getElementById('admin-create-user-details').open = false;
+    msgEl.textContent = '';
+    showToast(`已成功创建用户「${displayName || username}」`);
+    await Promise.all([loadAdminOverviewOnly(), loadAdminUsers()]);
+  } catch (err) {
+    msgEl.textContent = `创建失败：${err.message}`;
+    showToast(`新建用户失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/**
+ * 触发 POST /api/admin/strategy/optimize 对选定用户与举证记录执行定向决策优化，支持先审阅或一键下发。
+ * @param {boolean} apply - true 表示分析后直接下发生效，false 表示生成提案待管理员审阅。
+ * @returns {Promise<void>}
+ */
+export async function runAdminDecisionOptimize(apply) {
+  const statusEl = document.getElementById('admin-opt-status-msg');
+  const btnPropose = document.getElementById('btn-admin-opt-propose');
+  const btnApply = document.getElementById('btn-admin-opt-apply');
+  const focusNote = document.getElementById('admin-opt-focus-note').value.trim();
+  const preferAi = document.getElementById('admin-opt-prefer-ai').checked;
+  const targetScope = state.admin.targetScope || 'global_default';
+  const userIds = [...state.admin.selectedUserIds];
+  const chartIds = [...state.admin.selectedChartIds];
+
+  if (targetScope === 'selected_users' && !userIds.length && !chartIds.length) {
+    statusEl.classList.remove('is-hidden');
+    statusEl.textContent = '下发目标为「推送至所选用户」时，请先在「用户管理」勾选目标用户或勾选其卦录记录。';
+    showToast('请先勾选至少一位目标用户');
+    return;
+  }
+
+  btnPropose.disabled = true;
+  btnApply.disabled = true;
+  statusEl.classList.remove('is-hidden');
+  statusEl.textContent = apply
+    ? '正在基于选定样本分析偏差并直接下发最新决策策略…'
+    : '正在基于选定样本分析偏差并生成字段级 Diff 优化提案…';
+
+  try {
+    const res = await apiJson('/api/admin/strategy/optimize', {
+      userIds: userIds.length ? userIds : undefined,
+      chartIds: chartIds.length ? chartIds : undefined,
+      targetScope,
+      apply,
+      preferAi,
+      focusNote: focusNote || undefined
+    });
+
+    if (res.ok === false || res.needsFeedback) {
+      statusEl.textContent = res.message || '所选范围内暂无已验卦反馈样本，请先筛选含验卦记录的用户或补充验卦反馈。';
+      showToast(statusEl.textContent);
+      return;
+    }
+
+    const diffLen = Array.isArray(res.run?.diff) ? res.run.diff.length : 0;
+    const sampleCount = res.run?.sampleCount ?? res.cohortSummary?.verifiedCount ?? 0;
+    if (apply && res.appliedResult) {
+      const affected = res.appliedResult.affectedUserCount ?? 0;
+      const scopeLabel = ADMIN_SCOPE_META[res.appliedResult.targetScope || targetScope]?.label || targetScope;
+      statusEl.textContent = `已完成定向分析（样本 ${sampleCount} 例，调整 ${diffLen} 项参数）并按「${scopeLabel}」下发生效${affected ? `（更新 ${affected} 位用户）` : ''}。`;
+      showToast('定向决策优化已下发生效');
+    } else {
+      statusEl.textContent = `定向决策提案 #${res.run?.id ?? ''} 已生成（分析 ${sampleCount} 条已验样本，提出 ${diffLen} 项参数调整），请在下方审阅 Diff 后采纳下发或驳回。`;
+      showToast('已生成定向决策优化提案，请审阅');
+    }
+
+    await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminOptimizations()]);
+    if (apply) {
+      const currentRes = await apiJson('/api/strategy/current');
+      state.activeStrategy = currentRes.strategy || currentRes;
+      refreshHeaderStatus();
+    }
+  } catch (err) {
+    statusEl.textContent = `定向决策优化失败：${err.message}`;
+    showToast(`定向决策优化失败：${err.message}`);
+  } finally {
+    btnPropose.disabled = false;
+    btnApply.disabled = false;
+  }
+}
+
+/**
+ * 绑定管理后台全部交互事件（子页签、用户筛选/新建/多选/操作、数据稽核筛选/勾选/删除、样本芯片与定向决策下发）。
+ * @returns {void}
+ */
+export function bindAdminEvents() {
+  document.getElementById('btn-admin-refresh').addEventListener('click', () => loadAdminDashboard());
+  document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchAdminTab(btn.dataset.adminTab));
+  });
+
+  // 子页签 1：用户管理筛选与新建
+  let userSearchTimer = null;
+  document.getElementById('admin-user-search').addEventListener('input', (evt) => {
+    state.admin.userFilter.search = evt.target.value;
+    window.clearTimeout(userSearchTimer);
+    userSearchTimer = window.setTimeout(() => loadAdminUsers(), 200);
+  });
+  document.getElementById('admin-user-role-filter').addEventListener('change', (evt) => {
+    state.admin.userFilter.role = evt.target.value;
+    loadAdminUsers();
+  });
+  document.getElementById('admin-user-status-filter').addEventListener('change', (evt) => {
+    state.admin.userFilter.status = evt.target.value;
+    loadAdminUsers();
+  });
+  document.getElementById('admin-create-user-form').addEventListener('submit', handleAdminCreateUser);
+
+  document.getElementById('btn-admin-select-all-users').addEventListener('click', () => {
+    state.admin.selectedUserIds = state.admin.users.map((u) => u.id);
+    renderAdminUsers();
+    renderAdminCohortSummary();
+  });
+  document.getElementById('btn-admin-clear-users').addEventListener('click', () => {
+    state.admin.selectedUserIds = [];
+    renderAdminUsers();
+    renderAdminCohortSummary();
+  });
+  document.getElementById('btn-admin-view-selected-data').addEventListener('click', () => {
+    state.admin.dataFilter.userScope = state.admin.selectedUserIds.length ? 'selected' : 'all';
+    syncAdminUserSelectionUi();
+    switchAdminTab('data');
+  });
+  document.getElementById('btn-admin-goto-decision-from-users').addEventListener('click', () => {
+    if (state.admin.selectedUserIds.length && state.admin.targetScope === 'global_default') {
+      state.admin.targetScope = 'selected_users';
+    }
+    switchAdminTab('decision');
+  });
+
+  // 用户列表复选框与行内操作委托
+  document.getElementById('admin-users-list').addEventListener('change', (evt) => {
+    const cb = evt.target.closest('.admin-user-checkbox');
+    if (!cb) return;
+    const uid = cb.value;
+    const set = new Set(state.admin.selectedUserIds);
+    if (cb.checked) set.add(uid);
+    else set.delete(uid);
+    state.admin.selectedUserIds = [...set];
+    cb.closest('.admin-user-card')?.classList.toggle('is-selected', cb.checked);
+    syncAdminUserSelectionUi();
+    renderAdminCohortSummary();
+  });
+
+  document.getElementById('admin-users-list').addEventListener('click', async (evt) => {
+    const card = evt.target.closest('[data-admin-user-id]');
+    if (!card) return;
+    const userId = card.dataset.adminUserId;
+    const user = state.admin.users.find((u) => u.id === userId);
+    if (!user) return;
+
+    if (evt.target.closest('.btn-admin-user-data')) {
+      state.admin.dataFilter.userScope = `user:${userId}`;
+      syncAdminUserSelectionUi();
+      switchAdminTab('data');
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-role')) {
+      const nextRole = user.role === 'admin' ? 'user' : 'admin';
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { role: nextRole }, 'PUT');
+        showToast(`已将「${user.displayName || user.username}」角色更新为${nextRole === 'admin' ? '管理员' : '普通用户'}`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers()]);
+      } catch (err) {
+        showToast(`调整角色失败：${err.message}`);
+      }
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-status')) {
+      const nextStatus = user.status === 'disabled' ? 'active' : 'disabled';
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { status: nextStatus }, 'PUT');
+        showToast(`已${nextStatus === 'disabled' ? '禁用' : '启用'}用户「${user.displayName || user.username}」`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers()]);
+      } catch (err) {
+        showToast(`更新状态失败：${err.message}`);
+      }
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-reset-toggle')) {
+      state.admin.expandedResetUserId = state.admin.expandedResetUserId === userId ? null : userId;
+      renderAdminUsers();
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-reset-cancel')) {
+      state.admin.expandedResetUserId = null;
+      renderAdminUsers();
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-reset-confirm')) {
+      const pwdInput = card.querySelector('.admin-reset-pwd-input');
+      const newPwd = pwdInput ? pwdInput.value : '';
+      if (newPwd.length < 6) {
+        showToast('新密码长度至少为 6 位');
+        return;
+      }
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { resetPassword: newPwd }, 'PUT');
+        state.admin.expandedResetUserId = null;
+        showToast(`已重置「${user.displayName || user.username}」的登录密码`);
+        renderAdminUsers();
+      } catch (err) {
+        showToast(`重置密码失败：${err.message}`);
+      }
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-delete')) {
+      const delKey = `user:${userId}`;
+      if (state.admin.confirmDeleteKey !== delKey) {
+        state.admin.confirmDeleteKey = delKey;
+        renderAdminUsers();
+        return;
+      }
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, undefined, 'DELETE');
+        state.admin.confirmDeleteKey = null;
+        state.admin.selectedUserIds = state.admin.selectedUserIds.filter((id) => id !== userId);
+        showToast(`已删除用户「${user.displayName || user.username}」及其名下数据`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings()]);
+      } catch (err) {
+        state.admin.confirmDeleteKey = null;
+        showToast(`删除用户失败：${err.message}`);
+        renderAdminUsers();
+      }
+    }
+  });
+
+  // 子页签 2：用户数据稽核筛选与勾选
+  document.getElementById('admin-data-user-filter').addEventListener('change', (evt) => {
+    state.admin.dataFilter.userScope = evt.target.value;
+    loadAdminReadings();
+  });
+  document.getElementById('admin-data-mode-filter').addEventListener('change', (evt) => {
+    state.admin.dataFilter.mode = evt.target.value;
+    loadAdminReadings();
+  });
+  document.getElementById('admin-data-outcome-filter').addEventListener('change', (evt) => {
+    state.admin.dataFilter.outcome = evt.target.value;
+    loadAdminReadings();
+  });
+  document.getElementById('admin-data-only-verified').addEventListener('change', (evt) => {
+    state.admin.dataFilter.onlyVerified = evt.target.checked;
+    loadAdminReadings();
+  });
+  let dataSearchTimer = null;
+  document.getElementById('admin-data-search').addEventListener('input', (evt) => {
+    state.admin.dataFilter.search = evt.target.value;
+    window.clearTimeout(dataSearchTimer);
+    dataSearchTimer = window.setTimeout(() => loadAdminReadings(), 200);
+  });
+  document.getElementById('btn-admin-data-refresh').addEventListener('click', () => loadAdminReadings());
+
+  document.getElementById('btn-admin-select-verified-charts').addEventListener('click', () => {
+    const set = new Set(state.admin.selectedChartIds);
+    state.admin.readings.forEach((item) => {
+      if (item.verification && item.verification.outcome && item.verification.outcome !== 'pending') {
+        set.add(item.chartId);
+        state.admin.selectedChartMeta[item.chartId] = {
+          ownerId: item.ownerId,
+          ownerUsername: item.ownerUsername,
+          ownerDisplayName: item.ownerDisplayName,
+          benName: item.benName
+        };
+      }
+    });
+    state.admin.selectedChartIds = [...set];
+    renderAdminReadings();
+    renderAdminCohortSummary();
+  });
+  document.getElementById('btn-admin-clear-charts').addEventListener('click', () => {
+    state.admin.selectedChartIds = [];
+    state.admin.selectedChartMeta = {};
+    renderAdminReadings();
+    renderAdminCohortSummary();
+  });
+  document.getElementById('btn-admin-goto-decision-from-data').addEventListener('click', () => {
+    switchAdminTab('decision');
+  });
+
+  document.getElementById('admin-readings-list').addEventListener('change', (evt) => {
+    const cb = evt.target.closest('.admin-reading-checkbox');
+    if (!cb) return;
+    const cid = cb.value;
+    const item = state.admin.readings.find((r) => r.chartId === cid);
+    const set = new Set(state.admin.selectedChartIds);
+    if (cb.checked) {
+      set.add(cid);
+      if (item) {
+        state.admin.selectedChartMeta[cid] = {
+          ownerId: item.ownerId,
+          ownerUsername: item.ownerUsername,
+          ownerDisplayName: item.ownerDisplayName,
+          benName: item.benName
+        };
+      }
+    } else {
+      set.delete(cid);
+      delete state.admin.selectedChartMeta[cid];
+    }
+    state.admin.selectedChartIds = [...set];
+    cb.closest('.admin-reading-card')?.classList.toggle('is-selected', cb.checked);
+    syncAdminChartSelectionUi();
+    renderAdminCohortSummary();
+  });
+
+  document.getElementById('admin-readings-list').addEventListener('click', async (evt) => {
+    const card = evt.target.closest('[data-admin-chart-id]');
+    if (!card) return;
+    const cid = card.dataset.adminChartId;
+    const ownerId = card.dataset.adminOwnerId || '';
+    const rowKey = `${ownerId}|${cid}`;
+
+    if (evt.target.closest('.btn-admin-reading-verify')) {
+      state.admin.expandedVerifyChartKey = state.admin.expandedVerifyChartKey === rowKey ? null : rowKey;
+      renderAdminReadings();
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-reading-delete')) {
+      const delKey = `reading:${rowKey}`;
+      if (state.admin.confirmDeleteKey !== delKey) {
+        state.admin.confirmDeleteKey = delKey;
+        renderAdminReadings();
+        return;
+      }
+      try {
+        const qs = ownerId ? `?ownerId=${encodeURIComponent(ownerId)}` : '';
+        await apiJson(`/api/admin/readings/${encodeURIComponent(cid)}${qs}`, undefined, 'DELETE');
+        state.admin.confirmDeleteKey = null;
+        state.admin.selectedChartIds = state.admin.selectedChartIds.filter((id) => id !== cid);
+        delete state.admin.selectedChartMeta[cid];
+        showToast(`已删除卦录 #${cid}`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings()]);
+      } catch (err) {
+        state.admin.confirmDeleteKey = null;
+        showToast(`删除记录失败：${err.message}`);
+        renderAdminReadings();
+      }
+    }
+  });
+
+  // 子页签 3：选定样本芯片移除、范围分段器、提案生成与采纳/驳回
+  document.getElementById('admin-cohort-summary-box').addEventListener('click', (evt) => {
+    const rmUser = evt.target.closest('[data-remove-cohort-user]');
+    if (rmUser) {
+      const uid = rmUser.dataset.removeCohortUser;
+      state.admin.selectedUserIds = state.admin.selectedUserIds.filter((id) => id !== uid);
+      renderAdminUsers();
+      renderAdminCohortSummary();
+      return;
+    }
+    const rmChart = evt.target.closest('[data-remove-cohort-chart]');
+    if (rmChart) {
+      const cid = rmChart.dataset.removeCohortChart;
+      state.admin.selectedChartIds = state.admin.selectedChartIds.filter((id) => id !== cid);
+      delete state.admin.selectedChartMeta[cid];
+      renderAdminReadings();
+      renderAdminCohortSummary();
+    }
+  });
+
+  document.getElementById('btn-admin-back-to-users').addEventListener('click', () => switchAdminTab('users'));
+  document.getElementById('btn-admin-back-to-data').addEventListener('click', () => switchAdminTab('data'));
+  document.getElementById('btn-admin-cohort-clear-all').addEventListener('click', () => {
+    state.admin.selectedUserIds = [];
+    state.admin.selectedChartIds = [];
+    state.admin.selectedChartMeta = {};
+    renderAdminUsers();
+    renderAdminReadings();
+    renderAdminCohortSummary();
+    showToast('已清空样本限定，将分析全站全部已验卦样本');
+  });
+
+  document.querySelectorAll('[data-admin-target-scope]').forEach((btn) => {
+    btn.addEventListener('click', () => setAdminTargetScope(btn.dataset.adminTargetScope));
+  });
+  document.getElementById('btn-admin-opt-propose').addEventListener('click', () => runAdminDecisionOptimize(false));
+  document.getElementById('btn-admin-opt-apply').addEventListener('click', () => runAdminDecisionOptimize(true));
+
+  document.getElementById('admin-optimizations-list').addEventListener('click', async (evt) => {
+    const card = evt.target.closest('[data-admin-run-id]');
+    if (!card) return;
+    const runId = Number(card.dataset.adminRunId);
+    const run = state.admin.optimizations.find((r) => Number(r.id) === runId);
+
+    if (evt.target.closest('.btn-admin-apply-proposal')) {
+      const btn = evt.target.closest('.btn-admin-apply-proposal');
+      btn.disabled = true;
+      btn.textContent = '下发中…';
+      try {
+        const targetScope = run?.targetScope || state.admin.targetScope || 'global_default';
+        const userIds = Array.isArray(run?.selectedUserIds) && run.selectedUserIds.length
+          ? run.selectedUserIds
+          : state.admin.selectedUserIds;
+        const res = await apiJson(`/api/admin/strategy/optimizations/${runId}/apply`, {
+          targetScope,
+          userIds: userIds.length ? userIds : undefined
+        });
+        const affected = res.appliedResult?.affectedUserCount ?? res.affectedUserCount ?? 0;
+        const scopeLabel = ADMIN_SCOPE_META[targetScope]?.label || targetScope;
+        showToast(`提案 #${runId} 已按「${scopeLabel}」下发生效${affected ? `（影响 ${affected} 位用户）` : ''}`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminOptimizations()]);
+        const currentRes = await apiJson('/api/strategy/current');
+        state.activeStrategy = currentRes.strategy || currentRes;
+        refreshHeaderStatus();
+      } catch (err) {
+        showToast(`采纳下发失败：${err.message}`);
+        btn.disabled = false;
+        btn.textContent = '采纳并下发生效';
+      }
+    } else if (evt.target.closest('.btn-admin-reject-proposal')) {
+      try {
+        await apiJson(`/api/admin/strategy/optimizations/${runId}/reject`, {});
+        showToast(`已驳回定向决策提案 #${runId}`);
+        await loadAdminOptimizations();
+      } catch (err) {
+        showToast(`驳回提案失败：${err.message}`);
+      }
+    }
+  });
+}
+
+/**
+ * 启动前端应用：恢复主题与侧栏折叠态、初始化 Tauri 无边框窗口控制、绑定全部六视图与抽屉交互并拉取 /api/meta。
  * @returns {Promise<void>}
  */
 export async function initApp() {
   let savedTheme = 'light';
+  let savedSidebarCollapsed = false;
   try {
     savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || 'light';
+    savedSidebarCollapsed = localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
   } catch {
     savedTheme = 'light';
+    savedSidebarCollapsed = false;
   }
   document.documentElement.setAttribute('data-theme', savedTheme);
   document.getElementById('theme-toggle-label').textContent = savedTheme === 'dark' ? '宣纸' : '曜墨';
   const metaThemeEl = document.getElementById('meta-theme-color');
-  if (metaThemeEl) metaThemeEl.setAttribute('content', savedTheme === 'dark' ? '#141311' : '#F5F0E6');
+  if (metaThemeEl) metaThemeEl.setAttribute('content', savedTheme === 'dark' ? '#141311' : '#F4EFE6');
+  applySidebarCollapsed(savedSidebarCollapsed, false);
 
-  // 1. 顶栏导航、手机底部导航栏、账号/同步抽屉、AI 抽屉、主题与锁定原盘
+  // 1. 左侧可折叠导航栏、手机底栏、Tauri 窗口控制、用户中心抽屉、AI 抽屉与主题切换
+  document.getElementById('btn-sidebar-toggle').addEventListener('click', () => {
+    applySidebarCollapsed(!state.sidebarCollapsed, true);
+  });
   document.querySelectorAll('.nav-tab, .mobile-tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
+  document.getElementById('btn-account-goto-admin').addEventListener('click', () => {
+    closeAccountDrawer();
+    switchView('admin', 'users');
+  });
+  initDesktopWindowControls();
+  bindAdminEvents();
   document.getElementById('btn-account-status').addEventListener('click', () => openAccountDrawer());
   document.getElementById('btn-account-drawer-close').addEventListener('click', closeAccountDrawer);
   document.getElementById('account-drawer-backdrop').addEventListener('click', closeAccountDrawer);
@@ -3759,7 +4998,7 @@ export async function initApp() {
     const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', next);
     document.getElementById('theme-toggle-label').textContent = next === 'dark' ? '宣纸' : '曜墨';
-    if (metaThemeEl) metaThemeEl.setAttribute('content', next === 'dark' ? '#141311' : '#F5F0E6');
+    if (metaThemeEl) metaThemeEl.setAttribute('content', next === 'dark' ? '#141311' : '#F4EFE6');
     try {
       localStorage.setItem(THEME_STORAGE_KEY, next);
     } catch {
@@ -4547,6 +5786,9 @@ export async function initApp() {
     refreshAccountStatus();
     await loadAiConfigs();
     checkLegacyLocalLedger();
+    if (isCurrentUserAdmin()) {
+      switchView('admin', 'users');
+    }
   } catch (err) {
     showToast(`加载元数据失败：${err.message}`);
   }
@@ -4554,7 +5796,7 @@ export async function initApp() {
 
 /**
  * 响应 Tauri 2 原生顶部菜单栏与系统托盘派发的快捷动作，零侵入联动主视图切换与侧边抽屉。
- * @param {'view-cast'|'view-workbench'|'view-library'|'view-ledger'|'view-strategy'|'open-ai'|'open-account'|'open-skill-install'} action - 原生菜单或托盘动作标识。
+ * @param {'view-cast'|'view-workbench'|'view-library'|'view-ledger'|'view-strategy'|'view-admin'|'open-ai'|'open-account'|'open-skill-install'} action - 原生菜单或托盘动作标识。
  * @returns {boolean|Promise<void>} 动作是否命中处理或异步抽屉打开 Promise。
  */
 export function handleDesktopAction(action) {
@@ -4566,7 +5808,8 @@ export function handleDesktopAction(action) {
     'view-workbench': 'workbench',
     'view-library': 'library',
     'view-ledger': 'ledger',
-    'view-strategy': 'strategy'
+    'view-strategy': 'strategy',
+    'view-admin': 'admin'
   };
   const targetView = action === 'open-skill-install' ? 'strategy' : viewMap[action];
   if (!targetView) return false;
