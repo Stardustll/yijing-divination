@@ -13,7 +13,15 @@ import {
   STRATEGY_BOUNDS,
   validateAndClampStrategyPatch
 } from './ai/strategy-schema.mjs';
-import { PROVIDER_PRESETS, resolveActiveAiConfig, testAiConnection } from './ai/provider.mjs';
+import {
+  CONTEXT_WINDOW_PRESETS,
+  MAX_OUTPUT_PRESETS,
+  PROVIDER_PRESETS,
+  REASONING_EFFORT_PRESETS,
+  fetchProviderModels,
+  resolveActiveAiConfig,
+  testAiConnection
+} from './ai/provider.mjs';
 import { interpretReading } from './ai/interpreter.mjs';
 import {
   applyOptimizationProposal,
@@ -96,15 +104,25 @@ function sendSseEvent(res, event, data) {
 }
 
 /**
- * 汇总当前生效的 AI 服务接入状态（不暴露明文 API Key）。
+ * 汇总当前生效的 AI 服务接入状态与现代化模型参数（不暴露明文 API Key）。
  *
  * @param {object} db 数据库实例
- * @returns {{ configured: boolean, provider: string|null, model: string, name: string, id: number|null, isLocalRule: boolean }} AI 状态摘要
+ * @returns {{ configured: boolean, provider: string|null, model: string, name: string, id: number|null, isLocalRule: boolean, contextWindow: number, maxOutputTokens: number, reasoningEffort: string }} AI 状态摘要
  */
 function buildAiStatus(db) {
   const active = resolveActiveAiConfig(db);
   if (!active) {
-    return { configured: false, provider: null, model: '', name: '', id: null, isLocalRule: false };
+    return {
+      configured: false,
+      provider: null,
+      model: '',
+      name: '',
+      id: null,
+      isLocalRule: false,
+      contextWindow: 1048576,
+      maxOutputTokens: 8192,
+      reasoningEffort: 'auto'
+    };
   }
   const preset = PROVIDER_PRESETS[active.provider] || PROVIDER_PRESETS.custom;
   const isLocalRule = active.provider === 'local-rule';
@@ -115,7 +133,10 @@ function buildAiStatus(db) {
     model: active.model || '',
     name: active.name || '',
     id: active.id ?? null,
-    isLocalRule
+    isLocalRule,
+    contextWindow: active.contextWindow,
+    maxOutputTokens: active.maxOutputTokens,
+    reasoningEffort: active.reasoningEffort
   };
 }
 
@@ -146,6 +167,11 @@ export function createAppServer(options = {}) {
           ...getMeta(),
           feedbackTags: FEEDBACK_TAGS,
           providerPresets: PROVIDER_PRESETS,
+          aiPresets: {
+            contextWindows: CONTEXT_WINDOW_PRESETS,
+            maxOutputs: MAX_OUTPUT_PRESETS,
+            reasoningEfforts: REASONING_EFFORT_PRESETS
+          },
           immutableLaws: IMMUTABLE_LAWS,
           strategyBounds: STRATEGY_BOUNDS,
           activeStrategy: db.getActiveStrategy(),
@@ -256,7 +282,17 @@ export function createAppServer(options = {}) {
       // 4. AI 服务配置、连通性探测与实时流式/同步直接解卦 API
       if (method === 'GET' && pathname === '/api/ai/configs') {
         const items = db.listAiConfigs();
-        sendJson(res, 200, { items, configs: items, presets: PROVIDER_PRESETS, aiStatus: buildAiStatus(db) });
+        sendJson(res, 200, {
+          items,
+          configs: items,
+          presets: PROVIDER_PRESETS,
+          aiPresets: {
+            contextWindows: CONTEXT_WINDOW_PRESETS,
+            maxOutputs: MAX_OUTPUT_PRESETS,
+            reasoningEfforts: REASONING_EFFORT_PRESETS
+          },
+          aiStatus: buildAiStatus(db)
+        });
         return;
       }
       if (method === 'POST' && pathname === '/api/ai/configs') {
@@ -282,6 +318,20 @@ export function createAppServer(options = {}) {
         }
         const items = db.listAiConfigs();
         sendJson(res, 200, { ...result, items, aiStatus: buildAiStatus(db) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/ai/models') {
+        const body = await readJsonBody(req);
+        const refId = body?.id ?? body?.configId;
+        const hasOverride = body && (refId || body.provider || body.baseUrl || body.apiKey || body.name);
+        const overrideTarget = hasOverride
+          ? (refId && !(body.provider || body.baseUrl || body.apiKey)
+            ? refId
+            : { ...body, id: refId })
+          : undefined;
+        const targetConfig = resolveActiveAiConfig(db, overrideTarget);
+        const result = await fetchProviderModels(targetConfig);
+        sendJson(res, 200, result);
         return;
       }
       if (method === 'POST' && pathname === '/api/ai/test') {
@@ -312,13 +362,29 @@ export function createAppServer(options = {}) {
             Connection: 'keep-alive',
             'X-Accel-Buffering': 'no'
           });
+          const abortController = new AbortController();
+          const handleClientAbort = () => {
+            if (!res.writableEnded) {
+              abortController.abort();
+            }
+          };
+          req.on('aborted', handleClientAbort);
+          res.on('close', handleClientAbort);
+
           const activeStrategy = db.getActiveStrategy();
+          const aiStatus = buildAiStatus(db);
+          const resolvedTarget = resolveActiveAiConfig(db, aiConfigOverride);
           sendSseEvent(res, 'meta', {
             chartId: body.chartId || body.chart?.chartId || null,
             strategy: activeStrategy
               ? { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name }
               : null,
-            aiStatus: buildAiStatus(db)
+            aiStatus,
+            provider: resolvedTarget?.provider || 'local-rule',
+            model: resolvedTarget?.model || 'classical-rule-engine',
+            contextWindow: resolvedTarget?.contextWindow ?? 1048576,
+            maxOutputTokens: resolvedTarget?.maxOutputTokens ?? 0,
+            reasoningEffort: resolvedTarget?.reasoningEffort ?? 'off'
           });
           try {
             const result = await interpretReading(db, {
@@ -328,13 +394,20 @@ export function createAppServer(options = {}) {
               aiConfigOverride,
               allowLocalFallback: Boolean(body.allowLocalFallback),
               stream: true,
+              signal: abortController.signal,
               onDelta: (text) => sendSseEvent(res, 'delta', { text })
             });
-            sendSseEvent(res, 'done', formatInterpretResult(result));
+            if (!abortController.signal.aborted) {
+              sendSseEvent(res, 'done', formatInterpretResult(result));
+            }
           } catch (err) {
-            sendSseEvent(res, 'error', { error: err.message || 'AI 流式解卦失败' });
+            if (!abortController.signal.aborted && err?.name !== 'AbortError') {
+              sendSseEvent(res, 'error', { error: err.message || 'AI 流式解卦失败' });
+            }
           } finally {
-            res.end();
+            req.off('aborted', handleClientAbort);
+            res.off('close', handleClientAbort);
+            if (!res.writableEnded) res.end();
           }
           return;
         }

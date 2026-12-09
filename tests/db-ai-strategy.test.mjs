@@ -883,3 +883,514 @@ test('门禁4B：CLI 第三阶段数据库持久化、验卦、策略优化与�
   const rbJson = JSON.parse(rbOut);
   assert.equal((rbJson.activeStrategy || rbJson.strategy || rbJson).version, 1, 'CLI --strategy-rollback 1 应恢复 v1');
 });
+
+const TEMP_DIR_P4 = join(WORKSPACE_ROOT, 'temp', 'verifier-p4');
+
+/**
+ * 启动第四阶段增强型本地 OpenAI-Compatible Mock 服务器：
+ * 支持 GET /v1/models 模型列表拉取、按需对含 reasoning_effort 请求返回 HTTP 400 降级测试、慢速 SSE 流与请求体录制。
+ *
+ * @param {(ctx: { method: string, path: string, headers: object, body: object, requests: Array<object> }) => { status?: number, json?: object, content?: string, chunks?: string[], chunkDelayMs?: number }} handler 请求处理回调
+ * @returns {Promise<{ url: string, baseUrl: string, requests: Array<{ method: string, path: string, headers: object, body: object }>, close: () => Promise<void> }>} Mock 服务句柄
+ */
+async function startModernMockOpenAiServer(handler) {
+  const requests = [];
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const body = raw ? JSON.parse(raw) : {};
+      const record = { method: req.method, path: req.url, headers: req.headers, body };
+      requests.push(record);
+
+      const result = handler({ ...record, requests }) || {};
+      const status = result.status ?? 200;
+
+      if (result.json !== undefined) {
+        const out = JSON.stringify(result.json);
+        res.writeHead(status, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(out)
+        });
+        res.end(out);
+        return;
+      }
+
+      if (status !== 200) {
+        const errBody = JSON.stringify({ error: { message: result.content || 'Bad Request' } });
+        res.writeHead(status, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(errBody)
+        });
+        res.end(errBody);
+        return;
+      }
+
+      const model = body.model || 'mock-modern-gpt5';
+      if (body.stream) {
+        const parts = result.chunks || [result.content || ''];
+        const delayMs = result.chunkDelayMs ?? 15;
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive'
+        });
+        let idx = 0;
+        let closed = false;
+        res.on('close', () => {
+          if (!res.writableEnded) closed = true;
+        });
+        const sendNext = () => {
+          if (closed || res.writableEnded) return;
+          if (idx < parts.length) {
+            const payload = {
+              id: `chatcmpl-p4-${Date.now()}-${idx}`,
+              object: 'chat.completion.chunk',
+              model,
+              choices: [{ index: 0, delta: { content: parts[idx] }, finish_reason: null }]
+            };
+            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+            idx += 1;
+            setTimeout(sendNext, delayMs);
+            return;
+          }
+          res.write(`data: ${JSON.stringify({
+            id: 'chatcmpl-p4-done',
+            object: 'chat.completion.chunk',
+            model,
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 210, completion_tokens: 95, total_tokens: 305 }
+          })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+        };
+        sendNext();
+        return;
+      }
+
+      const out = JSON.stringify({
+        id: `chatcmpl-p4-${Date.now()}`,
+        object: 'chat.completion',
+        model,
+        choices: [{ index: 0, message: { role: 'assistant', content: result.content || '' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 200, completion_tokens: 80, total_tokens: 280 }
+      });
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(out)
+      });
+      res.end(out);
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}`,
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    requests,
+    close: () => new Promise((resolve) => {
+      server.closeIdleConnections?.();
+      server.close(resolve);
+    })
+  };
+}
+
+test('第四阶段门禁1A：旧版 SQLite ai_configs 表无损自动迁移（补齐三列并保留原密钥与 max_tokens）', (t) => {
+  mkdirSync(TEMP_DIR_P4, { recursive: true });
+  const oldDbPath = join(TEMP_DIR_P4, `legacy-migrate-${process.pid}-${Date.now()}.db`);
+  cleanupDbFiles(oldDbPath);
+
+  let db = null;
+  t.after(() => {
+    try { db?.close(); } catch { /* ignore */ }
+    cleanupDbFiles(oldDbPath);
+  });
+
+  const legacySecret = 'sk-legacy-preserved-secret-99887766';
+  const raw = new DatabaseSync(oldDbPath);
+  raw.exec(`
+    CREATE TABLE ai_configs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT UNIQUE NOT NULL,
+      provider TEXT NOT NULL,
+      base_url TEXT NOT NULL DEFAULT '',
+      api_key TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      temperature REAL NOT NULL DEFAULT 0.4,
+      max_tokens INTEGER NOT NULL DEFAULT 2400,
+      is_active INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  raw.prepare(`
+    INSERT INTO ai_configs (name, provider, base_url, api_key, model, temperature, max_tokens, is_active, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    '旧版深求配置',
+    'deepseek',
+    'https://api.deepseek.com/v1',
+    legacySecret,
+    'deepseek-chat',
+    0.35,
+    3600,
+    1,
+    '2026-01-01T00:00:00.000Z',
+    '2026-01-01T00:00:00.000Z'
+  );
+  raw.close();
+
+  // 使用新版 createDatabase 打开旧库，触发幂等自动迁移
+  db = createDatabase(oldDbPath);
+
+  const inspect = new DatabaseSync(oldDbPath);
+  const cols = new Set(inspect.prepare('PRAGMA table_info(ai_configs)').all().map((c) => c.name));
+  inspect.close();
+  assert.ok(cols.has('context_window'), '自动迁移必须补齐 context_window 列');
+  assert.ok(cols.has('max_output_tokens'), '自动迁移必须补齐 max_output_tokens 列');
+  assert.ok(cols.has('reasoning_effort'), '自动迁移必须补齐 reasoning_effort 列');
+
+  const migrated = db.getActiveAiConfig({ includeSecret: true });
+  assert.ok(migrated, '旧库激活配置必须完整保留');
+  assert.equal(migrated.apiKey, legacySecret, '旧库明文 API Key 必须无损保留');
+  assert.equal(migrated.maxOutputTokens, 3600, '旧库 max_tokens 必须迁移至 maxOutputTokens');
+  assert.equal(migrated.maxTokens, 3600, '兼容别名 maxTokens 必须同步保留');
+  assert.equal(migrated.contextWindow, 1048576, '旧库补齐的默认 contextWindow 应为 1M (1048576)');
+  assert.equal(migrated.reasoningEffort, 'auto', '旧库补齐的默认 reasoningEffort 应为 auto');
+
+  // 验证迁移后的旧表（即使原 temperature 为 NOT NULL）仍可不传 temperature 正常更新与新增
+  const updated = db.upsertAiConfig({
+    id: migrated.id,
+    name: migrated.name,
+    provider: 'deepseek',
+    baseUrl: migrated.baseUrl,
+    apiKey: '',
+    model: 'deepseek-reasoner',
+    contextWindow: 524288,
+    maxOutputTokens: 16384,
+    reasoningEffort: 'high',
+    isActive: true
+  });
+  assert.equal(updated.contextWindow, 524288);
+  assert.equal(updated.maxOutputTokens, 16384);
+  assert.equal(updated.reasoningEffort, 'high');
+  assert.equal(db.getActiveAiConfig({ includeSecret: true }).apiKey, legacySecret, '旧库更新留空密钥后原密钥仍须无损保留');
+
+  const addedOnLegacy = db.upsertAiConfig({
+    name: '迁移后新增无温度配置',
+    provider: 'openai',
+    baseUrl: 'http://127.0.0.1:18888/v1',
+    apiKey: 'sk-new-on-legacy-1234',
+    model: 'gpt-5',
+    contextWindow: 1048576,
+    maxOutputTokens: 16384,
+    reasoningEffort: 'medium',
+    isActive: false
+  });
+  assert.ok(addedOnLegacy.id, '旧库迁移后插入不带 temperature 的新配置不得报错');
+});
+
+test('第四阶段门禁1B：无 temperature 传输、1M/512K 预设与落库、reasoning_effort 400 降级重试、在线模型拉取与大上下文验卦预算', async (t) => {
+  mkdirSync(TEMP_DIR_P4, { recursive: true });
+  const dbPath = join(TEMP_DIR_P4, `modern-ai-${process.pid}-${Date.now()}.db`);
+  cleanupDbFiles(dbPath);
+
+  let rejectReasoningOnce = false;
+  const mockAi = await startModernMockOpenAiServer(({ method, path, headers, body }) => {
+    if (method === 'GET' && path.endsWith('/models')) {
+      const auth = headers.authorization || '';
+      if (!auth.startsWith('Bearer sk-')) {
+        return { status: 401, json: { error: { message: 'Missing Bearer API Key' } } };
+      }
+      return {
+        status: 200,
+        json: {
+          object: 'list',
+          data: [
+            { id: 'gpt-5', object: 'model' },
+            { id: 'gpt-4.1', object: 'model' },
+            { id: 'o4-mini', object: 'model' }
+          ]
+        }
+      };
+    }
+
+    if (rejectReasoningOnce && body.reasoning_effort !== undefined) {
+      return {
+        status: 400,
+        json: { error: { message: 'Unsupported parameter: reasoning_effort is not supported by this endpoint' } }
+      };
+    }
+
+    const joined = (body.messages || []).map((m) => `${m.role}:${m.content}`).join('\n');
+    if (body.response_format?.type === 'json_object' || joined.includes('proposedPatch')) {
+      return {
+        content: JSON.stringify({
+          diagnosisMarkdown: '### 现代化 AI 策略诊断\n确认无 temperature 参数并按大上下文纳入历史样本。',
+          targetedIssues: ['应期偏晚', '忽视空破'],
+          changeSummary: '上调旬空权重并优化应期口径',
+          rationale: '基于历史验卦统计校准',
+          proposedPatch: {
+            liuyaoWeights: { xunkongPenalty: 1.5, yingqiBias: 'conservative' }
+          }
+        })
+      };
+    }
+
+    if (body.stream) {
+      return {
+        chunks: [
+          '### 现代流式解卦\n',
+          '已按高上下文档位与策略规则推演，',
+          '未传递过时 temperature 字段。'
+        ],
+        chunkDelayMs: 25
+      };
+    }
+
+    return {
+      content: '### 现代同步解卦\n天山遁之天风姤，理法清晰。'
+    };
+  });
+
+  const app = await startAppWithDb(dbPath);
+  t.after(async () => {
+    await app.close();
+    await mockAi.close();
+    cleanupDbFiles(dbPath);
+  });
+
+  // 1. 校验 GET /api/meta 返回完整现代化 aiPresets
+  const metaRes = await fetch(`${app.baseUrl}/api/meta`);
+  assert.equal(metaRes.status, 200);
+  const meta = await metaRes.json();
+  assert.ok(meta.aiPresets, 'GET /api/meta 必须返回 aiPresets');
+  const ctxMap = new Map(meta.aiPresets.contextWindows.map((item) => [item.label, item.tokens]));
+  assert.equal(ctxMap.get('1M'), 1048576, 'contextWindows 必须包含 1M = 1048576');
+  assert.equal(ctxMap.get('512K'), 524288, 'contextWindows 必须包含 512K = 524288');
+  assert.equal(ctxMap.get('256K'), 262144, 'contextWindows 必须包含 256K = 262144');
+  assert.equal(ctxMap.get('128K'), 131072, 'contextWindows 必须包含 128K = 131072');
+  assert.equal(ctxMap.get('64K'), 65536, 'contextWindows 必须包含 64K = 65536');
+  assert.equal(ctxMap.get('32K'), 32768, 'contextWindows 必须包含 32K = 32768');
+  assert.ok(Array.isArray(meta.aiPresets.maxOutputs) && meta.aiPresets.maxOutputs.some((m) => m.tokens === 16384), 'maxOutputs 必须包含 16K');
+  assert.ok(Array.isArray(meta.aiPresets.reasoningEfforts) && meta.aiPresets.reasoningEfforts.some((r) => r.id === 'high'), 'reasoningEfforts 必须包含 high');
+
+  // 2. 保存 1M / 16K / high 现代化配置（不传 temperature），校验落库与返回
+  const savedKey = 'sk-modern-1m-key-202604';
+  const createRes = await fetch(`${app.baseUrl}/api/ai/configs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: '现代 1M 旗舰档案',
+      provider: 'openai',
+      baseUrl: mockAi.baseUrl,
+      apiKey: savedKey,
+      model: 'gpt-5',
+      contextWindow: 1048576,
+      maxOutputTokens: 16384,
+      reasoningEffort: 'high',
+      isActive: true
+    })
+  });
+  assert.equal(createRes.status, 200);
+  const created = await createRes.json();
+  assert.equal(created.config.contextWindow, 1048576);
+  assert.equal(created.config.maxOutputTokens, 16384);
+  assert.equal(created.config.reasoningEffort, 'high');
+  assert.equal(created.aiStatus.contextWindow, 1048576);
+  assert.equal(created.aiStatus.maxOutputTokens, 16384);
+  assert.equal(created.aiStatus.reasoningEffort, 'high');
+
+  const metaAfterSave = await (await fetch(`${app.baseUrl}/api/meta`)).json();
+  assert.equal(metaAfterSave.aiStatus.contextWindow, 1048576);
+  assert.equal(metaAfterSave.aiStatus.maxOutputTokens, 16384);
+  assert.equal(metaAfterSave.aiStatus.reasoningEffort, 'high');
+
+  // 3. 在线拉取模型列表（POST /api/ai/models）：分别测试 configId（库中密钥）与直传配置
+  const modelsByIdRes = await fetch(`${app.baseUrl}/api/ai/models`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ configId: created.config.id })
+  });
+  assert.equal(modelsByIdRes.status, 200);
+  const modelsById = await modelsByIdRes.json();
+  assert.equal(modelsById.ok, true, `configId 拉取模型应成功，实得: ${JSON.stringify(modelsById)}`);
+  assert.equal(modelsById.source, 'remote');
+  assert.deepEqual(modelsById.models, ['gpt-5', 'gpt-4.1', 'o4-mini']);
+
+  const modelsDirectRes = await fetch(`${app.baseUrl}/api/ai/models`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      provider: 'openai',
+      baseUrl: mockAi.baseUrl,
+      apiKey: 'sk-direct-fetch-models-999'
+    })
+  });
+  assert.equal(modelsDirectRes.status, 200);
+  const modelsDirect = await modelsDirectRes.json();
+  assert.equal(modelsDirect.ok, true);
+  assert.equal(modelsDirect.source, 'remote');
+  assert.deepEqual(modelsDirect.models, ['gpt-5', 'gpt-4.1', 'o4-mini']);
+  const lastModelReq = mockAi.requests[mockAi.requests.length - 1];
+  assert.equal(lastModelReq.headers.authorization, 'Bearer sk-direct-fetch-models-999', '直传配置应携带直传 API Key 拉取模型');
+
+  // 4. 构造 8 条同类（wealth / liuyao）历史已验卦，用于验证 1M vs 32K 上下文预算与策略优化请求体
+  for (let i = 1; i <= 8; i++) {
+    const dRes = await fetch(`${app.baseUrl}/api/divine`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'liuyao',
+        method: 'manual',
+        lines: [8, 6, 7, 7, 7, 7],
+        category: 'wealth',
+        question: `历史验卦样本-${i}`,
+        ganzhiOverride: { monthBranch: '申', dayGanZhi: '甲子' }
+      })
+    });
+    const c = await dRes.json();
+    await fetch(`${app.baseUrl}/api/readings/${encodeURIComponent(c.chartId)}/verify`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        outcome: i <= 4 ? 'inaccurate' : 'accurate',
+        accuracyScore: i <= 4 ? 2 : 5,
+        timingMatch: i <= 4 ? 'late' : 'exact',
+        actualEvent: `CASE-MARKER-${i} 实际应验记录`,
+        feedbackTags: i <= 4 ? ['应期偏晚', '忽视空破'] : ['应期准确'],
+        userNotes: `样本 ${i} 复盘笔记`
+      })
+    });
+  }
+
+  // 生成本次目标待解卦盘
+  const targetChart = await (await fetch(`${app.baseUrl}/api/divine`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'liuyao',
+      method: 'manual',
+      lines: [8, 6, 7, 7, 7, 7],
+      category: 'wealth',
+      question: '第四阶段上下文预算与无温度协议验证',
+      ganzhiOverride: { monthBranch: '申', dayGanZhi: '戊午' }
+    })
+  })).json();
+
+  // 5. 测试 reasoning_effort 400 优雅降级重试（同步模式 + SSE 流式模式）并校验 1M 注入 8 条关联验卦
+  rejectReasoningOnce = true;
+  const syncStartIdx = mockAi.requests.length;
+  const syncRes = await fetch(`${app.baseUrl}/api/ai/interpret`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chartId: targetChart.chartId, stream: false })
+  });
+  assert.equal(syncRes.status, 200, '当上游对 reasoning_effort 返回 400 时，同步解卦必须自动剥离重试成功');
+  const syncData = await syncRes.json();
+  assert.equal(syncData.contextWindow, 1048576);
+  assert.equal(syncData.maxOutputTokens, 16384);
+  assert.equal(syncData.reasoningEffort, 'high');
+  assert.ok(typeof syncData.latencyMs === 'number' && syncData.latencyMs >= 0);
+
+  const syncReqs = mockAi.requests.slice(syncStartIdx).filter((r) => r.path.includes('/chat/completions'));
+  assert.equal(syncReqs.length, 2, '400 降级重试应产生 2 次上游请求（首次带 reasoning_effort，次次剥离）');
+  assert.equal(syncReqs[0].body.reasoning_effort, 'high', '首次请求应按配置携带 reasoning_effort=high');
+  assert.equal(Object.hasOwn(syncReqs[1].body, 'reasoning_effort'), false, '400 重试请求必须已剥离 reasoning_effort');
+  const markersIn1M = (JSON.stringify(syncReqs[1].body.messages).match(/CASE-MARKER-\d+/g) || []).length;
+  assert.equal(markersIn1M, 8, `1M 上下文档位应注入全部 8 条同类验卦参考，实得 ${markersIn1M}`);
+
+  // SSE 流式模式也验证 400 自动剥离重试 + meta/done 含现代字段
+  const sseStartIdx = mockAi.requests.length;
+  const sseRes = await fetch(`${app.baseUrl}/api/ai/interpret`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chartId: targetChart.chartId, stream: true })
+  });
+  assert.equal(sseRes.status, 200);
+  const sseEvents = await consumeSseEvents(sseRes);
+  const metaEvt = sseEvents.find((e) => e.event === 'meta');
+  const doneEvt = sseEvents.find((e) => e.event === 'done');
+  assert.equal(metaEvt?.data?.contextWindow, 1048576);
+  assert.equal(metaEvt?.data?.reasoningEffort, 'high');
+  assert.ok(doneEvt && doneEvt.data.interpretation.includes('未传递过时 temperature'), 'SSE 400 自动剥离重试后应完整输出流式结果');
+  const sseReqs = mockAi.requests.slice(sseStartIdx).filter((r) => r.path.includes('/chat/completions'));
+  assert.equal(sseReqs.length, 2, 'SSE 流式遇 400 也应自动剥离 reasoning_effort 重试一次');
+  assert.equal(sseReqs[0].body.reasoning_effort, 'high');
+  assert.equal(Object.hasOwn(sseReqs[1].body, 'reasoning_effort'), false);
+
+  // 6. 切换至紧凑 32K 配置对比关联验卦注入量（必须明显少于 1M）
+  rejectReasoningOnce = false;
+  const compactCfg = await (await fetch(`${app.baseUrl}/api/ai/configs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: '紧凑 32K 本地档案',
+      provider: 'openai',
+      baseUrl: mockAi.baseUrl,
+      apiKey: savedKey,
+      model: 'gpt-4.1',
+      contextWindow: 32768,
+      maxOutputTokens: 4096,
+      reasoningEffort: 'auto',
+      isActive: true
+    })
+  })).json();
+  assert.equal(compactCfg.config.contextWindow, 32768);
+
+  const compactStartIdx = mockAi.requests.length;
+  const compactRes = await fetch(`${app.baseUrl}/api/ai/interpret`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chartId: targetChart.chartId, stream: false })
+  });
+  assert.equal(compactRes.status, 200);
+  const compactReq = mockAi.requests.slice(compactStartIdx).find((r) => r.path.includes('/chat/completions'));
+  const markersIn32K = (JSON.stringify(compactReq.body.messages).match(/CASE-MARKER-\d+/g) || []).length;
+  assert.equal(markersIn32K, 3, `32K 紧凑上下文应仅注入 3 条同类验卦参考，实得 ${markersIn32K}`);
+  assert.ok(markersIn1M > markersIn32K, `1M 注入验卦数 (${markersIn1M}) 必须大于 32K (${markersIn32K})`);
+
+  // 7. 调用 /api/strategy/optimize (AI 驱动)，同样校验绝不发送 temperature
+  const optRes = await fetch(`${app.baseUrl}/api/strategy/optimize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ triggerType: 'manual', apply: false, preferAi: true })
+  });
+  assert.equal(optRes.status, 200);
+  const optData = await optRes.json();
+  assert.equal(optData.analyzerMode, 'ai');
+
+  // 8. 验证 SSE 流式生成中途通过客户端 AbortController 实时中断，且半截输出不会误写入 SQLite
+  const beforeAbortCount = (await (await fetch(`${app.baseUrl}/api/readings/${encodeURIComponent(targetChart.chartId)}`)).json()).interpretations.length;
+  const abortCtrl = new AbortController();
+  try {
+    const abortRes = await fetch(`${app.baseUrl}/api/ai/interpret`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chartId: targetChart.chartId, stream: true }),
+      signal: abortCtrl.signal
+    });
+    const reader = abortRes.body.getReader();
+    await reader.read();
+    abortCtrl.abort();
+    await reader.cancel().catch(() => {});
+  } catch (err) {
+    assert.equal(err.name, 'AbortError');
+  }
+  await new Promise((r) => setTimeout(r, 120));
+  const afterAbortCount = (await (await fetch(`${app.baseUrl}/api/readings/${encodeURIComponent(targetChart.chartId)}`)).json()).interpretations.length;
+  assert.equal(afterAbortCount, beforeAbortCount, 'SSE 中途停止生成不得将半截文本误写入 ai_interpretations');
+
+  // 9. 全面断言本次捕获的每一条 /chat/completions 请求体均不含过时 temperature 字段
+  const chatRequests = mockAi.requests.filter((r) => r.path.includes('/chat/completions'));
+  assert.ok(chatRequests.length >= 6, `应捕获足够样本验证协议请求体，实得 ${chatRequests.length}`);
+  for (const [idx, reqItem] of chatRequests.entries()) {
+    assert.equal(
+      Object.hasOwn(reqItem.body, 'temperature'),
+      false,
+      `第 ${idx + 1} 次 /chat/completions 请求体严禁包含过时 temperature 字段，实际 body keys: ${Object.keys(reqItem.body).join(', ')}`
+    );
+  }
+});

@@ -264,7 +264,10 @@ export async function main(argv = process.argv.slice(2)) {
         console.log(JSON.stringify(aiResult, null, 2));
         return;
       }
-      console.log(`【AI 同盘解卦】原盘 ${aiResult.chartId} | 模型=${aiResult.provider}/${aiResult.model} | 策略 v${aiResult.strategyVersion?.version ?? 1}`);
+      const ctxLabel = aiResult.contextWindow >= 1048576
+        ? `${Math.round(aiResult.contextWindow / 1048576)}M`
+        : `${Math.round(aiResult.contextWindow / 1024)}K`;
+      console.log(`【AI 同盘解卦】原盘 ${aiResult.chartId} | 模型=${aiResult.provider}/${aiResult.model} | 上下文=${ctxLabel} | 思考深度=${aiResult.reasoningEffort} | 策略 v${aiResult.strategyVersion?.version ?? 1} | 耗时 ${aiResult.latencyMs}ms`);
       console.log(aiResult.interpretation.content);
       return;
     }
@@ -322,7 +325,10 @@ export async function main(argv = process.argv.slice(2)) {
         output += `\n\n[已存入 SQLite 卦簿：${chart.chartId}（${db.dbPath}）]`;
       }
       if (aiResult) {
-        output += `\n\n══════════════════════════════════════════════════════════════\n【AI 深度解卦】（${aiResult.provider}/${aiResult.model} · 策略 v${aiResult.strategyVersion?.version ?? 1}）\n${aiResult.interpretation.content}`;
+        const ctxLabel = aiResult.contextWindow >= 1048576
+          ? `${Math.round(aiResult.contextWindow / 1048576)}M`
+          : `${Math.round(aiResult.contextWindow / 1024)}K`;
+        output += `\n\n══════════════════════════════════════════════════════════════\n【AI 深度解卦】（${aiResult.provider}/${aiResult.model} · 上下文 ${ctxLabel} · 思考深度 ${aiResult.reasoningEffort} · 策略 v${aiResult.strategyVersion?.version ?? 1} · ${aiResult.latencyMs}ms）\n${aiResult.interpretation.content}`;
       }
     }
 

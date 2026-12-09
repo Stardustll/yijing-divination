@@ -22,7 +22,7 @@
 4. **经过程序校验的零幻觉古籍语料**：
    - 内置 `src/data/` 四大静态 JSON 底座（八卦类象与纳甲、64 卦 384 爻 + 乾用九/坤用六经传原文与古注白话精解、60 甲子与干支规则、10 大占问类别用神与古诀），经全量不变量验证与 **6 个《增删卜易》/《卜筮正宗》真实古例**端到端自动化回归。
 5. **直连 AI 深度解卦 + 原生 SQLite 持久化 + 策略自优化闭环**：
-   - **多服务商 AI 直解与同盘追问**：原生支持 DeepSeek、OpenAI、通义千问、智谱 GLM、Kimi、Ollama 本地模型、Anthropic Claude、Google Gemini 与任意 OpenAI 兼容网关，支持 SSE 实时流式解卦、基于原盘 `chartId` 的多轮追问持久化，以及离线本地策略规则深度推演兜底；
+   - **多服务商现代化 AI 直解与同盘追问**：原生支持 DeepSeek、OpenAI、Google Gemini、Anthropic Claude、通义千问、智谱 GLM、Kimi、Ollama 本地模型与任意 OpenAI 兼容网关；遵循现代旗舰/推理模型接口规范（默认不发送过时 `temperature`，支持在线拉取模型列表、`1M / 512K / 256K / 128K / 64K / 32K` 上下文窗口预设并按窗口自动扩展多轮追问与同类验卦参考预算、`自动 / 4K~64K` 输出上限与思考深度 400 优雅降级、SSE 流式实时输出与中断停止），以及离线本地策略规则深度推演兜底；
    - **Node 24 原生 SQLite 数据库持久化**（`data/yijing.db`，支持 `YIJING_DB_PATH` 覆盖）：6 张规范化表存储卦盘、AI 多轮对话、结构化验卦反馈、AI 服务配置（对外严格掩码脱敏）、策略演进版本与优化诊断日志，支持一键迁移旧版 `localStorage` 卦簿；
    - **基于本地验卦反馈的策略针对性优化**：统计各流派/占类准确率、应期偏早/吻合/偏晚分布与高频反馈标签，由 AI（或离线统计优化器）生成带字段级 Diff 对比的策略优化提案，经安全上下界裁剪后支持先审阅再采纳、版本演进对比与任意历史版本一键回滚，**绝对锁定古籍经文、纳甲世应、起卦概率、节气天文与流派隔离铁律不可篡改**。
 6. **同源双形态交付**：
@@ -59,8 +59,9 @@ npm start
 node src/server.mjs
 # 指定自定义端口或 SQLite 数据库路径：
 node src/server.mjs --port 3864 --db ./data/yijing.db
-# 亦可通过环境变量预配 SQLite 路径与默认外部 AI 服务：
+# 亦可通过环境变量预配 SQLite 路径与现代化外部 AI 服务：
 # YIJING_DB_PATH / YIJING_AI_PROVIDER / YIJING_AI_BASE_URL / YIJING_AI_API_KEY / YIJING_AI_MODEL
+# YIJING_AI_CONTEXT_WINDOW（如 1048576 或 1m / 512k）/ YIJING_AI_MAX_OUTPUT_TOKENS / YIJING_AI_REASONING_EFFORT（auto/low/medium/high/off）
 ```
 
 浏览器访问 **`http://127.0.0.1:3864`** 即可进入宣纸松烟美学交互工作台（支持一键切换暗夜曜墨素银主题）：
@@ -191,7 +192,7 @@ node src/cli.mjs --strategy-rollback 1
 | 方法与路径 | 用途说明 |
 | :--- | :--- |
 | `GET /api/health` | 服务健康检查 |
-| `GET /api/meta` | 返回占问类别、八卦、64 卦摘要、典籍、流派说明，以及 `feedbackTags`、`providerPresets`、`immutableLaws`、`activeStrategy`、`aiStatus` |
+| `GET /api/meta` | 返回占问类别、八卦、64 卦摘要、典籍、流派说明，以及 `feedbackTags`、`providerPresets`、`aiPresets`（上下文窗口/输出上限/思考深度预设）、`immutableLaws`、`activeStrategy`、`aiStatus` |
 | `GET /api/hexagram/:number` | 返回文王序 `1..64` 指定卦的完整经传原文、静态纳甲排盘及互/错/综卦摘要 |
 | `POST /api/cast-step` | 单爻 CSPRNG 真随机摇钱/大衍分策过程 |
 | `POST /api/divine` | 依当前 SQLite 激活策略排盘并默认落盘（`save: false` 跳过存库），返回完整盘面、`strategy` 与 `saved` 标记 |
@@ -203,11 +204,12 @@ node src/cli.mjs --strategy-rollback 1
 | `PUT /api/readings/:chartId/verify` | 保存/更新本地验卦结果与用户反馈标签，返回 `{ verification, analytics, suggestOptimize }` |
 | `GET /api/analytics` | 返回全量验卦统计、流派/占类准确率、应期分布、高频反馈标签与策略版本对比 |
 | `GET /api/ai/configs` | 获取全部 AI 服务配置（API Key 严格掩码脱敏） |
-| `POST /api/ai/configs` | 新增或更新 AI 服务配置（编辑留空或传掩码保留原库密钥，支持 `isActive`） |
+| `POST /api/ai/configs` | 新增或更新现代化 AI 服务配置（支持 `contextWindow` / `maxOutputTokens` / `reasoningEffort`，编辑留空或传掩码保留原库密钥，支持 `isActive`） |
 | `POST /api/ai/configs/:id/activate` | 切换激活指定 AI 服务配置 |
 | `DELETE /api/ai/configs/:id` | 删除指定 AI 服务配置 |
-| `POST /api/ai/test` | 探测待测或当前激活 AI 服务连通性与响应延迟 |
-| `POST /api/ai/interpret` | 直连 AI 深度解卦与同盘多轮追问；`stream: true` 时返回 SSE（`meta`/`delta`/`done`/`error`），`stream: false` 返回 JSON，对话自动留库 |
+| `POST /api/ai/models` | 在线拉取服务商可用模型列表（支持传 `id`/`configId` 自动复用库中密钥，兼容 OpenAI `/models`、Ollama `/api/tags`、Gemini、Anthropic） |
+| `POST /api/ai/test` | 探测待测或当前激活 AI 服务连通性与响应延迟（不发送过时 `temperature`） |
+| `POST /api/ai/interpret` | 直连 AI 深度解卦与同盘多轮追问；`stream: true` 时返回 SSE（`meta`/`delta`/`done`/`error`，支持客户端断开实时中止上游流并在事件中返回 `contextWindow`/`reasoningEffort`/`maxOutputTokens`/`latencyMs`），对话自动留库 |
 | `GET /api/strategy/current` | 获取当前激活策略、不可篡改古法铁律与参数安全边界 |
 | `GET /api/strategy/versions` | 获取全部策略演进版本列表 |
 | `PUT /api/strategy/current` | 人工微调策略，经 `validateAndClampStrategyPatch` 安全裁剪后生成并激活新版本 |

@@ -143,18 +143,23 @@ function buildCompactChartFacts(chart) {
  * @param {Array<object>} [options.history=[]] 已有同盘对话记录
  * @param {string} [options.followUpQuestion=''] 本轮追问文本
  * @param {Array<object>} [options.relatedCases=[]] 本地数据库同类历史已验卦摘要
+ * @param {number} [options.contextWindow=131072] 当前模型上下文窗口大小（tokens），用于动态控制多轮历史与关联验卦注入预算
  * @returns {{ systemPrompt: string, messages: Array<{ role: string, content: string }>, appliedGuidelines: Array<object> }} 完整对话请求载荷
  */
 export function buildDirectReadingMessages(chart, strategyProfile, {
   history = [],
   followUpQuestion = '',
-  relatedCases = []
+  relatedCases = [],
+  contextWindow = 131072
 } = {}) {
   const cfg = strategyProfile?.config || DEFAULT_STRATEGY_CONFIG;
   const style = cfg.aiReadingStyle || DEFAULT_STRATEGY_CONFIG.aiReadingStyle;
   const appliedGuidelines = (style.customGuidelines || []).filter(
     (g) => g && (g.scope === 'all' || g.scope === chart.mode)
   );
+  const maxHistoryRounds = contextWindow >= 262144 ? 24 : (contextWindow >= 131072 ? 12 : 6);
+  const maxRelatedCases = contextWindow >= 262144 ? 8 : (contextWindow >= 131072 ? 5 : 3);
+  const caseNoteLimit = contextWindow >= 262144 ? 300 : (contextWindow >= 131072 ? 160 : 80);
 
   const modeRules = [];
   if (chart.mode === 'liuyao') {
@@ -234,10 +239,14 @@ export function buildDirectReadingMessages(chart, strategyProfile, {
   ];
 
   if (relatedCases.length > 0) {
-    const caseLines = relatedCases.slice(0, 3).map((c) => {
+    const caseLines = relatedCases.slice(0, maxRelatedCases).map((c) => {
       const tagStr = c.feedbackTags?.length ? `标签：[${c.feedbackTags.join('、')}]` : '';
       const timingStr = c.timingMatch && c.timingMatch !== 'na' ? `应期：${c.timingMatch}` : '';
-      const noteStr = c.userNotes || c.actualEvent ? `复盘：${(c.actualEvent || c.userNotes).slice(0, 80)}` : '';
+      const detailParts = [c.actualEvent, c.userNotes].filter(Boolean);
+      const mergedNote = detailParts.length > 1 && detailParts[0] !== detailParts[1]
+        ? `${detailParts[0]}（${detailParts[1]}）`
+        : (detailParts[0] || '');
+      const noteStr = mergedNote ? `复盘：${mergedNote.slice(0, caseNoteLimit)}` : '';
       return `- ${c.chartId}（${c.mode}/${c.categoryName}，${c.benName}${c.bianName ? '之' + c.bianName : ''}）：结果=${c.outcome} ${timingStr} ${tagStr} ${noteStr}`.trim();
     });
     initialUserParts.push(
@@ -258,11 +267,12 @@ export function buildDirectReadingMessages(chart, strategyProfile, {
   );
 
   const messages = [{ role: 'user', content: initialUserParts.join('\n') }];
+  const recentHistory = history
+    .filter((item) => item.role === 'user' || item.role === 'assistant')
+    .slice(-(maxHistoryRounds * 2));
 
-  for (const item of history) {
-    if (item.role === 'user' || item.role === 'assistant') {
-      messages.push({ role: item.role, content: item.content });
-    }
+  for (const item of recentHistory) {
+    messages.push({ role: item.role, content: item.content });
   }
 
   const trimmedFollowUp = String(followUpQuestion || '').trim();
@@ -424,7 +434,8 @@ function buildLocalRuleInterpretation(chart, strategyProfile, { followUpQuestion
  * @param {boolean} [options.allowLocalFallback=false] 无外部 AI 配置时是否允许回退至本地正统规则深度推演
  * @param {boolean} [options.stream=false] 是否启用流式输出
  * @param {(delta: string) => void} [options.onDelta] 流式增量文本回调
- * @returns {Promise<object>} 完整解卦结果、所用模型/策略及更新后的同盘历史对话
+ * @param {AbortSignal} [options.signal] 外部中止信号（用于实时停止流式生成）
+ * @returns {Promise<object>} 完整解卦结果、所用模型/上下文参数/策略/耗时及更新后的同盘历史对话
  */
 export async function interpretReading(db, {
   chartId,
@@ -433,8 +444,10 @@ export async function interpretReading(db, {
   aiConfigOverride,
   allowLocalFallback = false,
   stream = false,
-  onDelta
+  onDelta,
+  signal
 } = {}) {
+  const startedAt = Date.now();
   const targetId = chartId || chart?.chartId;
   let record = targetId ? db.getReading(targetId) : null;
 
@@ -449,16 +462,11 @@ export async function interpretReading(db, {
   const activeChart = record.chart;
   const activeStrategy = db.getActiveStrategy();
   const history = record.interpretations || [];
-  const analytics = db.getVerificationAnalytics();
-  const relatedCases = analytics.recentVerifiedCases
-    .filter((c) => c.chartId !== activeChart.chartId && (c.categoryId === activeChart.category?.id || c.mode === activeChart.mode))
-    .slice(0, 3);
-
   const aiConfig = resolveActiveAiConfig(db, aiConfigOverride);
   const useLocal = aiConfig?.provider === 'local-rule' || (!aiConfig && allowLocalFallback);
 
   if (!aiConfig && !allowLocalFallback) {
-    throw new Error('尚未配置并激活外部 AI 服务；请先在「策略演进」中配置 AI 服务，或点击使用本地策略规则推演');
+    throw new Error('尚未配置并激活外部 AI 服务；请先在右上角 AI 快捷抽屉或「策略演进」中配置 AI 服务，或点击使用本地策略规则推演');
   }
 
   if (!useLocal) {
@@ -468,10 +476,25 @@ export async function interpretReading(db, {
     }
   }
 
+  const contextWindow = useLocal ? 1048576 : (aiConfig.contextWindow || 1048576);
+  const maxOutputTokens = useLocal ? 0 : (aiConfig.maxOutputTokens ?? 8192);
+  const reasoningEffort = useLocal ? 'off' : (aiConfig.reasoningEffort || 'auto');
+  const maxRelatedCases = contextWindow >= 262144 ? 8 : (contextWindow >= 131072 ? 5 : 3);
+
+  const analytics = db.getVerificationAnalytics();
+  const relatedCases = analytics.recentVerifiedCases
+    .filter((c) => c.chartId !== activeChart.chartId && (c.categoryId === activeChart.category?.id || c.mode === activeChart.mode))
+    .sort((a, b) => {
+      const scoreA = (a.categoryId === activeChart.category?.id ? 2 : 0) + (a.mode === activeChart.mode ? 1 : 0);
+      const scoreB = (b.categoryId === activeChart.category?.id ? 2 : 0) + (b.mode === activeChart.mode ? 1 : 0);
+      return scoreB - scoreA;
+    })
+    .slice(0, maxRelatedCases);
+
   const { systemPrompt, messages, appliedGuidelines } = buildDirectReadingMessages(
     activeChart,
     activeStrategy,
-    { history, followUpQuestion, relatedCases }
+    { history, followUpQuestion, relatedCases, contextWindow }
   );
 
   let replyText = '';
@@ -486,6 +509,9 @@ export async function interpretReading(db, {
     if (stream && onDelta) {
       const chunkSize = 48;
       for (let i = 0; i < replyText.length; i += chunkSize) {
+        if (signal?.aborted) {
+          throw new DOMException('AI 流式生成已中止', 'AbortError');
+        }
         onDelta(replyText.slice(i, i + chunkSize));
       }
     }
@@ -494,20 +520,26 @@ export async function interpretReading(db, {
       ? await streamAiCompletion(aiConfig, {
         systemPrompt,
         messages,
-        temperature: aiConfig.temperature,
-        maxTokens: aiConfig.maxTokens,
-        onDelta
+        maxOutputTokens,
+        reasoningEffort,
+        onDelta,
+        signal
       })
       : await callAiCompletion(aiConfig, {
         systemPrompt,
         messages,
-        temperature: aiConfig.temperature,
-        maxTokens: aiConfig.maxTokens
+        maxOutputTokens,
+        reasoningEffort,
+        signal
       });
     replyText = res.text;
     usage = res.usage;
     provider = res.provider || aiConfig.provider;
     model = res.model || aiConfig.model;
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException('AI 流式生成已中止', 'AbortError');
   }
 
   const trimmedQuestion = String(followUpQuestion || '').trim();
@@ -532,6 +564,10 @@ export async function interpretReading(db, {
     promptSnapshot: JSON.stringify({
       systemPrompt,
       messageCount: messages.length,
+      relatedCaseCount: relatedCases.length,
+      contextWindow,
+      maxOutputTokens,
+      reasoningEffort,
       appliedGuidelineIds: appliedGuidelines.map((g) => g.id)
     }),
     usage
@@ -542,6 +578,10 @@ export async function interpretReading(db, {
     interpretation: savedAssistant,
     provider,
     model,
+    contextWindow,
+    maxOutputTokens,
+    reasoningEffort,
+    latencyMs: Date.now() - startedAt,
     strategyVersion: activeStrategy
       ? { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name }
       : null,

@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_STRATEGY_CONFIG } from '../ai/strategy-schema.mjs';
+import { PROVIDER_PRESETS } from '../ai/provider.mjs';
 
 const LEGACY_STATUS_MAP = {
   '待验': 'pending',
@@ -18,6 +19,7 @@ const LEGACY_STATUS_MAP = {
 const VALID_OUTCOMES = new Set(['pending', 'accurate', 'partial', 'inaccurate']);
 const VALID_TIMING = new Set(['early', 'exact', 'late', 'missed', 'na']);
 const POSITIVE_ONLY_TAGS = new Set(['用神准确', '应期准确', '细节精准']);
+const VALID_REASONING_EFFORTS = new Set(['auto', 'low', 'medium', 'high', 'off']);
 
 /**
  * 解析默认 SQLite 数据库文件路径（支持环境变量 YIJING_DB_PATH 覆盖及 :memory: 内存库）。
@@ -145,6 +147,9 @@ function formatOptimizationRow(row) {
 function formatAiConfigRow(row, includeSecret = false) {
   if (!row) return null;
   const rawKey = row.api_key || '';
+  const maxOutputTokens = row.max_output_tokens !== null && row.max_output_tokens !== undefined
+    ? Number(row.max_output_tokens)
+    : Number(row.max_tokens ?? 8192);
   return {
     id: Number(row.id),
     name: row.name,
@@ -153,8 +158,11 @@ function formatAiConfigRow(row, includeSecret = false) {
     apiKey: includeSecret ? rawKey : maskApiKey(rawKey),
     hasApiKey: Boolean(rawKey),
     model: row.model,
-    temperature: Number(row.temperature),
-    maxTokens: Number(row.max_tokens),
+    contextWindow: Number(row.context_window || 1048576),
+    maxOutputTokens,
+    maxTokens: maxOutputTokens,
+    reasoningEffort: VALID_REASONING_EFFORTS.has(row.reasoning_effort) ? row.reasoning_effort : 'auto',
+    temperature: row.temperature === null || row.temperature === undefined ? null : Number(row.temperature),
     isActive: Boolean(row.is_active),
     createdAt: row.created_at,
     updatedAt: row.updated_at
@@ -259,8 +267,11 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       base_url TEXT NOT NULL DEFAULT '',
       api_key TEXT NOT NULL DEFAULT '',
       model TEXT NOT NULL DEFAULT '',
-      temperature REAL NOT NULL DEFAULT 0.4,
-      max_tokens INTEGER NOT NULL DEFAULT 2200,
+      temperature REAL DEFAULT NULL,
+      max_tokens INTEGER NOT NULL DEFAULT 8192,
+      context_window INTEGER NOT NULL DEFAULT 1048576,
+      max_output_tokens INTEGER NOT NULL DEFAULT 8192,
+      reasoning_effort TEXT NOT NULL DEFAULT 'auto',
       is_active INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -270,6 +281,23 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     CREATE INDEX IF NOT EXISTS idx_readings_mode_cat ON readings(mode, category_id);
     CREATE INDEX IF NOT EXISTS idx_ai_interp_chart ON ai_interpretations(chart_id, id);
   `);
+
+  // 旧版 SQLite 数据库无损平滑迁移：自动补齐现代化 AI 配置列并同步历史 max_tokens
+  const aiConfigInfo = sqlite.prepare('PRAGMA table_info(ai_configs)').all();
+  const aiConfigCols = new Set(aiConfigInfo.map((c) => c.name));
+  const legacyTempNotNull = Boolean(aiConfigInfo.find((c) => c.name === 'temperature')?.notnull);
+  if (!aiConfigCols.has('context_window')) {
+    sqlite.exec('ALTER TABLE ai_configs ADD COLUMN context_window INTEGER NOT NULL DEFAULT 1048576');
+  }
+  if (!aiConfigCols.has('max_output_tokens')) {
+    sqlite.exec('ALTER TABLE ai_configs ADD COLUMN max_output_tokens INTEGER NOT NULL DEFAULT 8192');
+    if (aiConfigCols.has('max_tokens')) {
+      sqlite.exec('UPDATE ai_configs SET max_output_tokens = max_tokens WHERE max_tokens IS NOT NULL');
+    }
+  }
+  if (!aiConfigCols.has('reasoning_effort')) {
+    sqlite.exec("ALTER TABLE ai_configs ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'auto'");
+  }
 
   // 首次建表自动写入 v1 正统基线策略并激活
   const strategyCount = Number(sqlite.prepare('SELECT COUNT(*) AS cnt FROM strategy_profiles').get().cnt);
@@ -971,32 +999,83 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     }
 
     const now = new Date().toISOString();
+    const preset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.custom;
     const baseUrl = String(data.baseUrl ?? existing?.base_url ?? '').trim();
     const model = String(data.model ?? existing?.model ?? '').trim();
-    const temperature = Number.isFinite(Number(data.temperature))
+
+    const rawCtx = data.contextWindow;
+    const contextWindow = rawCtx !== undefined && rawCtx !== null && rawCtx !== '' && Number.isFinite(Number(rawCtx))
+      ? Math.min(10485760, Math.max(4096, Math.round(Number(rawCtx))))
+      : (existing && existing.context_window ? Number(existing.context_window) : (preset.defaultContextWindow ?? 1048576));
+
+    const hasMaxOut = data.maxOutputTokens !== undefined && data.maxOutputTokens !== null && data.maxOutputTokens !== '';
+    const hasLegacyMax = data.maxTokens !== undefined && data.maxTokens !== null && data.maxTokens !== '';
+    const rawMaxOut = hasMaxOut ? Number(data.maxOutputTokens) : (hasLegacyMax ? Number(data.maxTokens) : NaN);
+    const maxOutputTokens = Number.isFinite(rawMaxOut)
+      ? (Math.round(rawMaxOut) <= 0 ? 0 : Math.min(262144, Math.max(128, Math.round(rawMaxOut))))
+      : (existing
+        ? Number(existing.max_output_tokens ?? existing.max_tokens ?? 8192)
+        : (preset.defaultMaxOutputTokens ?? 8192));
+
+    const rawEffort = String(data.reasoningEffort || '').trim().toLowerCase();
+    const reasoningEffort = VALID_REASONING_EFFORTS.has(rawEffort)
+      ? rawEffort
+      : (existing && VALID_REASONING_EFFORTS.has(existing.reasoning_effort)
+        ? existing.reasoning_effort
+        : (preset.defaultReasoningEffort || 'auto'));
+
+    const hasExplicitTemp = data.temperature !== undefined && data.temperature !== null && data.temperature !== '' && Number.isFinite(Number(data.temperature));
+    const temperature = hasExplicitTemp
       ? Math.min(2, Math.max(0, Number(data.temperature)))
-      : (existing ? Number(existing.temperature) : 0.4);
-    const maxTokens = Number.isFinite(Number(data.maxTokens))
-      ? Math.min(32768, Math.max(128, Math.round(Number(data.maxTokens))))
-      : (existing ? Number(existing.max_tokens) : 2200);
+      : (legacyTempNotNull ? (existing?.temperature ?? 0.4) : null);
 
     if (existing) {
       const nextActive = data.isActive === undefined ? existing.is_active : (data.isActive ? 1 : 0);
       sqlite.prepare(`
         UPDATE ai_configs
         SET name = ?, provider = ?, base_url = ?, api_key = ?, model = ?,
-            temperature = ?, max_tokens = ?, is_active = ?, updated_at = ?
+            temperature = ?, max_tokens = ?, context_window = ?, max_output_tokens = ?,
+            reasoning_effort = ?, is_active = ?, updated_at = ?
         WHERE id = ?
-      `).run(name, provider, baseUrl, finalApiKey, model, temperature, maxTokens, nextActive, now, existing.id);
+      `).run(
+        name,
+        provider,
+        baseUrl,
+        finalApiKey,
+        model,
+        temperature,
+        maxOutputTokens,
+        contextWindow,
+        maxOutputTokens,
+        reasoningEffort,
+        nextActive,
+        now,
+        existing.id
+      );
       return getAiConfigById(existing.id, { includeSecret: false });
     }
 
     const res = sqlite.prepare(`
       INSERT INTO ai_configs (
         name, provider, base_url, api_key, model,
-        temperature, max_tokens, is_active, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(name, provider, baseUrl, finalApiKey, model, temperature, maxTokens, shouldActivate ? 1 : 0, now, now);
+        temperature, max_tokens, context_window, max_output_tokens,
+        reasoning_effort, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      name,
+      provider,
+      baseUrl,
+      finalApiKey,
+      model,
+      temperature,
+      maxOutputTokens,
+      contextWindow,
+      maxOutputTokens,
+      reasoningEffort,
+      shouldActivate ? 1 : 0,
+      now,
+      now
+    );
 
     return getAiConfigById(res.lastInsertRowid, { includeSecret: false });
   });

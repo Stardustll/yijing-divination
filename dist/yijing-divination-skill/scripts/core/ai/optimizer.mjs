@@ -411,6 +411,7 @@ export async function runStrategyOptimization(db, {
       '}'
     ].join('\n');
 
+    const caseBudget = (aiConfig.contextWindow || 0) >= 262144 ? 25 : 12;
     const userPayload = {
       currentStrategyVersion: currentStrategy.version,
       currentStrategyConfig: currentStrategy.config,
@@ -427,7 +428,7 @@ export async function runStrategyOptimization(db, {
         byCategory: analytics.byCategory,
         byStrategyVersion: analytics.byStrategyVersion
       },
-      verifiedCases: verifiedCases.slice(0, 20).map((c) => ({
+      verifiedCases: verifiedCases.slice(0, caseBudget).map((c) => ({
         chartId: c.chartId,
         mode: c.mode,
         categoryId: c.categoryId,
@@ -449,8 +450,8 @@ export async function runStrategyOptimization(db, {
       const aiRes = await callAiCompletion(aiConfig, {
         systemPrompt,
         messages: [{ role: 'user', content: JSON.stringify(userPayload, null, 2) }],
-        temperature: 0.25,
-        maxTokens: 2400,
+        maxOutputTokens: aiConfig.maxOutputTokens,
+        reasoningEffort: aiConfig.reasoningEffort,
         responseFormatJson: true
       });
       const parsed = parseAiJsonObject(aiRes.text);
