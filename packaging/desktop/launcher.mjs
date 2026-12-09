@@ -5,7 +5,7 @@
  * 并以独立桌面应用窗口打开界面（支持 --no-browser / --port / --db 参数供 CI 冒烟与脚本调用）。
  */
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ import { createAppServer } from '../../src/server.mjs';
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 3864;
+const BUNDLED_APP_CONFIG_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'app-config.json');
 
 /**
  * 按当前操作系统规范解析桌面版默认本地 SQLite 数据库路径（支持 CLI --db 与 YIJING_DB_PATH 覆盖）。
@@ -37,15 +38,16 @@ export function resolveDesktopDbPath(overridePath) {
 }
 
 /**
- * 解析桌面启动器命令行参数（支持 --port、--host、--db、--no-browser）。
+ * 解析桌面启动器命令行参数（支持 --port、--host、--db、--cloud-url、--no-browser）。
  *
  * @param {string[]} argv 命令行参数切片
- * @returns {{ host: string, port: number, dbPath: string, openBrowser: boolean }} 解析后的启动配置
+ * @returns {{ host: string, port: number, dbPath: string, cloudServerUrl: string, openBrowser: boolean }} 解析后的启动配置
  */
 function parseLauncherArgs(argv) {
   let cliPort;
   let cliHost;
   let cliDbPath;
+  let cliCloudUrl;
   let openBrowser = true;
 
   for (let i = 0; i < argv.length; i++) {
@@ -57,6 +59,14 @@ function parseLauncherArgs(argv) {
     else if (arg.startsWith('--host=')) cliHost = arg.slice(7);
     else if (arg === '--db') cliDbPath = argv[++i];
     else if (arg.startsWith('--db=')) cliDbPath = arg.slice(5);
+    else if (arg === '--cloud-url') cliCloudUrl = argv[++i];
+    else if (arg.startsWith('--cloud-url=')) cliCloudUrl = arg.slice(12);
+  }
+
+  let bundledCloudUrl = '';
+  if (!cliCloudUrl && !process.env.YIJING_CLOUD_URL && existsSync(BUNDLED_APP_CONFIG_PATH)) {
+    const parsedCfg = JSON.parse(readFileSync(BUNDLED_APP_CONFIG_PATH, 'utf8'));
+    bundledCloudUrl = String(parsedCfg?.cloudServerUrl || '').trim();
   }
 
   const envPort = process.env.PORT !== undefined && process.env.PORT !== '' ? Number(process.env.PORT) : undefined;
@@ -64,6 +74,7 @@ function parseLauncherArgs(argv) {
     host: cliHost || process.env.HOST || DEFAULT_HOST,
     port: cliPort !== undefined ? cliPort : (envPort !== undefined ? envPort : DEFAULT_PORT),
     dbPath: resolveDesktopDbPath(cliDbPath),
+    cloudServerUrl: String(cliCloudUrl ?? process.env.YIJING_CLOUD_URL ?? bundledCloudUrl).trim().replace(/\/+$/, ''),
     openBrowser
   };
 }
@@ -137,12 +148,13 @@ export function openDesktopWindow(url) {
 }
 
 /**
- * 启动易道卷宗桌面运行版：初始化数据目录、拉起本地服务、注册优雅退出信号并按需弹出桌面窗口。
+ * 启动易道卷宗桌面运行版：初始化数据目录、拉起本地服务（runtimeMode: 'desktop'）、注册优雅退出信号并按需弹出桌面窗口。
  *
  * @param {object} [options] 可选编程启动参数
  * @param {string} [options.host] 监听主机
  * @param {number} [options.port] 首选端口
  * @param {string} [options.dbPath] SQLite 数据库路径
+ * @param {string} [options.cloudServerUrl] 可选部署预配置云端同步服务器基址
  * @param {boolean} [options.openBrowser] 是否自动打开桌面窗口
  * @returns {Promise<{ server: import('node:http').Server, host: string, port: number, url: string, dbPath: string }>} 运行句柄
  */
@@ -151,6 +163,7 @@ export async function launchDesktopApp(options = {}) {
   const host = options.host ?? parsed.host;
   const requestedPort = options.port ?? parsed.port;
   const dbPath = options.dbPath ? resolveDesktopDbPath(options.dbPath) : parsed.dbPath;
+  const cloudServerUrl = options.cloudServerUrl ?? parsed.cloudServerUrl;
   const openBrowser = options.openBrowser ?? parsed.openBrowser;
 
   if (dbPath !== ':memory:') {
@@ -161,7 +174,8 @@ export async function launchDesktopApp(options = {}) {
     host,
     port: requestedPort,
     dbPath,
-    runtimeMode: 'local-app'
+    runtimeMode: 'desktop',
+    cloudServerUrl
   });
 
   const actualPort = await listenWithPortFallback(server, host, requestedPort);

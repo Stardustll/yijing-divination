@@ -189,17 +189,23 @@ function buildAiStatus(db) {
 
 /**
  * 创建易学排盘、多租户 SQLite、账号认证、双向云同步、本机 Harness Skill 安装与 AI 直解 HTTP 服务实例。
- * 支持注入 dbPath（默认 getDefaultDbPath()）与 runtimeMode（'local-app' | 'cloud-server'），并在 server.close() 时优雅关闭数据库。
+ * 支持注入 dbPath（默认 getDefaultDbPath()）、runtimeMode（'web-server' | 'desktop' | 'local-app' | 'cloud-server'）
+ * 与部署预配置的 cloudServerUrl（默认读取环境变量 YIJING_CLOUD_URL），并在 server.close() 时优雅关闭数据库。
  *
  * @param {object} [options] 服务配置选项
  * @param {string} [options.dbPath] 可选 SQLite 数据库文件路径
- * @param {'local-app'|'cloud-server'} [options.runtimeMode] 运行模式（默认 local-app，环境变量 YIJING_SERVER_MODE=cloud 时为 cloud-server）
- * @returns {import('node:http').Server} Node HTTP Server 实例（附带 server.db 与 server.runtimeMode）
+ * @param {'web-server'|'desktop'|'local-app'|'cloud-server'} [options.runtimeMode] 运行模式（默认 web-server；桌面启动器传 desktop；YIJING_SERVER_MODE=cloud 时为 cloud-server）
+ * @param {string} [options.cloudServerUrl] 可选部署预配置云端同步服务器基址
+ * @returns {import('node:http').Server} Node HTTP Server 实例（附带 server.db、server.runtimeMode 与 server.cloudServerUrl）
  */
 export function createAppServer(options = {}) {
   const db = createDatabase(options.dbPath || getDefaultDbPath());
-  const envMode = process.env.YIJING_SERVER_MODE === 'cloud' ? 'cloud-server' : 'local-app';
+  const rawEnvMode = String(process.env.YIJING_SERVER_MODE || '').trim();
+  const envMode = rawEnvMode === 'cloud' || rawEnvMode === 'cloud-server'
+    ? 'cloud-server'
+    : (rawEnvMode === 'desktop' ? 'desktop' : (rawEnvMode === 'local-app' ? 'local-app' : 'web-server'));
   const runtimeMode = options.runtimeMode || envMode;
+  const cloudServerUrl = String(options.cloudServerUrl ?? process.env.YIJING_CLOUD_URL ?? '').trim().replace(/\/+$/, '');
 
   const server = createServer(async (req, res) => {
     const corsHeaders = buildCorsHeaders(req);
@@ -229,6 +235,7 @@ export function createAppServer(options = {}) {
         replyJson(200, {
           ...getMeta(),
           runtimeMode,
+          cloudServerUrl,
           auth: { authenticated: Boolean(authUser), user: authUser },
           sync: db.getSyncState(),
           supportsLocalHarnessInstall: runtimeMode !== 'cloud-server',
@@ -319,11 +326,31 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'PUT' && pathname === '/api/auth/profile') {
+        const body = await readJsonBody(req);
         if (!authUser) {
+          const curSync = runtimeMode !== 'cloud-server' ? db.getSyncState({ includeToken: true }) : null;
+          if (curSync?.connected && curSync.remoteUrl && curSync.authToken) {
+            const remoteRes = await fetch(`${curSync.remoteUrl.replace(/\/+$/, '')}/api/auth/profile`, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${curSync.authToken}`
+              },
+              body: JSON.stringify(body),
+              signal: AbortSignal.timeout(15000)
+            });
+            const remoteData = await remoteRes.json();
+            if (!remoteRes.ok) {
+              replyJson(remoteRes.status, { error: remoteData.error || '修改资料失败' });
+              return;
+            }
+            if (remoteData.user) db.setSyncState({ user: remoteData.user });
+            replyJson(200, remoteData);
+            return;
+          }
           replyJson(401, { error: '请先登录账号' });
           return;
         }
-        const body = await readJsonBody(req);
         let passwordHash;
         if (body.newPassword !== undefined && String(body.newPassword).length > 0) {
           const newPwd = String(body.newPassword);
@@ -829,6 +856,7 @@ export function createAppServer(options = {}) {
 
   server.db = db;
   server.runtimeMode = runtimeMode;
+  server.cloudServerUrl = cloudServerUrl;
   const origClose = server.close.bind(server);
   server.close = (cb) => {
     if (typeof server.closeIdleConnections === 'function') {
@@ -846,13 +874,14 @@ export function createAppServer(options = {}) {
 }
 
 /**
- * 解析端口、主机、运行模式与数据库路径并启动 HTTP 服务（默认 127.0.0.1:3864，模式 local-app）。
+ * 解析端口、主机、运行模式、云端同步地址与数据库路径并启动 HTTP 服务（默认 127.0.0.1:3864，模式 web-server）。
  *
  * @param {object} [options] 启动配置
  * @param {number} [options.port] 监听端口
  * @param {string} [options.host] 监听主机
  * @param {string} [options.dbPath] 可选 SQLite 数据库文件路径
- * @param {'local-app'|'cloud-server'} [options.runtimeMode] 可选服务运行模式
+ * @param {'web-server'|'desktop'|'local-app'|'cloud-server'} [options.runtimeMode] 可选服务运行模式
+ * @param {string} [options.cloudServerUrl] 可选预配置云端服务器地址
  * @returns {import('node:http').Server} 运行中的服务实例
  */
 export function startServer(options = {}) {
@@ -861,6 +890,7 @@ export function startServer(options = {}) {
   let cliHost;
   let cliDbPath;
   let cliMode;
+  let cliCloudUrl;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--port') cliPort = Number(argv[++i]);
     else if (argv[i].startsWith('--port=')) cliPort = Number(argv[i].slice(7));
@@ -870,14 +900,27 @@ export function startServer(options = {}) {
     else if (argv[i].startsWith('--db=')) cliDbPath = argv[i].slice(5);
     else if (argv[i] === '--mode') cliMode = argv[++i];
     else if (argv[i].startsWith('--mode=')) cliMode = argv[i].slice(7);
+    else if (argv[i] === '--cloud-url') cliCloudUrl = argv[++i];
+    else if (argv[i].startsWith('--cloud-url=')) cliCloudUrl = argv[i].slice(12);
   }
   const port = options.port ?? cliPort ?? Number(process.env.PORT || 3864);
   const host = options.host ?? cliHost ?? process.env.HOST ?? '127.0.0.1';
   const dbPath = options.dbPath ?? cliDbPath ?? getDefaultDbPath();
-  const normalizedCliMode = cliMode === 'cloud' || cliMode === 'cloud-server' ? 'cloud-server' : (cliMode === 'local-app' ? 'local-app' : undefined);
-  const runtimeMode = options.runtimeMode ?? normalizedCliMode ?? (process.env.YIJING_SERVER_MODE === 'cloud' ? 'cloud-server' : 'local-app');
+  const normalizedCliMode = cliMode === 'cloud' || cliMode === 'cloud-server'
+    ? 'cloud-server'
+    : (cliMode === 'desktop'
+      ? 'desktop'
+      : (cliMode === 'local-app'
+        ? 'local-app'
+        : (cliMode === 'web' || cliMode === 'web-server' ? 'web-server' : undefined)));
+  const rawEnvMode = String(process.env.YIJING_SERVER_MODE || '').trim();
+  const envMode = rawEnvMode === 'cloud' || rawEnvMode === 'cloud-server'
+    ? 'cloud-server'
+    : (rawEnvMode === 'desktop' ? 'desktop' : (rawEnvMode === 'local-app' ? 'local-app' : 'web-server'));
+  const runtimeMode = options.runtimeMode ?? normalizedCliMode ?? envMode;
+  const cloudServerUrl = options.cloudServerUrl ?? cliCloudUrl;
 
-  const server = createAppServer({ dbPath, runtimeMode });
+  const server = createAppServer({ dbPath, runtimeMode, cloudServerUrl });
   server.listen(port, host, () => {
     console.log(`yijing-divination 服务已启动：http://${host}:${port}（模式: ${runtimeMode}，SQLite: ${dbPath}）`);
   });

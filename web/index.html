@@ -36,9 +36,13 @@
           <span class="lock-dot"></span>
           <span id="active-chart-pill-text">原盘已锁定</span>
         </button>
-        <button type="button" id="btn-account-status" class="account-status-pill" aria-haspopup="dialog" aria-controls="account-drawer" title="切换本地/云端存储或登录账号同步">
-          <span id="masthead-account-dot" class="status-dot"></span>
-          <span id="masthead-account-label">本地数据库</span>
+        <button type="button" id="btn-account-status" class="account-status-pill" aria-haspopup="dialog" aria-controls="account-drawer" aria-label="登录" title="登录 / 注册">
+          <svg class="account-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="8" r="4"></circle>
+            <path d="M5 20a7 7 0 0 1 14 0"></path>
+          </svg>
+          <span id="masthead-account-dot" class="status-dot is-account is-hidden" aria-hidden="true"></span>
+          <span id="masthead-account-label">登录</span>
         </button>
         <button type="button" id="btn-ai-status" class="ai-status-pill" aria-haspopup="dialog" aria-controls="ai-drawer" title="打开右侧 AI 快捷配置抽屉">
           <span id="masthead-ai-dot" class="status-dot"></span>
@@ -323,7 +327,7 @@
         <div id="workbench-empty" class="folio-box empty-stage">
           <p class="empty-symbol" aria-hidden="true">䷀</p>
           <h2 class="empty-title">尚未起卦排盘</h2>
-          <p class="empty-desc">先至「诚心起卦」择定流派与占问事项，或从「卦簿与验卦」重开既有 SQLite 卷宗。</p>
+          <p class="empty-desc">先至「诚心起卦」择定流派与占问事项，或从「卦簿与验卦」重开既有卷宗。</p>
           <button type="button" id="btn-go-cast" class="btn-primary">前往诚心起卦</button>
         </div>
 
@@ -415,7 +419,7 @@
                   <div class="box-header compact-header">
                     <div>
                       <h2 class="box-title">快捷验卦与反馈复盘</h2>
-                      <p class="box-hint">直接记录应验结论、星级与偏差标签，实时同步本地 SQLite 供策略校准。</p>
+                      <p class="box-hint">直接记录应验结论、星级与偏差标签，实时保存供策略校准。</p>
                     </div>
                     <span id="quick-verify-badge" class="verify-status-pill is-pending">待验证</span>
                   </div>
@@ -459,13 +463,13 @@
         </div>
       </section>
 
-      <!-- 视图四：SQLite 卦簿与验卦复盘（左列表 + 右固定详情主从双栏） -->
+      <!-- 视图四：卦簿与验卦复盘（左列表 + 右固定详情主从双栏） -->
       <section id="view-ledger" class="view-panel" role="tabpanel" aria-label="卦簿与验卦">
         <div class="folio-box ledger-toolbar">
           <div class="ledger-toolbar-top">
             <div class="ledger-title-group">
               <h2 class="box-title">卦簿与验卦复盘</h2>
-              <span id="ledger-storage-badge" class="strategy-mini-badge">本地数据库</span>
+              <span id="ledger-storage-badge" class="strategy-mini-badge">本机暂存</span>
               <span id="ledger-total-count" class="lib-count">共 0 条</span>
             </div>
             <div class="ledger-actions">
@@ -498,7 +502,7 @@
         <div id="ledger-migrate-banner" class="folio-box migrate-banner is-hidden">
           <div id="ledger-migrate-text" class="migrate-banner-text"></div>
           <div class="migrate-banner-actions">
-            <button type="button" id="btn-migrate-legacy" class="btn-primary-sm">一键迁移入 SQLite</button>
+            <button type="button" id="btn-migrate-legacy" class="btn-primary-sm">一键迁移至卦簿</button>
             <button type="button" id="btn-dismiss-legacy" class="btn-ghost">暂不迁移</button>
           </div>
         </div>
@@ -519,7 +523,7 @@
         <div class="strategy-top-bar">
           <div>
             <h2 class="box-title">策略演进与验卦自优化</h2>
-            <p class="box-hint">基于本地 SQLite 验卦样本追踪偏差，在古法铁律护栏内迭代策略版本。</p>
+            <p class="box-hint">基于历史验卦样本追踪偏差，在古法铁律护栏内迭代策略版本。</p>
           </div>
           <div class="strategy-top-actions">
             <button type="button" id="btn-refresh-analytics" class="btn-outline">刷新数据</button>
@@ -605,7 +609,7 @@
             <div class="box-header compact-header">
               <div>
                 <h3 class="box-title">已保存 AI 模型档案</h3>
-                <p class="box-hint">密钥仅存于本地 SQLite 并自动脱敏；支持 1M/512K 大上下文窗口、在线拉取模型与思考深度配置。</p>
+                <p class="box-hint">密钥自动脱敏保存；支持 1M/512K 大上下文窗口、在线拉取模型与思考深度配置。</p>
               </div>
               <button type="button" id="btn-strategy-add-ai" class="btn-primary-sm">+ 新增 AI 模型配置</button>
             </div>
@@ -675,38 +679,19 @@
     </button>
   </nav>
 
-  <!-- 全局右侧滑出「账号与数据同步抽屉」（零 backdrop-filter、零闪烁） -->
+  <!-- 全局右侧滑出「登录 / 用户中心抽屉」（零 backdrop-filter、零闪烁） -->
   <div id="account-drawer-backdrop" class="drawer-backdrop is-hidden" aria-hidden="true"></div>
   <aside id="account-drawer" class="slide-drawer account-drawer" role="dialog" aria-modal="true" aria-labelledby="account-drawer-title" aria-hidden="true">
     <div class="drawer-header">
       <div>
-        <h2 id="account-drawer-title" class="box-title">账号与数据同步</h2>
-        <div id="account-drawer-sub" class="drawer-active-sub">当前模式：本地数据库</div>
+        <h2 id="account-drawer-title" class="box-title">登录 / 注册</h2>
+        <div id="account-drawer-sub" class="drawer-active-sub">未登录时记录自动保存于本机浏览器，登录后自动同步至云端账号</div>
       </div>
-      <button type="button" id="btn-account-drawer-close" class="drawer-close-btn" aria-label="关闭账号与同步抽屉">×</button>
+      <button type="button" id="btn-account-drawer-close" class="drawer-close-btn" aria-label="关闭用户中心抽屉">×</button>
     </div>
 
     <div class="drawer-body">
-      <!-- 存储模式切换卡 -->
-      <section class="drawer-section">
-        <div class="drawer-section-head">
-          <span class="field-label">数据存储模式（可随时无损切换）</span>
-          <span id="storage-mode-badge" class="strategy-mini-badge">自动检测</span>
-        </div>
-        <div id="storage-mode-cards" class="storage-mode-grid" role="radiogroup" aria-label="数据存储位置">
-          <button type="button" class="storage-mode-card" data-storage-mode="browser" aria-checked="false">
-            <span class="storage-card-title">浏览器本地 (IndexedDB)</span>
-            <span class="storage-card-desc">纯本地离线持久保存，无需登录、零上传服务器；支持独立排盘与统计优化。</span>
-          </button>
-          <button type="button" class="storage-mode-card" data-storage-mode="server" aria-checked="false">
-            <span class="storage-card-title">服务端 / 本地软件数据库</span>
-            <span class="storage-card-desc">写入当前 SQLite 或已登录云端账号数据库，支持跨设备同步与完整 AI 代理。</span>
-          </button>
-        </div>
-        <p id="storage-mode-status-note" class="param-helper-note"></p>
-      </section>
-
-      <!-- 未登录态：账号登录 / 注册 -->
+      <!-- 未登录态：极简账号登录 / 注册 -->
       <section id="account-guest-panel" class="drawer-form">
         <div class="auth-mode-tabs" role="tablist" aria-label="账号登录或注册">
           <button type="button" id="btn-auth-mode-login" class="subtab-btn is-active" role="tab" aria-selected="true" data-auth-mode="login">账号登录</button>
@@ -714,11 +699,6 @@
         </div>
 
         <form id="auth-form">
-          <div class="field-group compact-field">
-            <label class="field-label" for="auth-server-url">同步服务器地址（留空默认当前站点）</label>
-            <input type="url" id="auth-server-url" class="text-input mono-input" placeholder="留空走当前站点；桌面版/Android 可填 https://your-server.com">
-          </div>
-
           <div id="auth-login-fields">
             <div class="field-group compact-field">
               <label class="field-label" for="auth-account">用户名或邮箱</label>
@@ -730,10 +710,10 @@
             <div class="form-grid-2">
               <div class="field-group compact-field">
                 <label class="field-label" for="auth-username">用户名（必填）</label>
-                <input type="text" id="auth-username" class="text-input mono-input" autocomplete="username" placeholder="3-24 位字母/数字">
+                <input type="text" id="auth-username" class="text-input mono-input" autocomplete="username" placeholder="2-32 位非空白字符">
               </div>
               <div class="field-group compact-field">
-                <label class="field-label" for="auth-display-name">展示昵称</label>
+                <label class="field-label" for="auth-display-name">昵称</label>
                 <input type="text" id="auth-display-name" class="text-input" placeholder="例：松烟居士">
               </div>
             </div>
@@ -751,47 +731,47 @@
           <div class="field-group compact-field">
             <label class="checkbox-row">
               <input type="checkbox" id="auth-claim-local" checked>
-              <span>登录时合并当前本地离线数据到账号</span>
+              <span>登录时合并本机已有记录到账号</span>
             </label>
           </div>
 
           <div class="stage-actions drawer-actions">
-            <button type="submit" id="btn-auth-submit" class="btn-primary btn-full">登录并启用云同步</button>
+            <button type="submit" id="btn-auth-submit" class="btn-primary btn-full">登录</button>
           </div>
           <div id="auth-form-msg" class="ai-test-result is-hidden" aria-live="polite"></div>
         </form>
       </section>
 
-      <!-- 已登录态：账号与双向同步中心 -->
+      <!-- 已登录态：雅致用户中心 -->
       <section id="account-user-panel" class="drawer-form is-hidden">
         <div class="account-profile-card">
           <span id="account-avatar" class="account-avatar" aria-hidden="true">易</span>
           <div class="account-identity">
             <div id="account-user-name" class="account-user-name">用户昵称</div>
             <div id="account-user-meta" class="account-user-meta">@username</div>
-            <div id="account-conn-badge" class="rule-tag tone-info" style="margin-top:4px;">网页账号直连服务器</div>
+            <div id="account-conn-badge" class="rule-tag tone-info" style="margin-top:4px;">已连接云端账号</div>
           </div>
         </div>
 
         <div class="sync-center-box">
           <div class="sync-meta-row">
-            <span>上次双向同步</span>
-            <strong id="account-last-sync" class="mono-text">尚未同步</strong>
+            <span>云端同步状态</span>
+            <strong id="account-sync-status">云端在线</strong>
           </div>
           <div class="sync-meta-row">
-            <span>同步服务器</span>
-            <strong id="account-remote-label" class="mono-text">当前站点</strong>
+            <span>上次同步时间</span>
+            <strong id="account-last-sync" class="mono-text">尚未同步</strong>
           </div>
           <label class="checkbox-row" style="margin:8px 0;">
             <input type="checkbox" id="account-sync-ai-keys">
-            <span>同步 AI API 密钥（默认关闭，保护密钥安全）</span>
+            <span>同步 AI API 密钥（默认关闭）</span>
           </label>
-          <button type="button" id="btn-sync-now" class="btn-primary btn-full">立即双向同步</button>
+          <button type="button" id="btn-sync-now" class="btn-primary btn-full">立即同步</button>
           <div id="account-sync-report" class="ai-test-result is-hidden" aria-live="polite"></div>
         </div>
 
         <details class="cuo-zong-details account-profile-details">
-          <summary class="cuo-zong-summary">修改展示昵称与登录密码</summary>
+          <summary class="cuo-zong-summary">修改昵称与密码</summary>
           <form id="profile-update-form" style="margin-top:10px;">
             <div class="field-group compact-field">
               <label class="field-label" for="profile-display-name">新昵称</label>
@@ -810,7 +790,7 @@
         </details>
 
         <div class="stage-actions drawer-actions" style="margin-top:12px;">
-          <button type="button" id="btn-auth-logout" class="btn-danger-outline btn-full">退出登录（保留本地副本）</button>
+          <button type="button" id="btn-auth-logout" class="btn-danger-outline btn-full">退出登录</button>
         </div>
       </section>
     </div>

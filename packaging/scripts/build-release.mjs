@@ -34,15 +34,16 @@ function readPackageVersion() {
 }
 
 /**
- * 解析命令行参数（--target、--node-dir、--version）。
+ * 解析命令行参数（--target、--node-dir、--version、--cloud-url）。
  *
  * @param {string[]} argv 命令行参数切片
- * @returns {{ target: string, nodeDir: string, version: string }} 解析结果
+ * @returns {{ target: string, nodeDir: string, version: string, cloudUrl: string }} 解析结果
  */
 function parseBuildArgs(argv) {
   let target = '';
   let nodeDir = '';
   let version = readPackageVersion();
+  let cloudUrl = '';
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -52,6 +53,8 @@ function parseBuildArgs(argv) {
     else if (arg.startsWith('--node-dir=')) nodeDir = arg.slice(11);
     else if (arg === '--version') version = (argv[++i] || version).replace(/^v/, '');
     else if (arg.startsWith('--version=')) version = arg.slice(10).replace(/^v/, '');
+    else if (arg === '--cloud-url') cloudUrl = argv[++i] || '';
+    else if (arg.startsWith('--cloud-url=')) cloudUrl = arg.slice(12);
   }
 
   if (!target) {
@@ -59,7 +62,12 @@ function parseBuildArgs(argv) {
       '请指定 --target 参数：web-offline | android-assets | skill | win-x64 | macos-arm64 | macos-x64 | linux-x64'
     );
   }
-  return { target, nodeDir: nodeDir ? resolve(nodeDir) : '', version };
+  return {
+    target,
+    nodeDir: nodeDir ? resolve(nodeDir) : '',
+    version,
+    cloudUrl: String(cloudUrl || '').trim().replace(/\/+$/, '')
+  };
 }
 
 /**
@@ -127,14 +135,16 @@ function createTarGzArchive(parentDir, entryName, outTarGzPath) {
 }
 
 /**
- * 生成纯浏览器静态离线包 `dist/web-offline/`（复制 web/ 全部静态文件与 src/data/*.json 到 data/）。
+ * 生成纯浏览器静态离线包 `dist/web-offline/`（复制 web/ 全部静态文件、src/data/*.json 到 data/，并写入 app-config.json）。
  *
+ * @param {string} [cloudUrl=''] 可选部署方预配置的云端同步服务器基址
  * @returns {string} 生成的离线包目录绝对路径
  */
-export function buildWebOffline() {
+export function buildWebOffline(cloudUrl = '') {
   const outDir = join(DIST_DIR, 'web-offline');
   const webDir = join(PROJECT_ROOT, 'web');
   const dataDir = join(PROJECT_ROOT, 'src', 'data');
+  const normalizedCloudUrl = String(cloudUrl || '').trim().replace(/\/+$/, '');
 
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(join(outDir, 'data'), { recursive: true });
@@ -145,6 +155,11 @@ export function buildWebOffline() {
       cpSync(join(dataDir, fileName), join(outDir, 'data', fileName));
     }
   }
+  writeFileSync(
+    join(outDir, 'app-config.json'),
+    `${JSON.stringify({ cloudServerUrl: normalizedCloudUrl }, null, 2)}\n`,
+    'utf8'
+  );
 
   process.stdout.write(`静态离线前端构建完成：${outDir}\n`);
   return outDir;
@@ -153,10 +168,11 @@ export function buildWebOffline() {
 /**
  * 构建静态离线资源并同步至 Android APK 工程目录 `packaging/android/app/src/main/assets/www/`。
  *
+ * @param {string} [cloudUrl=''] 可选部署方预配置的云端同步服务器基址
  * @returns {string} Android WebView 资源目录绝对路径
  */
-export function buildAndroidAssets() {
-  const offlineDir = buildWebOffline();
+export function buildAndroidAssets(cloudUrl = '') {
+  const offlineDir = buildWebOffline(cloudUrl);
   const androidWwwDir = join(PROJECT_ROOT, 'packaging', 'android', 'app', 'src', 'main', 'assets', 'www');
   rmSync(androidWwwDir, { recursive: true, force: true });
   mkdirSync(dirname(androidWwwDir), { recursive: true });
@@ -202,12 +218,13 @@ export function buildSkillRelease(version) {
 }
 
 /**
- * 复制桌面运行版共享的应用内核目录（src/、web/、skill/、packaging/desktop/launcher.mjs、package.json、README.md）。
+ * 复制桌面运行版共享的应用内核目录（src/、web/、skill/、packaging/desktop/launcher.mjs、package.json、README.md），并按需写入预置 app-config.json。
  *
  * @param {string} appTargetDir 目标 app 目录路径
+ * @param {string} [cloudUrl=''] 可选预配置云端同步服务器基址
  * @returns {void}
  */
-function copyDesktopAppPayload(appTargetDir) {
+function copyDesktopAppPayload(appTargetDir, cloudUrl = '') {
   mkdirSync(join(appTargetDir, 'packaging', 'desktop'), { recursive: true });
   cpSync(join(PROJECT_ROOT, 'src'), join(appTargetDir, 'src'), { recursive: true });
   cpSync(join(PROJECT_ROOT, 'web'), join(appTargetDir, 'web'), { recursive: true });
@@ -219,6 +236,14 @@ function copyDesktopAppPayload(appTargetDir) {
   cpSync(join(PROJECT_ROOT, 'package.json'), join(appTargetDir, 'package.json'));
   if (existsSync(join(PROJECT_ROOT, 'README.md'))) {
     cpSync(join(PROJECT_ROOT, 'README.md'), join(appTargetDir, 'README.md'));
+  }
+  const normalizedCloudUrl = String(cloudUrl || '').trim().replace(/\/+$/, '');
+  if (normalizedCloudUrl) {
+    writeFileSync(
+      join(appTargetDir, 'web', 'app-config.json'),
+      `${JSON.stringify({ cloudServerUrl: normalizedCloudUrl }, null, 2)}\n`,
+      'utf8'
+    );
   }
 }
 
@@ -285,9 +310,10 @@ function writeScriptFile(filePath, content, executable = false) {
  *
  * @param {string} version 语义化版本号
  * @param {string} nodeDir 可选便携 Node 目录
+ * @param {string} [cloudUrl=''] 可选预配置云端服务器基址
  * @returns {string} 生成的 zip 绝对路径
  */
-function buildWindowsDesktopRelease(version, nodeDir) {
+function buildWindowsDesktopRelease(version, nodeDir, cloudUrl = '') {
   const folderName = `yijing-divination-v${version}-win-x64`;
   const stageParent = join(STAGE_ROOT, 'win-x64');
   const pkgRoot = join(stageParent, folderName);
@@ -295,7 +321,7 @@ function buildWindowsDesktopRelease(version, nodeDir) {
   rmSync(stageParent, { recursive: true, force: true });
   mkdirSync(pkgRoot, { recursive: true });
 
-  copyDesktopAppPayload(join(pkgRoot, 'app'));
+  copyDesktopAppPayload(join(pkgRoot, 'app'), cloudUrl);
   const embeddedNode = copyPortableNodeRuntime(nodeDir, join(pkgRoot, 'runtime'), 'win');
 
   const startCmd = [
@@ -354,7 +380,7 @@ function buildWindowsDesktopRelease(version, nodeDir) {
     '1. 推荐双击 YijingDivination.vbs 无控制台黑框直接启动桌面工作台；',
     '   或运行 启动易道卷宗.cmd 查看运行日志（支持传入 --port / --no-browser）。',
     '2. 本地持久化数据库默认保存于：%LOCALAPPDATA%\\YijingDivination\\yijing.db',
-    '   支持完全离线使用；点击右上角「账号与同步」可登录远程服务器实现多端双向同步。',
+    '   支持完全离线使用；点击右上角「登录」即可登录云端账号实现多端同步。',
     '3. 双击 install-skill.cmd 可将易学排盘 Skill 一键安装到本机检测到的 AI Harness。',
     embeddedNode ? '4. 本包已内置便携 Node.js 24 运行时，无需系统预先安装 Node。' : '4. 未嵌入便携 Node 时将自动调用系统 PATH 中的 Node.js 24。',
     ''
@@ -376,9 +402,10 @@ function buildWindowsDesktopRelease(version, nodeDir) {
  * @param {'arm64'|'x64'} arch 目标 CPU 架构
  * @param {string} version 语义化版本号
  * @param {string} nodeDir 可选便携 Node 目录
+ * @param {string} [cloudUrl=''] 可选预配置云端服务器基址
  * @returns {string} 生成的 tar.gz 绝对路径
  */
-function buildMacosDesktopRelease(arch, version, nodeDir) {
+function buildMacosDesktopRelease(arch, version, nodeDir, cloudUrl = '') {
   const folderName = `yijing-divination-v${version}-macos-${arch}`;
   const stageParent = join(STAGE_ROOT, `macos-${arch}`);
   const pkgRoot = join(stageParent, folderName);
@@ -391,7 +418,7 @@ function buildMacosDesktopRelease(arch, version, nodeDir) {
   mkdirSync(macosDir, { recursive: true });
   mkdirSync(resourcesDir, { recursive: true });
 
-  copyDesktopAppPayload(join(resourcesDir, 'app'));
+  copyDesktopAppPayload(join(resourcesDir, 'app'), cloudUrl);
   copyPortableNodeRuntime(nodeDir, join(resourcesDir, 'runtime'), 'posix');
 
   const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
@@ -465,9 +492,10 @@ fi
  *
  * @param {string} version 语义化版本号
  * @param {string} nodeDir 可选便携 Node 目录
+ * @param {string} [cloudUrl=''] 可选预配置云端服务器基址
  * @returns {string} 生成的 tar.gz 绝对路径
  */
-function buildLinuxDesktopRelease(version, nodeDir) {
+function buildLinuxDesktopRelease(version, nodeDir, cloudUrl = '') {
   const folderName = `yijing-divination-v${version}-linux-x64`;
   const stageParent = join(STAGE_ROOT, 'linux-x64');
   const pkgRoot = join(stageParent, folderName);
@@ -475,7 +503,7 @@ function buildLinuxDesktopRelease(version, nodeDir) {
   rmSync(stageParent, { recursive: true, force: true });
   mkdirSync(pkgRoot, { recursive: true });
 
-  copyDesktopAppPayload(join(pkgRoot, 'app'));
+  copyDesktopAppPayload(join(pkgRoot, 'app'), cloudUrl);
   copyPortableNodeRuntime(nodeDir, join(pkgRoot, 'runtime'), 'posix');
 
   const startSh = `#!/usr/bin/env bash
@@ -541,28 +569,29 @@ echo "已安装桌面启动项至 $APPS_DIR/yijing-divination.desktop"
 /**
  * 统一调度指定目标构建任务。
  *
- * @param {{ target: string, nodeDir?: string, version?: string }} options 构建选项
+ * @param {{ target: string, nodeDir?: string, version?: string, cloudUrl?: string }} options 构建选项
  * @returns {string} 产物路径
  */
 export function runBuildTarget(options) {
   const version = (options.version || readPackageVersion()).replace(/^v/, '');
   const nodeDir = options.nodeDir || '';
+  const cloudUrl = options.cloudUrl || '';
 
   switch (options.target) {
     case 'web-offline':
-      return buildWebOffline();
+      return buildWebOffline(cloudUrl);
     case 'android-assets':
-      return buildAndroidAssets();
+      return buildAndroidAssets(cloudUrl);
     case 'skill':
       return buildSkillRelease(version);
     case 'win-x64':
-      return buildWindowsDesktopRelease(version, nodeDir);
+      return buildWindowsDesktopRelease(version, nodeDir, cloudUrl);
     case 'macos-arm64':
-      return buildMacosDesktopRelease('arm64', version, nodeDir);
+      return buildMacosDesktopRelease('arm64', version, nodeDir, cloudUrl);
     case 'macos-x64':
-      return buildMacosDesktopRelease('x64', version, nodeDir);
+      return buildMacosDesktopRelease('x64', version, nodeDir, cloudUrl);
     case 'linux-x64':
-      return buildLinuxDesktopRelease(version, nodeDir);
+      return buildLinuxDesktopRelease(version, nodeDir, cloudUrl);
     default:
       throw new Error(`不支持的构建目标：${options.target}`);
   }

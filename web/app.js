@@ -233,6 +233,7 @@ const state = {
   localClient: createLocalDataClient(),
   backendAvailable: false,
   runtimeMode: 'offline',
+  cloudServerUrl: '',
   supportsLocalHarnessInstall: false,
   storagePrefs: loadStoragePrefs(),
   serverSyncState: null,
@@ -246,24 +247,25 @@ const state = {
 };
 
 /**
- * 判断当前是否处于纯浏览器本地存储（IndexedDB）与离线计算模式。
- * @returns {boolean} true 表示数据读写走浏览器 IndexedDB 与离线引擎，false 表示走服务端/本地 SQLite。
+ * 根据运行环境与登录态全自动判定数据存储路由：
+ * 纯离线/APK 走本机浏览器存储；桌面软件版走本机数据库；
+ * Web 服务未登录时静默走本机浏览器存储，登录后自动切换至服务端账号库。
+ * @returns {boolean} true 表示读写走浏览器本地存储与离线引擎，false 表示走服务端或桌面本机数据库。
  */
 export function isBrowserStorageMode() {
-  if (!state.backendAvailable) return true;
-  if (state.storagePrefs.storageMode === 'browser') return true;
-  if (state.storagePrefs.storageMode === 'server') return false;
-  return window.__YIJING_PLATFORM__ === 'android-apk';
+  if (!state.backendAvailable || window.__YIJING_PLATFORM__ === 'android-apk') return true;
+  if (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app') return false;
+  return !state.storagePrefs.user;
 }
 
 /**
- * 获取当前有效的存储模式中文短标签（用于顶栏、卦簿徽章与提示文案）。
+ * 获取当前生效存储位置的自然中文轻提示标签（不向终端用户暴露底层引擎名词）。
  * @returns {string} 存储位置标签。
  */
 export function getStorageLabel() {
-  if (isBrowserStorageMode()) return '浏览器本地 (IndexedDB)';
-  if (state.storagePrefs.user && !state.storagePrefs.remoteServerUrl) return '云端账号库';
-  return state.runtimeMode === 'cloud-server' ? '服务器数据库' : '本地数据库';
+  if (isBrowserStorageMode()) return '本机暂存';
+  if (state.storagePrefs.user || state.serverSyncState?.connected) return '云端账号';
+  return '本机数据库';
 }
 
 /**
@@ -454,7 +456,7 @@ export async function apiJson(url, payload, method, opts = {}) {
   const isAbsolute = /^https?:\/\//i.test(url);
   const authToken = opts.token !== undefined
     ? opts.token
-    : (!isAbsolute && !state.storagePrefs.remoteServerUrl ? state.storagePrefs.token : '');
+    : (!isAbsolute && !state.serverSyncState?.connected ? state.storagePrefs.token : '');
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
@@ -593,54 +595,43 @@ export function updateCastStrategyHint() {
 }
 
 /**
- * 同步顶栏账号/存储胶囊、卦簿存储徽标以及账号抽屉内的全部状态显示。
+ * 同步顶栏右上角登录/用户中心按钮、卦簿轻提示徽标以及用户中心抽屉内的全部状态显示。
  * @returns {void}
  */
 export function refreshAccountStatus() {
   const prefs = state.storagePrefs;
-  const browserMode = isBrowserStorageMode();
+  const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
   const remoteUser = state.serverSyncState?.connected ? state.serverSyncState.user : null;
   const activeUser = prefs.user || remoteUser;
-  const remoteUrl = prefs.remoteServerUrl || (state.serverSyncState?.connected ? state.serverSyncState.remoteUrl : '');
   const lastSync = prefs.lastSyncedAt || state.serverSyncState?.lastSyncedAt || '';
 
+  const btn = document.getElementById('btn-account-status');
   const dot = document.getElementById('masthead-account-dot');
   const label = document.getElementById('masthead-account-label');
-  dot.classList.remove('is-online', 'is-browser', 'is-account');
   if (activeUser) {
-    dot.classList.add('is-account');
-    label.textContent = `已登录·${activeUser.displayName || activeUser.username}`;
-  } else if (browserMode) {
-    dot.classList.add('is-browser');
-    label.textContent = '浏览器本地';
+    const displayName = activeUser.displayName || activeUser.username || '易友';
+    btn.classList.add('is-logged-in');
+    btn.title = '用户中心';
+    btn.setAttribute('aria-label', `用户中心：${displayName}`);
+    dot.classList.remove('is-hidden');
+    label.textContent = displayName;
   } else {
-    dot.classList.add('is-online');
-    label.textContent = state.runtimeMode === 'cloud-server' ? '服务器模式' : '本地数据库';
+    btn.classList.remove('is-logged-in');
+    btn.title = '登录 / 注册';
+    btn.setAttribute('aria-label', '登录');
+    dot.classList.add('is-hidden');
+    label.textContent = '登录';
   }
 
   const ledgerBadge = document.getElementById('ledger-storage-badge');
   if (ledgerBadge) ledgerBadge.textContent = getStorageLabel();
 
+  document.getElementById('account-drawer-title').textContent = activeUser ? '用户中心' : '登录 / 注册';
   document.getElementById('account-drawer-sub').textContent = activeUser
-    ? `${activeUser.displayName || activeUser.username} · ${getStorageLabel()}`
-    : `当前存储：${getStorageLabel()}`;
-
-  const modeBadge = document.getElementById('storage-mode-badge');
-  modeBadge.textContent = prefs.storageMode === 'auto'
-    ? (browserMode ? '自动·浏览器离线' : '自动·本地数据库')
-    : (browserMode ? '已锁定·浏览器本地' : '已锁定·服务端数据库');
-
-  document.querySelectorAll('#storage-mode-cards [data-storage-mode]').forEach((btn) => {
-    const active = (btn.dataset.storageMode === 'browser') === browserMode;
-    btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-checked', String(active));
-  });
-
-  document.getElementById('storage-mode-status-note').textContent = browserMode
-    ? '当前处于「浏览器本地存储 (IndexedDB)」模式：排盘、典籍、卦簿与统计优化完全在浏览器离线运行，数据零上传；登录账号可随时双向同步至云端。'
-    : (state.backendAvailable
-      ? '当前处于「服务端 / 本地软件数据库」模式：数据持久化至 SQLite 数据库；登录账号后支持多端实时同步。'
-      : '未检测到后端服务，已自动切换至浏览器本地 IndexedDB 离线运行。');
+    ? '已登录云端账号，卦录与验卦数据自动跨端同步'
+    : (isDesktop
+      ? '未登录时记录自动保存于本机数据库，登录后自动同步至云端'
+      : '未登录时记录自动保存于本机浏览器，登录后自动同步至云端账号');
 
   const guestPanel = document.getElementById('account-guest-panel');
   const userPanel = document.getElementById('account-user-panel');
@@ -653,17 +644,13 @@ export function refreshAccountStatus() {
     document.getElementById('account-user-name').textContent = displayName;
     document.getElementById('account-user-meta').textContent = `@${activeUser.username || ''}${activeUser.email ? ` · ${activeUser.email}` : ''}`;
     const connText = state.serverSyncState?.connected
-      ? '本地软件数据库 ↔ 远程服务器同步'
-      : browserMode
-        ? '浏览器 IndexedDB ↔ 账号服务器同步'
-        : '网页账号直连服务器';
+      ? '本机数据库已关联云端同步'
+      : (isBrowserStorageMode() ? '本机暂存已关联云端同步' : '已连接云端账号');
     document.getElementById('account-conn-badge').textContent = connText;
+    document.getElementById('account-sync-status').textContent = lastSync ? '已同步' : '云端在线';
     document.getElementById('account-last-sync').textContent = lastSync ? String(lastSync).slice(0, 19).replace('T', ' ') : '尚未同步';
-    document.getElementById('account-remote-label').textContent = remoteUrl || '当前站点';
     document.getElementById('account-sync-ai-keys').checked = Boolean(prefs.syncAiKeys);
     document.getElementById('profile-display-name').value = displayName;
-  } else if (remoteUrl && !document.getElementById('auth-server-url').value) {
-    document.getElementById('auth-server-url').value = remoteUrl;
   }
 }
 
@@ -1170,7 +1157,7 @@ export function closeAiDrawer() {
 }
 
 /**
- * 打开右侧滑出「账号与数据同步抽屉」（首开前预渲染防 CLS、零 backdrop-filter、零闪烁）。
+ * 打开右侧滑出「登录 / 用户中心抽屉」（首开前预渲染防 CLS、零 backdrop-filter、零闪烁）。
  * @returns {Promise<void>}
  */
 export async function openAccountDrawer() {
@@ -1197,25 +1184,25 @@ export async function openAccountDrawer() {
     }, 260);
   }
 
-  if (state.backendAvailable && !isBrowserStorageMode()) {
+  const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
+  if (state.backendAvailable && (state.storagePrefs.user || isDesktop)) {
     try {
-      const [meRes, syncRes] = await Promise.all([
-        apiJson('/api/auth/me'),
-        apiJson('/api/sync/status')
-      ]);
+      const meRes = await apiJson('/api/auth/me');
       if (meRes.authenticated && meRes.user) {
         state.storagePrefs = saveStoragePrefs({ user: meRes.user });
+      } else if (!meRes.sync?.connected && (state.storagePrefs.token || state.storagePrefs.user)) {
+        state.storagePrefs = saveStoragePrefs({ token: '', user: null });
       }
-      if (syncRes) state.serverSyncState = syncRes;
+      if (meRes.sync) state.serverSyncState = meRes.sync;
       refreshAccountStatus();
     } catch {
-      // 远端会话刷新失败时保留本地已渲染状态
+      // 网络波动时保留已渲染状态
     }
   }
 }
 
 /**
- * 关闭右侧滑出「账号与数据同步抽屉」。
+ * 关闭右侧滑出「登录 / 用户中心抽屉」。
  * @returns {void}
  */
 export function closeAccountDrawer() {
@@ -1232,7 +1219,7 @@ export function closeAccountDrawer() {
 }
 
 /**
- * 切换账号抽屉中的「登录」与「注册」表单模式。
+ * 切换登录抽屉中的「账号登录」与「注册新账号」表单模式。
  * @param {'login'|'register'} mode - 目标表单模式。
  * @returns {void}
  */
@@ -1245,42 +1232,12 @@ export function setAuthFormMode(mode) {
   document.getElementById('btn-auth-mode-register').setAttribute('aria-selected', String(isReg));
   document.getElementById('auth-login-fields').classList.toggle('is-hidden', isReg);
   document.getElementById('auth-register-fields').classList.toggle('is-hidden', !isReg);
-  document.getElementById('btn-auth-submit').textContent = isReg ? '注册账号并启用云同步' : '登录并启用云同步';
+  document.getElementById('btn-auth-submit').textContent = isReg ? '注册并登录' : '登录';
   document.getElementById('auth-form-msg').classList.add('is-hidden');
 }
 
 /**
- * 切换数据存储模式（纯浏览器 IndexedDB vs 服务端/本地软件 SQLite 数据库）并实时重载当前视图数据。
- * @param {'browser'|'server'} targetMode - 目标存储模式。
- * @returns {Promise<void>}
- */
-export async function switchStorageMode(targetMode) {
-  if (targetMode === 'server' && !state.backendAvailable) {
-    showToast('当前为离线/静态页面环境，无本地后端数据库；可填入同步服务器地址登录云端同步。');
-    return;
-  }
-  state.storagePrefs = saveStoragePrefs({ storageMode: targetMode });
-  state.aiConfigsLoaded = false;
-  refreshAccountStatus();
-
-  try {
-    if (isBrowserStorageMode()) {
-      state.activeStrategy = await state.localClient.getActiveStrategy();
-    } else {
-      const currentRes = await apiJson('/api/strategy/current');
-      state.activeStrategy = currentRes.strategy || currentRes;
-    }
-    await loadAiConfigs();
-    if (state.activeView === 'ledger') await loadLedgerReadings();
-    else if (state.activeView === 'strategy') await loadStrategyCenter();
-    showToast(isBrowserStorageMode() ? '已切换至「浏览器本地存储 (IndexedDB)」离线模式' : '已切换至「服务端 / 本地数据库」存储模式');
-  } catch (err) {
-    showToast(`切换存储模式后刷新失败：${err.message}`);
-  }
-}
-
-/**
- * 处理账号登录或注册提交，自动适配三种架构：同源账号直连、桌面 SQLite 连接远程服务器、纯浏览器 IndexedDB 连接远程服务器。
+ * 处理账号登录或注册提交，按运行环境全自动路由至同源 Web 服务端、桌面预配置云端或离线包预配置云端，无需用户填写服务器地址。
  * @param {Event} evt - 表单提交事件。
  * @returns {Promise<void>}
  */
@@ -1288,7 +1245,6 @@ export async function handleAuthSubmit(evt) {
   evt.preventDefault();
   const submitBtn = document.getElementById('btn-auth-submit');
   const msgEl = document.getElementById('auth-form-msg');
-  const remoteUrl = normalizeServerUrl(document.getElementById('auth-server-url').value);
   const password = document.getElementById('auth-password').value;
   const claimLocalData = document.getElementById('auth-claim-local').checked;
   const isReg = state.authMode === 'register';
@@ -1300,7 +1256,7 @@ export async function handleAuthSubmit(evt) {
 
   if (isReg && !username) {
     msgEl.className = 'ai-test-result is-err';
-    msgEl.textContent = '请输入 3-24 位用户名';
+    msgEl.textContent = '请输入 2-32 位用户名';
     return;
   }
   if (!isReg && !account) {
@@ -1309,15 +1265,24 @@ export async function handleAuthSubmit(evt) {
     return;
   }
 
+  const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
+  const cloudUrl = state.cloudServerUrl || '';
+
+  if (!state.backendAvailable && !cloudUrl) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = '当前为纯单机离线版，暂未绑定云端服务器';
+    showToast('当前为纯单机离线版，暂未绑定云端服务器');
+    return;
+  }
+
   submitBtn.disabled = true;
   msgEl.className = 'ai-test-result';
-  msgEl.textContent = isReg ? '正在注册账号并同步数据…' : '正在验证账号并建立同步会话…';
+  msgEl.textContent = isReg ? '正在注册并登录…' : '正在登录…';
 
   try {
-    // 场景 B：本地软件数据库（local-app）连接外部远程同步服务器
-    if (state.backendAvailable && !isBrowserStorageMode() && remoteUrl) {
+    if (isDesktop && cloudUrl) {
       const res = await apiJson('/api/sync/connect', {
-        remoteUrl,
+        remoteUrl: cloudUrl,
         mode: state.authMode,
         account: isReg ? undefined : account,
         username: isReg ? username : undefined,
@@ -1327,50 +1292,56 @@ export async function handleAuthSubmit(evt) {
         syncAiKeys: state.storagePrefs.syncAiKeys,
         autoSync: true
       });
-      state.serverSyncState = res.sync || { connected: true, remoteUrl, user: res.user, lastSyncedAt: res.serverTime || new Date().toISOString() };
+      const syncedAt = res.serverTime || res.sync?.lastSyncedAt || new Date().toISOString();
+      state.serverSyncState = res.sync || { connected: true, remoteUrl: cloudUrl, user: res.user, lastSyncedAt: syncedAt };
       state.storagePrefs = saveStoragePrefs({
-        remoteServerUrl: remoteUrl,
         user: res.user || res.sync?.user || null,
         token: '',
-        lastSyncedAt: res.serverTime || res.sync?.lastSyncedAt || new Date().toISOString()
+        lastSyncedAt: syncedAt
       });
       const st = res.syncResult?.stats || { pushed: 0, pulled: 0, merged: 0 };
       const reportEl = document.getElementById('account-sync-report');
       reportEl.className = 'ai-test-result is-ok';
-      reportEl.textContent = `首次同步完成：推送 ${st.pushed} 条 / 拉取 ${st.pulled} 条 / 合并 ${st.merged} 条`;
-      msgEl.className = 'ai-test-result is-ok';
-      msgEl.textContent = `已连接远程账号服务器并完成同步（推送 ${st.pushed} / 拉取 ${st.pulled}）`;
-      showToast('已登录并同步至远程服务器');
+      reportEl.textContent = `首次同步完成：上传 ${st.pushed} 条 / 拉取 ${st.pulled} 条`;
+      showToast('已登录并同步至云端账号');
     } else {
-      // 场景 A（同源账号）或场景 C（纯浏览器离线/Android APK 直连远程服务器）
-      const endpoint = `${remoteUrl}/api/auth/${isReg ? 'register' : 'login'}`;
+      const base = state.backendAvailable ? '' : cloudUrl;
+      const endpoint = `${base}/api/auth/${isReg ? 'register' : 'login'}`;
       const body = isReg
-        ? { username, email: email || undefined, displayName: displayName || username, password, claimLocalData }
-        : { account, password, claimLocalData };
+        ? { username, email: email || undefined, displayName: displayName || username, password, claimLocalData: isDesktop ? claimLocalData : false }
+        : { account, password, claimLocalData: isDesktop ? claimLocalData : false };
       const res = await apiJson(endpoint, body, 'POST', { token: '' });
       const token = res.token || '';
       const user = res.user || null;
-      state.storagePrefs = saveStoragePrefs({ token, user, remoteServerUrl: remoteUrl });
+      state.storagePrefs = saveStoragePrefs({ token, user });
 
-      let syncText = '';
-      if (claimLocalData || isBrowserStorageMode() || remoteUrl) {
+      let syncNote = '';
+      if (!isDesktop && (claimLocalData || !state.backendAvailable)) {
         const synced = await syncWithAccountServer({
           localClient: state.localClient,
-          serverUrl: remoteUrl,
+          serverUrl: base,
           token,
           since: '',
           syncAiKeys: state.storagePrefs.syncAiKeys
         });
         state.storagePrefs = loadStoragePrefs();
-        syncText = `（推送 ${synced.stats.pushed} 条 / 拉取 ${synced.stats.pulled} 条 / 合并 ${synced.stats.merged} 条）`;
+        const reportEl = document.getElementById('account-sync-report');
+        reportEl.className = 'ai-test-result is-ok';
+        reportEl.textContent = `同步完成：上传 ${synced.stats.pushed} 条 / 拉取 ${synced.stats.pulled} 条`;
+        syncNote = synced.stats.pushed > 0 ? `，已合并 ${synced.stats.pushed} 条本机记录` : '';
       }
-      msgEl.className = 'ai-test-result is-ok';
-      msgEl.textContent = `${isReg ? '注册并登录成功' : '登录成功'}${syncText}`;
-      showToast(`欢迎，${user?.displayName || user?.username || '易友'}`);
+      showToast(`欢迎，${user?.displayName || user?.username || '易友'}${syncNote}`);
     }
 
     document.getElementById('auth-password').value = '';
+    msgEl.classList.add('is-hidden');
     state.aiConfigsLoaded = false;
+    if (isBrowserStorageMode()) {
+      state.activeStrategy = await state.localClient.getActiveStrategy();
+    } else {
+      const currentRes = await apiJson('/api/strategy/current');
+      state.activeStrategy = currentRes.strategy || currentRes;
+    }
     refreshAccountStatus();
     await loadAiConfigs();
     if (state.activeView === 'ledger') await loadLedgerReadings();
@@ -1384,7 +1355,7 @@ export async function handleAuthSubmit(evt) {
 }
 
 /**
- * 手动触发一次浏览器 IndexedDB / 本地软件数据库 与账号服务器之间的双向增量同步。
+ * 在用户中心手动触发一次本机记录与云端账号之间的增量双向同步。
  * @returns {Promise<void>}
  */
 export async function handleSyncNow() {
@@ -1393,10 +1364,16 @@ export async function handleSyncNow() {
   const syncAiKeys = document.getElementById('account-sync-ai-keys').checked;
   state.storagePrefs = saveStoragePrefs({ syncAiKeys });
 
+  if (!state.backendAvailable && !state.cloudServerUrl) {
+    reportEl.className = 'ai-test-result is-err';
+    reportEl.textContent = '当前为纯单机离线版，暂未绑定云端服务器';
+    return;
+  }
+
   btn.disabled = true;
-  btn.textContent = '双向同步中…';
+  btn.textContent = '同步中…';
   reportEl.className = 'ai-test-result';
-  reportEl.textContent = '正在比对本地与云端记录时间戳并增量合并…';
+  reportEl.textContent = '正在与云端账号比对并增量同步…';
 
   try {
     let stats;
@@ -1409,7 +1386,7 @@ export async function handleSyncNow() {
     } else {
       const res = await syncWithAccountServer({
         localClient: state.localClient,
-        serverUrl: state.storagePrefs.remoteServerUrl,
+        serverUrl: state.backendAvailable ? '' : state.cloudServerUrl,
         token: state.storagePrefs.token,
         since: '',
         syncAiKeys
@@ -1419,18 +1396,18 @@ export async function handleSyncNow() {
     }
 
     reportEl.className = 'ai-test-result is-ok';
-    reportEl.textContent = `同步完成：推送 ${stats.pushed} 条 / 拉取 ${stats.pulled} 条 / 合并 ${stats.merged} 条`;
+    reportEl.textContent = `同步完成：上传 ${stats.pushed} 条 / 拉取 ${stats.pulled} 条`;
     refreshAccountStatus();
     if (state.activeView === 'ledger') await loadLedgerReadings();
     else if (state.activeView === 'strategy') await loadStrategyCenter();
-    showToast(`双向同步完成（推送 ${stats.pushed} / 拉取 ${stats.pulled}）`);
+    showToast(`云端同步完成（上传 ${stats.pushed} / 拉取 ${stats.pulled}）`);
   } catch (err) {
     reportEl.className = 'ai-test-result is-err';
     reportEl.textContent = `同步失败：${err.message}`;
     showToast(`同步失败：${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = '立即双向同步';
+    btn.textContent = '立即同步';
   }
 }
 
@@ -1444,7 +1421,7 @@ export async function handleProfileUpdate(evt) {
   const displayName = document.getElementById('profile-display-name').value.trim();
   const currentPassword = document.getElementById('profile-current-password').value;
   const newPassword = document.getElementById('profile-new-password').value;
-  const base = normalizeServerUrl(state.storagePrefs.remoteServerUrl);
+  const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
 
   try {
     const res = await apiJson(
@@ -1459,6 +1436,9 @@ export async function handleProfileUpdate(evt) {
     );
     if (res.user) {
       state.storagePrefs = saveStoragePrefs({ user: res.user });
+      if (state.serverSyncState?.connected) {
+        state.serverSyncState = { ...state.serverSyncState, user: res.user };
+      }
       refreshAccountStatus();
     }
     document.getElementById('profile-current-password').value = '';
@@ -1470,7 +1450,7 @@ export async function handleProfileUpdate(evt) {
 }
 
 /**
- * 退出当前账号会话并完整保留本机浏览器或本地数据库副本。
+ * 退出当前账号会话，平滑回退至本机存储并完整保留本机副本。
  * @returns {Promise<void>}
  */
 export async function handleAuthLogout() {
@@ -1479,7 +1459,7 @@ export async function handleAuthLogout() {
       await apiJson('/api/sync/disconnect', {});
       state.serverSyncState = null;
     } else if (state.storagePrefs.token) {
-      const base = normalizeServerUrl(state.storagePrefs.remoteServerUrl);
+      const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
       await apiJson(`${base}/api/auth/logout`, {}, 'POST', { token: state.storagePrefs.token });
     }
   } catch {
@@ -1489,11 +1469,17 @@ export async function handleAuthLogout() {
   state.storagePrefs = saveStoragePrefs({ token: '', user: null });
   state.aiConfigsLoaded = false;
   document.getElementById('account-sync-report').classList.add('is-hidden');
+  if (isBrowserStorageMode()) {
+    state.activeStrategy = await state.localClient.getActiveStrategy();
+  } else {
+    const currentRes = await apiJson('/api/strategy/current');
+    state.activeStrategy = currentRes.strategy || currentRes;
+  }
   refreshAccountStatus();
   await loadAiConfigs();
   if (state.activeView === 'ledger') await loadLedgerReadings();
   else if (state.activeView === 'strategy') await loadStrategyCenter();
-  showToast('已退出登录（本地数据副本已完整保留）');
+  showToast('已退出登录，本机记录已妥善保留');
 }
 
 /* ==========================================================================
@@ -2203,7 +2189,7 @@ export function renderAiReadingPanel() {
     threadEl.innerHTML =
       `<div class="ai-empty-hint">`
       + `尚未生成 AI 深度解卦。点击上方<strong>「AI 深度解卦」</strong>将基于左侧确定性原盘、古籍证据链与当前策略（v${escapeHtml(strat.version || 1)}）流式直出结构化断语；`
-      + `所有追问严守「一事不二占」并自动持久写入 SQLite。`
+      + `所有追问严守「一事不二占」并自动持久保存。`
       + `</div>`;
     return;
   }
@@ -2304,7 +2290,7 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
           strategyVersionId: strat?.id ?? 1
         });
         state.currentInterpretations = await state.localClient.listInterpretations(chart.chartId);
-        showToast(`浏览器直连 AI 解卦已完成（${out.latencyMs} ms）并写入 IndexedDB`);
+        showToast(`AI 解卦已完成（${out.latencyMs} ms）并已保存`);
       } else {
         streamRoleEl.textContent = `本地策略规则引擎 · v${strat?.version ?? 1}`;
         streamStatusEl.textContent = '离线推演';
@@ -2319,14 +2305,14 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
           strategyVersionId: strat?.id ?? 1
         });
         state.currentInterpretations = await state.localClient.listInterpretations(chart.chartId);
-        showToast('已完成浏览器离线策略推演并存入 IndexedDB');
+        showToast('已完成本地策略推演并已保存');
       }
       if (trimmedQ) document.getElementById('ai-followup-input').value = '';
       return;
     }
 
     const reqHeaders = { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' };
-    if (state.storagePrefs.token && !state.storagePrefs.remoteServerUrl) {
+    if (state.storagePrefs.token && !state.serverSyncState?.connected) {
       reqHeaders.Authorization = `Bearer ${state.storagePrefs.token}`;
     }
     const res = await fetch('/api/ai/interpret', {
@@ -2410,7 +2396,7 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
         });
       }
       const latencyNote = donePayload?.latencyMs ? `（${donePayload.latencyMs} ms）` : '';
-      showToast(donePayload?.usedFallback ? '已完成本地策略规则深度推演并存入 SQLite' : `AI 深度解卦已完成并存入 SQLite${latencyNote}`);
+      showToast(donePayload?.usedFallback ? '已完成本地策略规则深度推演并已保存' : `AI 深度解卦已完成并已保存${latencyNote}`);
     } else {
       const data = await res.json();
       if (Array.isArray(data.history)) {
@@ -2512,7 +2498,7 @@ export function buildVerifyFormHtml(chartId, verification) {
     + `</div>`
     + `</div>`
     + `<div class="verify-submit-row">`
-    + `<span class="box-hint">${v.updatedAt ? `上次保存：${escapeHtml(String(v.updatedAt).slice(0, 19).replace('T', ' '))}` : '提交后立即写入 SQLite 并更新验卦统计'}</span>`
+    + `<span class="box-hint">${v.updatedAt ? `上次保存：${escapeHtml(String(v.updatedAt).slice(0, 19).replace('T', ' '))}` : '提交后立即保存并更新验卦统计'}</span>`
     + `<button type="button" class="btn-primary-sm btn-save-verify">保存验卦反馈</button>`
     + `</div>`
     + `<div class="vf-suggest-slot"></div>`
@@ -3125,7 +3111,7 @@ export function checkLegacyLocalLedger() {
   }
 
   if (legacyItems.length && !state.legacyDismissed) {
-    document.getElementById('ledger-migrate-text').textContent = `发现 ${legacyItems.length} 条旧浏览器（localStorage）历史卦簿记录，可一键迁移入 SQLite 数据库持久管理。`;
+    document.getElementById('ledger-migrate-text').textContent = `发现 ${legacyItems.length} 条旧版历史卦簿记录，可一键迁移至当前卦簿持久管理。`;
     banner.classList.remove('is-hidden');
   } else {
     banner.classList.add('is-hidden');
@@ -3140,7 +3126,7 @@ export function checkLegacyLocalLedger() {
 export function renderLedgerMasterList() {
   const listEl = document.getElementById('ledger-list');
   if (!state.readings.length) {
-    listEl.innerHTML = '<div class="folio-box empty-stage" style="margin:0;"><p class="empty-symbol" aria-hidden="true">䷿</p><h3 class="empty-title">暂无匹配的 SQLite 卦录</h3><p class="empty-desc">在「诚心起卦」排盘后自动入库，或调整上方筛选条件查看既有卷宗。</p></div>';
+    listEl.innerHTML = '<div class="folio-box empty-stage" style="margin:0;"><p class="empty-symbol" aria-hidden="true">䷿</p><h3 class="empty-title">暂无匹配的卦录</h3><p class="empty-desc">在「诚心起卦」排盘后自动保存，或调整上方筛选条件查看既有卷宗。</p></div>';
     return;
   }
 
@@ -3743,10 +3729,6 @@ export async function initApp() {
       accountDrawerEl.classList.add('is-settled');
     }
   });
-  document.getElementById('storage-mode-cards').addEventListener('click', (evt) => {
-    const btn = evt.target.closest('[data-storage-mode]');
-    if (btn) switchStorageMode(btn.dataset.storageMode);
-  });
   document.getElementById('btn-auth-mode-login').addEventListener('click', () => setAuthFormMode('login'));
   document.getElementById('btn-auth-mode-register').addEventListener('click', () => setAuthFormMode('register'));
   document.getElementById('auth-form').addEventListener('submit', handleAuthSubmit);
@@ -3926,9 +3908,14 @@ export async function initApp() {
           verification: state.currentVerification
         });
       } else {
+        const exportHeaders = { 'Content-Type': 'application/json' };
+        if (state.storagePrefs.token && !state.serverSyncState?.connected) {
+          exportHeaders.Authorization = `Bearer ${state.storagePrefs.token}`;
+        }
         const res = await fetch('/api/export-html', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: exportHeaders,
+          credentials: 'same-origin',
           body: JSON.stringify(state.currentChart)
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -4476,11 +4463,12 @@ export async function initApp() {
     try {
       meta = await apiJson('/api/meta');
       state.backendAvailable = true;
-      state.runtimeMode = meta.runtimeMode || 'local-app';
+      state.runtimeMode = meta.runtimeMode || 'web-server';
+      state.cloudServerUrl = normalizeServerUrl(meta.cloudServerUrl || '');
       state.supportsLocalHarnessInstall = meta.supportsLocalHarnessInstall !== false;
       if (meta.auth?.authenticated && meta.auth.user) {
         state.storagePrefs = saveStoragePrefs({ user: meta.auth.user });
-      } else if (!state.storagePrefs.remoteServerUrl && state.storagePrefs.token && meta.auth && !meta.auth.authenticated) {
+      } else if (!meta.sync?.connected && (state.storagePrefs.token || state.storagePrefs.user)) {
         state.storagePrefs = saveStoragePrefs({ token: '', user: null });
       }
       if (meta.sync) state.serverSyncState = meta.sync;
@@ -4489,6 +4477,15 @@ export async function initApp() {
       state.runtimeMode = 'offline';
       state.supportsLocalHarnessInstall = false;
       meta = await getOfflineMeta();
+      try {
+        const cfgRes = await fetch('./app-config.json', { cache: 'no-store' });
+        if (cfgRes.ok) {
+          const appCfg = await cfgRes.json();
+          state.cloudServerUrl = normalizeServerUrl(appCfg?.cloudServerUrl || '');
+        }
+      } catch {
+        state.cloudServerUrl = '';
+      }
     }
 
     const presetsList = Array.isArray(meta.providerPresets)

@@ -1,6 +1,6 @@
 /**
- * @fileoverview 纯浏览器 IndexedDB 本地持久化数据层、存储模式偏好管理与账号双向云同步客户端。
- * 零外部依赖；支持离线独立运行（纯浏览器 / Android APK）及登录账号后与自建/当前服务器双向增量合并。
+ * @fileoverview 浏览器本地持久化数据层、账号会话偏好管理与双向云同步客户端。
+ * 零外部依赖；支持离线独立运行（纯浏览器 / Android APK）及登录账号后与云端服务器无感双向增量合并。
  */
 
 import {
@@ -14,10 +14,8 @@ export const STORAGE_PREFS_KEY = 'yijing_storage_prefs_v1';
 
 const POSITIVE_ONLY_TAGS = new Set(['用神准确', '应期准确', '细节精准']);
 const DEFAULT_PREFS = {
-  storageMode: 'auto',
   token: '',
   user: null,
-  remoteServerUrl: '',
   lastSyncedAt: '',
   syncAiKeys: false
 };
@@ -35,25 +33,25 @@ export function maskLocalApiKey(key) {
 }
 
 /**
- * 读取浏览器 localStorage 中保存的存储模式与账号会话偏好。
- * @returns {{storageMode: 'auto'|'browser'|'server', token: string, user: object|null, remoteServerUrl: string, lastSyncedAt: string, syncAiKeys: boolean}} 偏好对象。
+ * 读取浏览器 localStorage 中保存的账号会话与同步偏好。
+ * @returns {{token: string, user: object|null, lastSyncedAt: string, syncAiKeys: boolean}} 偏好对象。
  */
 export function loadStoragePrefs() {
   const raw = localStorage.getItem(STORAGE_PREFS_KEY);
   if (!raw) return { ...DEFAULT_PREFS };
   const parsed = JSON.parse(raw);
   return {
-    ...DEFAULT_PREFS,
-    ...parsed,
-    storageMode: ['auto', 'browser', 'server'].includes(parsed.storageMode) ? parsed.storageMode : 'auto',
+    token: String(parsed.token || ''),
+    user: parsed.user || null,
+    lastSyncedAt: String(parsed.lastSyncedAt || ''),
     syncAiKeys: Boolean(parsed.syncAiKeys)
   };
 }
 
 /**
- * 局部更新并持久化存储模式与账号会话偏好至 localStorage。
+ * 局部更新并持久化账号会话与同步偏好至 localStorage。
  * @param {object} patch - 待合并的字段补丁。
- * @returns {object} 更新后的完整偏好对象。
+ * @returns {{token: string, user: object|null, lastSyncedAt: string, syncAiKeys: boolean}} 更新后的完整偏好对象。
  */
 export function saveStoragePrefs(patch) {
   const next = { ...loadStoragePrefs(), ...patch };
@@ -62,8 +60,8 @@ export function saveStoragePrefs(patch) {
 }
 
 /**
- * 规范化同步服务器基址（去掉尾部斜杠；空串代表当前站点同源）。
- * @param {string} rawUrl - 用户输入的服务器地址。
+ * 规范化预配置云端服务器基址（去掉尾部斜杠；空串代表当前站点同源）。
+ * @param {string} rawUrl - 预配置服务器地址。
  * @returns {string} 规范化后的基址。
  */
 export function normalizeServerUrl(rawUrl) {
@@ -151,7 +149,7 @@ export function createLocalDataClient() {
             isActive: true,
             parentVersionId: null,
             config: structuredClone(DEFAULT_STRATEGY_CONFIG),
-            changeSummary: '初始正统古法基线（纯浏览器 IndexedDB 初始化）',
+            changeSummary: '初始正统古法基线',
             rationale: '系统默认初始化基线，所有流派权重与解卦风格保持均衡正统口径。',
             evidenceChartIds: [],
             createdBy: 'system',
