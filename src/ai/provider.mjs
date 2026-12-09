@@ -1,6 +1,6 @@
 /**
  * 多服务商现代化 AI 调用层：支持 OpenAI 兼容、Anthropic、Gemini 三大协议的同步补全、SSE 流式输出、在线模型拉取与连通探测。
- * 遵循现代推理与旗舰模型规范：默认不发送过时的 temperature 参数，以 contextWindow / maxOutputTokens / reasoningEffort 与 AbortSignal 为核心控制面。
+ * 遵循现代推理与旗舰模型规范：默认不发送过时的 temperature 与人工输出截断限制，以 contextWindow / reasoningEffort 与 AbortSignal 为核心控制面。
  */
 
 export const CONTEXT_WINDOW_PRESETS = [
@@ -10,15 +10,6 @@ export const CONTEXT_WINDOW_PRESETS = [
   { id: '128k', label: '128K', tokens: 131072, note: '标准现代主流档位（DeepSeek / Kimi / GLM 等）' },
   { id: '64k', label: '64K', tokens: 65536, note: '轻量高速或中小型模型' },
   { id: '32k', label: '32K', tokens: 32768, note: '本地 Ollama / 紧凑窗口' }
-];
-
-export const MAX_OUTPUT_PRESETS = [
-  { id: 'auto', label: '自动', tokens: 0 },
-  { id: '4k', label: '4K', tokens: 4096 },
-  { id: '8k', label: '8K', tokens: 8192 },
-  { id: '16k', label: '16K', tokens: 16384 },
-  { id: '32k', label: '32K', tokens: 32768 },
-  { id: '64k', label: '64K', tokens: 65536 }
 ];
 
 export const REASONING_EFFORT_PRESETS = [
@@ -38,7 +29,6 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'deepseek-reasoner',
     recommendedModels: ['deepseek-reasoner', 'deepseek-chat'],
     defaultContextWindow: 131072,
-    defaultMaxOutputTokens: 8192,
     defaultReasoningEffort: 'auto',
     requiresApiKey: true,
     description: 'DeepSeek 官方 API（OpenAI 兼容协议，支持推理与通用模型）'
@@ -51,7 +41,6 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'gpt-5',
     recommendedModels: ['gpt-5', 'gpt-4.1', 'o4-mini'],
     defaultContextWindow: 1048576,
-    defaultMaxOutputTokens: 16384,
     defaultReasoningEffort: 'medium',
     requiresApiKey: true,
     description: 'OpenAI Chat Completions 官方接口（1M 上下文与原生推理控制）'
@@ -64,7 +53,6 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'gemini-2.5-pro',
     recommendedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
     defaultContextWindow: 1048576,
-    defaultMaxOutputTokens: 16384,
     defaultReasoningEffort: 'medium',
     requiresApiKey: true,
     description: 'Google Gemini generateContent API（原生 1M 上下文与思考预算）'
@@ -77,7 +65,6 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'claude-sonnet-4-5',
     recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-1'],
     defaultContextWindow: 1048576,
-    defaultMaxOutputTokens: 16384,
     defaultReasoningEffort: 'auto',
     requiresApiKey: true,
     description: 'Anthropic Messages API (/v1/messages，200K/1M 长上下文)'
@@ -90,7 +77,6 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'qwen3-max',
     recommendedModels: ['qwen3-max', 'qwen-long'],
     defaultContextWindow: 1048576,
-    defaultMaxOutputTokens: 8192,
     defaultReasoningEffort: 'auto',
     requiresApiKey: true,
     description: '阿里云百炼通义千问 OpenAI 兼容接口（最高 1M 上下文）'
@@ -103,7 +89,6 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'glm-4.5',
     recommendedModels: ['glm-4.5', 'glm-4-plus'],
     defaultContextWindow: 131072,
-    defaultMaxOutputTokens: 8192,
     defaultReasoningEffort: 'auto',
     requiresApiKey: true,
     description: '智谱开放平台 GLM 系列接口（128K 主流档位）'
@@ -116,7 +101,6 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'kimi-k2',
     recommendedModels: ['kimi-k2', 'moonshot-v1-128k'],
     defaultContextWindow: 262144,
-    defaultMaxOutputTokens: 8192,
     defaultReasoningEffort: 'auto',
     requiresApiKey: true,
     description: '月之暗面 Kimi OpenAI 兼容接口（256K 高容量上下文）'
@@ -129,7 +113,6 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'qwen3:14b',
     recommendedModels: ['qwen3:14b', 'deepseek-r1:14b'],
     defaultContextWindow: 65536,
-    defaultMaxOutputTokens: 8192,
     defaultReasoningEffort: 'auto',
     requiresApiKey: false,
     description: '本机 Ollama 服务（无需 API Key，支持 /v1/models 与 /api/tags）'
@@ -142,7 +125,6 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'default',
     recommendedModels: [],
     defaultContextWindow: 1048576,
-    defaultMaxOutputTokens: 8192,
     defaultReasoningEffort: 'auto',
     requiresApiKey: false,
     description: '任意 OpenAI Chat Completions 兼容端点（OneAPI / vLLM / 私有网关）'
@@ -155,7 +137,6 @@ export const PROVIDER_PRESETS = {
     defaultModel: 'classical-rule-engine',
     recommendedModels: ['classical-rule-engine'],
     defaultContextWindow: 1048576,
-    defaultMaxOutputTokens: 0,
     defaultReasoningEffort: 'off',
     requiresApiKey: false,
     description: '离线零依赖模式，基于当前激活策略权重与古籍规则生成深度解卦'
@@ -166,7 +147,7 @@ const VALID_REASONING_EFFORTS = new Set(['auto', 'low', 'medium', 'high', 'off']
 const GEMINI_THINKING_BUDGET = { off: 0, low: 1024, medium: 4096, high: 16384 };
 
 /**
- * 将原始配置按服务商预设补齐协议类型、默认地址与现代化模型参数（上下文窗口、输出上限、思考深度）。
+ * 将原始配置按服务商预设补齐协议类型、默认地址与现代化模型参数（上下文窗口、思考深度）。
  *
  * @param {object} raw 原始 AI 配置对象
  * @returns {object} 归一化后的运行时配置
@@ -175,31 +156,22 @@ function normalizeRuntimeConfig(raw) {
   const provider = String(raw.provider || 'custom').trim();
   const preset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.custom;
 
-  const parseTokenSize = (val) => {
-    if (val === undefined || val === null || val === '') return null;
-    if (typeof val === 'string') {
-      const m = val.trim().match(/^(\d+(?:\.\d+)?)\s*([km])?$/i);
+  let parsedCtx = null;
+  if (raw.contextWindow !== undefined && raw.contextWindow !== null && raw.contextWindow !== '') {
+    if (typeof raw.contextWindow === 'string') {
+      const m = raw.contextWindow.trim().match(/^(\d+(?:\.\d+)?)\s*([km])?$/i);
       if (m) {
         const num = Number(m[1]);
         const unit = (m[2] || '').toLowerCase();
-        if (unit === 'm') return Math.round(num * 1048576);
-        if (unit === 'k') return Math.round(num * 1024);
-        return Math.round(num);
+        parsedCtx = unit === 'm' ? Math.round(num * 1048576) : (unit === 'k' ? Math.round(num * 1024) : Math.round(num));
       }
     }
-    const n = Number(val);
-    return Number.isFinite(n) ? Math.round(n) : null;
-  };
-
-  const parsedCtx = parseTokenSize(raw.contextWindow);
+    if (parsedCtx === null) {
+      const n = Number(raw.contextWindow);
+      if (Number.isFinite(n)) parsedCtx = Math.round(n);
+    }
+  }
   const contextWindow = parsedCtx && parsedCtx > 0 ? parsedCtx : (preset.defaultContextWindow ?? 1048576);
-
-  const rawMaxOut = raw.maxOutputTokens !== undefined && raw.maxOutputTokens !== null && raw.maxOutputTokens !== ''
-    ? parseTokenSize(raw.maxOutputTokens)
-    : parseTokenSize(raw.maxTokens);
-  const maxOutputTokens = rawMaxOut !== null && rawMaxOut >= 0
-    ? rawMaxOut
-    : (preset.defaultMaxOutputTokens ?? 8192);
 
   const effortRaw = String(raw.reasoningEffort || '').trim().toLowerCase();
   const reasoningEffort = VALID_REASONING_EFFORTS.has(effortRaw)
@@ -215,8 +187,6 @@ function normalizeRuntimeConfig(raw) {
     apiKey: String(raw.apiKey || '').trim(),
     model: String(raw.model || preset.defaultModel || '').trim(),
     contextWindow,
-    maxOutputTokens,
-    maxTokens: maxOutputTokens,
     reasoningEffort,
     isActive: Boolean(raw.isActive)
   };
@@ -280,7 +250,6 @@ export function resolveActiveAiConfig(db, overrideConfig) {
       apiKey: envApiKey,
       model: envModel,
       contextWindow: process.env.YIJING_AI_CONTEXT_WINDOW,
-      maxOutputTokens: process.env.YIJING_AI_MAX_OUTPUT_TOKENS ?? process.env.YIJING_AI_MAX_TOKENS,
       reasoningEffort: process.env.YIJING_AI_REASONING_EFFORT,
       isActive: true
     });
@@ -290,7 +259,7 @@ export function resolveActiveAiConfig(db, overrideConfig) {
 }
 
 /**
- * 依据协议类型构造对应服务商的现代化请求 URL、请求头与请求体（默认不发送 temperature，按需透传输出上限与思考深度）。
+ * 依据协议类型构造对应服务商的现代化请求 URL、请求头与请求体（不发送 temperature，OpenAI/Gemini 不发送人为输出截断参数，仅 Anthropic 按协议规范自动填充必填 max_tokens）。
  *
  * @param {object} runtimeConfig 归一化后的 AI 配置
  * @param {object} options 调用参数
@@ -302,10 +271,9 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
     systemPrompt = '',
     messages = [],
     responseFormatJson = false,
-    omitReasoningEffort = false
+    omitReasoningEffort = false,
+    _internalProbeLimit
   } = options;
-  const maxOutputRaw = options.maxOutputTokens ?? options.maxTokens ?? runtimeConfig.maxOutputTokens;
-  const maxOutputTokens = Number.isFinite(Number(maxOutputRaw)) ? Math.max(0, Math.round(Number(maxOutputRaw))) : 0;
   const effortCandidate = String(options.reasoningEffort || runtimeConfig.reasoningEffort || 'auto').trim().toLowerCase();
   const reasoningEffort = VALID_REASONING_EFFORTS.has(effortCandidate) ? effortCandidate : 'auto';
   const cleanBase = runtimeConfig.baseUrl.replace(/\/+$/, '');
@@ -317,9 +285,10 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
       'anthropic-version': '2023-06-01'
     };
     if (runtimeConfig.apiKey) headers['x-api-key'] = runtimeConfig.apiKey;
+    const protocolMaxTokens = Number(_internalProbeLimit) > 0 ? Math.round(Number(_internalProbeLimit)) : 16384;
     const body = {
       model: runtimeConfig.model,
-      max_tokens: maxOutputTokens > 0 ? maxOutputTokens : 8192,
+      max_tokens: protocolMaxTokens,
       messages: messages.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') }))
     };
     if (systemPrompt) body.system = systemPrompt;
@@ -334,9 +303,6 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
     const url = `${cleanBase}/models/${encodeURIComponent(runtimeConfig.model)}:${action}${keyQuery}`;
     const generationConfig = {};
     let sentReasoningControl = false;
-    if (maxOutputTokens > 0) {
-      generationConfig.maxOutputTokens = maxOutputTokens;
-    }
     if (responseFormatJson && !stream) {
       generationConfig.responseMimeType = 'application/json';
     }
@@ -359,7 +325,7 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
     return { url, headers: { 'Content-Type': 'application/json' }, body, sentReasoningControl };
   }
 
-  // OpenAI 兼容协议：省略 temperature，按需发送 max_tokens 与 reasoning_effort
+  // OpenAI 兼容协议：省略 temperature 与 max_tokens，按需透传 reasoning_effort
   const url = /\/chat\/completions$/.test(cleanBase) ? cleanBase : `${cleanBase}/chat/completions`;
   const headers = { 'Content-Type': 'application/json' };
   if (runtimeConfig.apiKey) headers.Authorization = `Bearer ${runtimeConfig.apiKey}`;
@@ -372,9 +338,6 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
     model: runtimeConfig.model,
     messages: fullMessages
   };
-  if (maxOutputTokens > 0) {
-    body.max_tokens = maxOutputTokens;
-  }
   let sentReasoningControl = false;
   if (!omitReasoningEffort && (reasoningEffort === 'low' || reasoningEffort === 'medium' || reasoningEffort === 'high')) {
     body.reasoning_effort = reasoningEffort;
@@ -423,8 +386,6 @@ function parseCompletionJson(protocol, data, fallbackModel) {
  * @param {object} options 调用参数
  * @param {string} [options.systemPrompt] 系统提示词
  * @param {Array<{ role: string, content: string }>} options.messages 对话消息数组
- * @param {number} [options.maxOutputTokens] 最大输出 token（0 表示自动）
- * @param {number} [options.maxTokens] 兼容旧参数名的最大输出 token
  * @param {string} [options.reasoningEffort] 思考深度（auto / low / medium / high / off）
  * @param {boolean} [options.responseFormatJson] 是否要求输出 JSON 对象
  * @param {AbortSignal} [options.signal] 外部中止信号
@@ -501,8 +462,6 @@ export async function callAiCompletion(config, options) {
  * @param {object} options 调用参数
  * @param {string} [options.systemPrompt] 系统提示词
  * @param {Array<{ role: string, content: string }>} options.messages 对话消息数组
- * @param {number} [options.maxOutputTokens] 最大输出 token（0 表示自动）
- * @param {number} [options.maxTokens] 兼容旧参数名的最大输出 token
  * @param {string} [options.reasoningEffort] 思考深度（auto / low / medium / high / off）
  * @param {(delta: string) => void} [options.onDelta] 增量文本回调
  * @param {AbortSignal} [options.signal] 外部中止信号（用于停止生成）
@@ -777,7 +736,7 @@ export async function testAiConnection(config) {
     const res = await callAiCompletion(runtimeConfig, {
       systemPrompt: '你是连接探测助手。',
       messages: [{ role: 'user', content: '请简短回复“连接正常”四字。' }],
-      maxOutputTokens: 32,
+      _internalProbeLimit: 64,
       reasoningEffort: 'auto',
       timeoutMs: 20000
     });

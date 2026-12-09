@@ -61,20 +61,80 @@ const AUDIT_ACTION_META = {
   'auth.login': { label: '登录成功', tone: 'auth' },
   'auth.login_failed': { label: '登录失败', tone: 'danger' },
   'auth.register': { label: '账号注册', tone: 'auth' },
+  'auth.register_pending': { label: '注册待审', tone: 'auth' },
   'auth.logout': { label: '退出登录', tone: 'auth' },
   'auth.password_change': { label: '密码变更', tone: 'strategy' },
   'auth.session_revoke': { label: '会话吊销', tone: 'danger' },
+  'auth.sessions_revoke_others': { label: '下线其他设备', tone: 'danger' },
   'account.export': { label: '个人导出', tone: 'sync' },
+  'account.import': { label: '个人导入', tone: 'sync' },
+  'account.clear_data': { label: '清空个人数据', tone: 'danger' },
+  'account.self_delete': { label: '用户自注销', tone: 'danger' },
   'sync.merge': { label: '云端同步', tone: 'sync' },
+  'invite.create': { label: '生成邀请码', tone: 'auth' },
+  'invite.update': { label: '更新邀请码', tone: 'strategy' },
+  'invite.revoke': { label: '吊销邀请码', tone: 'danger' },
+  'invite.delete': { label: '删除邀请码', tone: 'danger' },
+  'invite.redeem': { label: '核销邀请码', tone: 'sync' },
+  'admin.settings_update': { label: '更新注册策略', tone: 'strategy' },
   'admin.user_create': { label: '新建用户', tone: 'auth' },
   'admin.user_update': { label: '变更用户', tone: 'strategy' },
+  'admin.user_approve': { label: '审核通过', tone: 'auth' },
+  'admin.user_reject': { label: '审核驳回', tone: 'danger' },
+  'admin.user_sessions_revoke': { label: '强踢用户会话', tone: 'danger' },
+  'admin.user_export': { label: '导出用户数据', tone: 'sync' },
+  'admin.user_data_clear': { label: '清理用户数据', tone: 'danger' },
   'admin.user_delete': { label: '删除用户', tone: 'danger' },
   'admin.reading_delete': { label: '删除卦录', tone: 'danger' },
+  'admin.reading_batch_delete': { label: '批量删卦录', tone: 'danger' },
+  'admin.readings_export': { label: '导出所选卦录', tone: 'sync' },
   'admin.strategy_optimize': { label: '生成定向提案', tone: 'strategy' },
   'admin.strategy_apply': { label: '下发定向策略', tone: 'strategy' },
   'admin.backup_export': { label: '全站脱敏备份', tone: 'strategy' },
   'skill.install': { label: '安装 Skill', tone: 'sync' },
   'skill.uninstall': { label: '卸载 Skill', tone: 'danger' }
+};
+
+const REGISTRATION_POLICY_META = {
+  open: {
+    label: '开放注册',
+    desc: '允许任意新用户直接注册并即时登录使用。',
+    tone: 'good'
+  },
+  approval: {
+    label: '注册需审核',
+    desc: '新用户提交注册申请后，须等待管理员审核通过后方可登录。',
+    tone: 'warn'
+  },
+  invite_only: {
+    label: '仅限邀请码',
+    desc: '仅凭有效邀请码方可提交注册申请，未持邀请码不可注册。',
+    tone: 'info'
+  },
+  invite_or_approval: {
+    label: '邀请直通·无码审核',
+    desc: '持免审邀请码可即刻激活登录；无邀请码则提交管理员人工审核。',
+    tone: 'info'
+  },
+  closed: {
+    label: '暂停注册',
+    desc: '系统当前暂未开放新用户注册，已有账号仍可正常登录。',
+    tone: 'danger'
+  }
+};
+
+const USER_STATUS_META = {
+  active: { label: '正常', cls: 'is-active' },
+  pending: { label: '待审核', cls: 'is-pending' },
+  rejected: { label: '已驳回', cls: 'is-rejected' },
+  disabled: { label: '已禁用', cls: 'is-disabled' }
+};
+
+const INVITE_STATUS_META = {
+  active: { label: '生效中', cls: 'is-active' },
+  exhausted: { label: '已用完', cls: 'is-exhausted' },
+  expired: { label: '已过期', cls: 'is-expired' },
+  revoked: { label: '已吊销', cls: 'is-disabled' }
 };
 
 const SCHOOL_CONFIG = {
@@ -182,14 +242,6 @@ const DEFAULT_AI_PRESETS = {
     { id: '64k', label: '64K', tokens: 65536, note: '轻量高速或中小型模型' },
     { id: '32k', label: '32K', tokens: 32768, note: '本地 Ollama / 紧凑窗口' }
   ],
-  maxOutputs: [
-    { id: 'auto', label: '自动', tokens: 0 },
-    { id: '4k', label: '4K', tokens: 4096 },
-    { id: '8k', label: '8K', tokens: 8192 },
-    { id: '16k', label: '16K', tokens: 16384 },
-    { id: '32k', label: '32K', tokens: 32768 },
-    { id: '64k', label: '64K', tokens: 65536 }
-  ],
   reasoningEfforts: [
     { id: 'auto', label: '自动', note: '遵循模型默认推理策略' },
     { id: 'low', label: '轻度', note: '快速响应、简洁直断' },
@@ -200,15 +252,15 @@ const DEFAULT_AI_PRESETS = {
 };
 
 const FALLBACK_PROVIDER_PRESETS = [
-  { id: 'deepseek', name: 'DeepSeek', provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-reasoner', recommendedModels: ['deepseek-reasoner', 'deepseek-chat'], defaultContextWindow: 131072, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto' },
-  { id: 'openai', name: 'OpenAI', provider: 'openai', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5', recommendedModels: ['gpt-5', 'gpt-4.1', 'o4-mini'], defaultContextWindow: 1048576, defaultMaxOutputTokens: 16384, defaultReasoningEffort: 'medium' },
-  { id: 'gemini', name: 'Google Gemini', provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'gemini-2.5-pro', recommendedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'], defaultContextWindow: 1048576, defaultMaxOutputTokens: 16384, defaultReasoningEffort: 'medium' },
-  { id: 'anthropic', name: 'Anthropic Claude', provider: 'anthropic', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-5', recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-1'], defaultContextWindow: 1048576, defaultMaxOutputTokens: 16384, defaultReasoningEffort: 'auto' },
-  { id: 'qwen', name: '通义千问', provider: 'qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', defaultModel: 'qwen3-max', recommendedModels: ['qwen3-max', 'qwen-long'], defaultContextWindow: 1048576, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto' },
-  { id: 'zhipu', name: '智谱 GLM', provider: 'zhipu', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', defaultModel: 'glm-4.5', recommendedModels: ['glm-4.5', 'glm-4-plus'], defaultContextWindow: 131072, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto' },
-  { id: 'kimi', name: 'Kimi', provider: 'kimi', baseUrl: 'https://api.moonshot.cn/v1', defaultModel: 'kimi-k2', recommendedModels: ['kimi-k2', 'moonshot-v1-128k'], defaultContextWindow: 262144, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto' },
-  { id: 'ollama', name: 'Ollama 本地', provider: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'qwen3:14b', recommendedModels: ['qwen3:14b', 'deepseek-r1:14b'], defaultContextWindow: 65536, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto' },
-  { id: 'custom', name: '自定义兼容', provider: 'custom', baseUrl: 'http://127.0.0.1:8000/v1', defaultModel: 'custom-model', recommendedModels: [], defaultContextWindow: 1048576, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto' }
+  { id: 'deepseek', name: 'DeepSeek', provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-reasoner', recommendedModels: ['deepseek-reasoner', 'deepseek-chat'], defaultContextWindow: 131072, defaultReasoningEffort: 'auto' },
+  { id: 'openai', name: 'OpenAI', provider: 'openai', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5', recommendedModels: ['gpt-5', 'gpt-4.1', 'o4-mini'], defaultContextWindow: 1048576, defaultReasoningEffort: 'medium' },
+  { id: 'gemini', name: 'Google Gemini', provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'gemini-2.5-pro', recommendedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'], defaultContextWindow: 1048576, defaultReasoningEffort: 'medium' },
+  { id: 'anthropic', name: 'Anthropic Claude', provider: 'anthropic', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-5', recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-1'], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto' },
+  { id: 'qwen', name: '通义千问', provider: 'qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', defaultModel: 'qwen3-max', recommendedModels: ['qwen3-max', 'qwen-long'], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto' },
+  { id: 'zhipu', name: '智谱 GLM', provider: 'zhipu', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', defaultModel: 'glm-4.5', recommendedModels: ['glm-4.5', 'glm-4-plus'], defaultContextWindow: 131072, defaultReasoningEffort: 'auto' },
+  { id: 'kimi', name: 'Kimi', provider: 'kimi', baseUrl: 'https://api.moonshot.cn/v1', defaultModel: 'kimi-k2', recommendedModels: ['kimi-k2', 'moonshot-v1-128k'], defaultContextWindow: 262144, defaultReasoningEffort: 'auto' },
+  { id: 'ollama', name: 'Ollama 本地', provider: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'qwen3:14b', recommendedModels: ['qwen3:14b', 'deepseek-r1:14b'], defaultContextWindow: 65536, defaultReasoningEffort: 'auto' },
+  { id: 'custom', name: '自定义兼容', provider: 'custom', baseUrl: 'http://127.0.0.1:8000/v1', defaultModel: 'custom-model', recommendedModels: [], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto' }
 ];
 
 const state = {
@@ -228,7 +280,6 @@ const state = {
     model: '',
     name: '',
     contextWindow: 1048576,
-    maxOutputTokens: 8192,
     reasoningEffort: 'auto'
   },
   aiDrawerOpen: false,
@@ -284,12 +335,19 @@ const state = {
   storagePrefs: loadStoragePrefs(),
   serverSyncState: null,
   authMode: 'login',
+  accountTab: 'overview',
+  accountStats: null,
+  accountInvitesData: null,
+  authPolicy: null,
+  invitePreview: null,
+  pendingUrlInviteCode: '',
   accountDrawerOpen: false,
   accountDrawerSettleTimer: null,
   accountSessions: [],
   confirmModalOpen: false,
   confirmResolver: null,
   confirmReturnFocus: null,
+  confirmInputConfig: null,
   connection: {
     online: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
     serverHealthy: false,
@@ -298,6 +356,9 @@ const state = {
     rateLimitUntil: 0,
     rateLimitTimer: null,
     healthTimer: null,
+    autoSyncTimer: null,
+    autoSyncPollTimer: null,
+    lastFocusSyncAt: 0,
     autoSyncing: false
   },
   skillData: null,
@@ -313,7 +374,14 @@ const state = {
   admin: {
     tab: 'users',
     overview: null,
+    settings: null,
     users: [],
+    reviews: [],
+    reviewsPendingCount: 0,
+    invites: [],
+    invitesActiveCount: 0,
+    invitesTotal: 0,
+    recentlyCreatedInvites: [],
     readings: [],
     readingsTotal: 0,
     optimizations: [],
@@ -323,6 +391,14 @@ const state = {
       search: '',
       role: '',
       status: ''
+    },
+    reviewFilter: {
+      status: 'pending',
+      search: ''
+    },
+    inviteFilter: {
+      status: 'all',
+      search: ''
     },
     dataFilter: {
       userScope: 'all',
@@ -337,10 +413,12 @@ const state = {
       search: ''
     },
     selectedUserIds: [],
+    selectedReviewIds: [],
     selectedChartIds: [],
     selectedChartMeta: {},
     targetScope: 'global_default',
-    expandedResetUserId: null,
+    expandedDetailUserId: null,
+    userDetailCache: {},
     expandedVerifyChartKey: null
   }
 };
@@ -542,7 +620,39 @@ export function showToast(message) {
 }
 
 /**
- * 打开企业级宣纸/曜墨内置确认对话框（支持 Esc 关闭、遮罩取消、常规青黛态与危险朱砂态及焦点归还）。
+ * 复制文本至系统剪贴板（兼容无 Clipboard API 环境）并弹出轻提示。
+ * @param {string} text - 待复制文本。
+ * @param {string} [toastMsg='已复制到剪贴板'] - 复制成功提示文案。
+ * @returns {Promise<void>}
+ */
+export async function copyTextToClipboard(text, toastMsg = '已复制到剪贴板') {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  if (toastMsg) showToast(toastMsg);
+}
+
+/**
+ * 构建完整邀请注册链接（基于当前站点源地址或预配置云端地址）。
+ * @param {string} code - 邀请码字符串。
+ * @returns {string} 含 `?invite=CODE` 的可分享链接。
+ */
+export function buildInviteShareUrl(code) {
+  const base = state.cloudServerUrl || (window.location.origin && window.location.origin !== 'null' ? window.location.origin : '');
+  const cleanCode = encodeURIComponent(String(code || '').trim());
+  return base ? `${base.replace(/\/+$/, '')}/?invite=${cleanCode}` : `?invite=${cleanCode}`;
+}
+
+/**
+ * 打开企业级宣纸/曜墨内置确认/输入对话框（支持 Esc 关闭、遮罩取消、常规青黛态与危险朱砂态及可选文本/密码输入）。
+ * 未传 `input` 时返回 `Promise<boolean>`；传入 `input` 时返回 `Promise<{confirmed: boolean, value: string}>`。
  * @param {object} options - 确认弹窗配置。
  * @param {string} options.title - 弹窗标题。
  * @param {string} options.message - 主要提示内容。
@@ -550,7 +660,8 @@ export function showToast(message) {
  * @param {string} [options.confirmText='确认'] - 确认按钮文案。
  * @param {string} [options.cancelText='取消'] - 取消按钮文案。
  * @param {boolean} [options.danger=false] - true 时启用朱砂危险确认态并默认聚焦取消按钮。
- * @returns {Promise<boolean>} 用户点击确认返回 true，取消或关闭返回 false。
+ * @param {object|null} [options.input=null] - 可选输入框配置 `{label, placeholder, type, defaultValue, required, minLength}`。
+ * @returns {Promise<boolean|{confirmed: boolean, value: string}>} 确认结果或含输入值的回执对象。
  */
 export function openConfirmDialog({
   title = '确认操作',
@@ -558,11 +669,13 @@ export function openConfirmDialog({
   detail = '',
   confirmText = '确认',
   cancelText = '取消',
-  danger = false
+  danger = false,
+  input = null
 } = {}) {
   if (state.confirmModalOpen) closeConfirmDialog(false);
   state.confirmReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   state.confirmModalOpen = true;
+  state.confirmInputConfig = input ? { ...input } : null;
   closeRulePopover();
   acquireDrawerScrollLock();
 
@@ -570,6 +683,10 @@ export function openConfirmDialog({
   const backdrop = document.getElementById('app-confirm-backdrop');
   const badgeEl = document.getElementById('confirm-modal-badge');
   const detailEl = document.getElementById('confirm-modal-detail');
+  const inputWrap = document.getElementById('confirm-modal-input-wrap');
+  const inputLabelEl = document.getElementById('confirm-modal-input-label');
+  const inputEl = document.getElementById('confirm-modal-input');
+  const inputErrEl = document.getElementById('confirm-modal-input-err');
   const okBtn = document.getElementById('btn-confirm-ok');
   const cancelBtn = document.getElementById('btn-confirm-cancel');
 
@@ -585,6 +702,19 @@ export function openConfirmDialog({
     detailEl.classList.add('is-hidden');
   }
 
+  inputErrEl.textContent = '';
+  inputErrEl.classList.add('is-hidden');
+  if (input) {
+    inputWrap.classList.remove('is-hidden');
+    inputLabelEl.textContent = input.label || '请输入内容';
+    inputEl.type = input.type || 'text';
+    inputEl.placeholder = input.placeholder || '';
+    inputEl.value = input.defaultValue || '';
+  } else {
+    inputWrap.classList.add('is-hidden');
+    inputEl.value = '';
+  }
+
   okBtn.textContent = confirmText;
   okBtn.className = danger ? 'btn-primary' : 'btn-secondary';
   cancelBtn.textContent = cancelText;
@@ -593,7 +723,8 @@ export function openConfirmDialog({
   backdrop.setAttribute('aria-hidden', 'false');
   modal.classList.remove('is-hidden');
   modal.setAttribute('aria-hidden', 'false');
-  (danger ? cancelBtn : okBtn).focus();
+  if (input) inputEl.focus();
+  else (danger ? cancelBtn : okBtn).focus();
 
   return new Promise((resolve) => {
     state.confirmResolver = resolve;
@@ -601,19 +732,70 @@ export function openConfirmDialog({
 }
 
 /**
- * 关闭内置确认对话框，释放滚动锁并将键盘焦点平滑归还至原触发控件。
+ * `openConfirmDialog` 兼容别名，提供统一的企业级确认弹窗入口。
+ * @param {object} options - 弹窗配置项。
+ * @returns {Promise<boolean|{confirmed: boolean, value: string}>} 确认结果。
+ */
+export function showAppConfirm(options) {
+  return openConfirmDialog(options);
+}
+
+/**
+ * 打开带输入框的企业级内置弹窗（替代浏览器原生输入弹窗，支持密码验证、驳回理由与重置密码）。
+ * @param {object} options - 弹窗与输入配置项。
+ * @returns {Promise<{confirmed: boolean, value: string}>} 确认状态与输入值。
+ */
+export function showAppPrompt(options = {}) {
+  return openConfirmDialog({
+    ...options,
+    input: {
+      label: '请输入',
+      placeholder: '',
+      type: 'text',
+      defaultValue: '',
+      required: false,
+      ...(options.input || {})
+    }
+  });
+}
+
+/**
+ * 关闭内置确认/输入对话框，释放滚动锁并将键盘焦点平滑归还至原触发控件。
  * @param {boolean} [confirmed=false] - 是否确认执行。
  * @returns {void}
  */
 export function closeConfirmDialog(confirmed = false) {
   if (!state.confirmModalOpen) return;
+  const inputCfg = state.confirmInputConfig;
+  const inputEl = document.getElementById('confirm-modal-input');
+  const inputErrEl = document.getElementById('confirm-modal-input-err');
+  const rawVal = inputCfg ? inputEl.value : '';
+  const finalVal = inputCfg?.type === 'password' ? rawVal : rawVal.trim();
+
+  if (confirmed && inputCfg) {
+    if (inputCfg.required && !finalVal) {
+      inputErrEl.textContent = `请填写${inputCfg.label || '必填项'}`;
+      inputErrEl.classList.remove('is-hidden');
+      inputEl.focus();
+      return;
+    }
+    if (inputCfg.minLength && finalVal.length < inputCfg.minLength) {
+      inputErrEl.textContent = `长度至少为 ${inputCfg.minLength} 位`;
+      inputErrEl.classList.remove('is-hidden');
+      inputEl.focus();
+      return;
+    }
+  }
+
   state.confirmModalOpen = false;
+  state.confirmInputConfig = null;
   const modal = document.getElementById('app-confirm-modal');
   const backdrop = document.getElementById('app-confirm-backdrop');
   modal.classList.add('is-hidden');
   modal.setAttribute('aria-hidden', 'true');
   backdrop.classList.add('is-hidden');
   backdrop.setAttribute('aria-hidden', 'true');
+  inputEl.value = '';
   releaseDrawerScrollLockIfIdle();
 
   const resolver = state.confirmResolver;
@@ -621,7 +803,9 @@ export function closeConfirmDialog(confirmed = false) {
   const returnEl = state.confirmReturnFocus;
   state.confirmReturnFocus = null;
   if (returnEl && returnEl.isConnected) returnEl.focus();
-  if (resolver) resolver(Boolean(confirmed));
+  if (resolver) {
+    resolver(inputCfg ? { confirmed: Boolean(confirmed), value: confirmed ? finalVal : '' } : Boolean(confirmed));
+  }
 }
 
 /**
@@ -652,6 +836,8 @@ export function notifyRateLimit(retryAfterSec) {
 export function handleAuthExpiredSession() {
   if (!state.storagePrefs.token && !state.storagePrefs.user) return;
   state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+  state.accountStats = null;
+  state.accountInvitesData = null;
   state.accountSessions = [];
   state.aiConfigsLoaded = false;
   resetAdminRuntimeState();
@@ -727,6 +913,9 @@ export async function apiJson(url, payload, method, opts = {}) {
     }
     const err = new Error(data.error || `请求未能完成（HTTP ${res.status}）`);
     err.status = res.status;
+    if (data.code) err.code = data.code;
+    if (data.reviewNote) err.reviewNote = data.reviewNote;
+    err.data = data;
     throw err;
   }
   return data;
@@ -789,7 +978,6 @@ export function closeRulePopover() {
 export function refreshHeaderStatus() {
   const ai = state.aiStatus || {};
   const ctxShort = formatTokenShort(ai.contextWindow || 1048576);
-  const outShort = formatTokenShort(ai.maxOutputTokens ?? 8192);
   const reasoningLabel = REASONING_LABELS[ai.reasoningEffort || 'auto'] || '自动';
   const ver = state.activeStrategy?.version || 1;
 
@@ -801,7 +989,7 @@ export function refreshHeaderStatus() {
 
   const drawerBadge = document.getElementById('ai-drawer-active-badge');
   drawerBadge.textContent = ai.configured
-    ? `${ai.name || ai.provider} · ${ai.model} · ${ctxShort} · 输出${outShort} · 思考:${reasoningLabel}`
+    ? `${ai.name || ai.provider} · ${ai.model} · ${ctxShort} · 思考:${reasoningLabel}`
     : '当前未激活外部模型（可一键配置或改用本地策略推演）';
 
   const autoAiHint = document.getElementById('cast-auto-ai-hint');
@@ -812,7 +1000,7 @@ export function refreshHeaderStatus() {
   updateCastStrategyHint();
   if (state.currentChart) {
     const stratVer = state.currentChart.strategy?.version || ver;
-    const headerKey = `${state.currentChart.chartId}|${stratVer}|${Boolean(ai.configured)}|${ai.model || ''}|${ctxShort}|${outShort}|${reasoningLabel}`;
+    const headerKey = `${state.currentChart.chartId}|${stratVer}|${Boolean(ai.configured)}|${ai.model || ''}|${ctxShort}|${reasoningLabel}`;
     if (headerKey !== state.lastReadingHeaderKey) {
       renderAiReadingPanel();
     }
@@ -885,14 +1073,16 @@ export function formatStrategyParamVal(val) {
 }
 
 /**
- * 根据实时网络态、`/api/health` 探针延迟、限流倒计时与待同步条数更新侧栏底部状态胶囊与用户中心延迟指示。
+ * 根据实时网络态、`/api/health` 探针延迟、限流倒计时与待同步条数更新侧栏底部状态胶囊与用户中心顶部实时同步状态。
  * @returns {void}
  */
 export function updateConnectionStatusUi() {
   const cardEl = document.getElementById('sidebar-status-card');
   const dotEl = document.getElementById('sidebar-status-dot');
   const textEl = document.getElementById('sidebar-status-text');
-  const latencyEl = document.getElementById('account-health-latency');
+  const liveBadgeEl = document.getElementById('account-live-sync-badge');
+  const liveDotEl = document.getElementById('account-live-sync-dot');
+  const liveTextEl = document.getElementById('account-live-sync-text');
   if (!cardEl || !dotEl || !textEl) return;
 
   const conn = state.connection;
@@ -902,48 +1092,52 @@ export function updateConnectionStatusUi() {
   const rateRemSec = conn.rateLimitUntil > Date.now()
     ? Math.max(1, Math.ceil((conn.rateLimitUntil - Date.now()) / 1000))
     : 0;
-  const msText = conn.latencyMs ? ` · ${conn.latencyMs}ms` : '';
+  const msText = conn.latencyMs ? ` · ${conn.latencyMs} ms` : '';
 
   let dotCls = 'status-dot is-offline';
   let label = '本机暂存就绪';
+  let liveLabel = '本机暂存模式';
   let warnBox = false;
-  let latencyLabel = '纯本机模式';
 
   if (rateRemSec > 0) {
     dotCls = 'status-dot is-warn';
     label = `限流保护 · ${rateRemSec}s`;
+    liveLabel = `限流保护中 · ${rateRemSec}s`;
     warnBox = true;
-    latencyLabel = `限流冷却中（${rateRemSec}s）`;
   } else if (conn.autoSyncing) {
     dotCls = 'status-dot is-checking';
-    label = '云端自动同步中…';
-    latencyLabel = '正在自动同步…';
+    label = '后台自动同步中…';
+    liveLabel = '后台自动同步中…';
   } else if (!conn.online || (state.backendAvailable && !conn.serverHealthy && conn.latencyMs !== null)) {
     dotCls = pending > 0 || activeUser ? 'status-dot is-warn' : 'status-dot is-offline';
     warnBox = pending > 0 || Boolean(activeUser);
     label = pending > 0
-      ? `离线暂存（待同步 ${pending} 条）`
-      : (activeUser ? '离线暂存（待重连）' : '本机暂存就绪');
-    latencyLabel = '当前离线（本机暂存）';
+      ? `离线暂存 ${pending} 条 · 联网自动恢复`
+      : (activeUser ? '离线暂存 · 联网自动恢复' : '本机暂存就绪');
+    liveLabel = label;
   } else if (conn.serverHealthy) {
     if (pending > 0 && activeUser) {
       dotCls = 'status-dot is-warn';
       warnBox = true;
-      label = `待同步 ${pending} 条${msText}`;
+      label = `离线暂存 ${pending} 条 · 自动恢复中`;
+      liveLabel = `待补传 ${pending} 条 · 联网自动同步`;
     } else if (activeUser || state.serverSyncState?.connected) {
       dotCls = 'status-dot is-online';
-      label = `${isAdmin ? '云端管理在线' : '云端已同步'}${msText}`;
+      const prefix = state.serverSyncState?.connected
+        ? '云端自动同步中'
+        : (isAdmin ? '云端实时同步中' : '云端实时同步中');
+      label = `${prefix}${msText}`;
+      liveLabel = `${prefix}${msText}`;
     } else {
       dotCls = 'status-dot is-online';
       label = `${state.runtimeMode === 'desktop' ? '本机服务就绪' : '本机暂存就绪'}${msText}`;
+      liveLabel = label;
     }
-    const vaultTag = conn.healthData?.db?.encryptedVault ? ' · 密钥库已加密' : '';
-    latencyLabel = `在线 · ${conn.latencyMs || 1} ms${vaultTag}`;
   } else {
     dotCls = pending > 0 ? 'status-dot is-warn' : 'status-dot is-offline';
     warnBox = pending > 0;
-    label = pending > 0 ? `离线暂存（待同步 ${pending} 条）` : '本机暂存就绪';
-    latencyLabel = state.backendAvailable ? '等待探测…' : '离线本机暂存';
+    label = pending > 0 ? `离线暂存 ${pending} 条 · 联网自动恢复` : '本机暂存就绪';
+    liveLabel = activeUser ? (state.backendAvailable ? '连接探测中…' : '离线暂存 · 联网自动恢复') : label;
   }
 
   dotEl.className = dotCls;
@@ -951,15 +1145,106 @@ export function updateConnectionStatusUi() {
   cardEl.classList.toggle('is-warn-state', warnBox);
   const protoVer = conn.healthData?.protocolVersion ? ` · 协议 v${conn.healthData.protocolVersion}` : '';
   const vaultTip = conn.healthData?.db?.encryptedVault ? ' · AES-256-GCM 密钥加密已启用' : '';
-  cardEl.title = `${label}${protoVer}${vaultTip}（点击手动探测服务健康）`;
-  if (latencyEl) latencyEl.textContent = latencyLabel;
+  cardEl.title = `${label}${protoVer}${vaultTip}（点击探测服务连接状态）`;
+
+  if (liveDotEl && liveTextEl && liveBadgeEl) {
+    liveDotEl.className = dotCls;
+    liveTextEl.textContent = liveLabel;
+    liveBadgeEl.classList.toggle('is-warn', warnBox);
+  }
 }
 
 /**
- * 探测 `/api/health` 延迟与健康态；网络恢复且存在待同步脏记录时自动静默执行带退避重试的双向增量同步。
+ * 静默执行后台无感同步（支持桌面端/本地 SQLite 连接远端账号 `/api/sync/run` 与 Web 离线暂存补传 `syncWithAccountServer`）。
+ * @param {string} [reason='auto'] - 触发来源标识（如 mutation / focus / online / poll）。
+ * @param {object} [options] - 同步选项。
+ * @param {boolean} [options.toastOnSuccess=false] - 恢复同步完成时是否弹出轻提示。
+ * @returns {Promise<{ok: boolean, pushed: number, pulled: number}>} 静默同步结果。
+ */
+export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = false } = {}) {
+  const activeUser = getActiveUser();
+  if (!activeUser || state.connection.autoSyncing || !state.connection.online) {
+    return { ok: false, pushed: 0, pulled: 0 };
+  }
+  if (state.connection.rateLimitUntil > Date.now()) {
+    return { ok: false, pushed: 0, pulled: 0 };
+  }
+
+  const isDesktopRemote = Boolean(state.backendAvailable && state.serverSyncState?.connected);
+  const pending = Math.max(0, Number(state.storagePrefs.pendingSyncCount || 0));
+  const isOfflineCloud = Boolean(!state.backendAvailable && state.cloudServerUrl && state.storagePrefs.token);
+  const needsWebCatchup = Boolean(state.backendAvailable && !isDesktopRemote && state.storagePrefs.token && pending > 0);
+  if (!isDesktopRemote && !isOfflineCloud && !needsWebCatchup) {
+    return { ok: true, pushed: 0, pulled: 0 };
+  }
+
+  state.connection.autoSyncing = true;
+  updateConnectionStatusUi();
+  try {
+    let stats = { pushed: 0, pulled: 0 };
+    if (isDesktopRemote) {
+      const syncRes = await apiJson('/api/sync/run', { syncAiKeys: state.storagePrefs.syncAiKeys });
+      const syncedAt = syncRes.serverTime || new Date().toISOString();
+      stats = syncRes.stats || stats;
+      state.serverSyncState = { ...state.serverSyncState, lastSyncedAt: syncedAt };
+      state.storagePrefs = saveStoragePrefs({ lastSyncedAt: syncedAt, pendingSyncCount: 0 });
+    } else if (state.storagePrefs.token) {
+      const base = state.backendAvailable ? '' : state.cloudServerUrl;
+      const res = await syncWithAccountServer({
+        localClient: state.localClient,
+        serverUrl: base,
+        token: state.storagePrefs.token,
+        since: '',
+        syncAiKeys: state.storagePrefs.syncAiKeys,
+        maxRetries: 3
+      });
+      stats = res.stats || stats;
+      state.storagePrefs = loadStoragePrefs();
+    }
+
+    if (toastOnSuccess && (stats.pushed > 0 || stats.pulled > 0 || reason === 'recover')) {
+      showToast('网络恢复，离线暂存数据已自动同步至云端');
+    }
+    if ((stats.pulled > 0 || stats.pushed > 0) && state.activeView === 'ledger') {
+      await loadLedgerReadings();
+    }
+    return { ok: true, pushed: stats.pushed || 0, pulled: stats.pulled || 0 };
+  } catch (err) {
+    if (err.status === 401) handleAuthExpiredSession();
+    else if (err.status === 429) notifyRateLimit(err.retryAfterSec || 10);
+    return { ok: false, pushed: 0, pulled: 0 };
+  } finally {
+    state.connection.autoSyncing = false;
+    updateConnectionStatusUi();
+  }
+}
+
+/**
+ * 防抖后台自动同步调度器（默认 1200ms）：数据变更后自动静默同步，彻底告别手动「立即同步」按钮。
+ * @param {string} [reason='mutation'] - 触发原因标识。
+ * @param {number} [delayMs=1200] - 防抖延迟毫秒数。
+ * @returns {void}
+ */
+export function scheduleAutoSync(reason = 'mutation', delayMs = 1200) {
+  const activeUser = getActiveUser();
+  if (!activeUser) return;
+  const isDesktopRemote = Boolean(state.backendAvailable && state.serverSyncState?.connected);
+  const isOfflineCloud = Boolean(!state.backendAvailable && state.cloudServerUrl && state.storagePrefs.token);
+  const hasPending = Number(state.storagePrefs.pendingSyncCount || 0) > 0;
+  if (!isDesktopRemote && !isOfflineCloud && !hasPending) return;
+
+  window.clearTimeout(state.connection.autoSyncTimer);
+  state.connection.autoSyncTimer = window.setTimeout(() => {
+    state.connection.autoSyncTimer = null;
+    executeSilentAutoSync(reason);
+  }, delayMs);
+}
+
+/**
+ * 探测 `/api/health` 延迟与健康态；网络恢复且存在待同步暂存记录或桌面端连接云端时自动静默补传。
  * @param {object} [options] - 探针选项。
  * @param {boolean} [options.silent=true] - 为 false 时在探测后向用户弹出明确状态提示。
- * @param {boolean} [options.autoSyncOnRecover=false] - 探测连通且已登录时是否自动触发待同步数据合并。
+ * @param {boolean} [options.autoSyncOnRecover=false] - 探测连通且已登录时是否自动触发同步恢复。
  * @returns {Promise<{ok: boolean, latencyMs: number}>} 探测结果摘要。
  */
 export async function runHealthProbe({ silent = true, autoSyncOnRecover = false } = {}) {
@@ -987,43 +1272,15 @@ export async function runHealthProbe({ silent = true, autoSyncOnRecover = false 
 
   const activeUser = getActiveUser();
   const hasPending = Number(state.storagePrefs.pendingSyncCount || 0) > 0;
-  const shouldAutoSync = Boolean(
+  const shouldRecoverSync = Boolean(
     res.ok
     && activeUser
     && !state.connection.autoSyncing
-    && (hasPending || (autoSyncOnRecover && !prevHealthy))
+    && (hasPending || (autoSyncOnRecover && (!prevHealthy || state.serverSyncState?.connected)))
   );
 
-  if (shouldAutoSync) {
-    state.connection.autoSyncing = true;
-    updateConnectionStatusUi();
-    try {
-      if (state.backendAvailable && state.serverSyncState?.connected) {
-        const syncRes = await apiJson('/api/sync/run', { syncAiKeys: state.storagePrefs.syncAiKeys });
-        const syncedAt = syncRes.serverTime || new Date().toISOString();
-        state.serverSyncState = { ...state.serverSyncState, lastSyncedAt: syncedAt };
-        state.storagePrefs = saveStoragePrefs({ lastSyncedAt: syncedAt, pendingSyncCount: 0 });
-      } else if (state.storagePrefs.token) {
-        await syncWithAccountServer({
-          localClient: state.localClient,
-          serverUrl: base,
-          token: state.storagePrefs.token,
-          since: '',
-          syncAiKeys: state.storagePrefs.syncAiKeys,
-          maxRetries: 3
-        });
-        state.storagePrefs = loadStoragePrefs();
-      }
-      refreshAccountStatus();
-      showToast('网络恢复，已自动同步至云端账号');
-      if (state.activeView === 'ledger') await loadLedgerReadings();
-    } catch (err) {
-      if (err.status === 401) handleAuthExpiredSession();
-      else if (err.status === 429) notifyRateLimit(err.retryAfterSec || 10);
-    } finally {
-      state.connection.autoSyncing = false;
-      updateConnectionStatusUi();
-    }
+  if (shouldRecoverSync) {
+    await executeSilentAutoSync('recover', { toastOnSuccess: hasPending || !prevHealthy });
   } else if (!silent) {
     showToast(res.ok
       ? `服务健康在线（延迟 ${res.latencyMs} ms）`
@@ -1034,7 +1291,7 @@ export async function runHealthProbe({ silent = true, autoSyncOnRecover = false 
 }
 
 /**
- * 同步顶栏右上角登录/用户中心按钮、管理后台导航显隐、侧栏状态与用户中心抽屉内容。
+ * 同步顶栏右上角登录/用户中心按钮、管理后台导航显隐、侧栏状态与用户中心身份卡及资料表单。
  * @returns {void}
  */
 export function refreshAccountStatus() {
@@ -1042,7 +1299,6 @@ export function refreshAccountStatus() {
   const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
   const activeUser = getActiveUser();
   const isAdmin = isCurrentUserAdmin();
-  const lastSync = prefs.lastSyncedAt || state.serverSyncState?.lastSyncedAt || '';
 
   const btn = document.getElementById('btn-account-status');
   const dot = document.getElementById('masthead-account-dot');
@@ -1062,7 +1318,6 @@ export function refreshAccountStatus() {
     label.textContent = '登录';
   }
 
-  // 同步管理后台入口显隐（桌面左侧栏 + 手机底栏 + 用户中心快捷按钮）
   document.getElementById('nav-admin-btn').classList.toggle('is-hidden', !isAdmin);
   document.getElementById('mobile-nav-admin-btn').classList.toggle('is-hidden', !isAdmin);
   document.getElementById('mobile-tabbar').classList.toggle('has-admin', isAdmin);
@@ -1076,10 +1331,10 @@ export function refreshAccountStatus() {
 
   document.getElementById('account-drawer-title').textContent = activeUser ? '用户中心' : '登录 / 注册';
   document.getElementById('account-drawer-sub').textContent = activeUser
-    ? (isAdmin ? '当前为系统管理员账号，可直达管理后台治理用户与定向策略' : '已登录云端账号，卦录与验卦数据自动跨端同步')
+    ? (isAdmin ? '当前为系统管理员账号 · 全站治理与无感云端同步已就绪' : '已登录云端账号 · 所有卦录、验卦与策略无感自动同步')
     : (isDesktop
-      ? '未登录时记录自动保存于本机数据库，登录后自动同步至云端'
-      : '未登录时记录自动保存于本机浏览器，登录后自动同步至云端账号');
+      ? '未登录时记录自动保存于本机数据库，登录后自动无感同步至云端'
+      : '未登录时记录自动保存于本机浏览器，登录后自动无感同步至云端');
 
   const guestPanel = document.getElementById('account-guest-panel');
   const userPanel = document.getElementById('account-user-panel');
@@ -1091,17 +1346,11 @@ export function refreshAccountStatus() {
     document.getElementById('account-avatar').textContent = displayName.slice(0, 1).toUpperCase();
     document.getElementById('account-user-name').textContent = displayName;
     document.getElementById('account-user-meta').textContent = `@${activeUser.username || ''}${activeUser.email ? ` · ${activeUser.email}` : ''}`;
-    const connText = state.serverSyncState?.connected
-      ? '本机数据库已关联云端同步'
-      : (isBrowserStorageMode() ? '本机暂存已关联云端同步' : '已连接云端账号');
-    document.getElementById('account-conn-badge').textContent = connText;
-    const pending = Number(prefs.pendingSyncCount || 0);
-    document.getElementById('account-sync-status').textContent = pending > 0
-      ? `待同步 ${pending} 条`
-      : (lastSync ? '已同步' : '云端在线');
-    document.getElementById('account-last-sync').textContent = lastSync ? String(lastSync).slice(0, 19).replace('T', ' ') : '尚未同步';
     document.getElementById('account-sync-ai-keys').checked = Boolean(prefs.syncAiKeys);
     document.getElementById('profile-display-name').value = displayName;
+    document.getElementById('profile-email').value = activeUser.email || '';
+    document.getElementById('profile-bio').value = activeUser.bio || '';
+    renderAccountOverviewPanel();
   }
 
   if (!isAdmin && state.activeView === 'admin') {
@@ -1330,11 +1579,11 @@ export function switchStrategyTab(tabId) {
 }
 
 /* ==========================================================================
-   现代化 AI 快捷配置抽屉（服务商预设、在线拉取模型、1M/512K 上下文、输出上限、思考深度）
+   现代化 AI 快捷配置抽屉（服务商预设、在线拉取模型、1M/512K 上下文、思考深度）
    ========================================================================== */
 
 /**
- * 渲染抽屉内现代化 AI 参数预设芯片（上下文窗口、最大输出上限、思考深度）及服务商预设条。
+ * 渲染抽屉内现代化 AI 参数预设芯片（上下文窗口、思考深度）及服务商预设条。
  * @returns {void}
  */
 export function renderModernAiControls() {
@@ -1342,7 +1591,6 @@ export function renderModernAiControls() {
     .filter((p) => (p.id || p.provider) !== 'local-rule');
   const aiPresets = state.meta.aiPresets || DEFAULT_AI_PRESETS;
   const ctxList = aiPresets.contextWindows || DEFAULT_AI_PRESETS.contextWindows;
-  const outList = aiPresets.maxOutputs || DEFAULT_AI_PRESETS.maxOutputs;
   const reasonList = aiPresets.reasoningEfforts || DEFAULT_AI_PRESETS.reasoningEfforts;
 
   const presetButtonsHtml = presets.map((p) => (
@@ -1356,10 +1604,6 @@ export function renderModernAiControls() {
     `<button type="button" class="param-chip" data-ctx-tokens="${item.tokens}" title="${escapeHtml(item.note || '')}">${escapeHtml(item.label)}</button>`
   )).join('');
 
-  document.getElementById('ai-out-presets').innerHTML = outList.map((item) => (
-    `<button type="button" class="param-chip${item.tokens === 0 ? ' is-text-chip' : ''}" data-out-tokens="${item.tokens}">${escapeHtml(item.label)}</button>`
-  )).join('');
-
   document.getElementById('ai-reasoning-presets').innerHTML = reasonList.map((item) => (
     `<button type="button" class="param-chip is-text-chip" data-reasoning="${escapeHtml(item.id)}" title="${escapeHtml(item.note || '')}">${escapeHtml(item.label)}</button>`
   )).join('');
@@ -1368,13 +1612,11 @@ export function renderModernAiControls() {
 }
 
 /**
- * 根据当前表单的上下文窗口、最大输出、思考深度、服务商与模型值，同步全部预设芯片高亮与说明文案。
+ * 根据当前表单的上下文窗口、思考深度、服务商与模型值，同步全部预设芯片高亮与说明文案。
  * @returns {void}
  */
 export function syncAiParamChips() {
   const ctxVal = Number.parseInt(document.getElementById('ai-cfg-context-window').value, 10) || 1048576;
-  const outRaw = Number.parseInt(document.getElementById('ai-cfg-max-output').value, 10);
-  const outVal = Number.isFinite(outRaw) && outRaw >= 0 ? outRaw : 8192;
   const reasoning = state.aiFormReasoning || 'auto';
   const providerVal = document.getElementById('ai-cfg-provider').value;
   const modelVal = document.getElementById('ai-cfg-model').value.trim();
@@ -1392,11 +1634,6 @@ export function syncAiParamChips() {
   } else {
     ctxNoteEl.textContent = `紧凑档位（${formatTokenShort(ctxVal)}）：精炼保留 6 轮同盘追问与 3 条同类验卦摘要，兼顾轻量速度。`;
   }
-
-  document.getElementById('ai-out-badge').textContent = formatTokenShort(outVal);
-  document.querySelectorAll('#ai-out-presets [data-out-tokens]').forEach((btn) => {
-    btn.classList.toggle('is-active', Number(btn.dataset.outTokens) === outVal);
-  });
 
   const reasonPresets = state.meta.aiPresets?.reasoningEfforts || DEFAULT_AI_PRESETS.reasoningEfforts;
   const reasonObj = reasonPresets.find((r) => r.id === reasoning);
@@ -1460,7 +1697,7 @@ export function renderFetchedModelsList() {
 }
 
 /**
- * 根据服务商预设一键填充 AI 配置表单（地址、默认模型、上下文窗口、输出上限、思考深度）。
+ * 根据服务商预设一键填充 AI 配置表单（地址、默认模型、上下文窗口、思考深度）。
  * @param {string} presetId - 服务商预设 ID。
  * @returns {void}
  */
@@ -1477,7 +1714,6 @@ export function applyProviderPresetToForm(presetId) {
   document.getElementById('ai-cfg-baseurl').value = preset.baseUrl || '';
   document.getElementById('ai-cfg-model').value = preset.defaultModel || preset.model || '';
   document.getElementById('ai-cfg-context-window').value = String(preset.defaultContextWindow ?? 1048576);
-  document.getElementById('ai-cfg-max-output').value = String(preset.defaultMaxOutputTokens ?? 8192);
   state.aiFormReasoning = preset.defaultReasoningEffort || 'auto';
 
   const keyInput = document.getElementById('ai-cfg-apikey');
@@ -1511,7 +1747,6 @@ export function populateAiFormFromConfig(cfg) {
     : '留空保留原密钥';
   document.getElementById('ai-cfg-model').value = cfg.model || '';
   document.getElementById('ai-cfg-context-window').value = String(cfg.contextWindow ?? 1048576);
-  document.getElementById('ai-cfg-max-output').value = String(cfg.maxOutputTokens ?? cfg.maxTokens ?? 8192);
   state.aiFormReasoning = cfg.reasoningEffort || 'auto';
   document.getElementById('ai-cfg-active').checked = Boolean(cfg.isActive);
   document.getElementById('ai-test-result').classList.add('is-hidden');
@@ -1524,14 +1759,13 @@ export function populateAiFormFromConfig(cfg) {
 }
 
 /**
- * 重置抽屉 AI 表单为全新空白状态（默认 1M 上下文 / 8K 输出 / 自动思考）。
+ * 重置抽屉 AI 表单为全新空白状态（默认 1M 上下文 / 自动思考）。
  * @returns {void}
  */
 export function resetAiConfigForm() {
   document.getElementById('ai-config-form').reset();
   document.getElementById('ai-cfg-id').value = '';
   document.getElementById('ai-cfg-context-window').value = '1048576';
-  document.getElementById('ai-cfg-max-output').value = '8192';
   state.aiFormReasoning = 'auto';
   document.getElementById('ai-cfg-active').checked = true;
   document.getElementById('ai-cfg-apikey').placeholder = 'sk-...';
@@ -1565,7 +1799,6 @@ export function renderAiConfigLists() {
 
   drawerList.innerHTML = state.aiConfigs.map((cfg) => {
     const ctxShort = formatTokenShort(cfg.contextWindow ?? 1048576);
-    const outShort = formatTokenShort(cfg.maxOutputTokens ?? cfg.maxTokens ?? 8192);
     const reasonLbl = REASONING_LABELS[cfg.reasoningEffort || 'auto'] || '自动';
     return `<div class="drawer-cfg-item${cfg.isActive ? ' is-active-cfg' : ''}" data-cfg-id="${escapeHtml(cfg.id)}">`
       + `<div class="drawer-cfg-info">`
@@ -1573,7 +1806,7 @@ export function renderAiConfigLists() {
       + `<span>${escapeHtml(cfg.name)}</span>`
       + (cfg.isActive ? '<span class="verify-status-pill is-accurate">激活</span>' : '')
       + `</div>`
-      + `<div class="drawer-cfg-sub">${escapeHtml(cfg.model)} · ${ctxShort} · 输出${outShort} · 思考:${reasonLbl}</div>`
+      + `<div class="drawer-cfg-sub">${escapeHtml(cfg.provider)} · ${escapeHtml(cfg.model)} · ${ctxShort} · 思考:${reasonLbl}</div>`
       + `</div>`
       + `<div class="drawer-cfg-btns">`
       + (!cfg.isActive ? `<button type="button" class="btn-primary-sm btn-xs btn-cfg-activate">激活</button>` : '')
@@ -1585,7 +1818,6 @@ export function renderAiConfigLists() {
 
   strategyList.innerHTML = state.aiConfigs.map((cfg) => {
     const ctxShort = formatTokenShort(cfg.contextWindow ?? 1048576);
-    const outShort = formatTokenShort(cfg.maxOutputTokens ?? cfg.maxTokens ?? 8192);
     const reasonLbl = REASONING_LABELS[cfg.reasoningEffort || 'auto'] || '自动';
     return `<div class="ai-cfg-card${cfg.isActive ? ' is-active-cfg' : ''}" data-cfg-id="${escapeHtml(cfg.id)}">`
       + `<div class="ai-cfg-head">`
@@ -1595,7 +1827,6 @@ export function renderAiConfigLists() {
       + `<div class="ai-cfg-badges">`
       + `<span class="rule-tag tone-info">${escapeHtml(cfg.provider)}</span>`
       + `<span class="rule-tag tone-good">上下文 ${ctxShort}</span>`
-      + `<span class="rule-tag">输出 ${outShort}</span>`
       + `<span class="rule-tag tone-ochre">思考 ${reasonLbl}</span>`
       + `</div>`
       + `<div class="ai-cfg-meta">`
@@ -1631,10 +1862,9 @@ export async function loadAiConfigs() {
           model: active.model || '',
           name: active.name || '',
           contextWindow: active.contextWindow || 1048576,
-          maxOutputTokens: active.maxOutputTokens ?? 8192,
           reasoningEffort: active.reasoningEffort || 'auto'
         }
-      : { configured: false, provider: '', model: '', name: '', contextWindow: 1048576, maxOutputTokens: 8192, reasoningEffort: 'auto' };
+      : { configured: false, provider: '', model: '', name: '', contextWindow: 1048576, reasoningEffort: 'auto' };
     renderAiConfigLists();
     refreshHeaderStatus();
     return;
@@ -1759,14 +1989,244 @@ export function closeAiDrawer() {
 }
 
 /**
- * 打开右侧滑出「登录 / 用户中心抽屉」（首开前预渲染防 CLS、零 backdrop-filter、零闪烁）。
+ * 解析当前浏览器 URL query 或 hash 中的邀请码参数（兼容 `?invite=CODE` 与 `#/?invite=CODE` / `#invite=CODE`）。
+ * @returns {string} 提取并去除空白的邀请码，未携带时返回空字符串。
+ */
+export function parseUrlInviteCode() {
+  const searchParams = new URLSearchParams(window.location.search || '');
+  const fromSearch = (searchParams.get('invite') || '').trim();
+  if (fromSearch) return fromSearch;
+  const hashStr = String(window.location.hash || '').replace(/^#/, '');
+  if (!hashStr) return '';
+  const qIdx = hashStr.indexOf('?');
+  const hashParams = new URLSearchParams(qIdx >= 0 ? hashStr.slice(qIdx + 1) : hashStr);
+  return (hashParams.get('invite') || '').trim();
+}
+
+/**
+ * 拉取全站注册与邀请政策（可选附带邀请码实时预检），并驱动注册表单与受邀横幅动态渲染。
+ * @param {string} [inviteCode=''] - 可选待预检的邀请码。
+ * @returns {Promise<{policy: object|null, invitePreview: object|null}>} 策略与邀请码预检结果。
+ */
+export async function fetchAuthPolicy(inviteCode = '') {
+  const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+  if (!state.backendAvailable && !base) {
+    state.authPolicy = null;
+    state.invitePreview = null;
+    renderAuthPolicyAndInviteUi();
+    return { policy: null, invitePreview: null };
+  }
+  const cleanCode = String(inviteCode || '').trim();
+  const qs = cleanCode ? `?invite=${encodeURIComponent(cleanCode)}` : '';
+  try {
+    const res = await apiJson(`${base}/api/auth/policy${qs}`, undefined, 'GET', { token: '', skipAuthReset: true });
+    state.authPolicy = res.policy || null;
+    state.invitePreview = cleanCode ? (res.invitePreview || null) : null;
+  } catch {
+    state.invitePreview = null;
+  }
+  renderAuthPolicyAndInviteUi();
+  return { policy: state.authPolicy, invitePreview: state.invitePreview };
+}
+
+/**
+ * 实时评估注册密码强度并更新三段式密码强度指示条。
+ * @param {string} pwd - 当前输入密码。
+ * @returns {void}
+ */
+export function evaluatePasswordStrength(pwd) {
+  const box = document.getElementById('auth-pwd-strength');
+  const labelEl = document.getElementById('auth-pwd-strength-label');
+  if (!box || !labelEl) return;
+
+  const isReg = state.authMode === 'register';
+  box.classList.toggle('is-hidden', !isReg);
+  if (!isReg) return;
+
+  const val = String(pwd || '');
+  let level = 0;
+  if (val.length >= 6) {
+    level = 1;
+    const variety = [/[a-z]/.test(val), /[A-Z]/.test(val), /\d/.test(val), /[^a-zA-Z0-9]/.test(val)].filter(Boolean).length;
+    if (val.length >= 8 && variety >= 2) level = 2;
+    if (val.length >= 10 && variety >= 3) level = 3;
+  }
+
+  const levelMeta = [
+    { text: '密码强度：至少 6 位', cls: '' },
+    { text: '密码强度：弱（建议混合数字与字母）', cls: 'is-weak' },
+    { text: '密码强度：中（安全性良好）', cls: 'is-medium' },
+    { text: '密码强度：强（高强度保护）', cls: 'is-strong' }
+  ][level];
+
+  box.className = `pwd-strength-box${levelMeta.cls ? ` ${levelMeta.cls}` : ''}`;
+  labelEl.textContent = levelMeta.text;
+  box.querySelectorAll('.pwd-strength-seg').forEach((seg) => {
+    seg.classList.toggle('is-lit', Number(seg.dataset.seg) <= level);
+  });
+}
+
+/**
+ * 根据当前 `state.authPolicy` 与 `state.invitePreview` 动态渲染注册政策横幅、受邀横幅、必填字段标注与提交状态。
+ * @returns {void}
+ */
+export function renderAuthPolicyAndInviteUi() {
+  const isReg = state.authMode === 'register';
+  const policy = state.authPolicy;
+  const preview = state.invitePreview;
+  const policyEl = document.getElementById('auth-policy-banner');
+  const inviteEl = document.getElementById('auth-invite-banner');
+  const emailLabelEl = document.getElementById('auth-email-label');
+  const inviteLabelEl = document.getElementById('auth-invite-label');
+  const noteWrapEl = document.getElementById('auth-register-note-wrap');
+  const noteLabelEl = document.getElementById('auth-register-note-label');
+  const submitBtn = document.getElementById('btn-auth-submit');
+
+  const mode = policy?.registrationMode || 'open';
+  const modeMeta = REGISTRATION_POLICY_META[mode] || REGISTRATION_POLICY_META.open;
+
+  if (isReg && policy) {
+    policyEl.className = `auth-policy-banner tone-${modeMeta.tone}`;
+    policyEl.innerHTML = `<span class="auth-policy-tag">${escapeHtml(modeMeta.label)}</span><span>${escapeHtml(modeMeta.desc)}</span>`;
+  } else {
+    policyEl.classList.add('is-hidden');
+  }
+
+  if (isReg && preview) {
+    if (preview.valid) {
+      const approveTag = preview.autoApprove ? '免审直通' : '提交后需审核';
+      const roleTag = preview.role === 'admin' ? ' · 授予管理员角色' : '';
+      const inviterPart = preview.inviterName ? `由 <strong>${escapeHtml(preview.inviterName)}</strong> 邀请` : '有效专属邀请码';
+      const emailPart = preview.boundEmail ? ` · 仅限绑定邮箱 <code>${escapeHtml(preview.boundEmail)}</code>` : '';
+      const remainPart = preview.remainingUses != null && preview.remainingUses > 0 ? ` · 剩余 ${preview.remainingUses} 次` : '';
+      inviteEl.className = 'auth-invite-banner is-valid';
+      inviteEl.innerHTML = `<div class="auth-invite-banner-head"><strong>邀请码有效 · ${escapeHtml(preview.code)}</strong><span class="verify-status-pill is-accurate">${approveTag}</span></div>`
+        + `<div class="auth-invite-banner-sub">${inviterPart}${roleTag}${emailPart}${remainPart}</div>`;
+      if (preview.boundEmail && !document.getElementById('auth-email').value.trim()) {
+        document.getElementById('auth-email').value = preview.boundEmail;
+      }
+    } else {
+      inviteEl.className = 'auth-invite-banner is-invalid';
+      inviteEl.innerHTML = `<div class="auth-invite-banner-head"><strong>邀请码不可用 · ${escapeHtml(preview.code || '')}</strong><span class="verify-status-pill is-inaccurate">无效</span></div>`
+        + `<div class="auth-invite-banner-sub">${escapeHtml(preview.reason || '邀请码不存在、已过期或已用尽')}</div>`;
+    }
+  } else {
+    inviteEl.classList.add('is-hidden');
+  }
+
+  const emailRequired = Boolean(policy?.requireEmailOnRegister || preview?.boundEmail);
+  emailLabelEl.textContent = emailRequired ? '邮箱（必填）' : '邮箱（可选）';
+  inviteLabelEl.textContent = mode === 'invite_only' ? '邀请码（必填）' : '邀请码（可选）';
+
+  const willNeedApproval = isReg && (
+    mode === 'approval'
+    || (mode === 'invite_or_approval' && !(preview?.valid && preview.autoApprove))
+    || (mode === 'invite_only' && preview?.valid && !preview.autoApprove)
+  );
+  noteWrapEl.classList.toggle('is-hidden', !willNeedApproval);
+  noteLabelEl.textContent = policy?.requireReasonOnApproval
+    ? '申请说明 / 注册备注（必填）'
+    : '申请说明 / 注册备注（可选）';
+
+  if (isReg) {
+    if (mode === 'closed') {
+      submitBtn.disabled = true;
+      submitBtn.textContent = '系统当前暂停开放注册';
+    } else {
+      submitBtn.disabled = false;
+      submitBtn.textContent = willNeedApproval ? '提交注册申请（待审核）' : '注册并登录';
+    }
+  } else {
+    submitBtn.disabled = false;
+    submitBtn.textContent = '登录';
+  }
+}
+
+/**
+ * 切换已登录「用户中心抽屉」四大清晰子页签（概览与数据 / 资料与安全 / 我的邀请 / 在线设备）。
+ * @param {'overview'|'profile'|'invites'|'sessions'} tabId - 目标用户中心页签。
+ * @param {boolean} [autoLoad=true] - 切换时是否按需拉取远端数据。
+ * @returns {void}
+ */
+export function switchAccountTab(tabId, autoLoad = true) {
+  const nextTab = ['overview', 'profile', 'invites', 'sessions'].includes(tabId) ? tabId : 'overview';
+  state.accountTab = nextTab;
+  document.querySelectorAll('[data-account-tab]').forEach((btn) => {
+    const active = btn.dataset.accountTab === nextTab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  document.querySelectorAll('.account-tab-panel').forEach((panel) => {
+    panel.classList.toggle('is-active', panel.id === `account-panel-${nextTab}`);
+  });
+
+  if (!autoLoad || !getActiveUser()) return;
+  if (nextTab === 'invites') loadAccountInvites();
+  else if (nextTab === 'sessions') loadAccountSessions();
+  else if (nextTab === 'overview') renderAccountOverviewPanel();
+}
+
+/**
+ * 渲染已登录用户中心「概览与数据」子页签的 4 格 Bento 个人统计卡与账号元信息。
+ * @returns {void}
+ */
+export function renderAccountOverviewPanel() {
+  const statsEl = document.getElementById('account-stats-grid');
+  const metaEl = document.getElementById('account-meta-info');
+  const user = getActiveUser();
+  if (!statsEl || !metaEl || !user) return;
+
+  const st = state.accountStats || {};
+  const readingsCount = st.readingsCount ?? 0;
+  const verifiedCount = st.verifiedCount ?? 0;
+  const accText = st.accuracyRate != null && verifiedCount > 0 ? `${Math.round(Number(st.accuracyRate) * 100)}%` : '—';
+  const stratVer = st.activeStrategyVersion ?? state.activeStrategy?.version ?? 1;
+
+  statsEl.innerHTML =
+    `<div class="account-stat-cell"><span class="account-stat-k">累计卦例</span><span class="account-stat-v">${escapeHtml(readingsCount)}</span></div>`
+    + `<div class="account-stat-cell"><span class="account-stat-k">已验卦数</span><span class="account-stat-v">${escapeHtml(verifiedCount)}</span></div>`
+    + `<div class="account-stat-cell is-accent"><span class="account-stat-k">综合准确率</span><span class="account-stat-v">${escapeHtml(accText)}</span></div>`
+    + `<div class="account-stat-cell"><span class="account-stat-k">当前策略</span><span class="account-stat-v">v${escapeHtml(stratVer)}</span></div>`;
+
+  const createdStr = user.createdAt ? String(user.createdAt).slice(0, 19).replace('T', ' ') : '—';
+  const lastLoginStr = user.lastLoginAt ? String(user.lastLoginAt).slice(0, 19).replace('T', ' ') : '刚刚';
+  const loginCount = user.loginCount ?? 1;
+  const inviterText = user.inviterName
+    ? `${user.inviterName}${user.inviteCode ? ` (${user.inviteCode})` : ''}`
+    : (user.inviteCode ? `邀请码 ${user.inviteCode}` : '自主注册');
+
+  metaEl.innerHTML =
+    `<div class="sync-meta-row"><span>注册时间</span><strong class="mono-text">${escapeHtml(createdStr)}</strong></div>`
+    + `<div class="sync-meta-row"><span>上次登录</span><strong class="mono-text">${escapeHtml(lastLoginStr)}</strong></div>`
+    + `<div class="sync-meta-row"><span>累计登录</span><strong class="mono-text">${escapeHtml(loginCount)} 次</strong></div>`
+    + `<div class="sync-meta-row"><span>邀请来源</span><strong>${escapeHtml(inviterText)}</strong></div>`
+    + (user.bio ? `<div class="account-bio-preview">${escapeHtml(user.bio)}</div>` : '');
+}
+
+/**
+ * 打开右侧滑出「登录 / 用户中心抽屉」（首开前预渲染防 CLS、零毛玻璃滤镜、零闪烁，并支持自动接管邀请注册）。
+ * @param {object} [options] - 可选打开参数。
+ * @param {'login'|'register'} [options.authMode] - 未登录时预设登录或注册标签。
+ * @param {string} [options.inviteCode] - 自动回填并预检的邀请码。
+ * @param {'overview'|'profile'|'invites'|'sessions'} [options.accountTab] - 已登录时直达的子页签。
  * @returns {Promise<void>}
  */
-export async function openAccountDrawer() {
+export async function openAccountDrawer(options = {}) {
   if (state.aiDrawerOpen) closeAiDrawer();
   const wasOpen = state.accountDrawerOpen;
   state.accountDrawerOpen = true;
   closeRulePopover();
+
+  if (!getActiveUser()) {
+    if (options.inviteCode) {
+      document.getElementById('auth-invite-code').value = options.inviteCode;
+    }
+    if (options.authMode) {
+      setAuthFormMode(options.authMode);
+    }
+  } else if (options.accountTab) {
+    switchAccountTab(options.accountTab, false);
+  }
 
   refreshAccountStatus();
   acquireDrawerScrollLock();
@@ -1787,13 +2247,17 @@ export async function openAccountDrawer() {
   }
 
   const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
-  if (state.backendAvailable && (state.storagePrefs.user || isDesktop)) {
+  const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+  if ((state.backendAvailable || base) && (state.storagePrefs.user || isDesktop)) {
     try {
-      const meRes = await apiJson('/api/auth/me', undefined, 'GET', { skipAuthReset: true });
+      const meRes = await apiJson(`${base}/api/auth/me`, undefined, 'GET', { skipAuthReset: true });
       if (meRes.authenticated && meRes.user) {
         state.storagePrefs = saveStoragePrefs({ user: meRes.user });
+        state.accountStats = meRes.stats || null;
+        if (meRes.policy) state.authPolicy = meRes.policy;
       } else if (!meRes.sync?.connected && (state.storagePrefs.token || state.storagePrefs.user)) {
         state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+        state.accountStats = null;
       }
       if (meRes.sync) state.serverSyncState = meRes.sync;
       refreshAccountStatus();
@@ -1801,9 +2265,14 @@ export async function openAccountDrawer() {
       // 网络波动时保留已渲染状态
     }
   }
+
   runHealthProbe({ silent: true });
   if (getActiveUser()) {
-    loadAccountSessions();
+    switchAccountTab(state.accountTab, true);
+    if (state.accountTab !== 'sessions') loadAccountSessions();
+  } else {
+    const typedInvite = options.inviteCode || document.getElementById('auth-invite-code').value.trim();
+    await fetchAuthPolicy(typedInvite);
   }
 }
 
@@ -1825,7 +2294,7 @@ export function closeAccountDrawer() {
 }
 
 /**
- * 切换登录抽屉中的「账号登录」与「注册新账号」表单模式。
+ * 切换登录抽屉中的「账号登录」与「注册新账号」表单模式，并同步注册政策与密码强度 UI。
  * @param {'login'|'register'} mode - 目标表单模式。
  * @returns {void}
  */
@@ -1838,12 +2307,17 @@ export function setAuthFormMode(mode) {
   document.getElementById('btn-auth-mode-register').setAttribute('aria-selected', String(isReg));
   document.getElementById('auth-login-fields').classList.toggle('is-hidden', isReg);
   document.getElementById('auth-register-fields').classList.toggle('is-hidden', !isReg);
-  document.getElementById('btn-auth-submit').textContent = isReg ? '注册并登录' : '登录';
+  document.getElementById('auth-password-confirm-wrap').classList.toggle('is-hidden', !isReg);
+  document.getElementById('auth-pending-receipt').classList.add('is-hidden');
+  document.getElementById('auth-form').classList.remove('is-hidden');
   document.getElementById('auth-form-msg').classList.add('is-hidden');
+  document.getElementById('auth-password').setAttribute('autocomplete', isReg ? 'new-password' : 'current-password');
+  evaluatePasswordStrength(document.getElementById('auth-password').value);
+  renderAuthPolicyAndInviteUi();
 }
 
 /**
- * 处理账号登录或注册提交，按运行环境全自动路由至同源 Web 服务端、桌面预配置云端或离线包预配置云端，无需用户填写服务器地址。
+ * 处理账号登录或动态策略注册提交（支持邀请码、注册备注、待审核回执与账户审核/禁用状态精确提示）。
  * @param {Event} evt - 表单提交事件。
  * @returns {Promise<void>}
  */
@@ -1852,6 +2326,7 @@ export async function handleAuthSubmit(evt) {
   const submitBtn = document.getElementById('btn-auth-submit');
   const msgEl = document.getElementById('auth-form-msg');
   const password = document.getElementById('auth-password').value;
+  const passwordConfirm = document.getElementById('auth-password-confirm').value;
   const claimLocalData = document.getElementById('auth-claim-local').checked;
   const isReg = state.authMode === 'register';
 
@@ -1859,13 +2334,41 @@ export async function handleAuthSubmit(evt) {
   const username = document.getElementById('auth-username').value.trim();
   const displayName = document.getElementById('auth-display-name').value.trim();
   const email = document.getElementById('auth-email').value.trim();
+  const inviteCode = document.getElementById('auth-invite-code').value.trim();
+  const registerNote = document.getElementById('auth-register-note').value.trim();
 
-  if (isReg && !username) {
-    msgEl.className = 'ai-test-result is-err';
-    msgEl.textContent = '请输入 2-32 位用户名';
-    return;
-  }
-  if (!isReg && !account) {
+  if (isReg) {
+    if (state.authPolicy?.registrationMode === 'closed') {
+      msgEl.className = 'ai-test-result is-err';
+      msgEl.textContent = '系统当前暂停开放注册，请联系管理员';
+      return;
+    }
+    if (!username) {
+      msgEl.className = 'ai-test-result is-err';
+      msgEl.textContent = '请输入 2-32 位用户名';
+      return;
+    }
+    if (password.length < 6) {
+      msgEl.className = 'ai-test-result is-err';
+      msgEl.textContent = '密码长度至少为 6 位';
+      return;
+    }
+    if (password !== passwordConfirm) {
+      msgEl.className = 'ai-test-result is-err';
+      msgEl.textContent = '两次输入的密码不一致，请核对后重试';
+      return;
+    }
+    if (state.authPolicy?.requireEmailOnRegister && !email) {
+      msgEl.className = 'ai-test-result is-err';
+      msgEl.textContent = '当前全站策略要求注册时必须填写绑定邮箱';
+      return;
+    }
+    if (state.authPolicy?.registrationMode === 'invite_only' && !inviteCode) {
+      msgEl.className = 'ai-test-result is-err';
+      msgEl.textContent = '当前仅限邀请码注册，请填写有效邀请码';
+      return;
+    }
+  } else if (!account) {
     msgEl.className = 'ai-test-result is-err';
     msgEl.textContent = '请输入用户名或邮箱';
     return;
@@ -1873,7 +2376,6 @@ export async function handleAuthSubmit(evt) {
 
   const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
   const cloudUrl = state.cloudServerUrl || '';
-
   if (!state.backendAvailable && !cloudUrl) {
     msgEl.className = 'ai-test-result is-err';
     msgEl.textContent = '当前为纯单机离线版，暂未绑定云端服务器';
@@ -1883,9 +2385,10 @@ export async function handleAuthSubmit(evt) {
 
   submitBtn.disabled = true;
   msgEl.className = 'ai-test-result';
-  msgEl.textContent = isReg ? '正在注册并登录…' : '正在登录…';
+  msgEl.textContent = isReg ? '正在提交注册…' : '正在验证登录…';
 
   try {
+    let pendingResult = null;
     if (isDesktop && cloudUrl) {
       const res = await apiJson('/api/sync/connect', {
         remoteUrl: cloudUrl,
@@ -1894,59 +2397,116 @@ export async function handleAuthSubmit(evt) {
         username: isReg ? username : undefined,
         email: isReg ? (email || undefined) : undefined,
         displayName: isReg ? (displayName || username) : undefined,
+        inviteCode: isReg ? (inviteCode || undefined) : undefined,
+        registerNote: isReg ? (registerNote || undefined) : undefined,
         password,
         syncAiKeys: state.storagePrefs.syncAiKeys,
         autoSync: true
       });
-      const syncedAt = res.serverTime || res.sync?.lastSyncedAt || new Date().toISOString();
-      state.serverSyncState = res.sync || { connected: true, remoteUrl: cloudUrl, user: res.user, lastSyncedAt: syncedAt };
-      state.storagePrefs = saveStoragePrefs({
-        user: res.user || res.sync?.user || null,
-        token: '',
-        lastSyncedAt: syncedAt
-      });
-      const st = res.syncResult?.stats || { pushed: 0, pulled: 0, merged: 0 };
-      const reportEl = document.getElementById('account-sync-report');
-      reportEl.className = 'ai-test-result is-ok';
-      reportEl.textContent = `首次同步完成：上传 ${st.pushed} 条 / 拉取 ${st.pulled} 条`;
-      showToast('已登录并同步至云端账号');
+      if (res.pendingApproval) {
+        pendingResult = res;
+      } else {
+        const syncedAt = res.serverTime || res.sync?.lastSyncedAt || new Date().toISOString();
+        state.serverSyncState = res.sync || { connected: true, remoteUrl: cloudUrl, user: res.user, lastSyncedAt: syncedAt };
+        state.storagePrefs = saveStoragePrefs({
+          user: res.user || res.sync?.user || null,
+          token: '',
+          lastSyncedAt: syncedAt,
+          pendingSyncCount: 0
+        });
+        showToast('已登录并开启云端无感自动同步');
+      }
     } else {
       const base = state.backendAvailable ? '' : cloudUrl;
       const endpoint = `${base}/api/auth/${isReg ? 'register' : 'login'}`;
       const body = isReg
-        ? { username, email: email || undefined, displayName: displayName || username, password, claimLocalData: isDesktop ? claimLocalData : false }
+        ? {
+            username,
+            email: email || undefined,
+            displayName: displayName || username,
+            password,
+            inviteCode: inviteCode || undefined,
+            registerNote: registerNote || undefined,
+            claimLocalData: isDesktop ? claimLocalData : false
+          }
         : { account, password, claimLocalData: isDesktop ? claimLocalData : false };
       const res = await apiJson(endpoint, body, 'POST', { token: '' });
-      const token = res.token || '';
-      const user = res.user || null;
-      state.storagePrefs = saveStoragePrefs({ token, user });
 
-      let syncNote = '';
-      if (!isDesktop && user?.role !== 'admin' && (claimLocalData || !state.backendAvailable)) {
-        const synced = await syncWithAccountServer({
-          localClient: state.localClient,
-          serverUrl: base,
-          token,
-          since: '',
-          syncAiKeys: state.storagePrefs.syncAiKeys
-        });
-        state.storagePrefs = loadStoragePrefs();
-        const reportEl = document.getElementById('account-sync-report');
-        reportEl.className = 'ai-test-result is-ok';
-        reportEl.textContent = `同步完成：上传 ${synced.stats.pushed} 条 / 拉取 ${synced.stats.pulled} 条`;
-        syncNote = synced.stats.pushed > 0 ? `，已合并 ${synced.stats.pushed} 条本机记录` : '';
+      if (res.pendingApproval) {
+        pendingResult = res;
+      } else {
+        const token = res.token || '';
+        const user = res.user || null;
+        state.storagePrefs = saveStoragePrefs({ token, user });
+
+        let syncNote = '';
+        if (!isDesktop && (claimLocalData || !state.backendAvailable)) {
+          const localExport = await state.localClient.exportAllForSync({ since: '', syncAiKeys: state.storagePrefs.syncAiKeys });
+          const hasLocalPayload = localExport.readings.length > 0
+            || localExport.verifications.length > 0
+            || localExport.interpretations.length > 0
+            || localExport.aiConfigs.length > 0;
+          if (hasLocalPayload || !state.backendAvailable) {
+            const synced = await syncWithAccountServer({
+              localClient: state.localClient,
+              serverUrl: base,
+              token,
+              since: '',
+              syncAiKeys: state.storagePrefs.syncAiKeys
+            });
+            state.storagePrefs = loadStoragePrefs();
+            syncNote = synced.stats.pushed > 0 ? `，已自动合并 ${synced.stats.pushed} 条本机暂存记录` : '';
+          } else {
+            state.storagePrefs = saveStoragePrefs({ pendingSyncCount: 0 });
+          }
+        }
+        showToast(`欢迎，${user?.displayName || user?.username || '易友'}${syncNote}`);
       }
-      showToast(`欢迎，${user?.displayName || user?.username || '易友'}${syncNote}`);
     }
 
     document.getElementById('auth-password').value = '';
+    document.getElementById('auth-password-confirm').value = '';
+
+    if (pendingResult) {
+      const pUser = pendingResult.user || { username, displayName: displayName || username, email };
+      document.getElementById('auth-form').classList.add('is-hidden');
+      msgEl.classList.add('is-hidden');
+      const receiptEl = document.getElementById('auth-pending-receipt');
+      document.getElementById('auth-pending-msg').textContent = pendingResult.message || '注册申请已提交，请等待管理员审核通过后登录。';
+      document.getElementById('auth-pending-detail').innerHTML =
+        `<div class="sync-meta-row"><span>申请用户名</span><strong class="mono-text">@${escapeHtml(pUser.username || username)}</strong></div>`
+        + `<div class="sync-meta-row"><span>显示昵称</span><strong>${escapeHtml(pUser.displayName || displayName || username)}</strong></div>`
+        + (pUser.email ? `<div class="sync-meta-row"><span>绑定邮箱</span><strong class="mono-text">${escapeHtml(pUser.email)}</strong></div>` : '')
+        + `<div class="sync-meta-row"><span>审核状态</span><strong class="admin-status-badge is-pending">待管理员审核</strong></div>`;
+      receiptEl.classList.remove('is-hidden');
+      showToast('注册申请已提交，请等待管理员审核');
+      return;
+    }
+
+    if (isReg && state.pendingUrlInviteCode) {
+      state.pendingUrlInviteCode = '';
+      if (window.history?.replaceState && window.location.search.includes('invite=')) {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('invite');
+        window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
+      }
+    }
+
     msgEl.classList.add('is-hidden');
     state.aiConfigsLoaded = false;
+    state.accountTab = 'overview';
     if (isBrowserStorageMode()) {
       state.activeStrategy = await state.localClient.getActiveStrategy();
     } else {
-      const currentRes = await apiJson('/api/strategy/current');
+      const [currentRes, meRes] = await Promise.all([
+        apiJson('/api/strategy/current'),
+        apiJson('/api/auth/me', undefined, 'GET', { skipAuthReset: true }).catch(() => null)
+      ]);
       state.activeStrategy = currentRes.strategy || currentRes;
+      if (meRes?.user) {
+        state.storagePrefs = saveStoragePrefs({ user: meRes.user });
+        state.accountStats = meRes.stats || null;
+      }
     }
     refreshAccountStatus();
     await loadAiConfigs();
@@ -1955,6 +2515,7 @@ export async function handleAuthSubmit(evt) {
       closeAccountDrawer();
       switchView('admin', 'users');
     } else {
+      switchAccountTab('overview', true);
       loadAccountSessions();
       if (state.activeView === 'ledger') {
         await loadLedgerReadings();
@@ -1963,88 +2524,35 @@ export async function handleAuthSubmit(evt) {
       }
     }
   } catch (err) {
-    msgEl.className = 'ai-test-result is-err';
-    msgEl.textContent = err.message;
+    const code = err.code || '';
+    if (code === 'ACCOUNT_PENDING' || code === 'ACCOUNT_REJECTED' || code === 'ACCOUNT_DISABLED') {
+      const toneCls = code === 'ACCOUNT_PENDING' ? 'is-warn-alert' : 'is-err';
+      const badgeLabel = code === 'ACCOUNT_PENDING' ? '待审核' : code === 'ACCOUNT_REJECTED' ? '审核未通过' : '账号已禁用';
+      msgEl.className = `ai-test-result auth-status-alert ${toneCls}`;
+      msgEl.innerHTML = `<div class="auth-status-alert-head"><span class="admin-status-badge ${code === 'ACCOUNT_PENDING' ? 'is-pending' : code === 'ACCOUNT_REJECTED' ? 'is-rejected' : 'is-disabled'}">${badgeLabel}</span><strong>${escapeHtml(err.message)}</strong></div>`
+        + (err.reviewNote ? `<div class="auth-status-alert-note">审核意见：${escapeHtml(err.reviewNote)}</div>` : '');
+    } else {
+      msgEl.className = 'ai-test-result is-err';
+      msgEl.textContent = err.message;
+    }
   } finally {
     submitBtn.disabled = false;
   }
 }
 
 /**
- * 在用户中心手动触发一次本机记录与云端账号之间的增量双向同步。
- * @returns {Promise<void>}
- */
-export async function handleSyncNow() {
-  const btn = document.getElementById('btn-sync-now');
-  const reportEl = document.getElementById('account-sync-report');
-  const syncAiKeys = document.getElementById('account-sync-ai-keys').checked;
-  state.storagePrefs = saveStoragePrefs({ syncAiKeys });
-
-  if (!state.backendAvailable && !state.cloudServerUrl) {
-    reportEl.className = 'ai-test-result is-err';
-    reportEl.textContent = '当前为纯单机离线版，暂未绑定云端服务器';
-    return;
-  }
-
-  btn.disabled = true;
-  btn.textContent = '同步中…';
-  reportEl.className = 'ai-test-result';
-  reportEl.textContent = '正在与云端账号比对并增量同步…';
-
-  try {
-    let stats;
-    if (state.backendAvailable && state.serverSyncState?.connected) {
-      const res = await apiJson('/api/sync/run', { syncAiKeys });
-      stats = res.stats || { pushed: 0, pulled: 0, merged: 0 };
-      const syncedAt = res.serverTime || new Date().toISOString();
-      state.serverSyncState = { ...state.serverSyncState, lastSyncedAt: syncedAt };
-      state.storagePrefs = saveStoragePrefs({ lastSyncedAt: syncedAt, pendingSyncCount: 0 });
-    } else {
-      const res = await syncWithAccountServer({
-        localClient: state.localClient,
-        serverUrl: state.backendAvailable ? '' : state.cloudServerUrl,
-        token: state.storagePrefs.token,
-        since: '',
-        syncAiKeys,
-        maxRetries: 3
-      });
-      stats = res.stats;
-      state.storagePrefs = loadStoragePrefs();
-    }
-
-    reportEl.className = 'ai-test-result is-ok';
-    reportEl.textContent = `同步完成：上传 ${stats.pushed} 条 / 拉取 ${stats.pulled} 条`;
-    refreshAccountStatus();
-    if (state.activeView === 'ledger') await loadLedgerReadings();
-    else if (state.activeView === 'strategy') await loadStrategyCenter();
-    showToast(`云端同步完成（上传 ${stats.pushed} / 拉取 ${stats.pulled}）`);
-  } catch (err) {
-    let msg = err.message;
-    if (err.status === 401) {
-      handleAuthExpiredSession();
-      msg = '登录凭证已失效，本机记录已保留，请重新登录';
-    } else if (err.status === 429) {
-      msg = notifyRateLimit(err.retryAfterSec || 10);
-    }
-    reportEl.className = 'ai-test-result is-err';
-    reportEl.textContent = `同步失败：${msg}`;
-    showToast(`同步失败：${msg}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '立即同步';
-  }
-}
-
-/**
- * 更新当前已登录账号的展示昵称或密码。
+ * 更新当前已登录账号的展示昵称、邮箱、个人简介或登录密码（支持改密后一键下线其他设备）。
  * @param {Event} evt - 资料修改表单提交事件。
  * @returns {Promise<void>}
  */
 export async function handleProfileUpdate(evt) {
   evt.preventDefault();
   const displayName = document.getElementById('profile-display-name').value.trim();
+  const email = document.getElementById('profile-email').value.trim();
+  const bio = document.getElementById('profile-bio').value.trim();
   const currentPassword = document.getElementById('profile-current-password').value;
   const newPassword = document.getElementById('profile-new-password').value;
+  const revokeOtherSessions = document.getElementById('profile-revoke-others').checked;
   const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
 
   try {
@@ -2052,8 +2560,11 @@ export async function handleProfileUpdate(evt) {
       `${base}/api/auth/profile`,
       {
         displayName: displayName || undefined,
+        email,
+        bio,
         currentPassword: currentPassword || undefined,
-        newPassword: newPassword || undefined
+        newPassword: newPassword || undefined,
+        revokeOtherSessions: Boolean(newPassword && revokeOtherSessions)
       },
       'PUT',
       { token: state.storagePrefs.token }
@@ -2067,9 +2578,265 @@ export async function handleProfileUpdate(evt) {
     }
     document.getElementById('profile-current-password').value = '';
     document.getElementById('profile-new-password').value = '';
-    showToast('账号资料已更新');
+    const extraNote = res.revokedOtherCount > 0 ? `，已自动下线 ${res.revokedOtherCount} 台其他设备` : '';
+    showToast(`账号资料与安全设置已保存${extraNote}`);
+    if (res.revokedOtherCount > 0) loadAccountSessions();
   } catch (err) {
-    showToast(`修改资料失败：${err.message}`);
+    showToast(`保存资料失败：${err.message}`);
+  }
+}
+
+/**
+ * 导入并安全合并个人 JSON 备份数据（对接 `POST /api/account/import`，自动忽略明文密码/密钥）。
+ * @param {File} file - 用户选择的 JSON 备份文件。
+ * @returns {Promise<void>}
+ */
+export async function handleImportAccountData(file) {
+  if (!file) return;
+  try {
+    const parsed = JSON.parse(await file.text());
+    const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+    if (getActiveUser() && (state.backendAvailable || base) && state.connection.online) {
+      const res = await apiJson(`${base}/api/account/import`, parsed, 'POST', { token: state.storagePrefs.token });
+      const imp = res.imported || {};
+      showToast(`导入合并成功：卦录 ${imp.readings ?? 0} 条 / 验卦 ${imp.verifications ?? 0} 条 / 解卦 ${imp.interpretations ?? 0} 条`);
+      const meRes = await apiJson(`${base}/api/auth/me`, undefined, 'GET', { skipAuthReset: true }).catch(() => null);
+      if (meRes?.stats) {
+        state.accountStats = meRes.stats;
+        renderAccountOverviewPanel();
+      }
+      scheduleAutoSync('account-import');
+    } else {
+      const items = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.readings) ? parsed.readings : []);
+      const res = await state.localClient.importReadings(items);
+      showToast(`已导入至本机暂存：${res.imported ?? 0} 条`);
+    }
+    if (state.activeView === 'ledger') await loadLedgerReadings();
+    else if (state.activeView === 'strategy') await loadStrategyCenter();
+  } catch (err) {
+    showToast(`导入恢复数据失败：${err.message}`);
+  }
+}
+
+/**
+ * 校验当前密码后清空当前账号个人卦录与验卦数据（对接 `POST /api/account/clear-data`）。
+ * @returns {Promise<void>}
+ */
+export async function handleClearAccountData() {
+  const promptRes = await showAppPrompt({
+    title: '清空个人卦录数据',
+    message: '此操作将永久清空您名下全部卦录、验卦复盘与 AI 解卦记录，且不可撤销。',
+    detail: '建议先点击上方「导出我的全部数据」留存备份，再输入当前登录密码确认。',
+    confirmText: '确认清空数据',
+    danger: true,
+    input: {
+      label: '当前登录密码',
+      placeholder: '请输入当前密码以验证身份',
+      type: 'password',
+      required: true,
+      minLength: 6
+    }
+  });
+  if (!promptRes.confirmed) return;
+
+  try {
+    const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+    const res = await apiJson(
+      `${base}/api/account/clear-data`,
+      { password: promptRes.value, includeStrategies: false },
+      'POST',
+      { token: state.storagePrefs.token }
+    );
+    const clr = res.cleared || {};
+    showToast(`已清空个人数据（卦录 ${clr.readings ?? 0} 条 / 验卦 ${clr.verifications ?? 0} 条）`);
+    const meRes = await apiJson(`${base}/api/auth/me`, undefined, 'GET', { skipAuthReset: true }).catch(() => null);
+    if (meRes?.stats) state.accountStats = meRes.stats;
+    renderAccountOverviewPanel();
+    scheduleAutoSync('clear-data');
+    if (state.activeView === 'ledger') await loadLedgerReadings();
+    else if (state.activeView === 'strategy') await loadStrategyCenter();
+  } catch (err) {
+    showToast(`清空数据失败：${err.message}`);
+  }
+}
+
+/**
+ * 校验当前密码后永久注销当前登录账号（对接 `DELETE /api/account`），完成后自动清理本地登录态。
+ * @returns {Promise<void>}
+ */
+export async function handleSelfDeleteAccount() {
+  const activeUser = getActiveUser();
+  const promptRes = await showAppPrompt({
+    title: '永久注销当前账号',
+    message: `确定要永久注销账号「${activeUser?.displayName || activeUser?.username || ''}」吗？`,
+    detail: '注销后将清除云端账号、全部卦录、邀请码与活跃设备会话，无法恢复。',
+    confirmText: '永久注销账号',
+    danger: true,
+    input: {
+      label: '当前登录密码',
+      placeholder: '请输入当前密码以确认注销',
+      type: 'password',
+      required: true,
+      minLength: 6
+    }
+  });
+  if (!promptRes.confirmed) return;
+
+  try {
+    const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+    await apiJson(
+      `${base}/api/account`,
+      { password: promptRes.value },
+      'DELETE',
+      { token: state.storagePrefs.token }
+    );
+    state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+    state.serverSyncState = null;
+    state.accountStats = null;
+    state.accountInvitesData = null;
+    state.accountSessions = [];
+    state.aiConfigsLoaded = false;
+    resetAdminRuntimeState();
+    refreshAccountStatus();
+    await loadAiConfigs();
+    showToast('账号已永久注销，感谢您的使用');
+  } catch (err) {
+    showToast(`注销账号失败：${err.message}`);
+  }
+}
+
+/**
+ * 拉取当前登录用户的个人邀请配额、专属邀请码及已受邀易友列表（对接 `GET /api/account/invites`）。
+ * @returns {Promise<void>}
+ */
+export async function loadAccountInvites() {
+  const listEl = document.getElementById('my-invites-list');
+  const friendsEl = document.getElementById('my-invited-users-list');
+  if (!listEl || !friendsEl) return;
+
+  const activeUser = getActiveUser();
+  const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+  if (!activeUser || (!state.backendAvailable && !base)) {
+    listEl.innerHTML = '<div class="ai-empty-hint">离线模式下暂不可使用云端邀请功能。</div>';
+    friendsEl.innerHTML = '<div class="ai-empty-hint">暂无受邀易友记录。</div>';
+    return;
+  }
+
+  listEl.innerHTML = '<div class="ai-empty-hint">正在加载邀请码与配额…</div>';
+  try {
+    const res = await apiJson(`${base}/api/account/invites`, undefined, 'GET', { token: state.storagePrefs.token });
+    state.accountInvitesData = res;
+    renderAccountInvites();
+  } catch (err) {
+    listEl.innerHTML = `<div class="ai-empty-hint">读取邀请信息失败：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+/**
+ * 渲染用户中心「我的邀请」子页签的配额状态、个人邀请码列表及已成功邀请的易友。
+ * @returns {void}
+ */
+export function renderAccountInvites() {
+  const data = state.accountInvitesData;
+  const badgeEl = document.getElementById('my-invite-quota-badge');
+  const hintEl = document.getElementById('my-invite-policy-hint');
+  const controlsEl = document.getElementById('my-invite-create-controls');
+  const createBtn = document.getElementById('btn-my-invite-create');
+  const listEl = document.getElementById('my-invites-list');
+  const friendsEl = document.getElementById('my-invited-users-list');
+  const friendsCountEl = document.getElementById('my-invited-users-count');
+  if (!data || !listEl || !friendsEl) return;
+
+  const allowed = Boolean(data.allowed);
+  const quota = Number(data.quota ?? 0);
+  const createdCount = Number(data.createdCount ?? 0);
+  const remaining = Math.max(0, Number(data.remainingQuota ?? (quota - createdCount)));
+  const autoApprove = Boolean(data.autoApprove);
+
+  badgeEl.textContent = allowed ? `剩余配额 ${remaining} / ${quota}` : '未开放个人邀请';
+  badgeEl.className = `rule-tag ${allowed && remaining > 0 ? 'tone-good' : 'tone-warn'}`;
+  hintEl.textContent = allowed
+    ? (autoApprove
+      ? '通过您的专属邀请链接注册的新易友将免审核直通，注册后立即生效登录。'
+      : '通过您的专属邀请链接注册的新易友将进入管理员审核队列。')
+    : '当前全站策略未开启普通用户自主邀请权限，如需邀请码请联系系统管理员。';
+  controlsEl.classList.toggle('is-hidden', !allowed);
+  createBtn.disabled = !allowed || remaining <= 0;
+  createBtn.textContent = remaining <= 0 ? '个人邀请配额已用满' : '一键生成专属邀请码';
+
+  const items = Array.isArray(data.items) ? data.items : [];
+  if (!items.length) {
+    listEl.innerHTML = '<div class="ai-empty-hint">尚未生成专属邀请码，点击上方按钮即可一键创建并分享。</div>';
+  } else {
+    listEl.innerHTML = items.map((inv) => {
+      const eff = inv.effectiveStatus || inv.status || 'active';
+      const stMeta = INVITE_STATUS_META[eff] || INVITE_STATUS_META.active;
+      const maxStr = Number(inv.maxUses) === 0 ? '不限' : String(inv.maxUses ?? 1);
+      const expStr = inv.expiresAt ? String(inv.expiresAt).slice(0, 16).replace('T', ' ') : '永久有效';
+      return `<div class="my-invite-item" data-my-invite-id="${escapeHtml(inv.id)}" data-my-invite-code="${escapeHtml(inv.code)}">`
+        + `<div class="my-invite-top">`
+        + `<code class="invite-code-mono">${escapeHtml(inv.code)}</code>`
+        + `<span class="admin-status-badge ${stMeta.cls}">${stMeta.label}</span>`
+        + `<span class="cat-pill">已用 ${escapeHtml(inv.usedCount ?? 0)} / ${escapeHtml(maxStr)}</span>`
+        + `</div>`
+        + `<div class="my-invite-meta">有效期至：${escapeHtml(expStr)}${inv.note ? ` · ${escapeHtml(inv.note)}` : ''}</div>`
+        + `<div class="my-invite-actions">`
+        + `<button type="button" class="btn-outline btn-xs btn-my-invite-copy-code">复制邀请码</button>`
+        + `<button type="button" class="btn-secondary btn-xs btn-my-invite-copy-link">复制邀请链接</button>`
+        + (eff === 'active' ? `<button type="button" class="btn-ghost btn-xs btn-my-invite-revoke">吊销</button>` : '')
+        + `</div>`
+        + `</div>`;
+    }).join('');
+  }
+
+  const friends = Array.isArray(data.invitedUsers) ? data.invitedUsers : [];
+  friendsCountEl.textContent = `${friends.length} 人`;
+  if (!friends.length) {
+    friendsEl.innerHTML = '<div class="ai-empty-hint">暂无通过您邀请码注册的易友。</div>';
+  } else {
+    friendsEl.innerHTML = friends.map((u) => {
+      const joinedAt = u.createdAt ? String(u.createdAt).slice(0, 16).replace('T', ' ') : '';
+      return `<div class="invited-friend-row">`
+        + `<span class="invited-friend-name">${escapeHtml(u.displayName || u.username)} <span class="mono-text">(@${escapeHtml(u.username)})</span></span>`
+        + `<span class="box-hint">${escapeHtml(joinedAt)}</span>`
+        + `</div>`;
+    }).join('');
+  }
+}
+
+/**
+ * 为当前登录用户生成一枚新的个人专属邀请码（对接 `POST /api/account/invites`）。
+ * @returns {Promise<void>}
+ */
+export async function handleCreatePersonalInvite() {
+  const btn = document.getElementById('btn-my-invite-create');
+  const maxUses = Number.parseInt(document.getElementById('my-invite-max-uses').value, 10) || 1;
+  const expiresInDays = Number.parseInt(document.getElementById('my-invite-expires').value, 10) || 0;
+  const note = document.getElementById('my-invite-note').value.trim();
+  const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+
+  btn.disabled = true;
+  btn.textContent = '生成中…';
+  try {
+    const res = await apiJson(
+      `${base}/api/account/invites`,
+      { maxUses, expiresInDays: expiresInDays > 0 ? expiresInDays : undefined, note: note || undefined },
+      'POST',
+      { token: state.storagePrefs.token }
+    );
+    document.getElementById('my-invite-note').value = '';
+    const code = res.invite?.code || '';
+    if (code) {
+      await copyTextToClipboard(buildInviteShareUrl(code), `已生成邀请码 ${code} 并复制完整邀请链接`);
+    } else {
+      showToast('已生成专属邀请码');
+    }
+    await loadAccountInvites();
+  } catch (err) {
+    showToast(`生成邀请码失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    renderAccountInvites();
   }
 }
 
@@ -2080,13 +2847,15 @@ export async function handleProfileUpdate(evt) {
 export async function loadAccountSessions() {
   const listEl = document.getElementById('account-sessions-list');
   const countEl = document.getElementById('account-sessions-count');
+  const revokeAllBtn = document.getElementById('btn-revoke-other-sessions');
   if (!listEl || !countEl) return;
 
   const activeUser = getActiveUser();
   const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
   if (!activeUser || (!state.backendAvailable && !base)) {
     state.accountSessions = [];
-    countEl.textContent = '0 台';
+    countEl.textContent = '0';
+    if (revokeAllBtn) revokeAllBtn.disabled = true;
     listEl.innerHTML = '<div class="ai-empty-hint">纯本机模式下无云端多设备会话。</div>';
     return;
   }
@@ -2096,7 +2865,9 @@ export async function loadAccountSessions() {
     const res = await apiJson(`${base}/api/auth/sessions`, undefined, 'GET', { token: state.storagePrefs.token });
     const items = Array.isArray(res.items) ? res.items : [];
     state.accountSessions = items;
-    countEl.textContent = `${items.length} 台`;
+    countEl.textContent = String(items.length);
+    const otherCount = items.filter((s) => !s.isCurrent).length;
+    if (revokeAllBtn) revokeAllBtn.disabled = otherCount === 0;
 
     if (!items.length) {
       listEl.innerHTML = '<div class="ai-empty-hint">暂未查询到活跃云端会话。</div>';
@@ -2122,7 +2893,37 @@ export async function loadAccountSessions() {
     }).join('');
   } catch (err) {
     countEl.textContent = '—';
+    if (revokeAllBtn) revokeAllBtn.disabled = true;
     listEl.innerHTML = `<div class="ai-empty-hint">获取会话列表暂不可用：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+/**
+ * 一键远程下线当前账号除当前设备外的全部其他在线会话（对接 `POST /api/auth/sessions/revoke-others`）。
+ * @returns {Promise<void>}
+ */
+export async function handleRevokeOtherSessions() {
+  const otherCount = state.accountSessions.filter((s) => !s.isCurrent).length;
+  if (!otherCount) {
+    showToast('当前仅此一台设备在线，无需下线其他设备');
+    return;
+  }
+  const confirmed = await openConfirmDialog({
+    title: '一键下线其他全部设备',
+    message: `确定要强制下线除当前终端外的全部 ${otherCount} 台在线设备吗？`,
+    detail: '下线后其他设备将立即退出登录，需要重新输入密码验证。',
+    confirmText: '确认全部下线',
+    danger: true
+  });
+  if (!confirmed) return;
+
+  try {
+    const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+    const res = await apiJson(`${base}/api/auth/sessions/revoke-others`, {}, 'POST', { token: state.storagePrefs.token });
+    showToast(`已成功下线 ${res.revokedCount ?? otherCount} 台其他设备`);
+    await loadAccountSessions();
+  } catch (err) {
+    showToast(`下线其他设备失败：${err.message}`);
   }
 }
 
@@ -2201,10 +3002,11 @@ export async function handleAuthLogout() {
   }
 
   state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+  state.accountStats = null;
+  state.accountInvitesData = null;
   state.accountSessions = [];
   state.aiConfigsLoaded = false;
   resetAdminRuntimeState();
-  document.getElementById('account-sync-report').classList.add('is-hidden');
   if (isBrowserStorageMode()) {
     state.activeStrategy = await state.localClient.getActiveStrategy();
   } else {
@@ -2757,6 +3559,7 @@ export async function submitDivine(extra = {}) {
     showToast(offlineDegraded
       ? `离线暂存原盘（待同步 ${state.storagePrefs.pendingSyncCount} 条）：${chart.hexagrams.ben.fullName}${bianSuffix}`
       : `已排定原盘并存入${getStorageLabel()}：${chart.hexagrams.ben.fullName}${bianSuffix}`);
+    if (!offlineDegraded) scheduleAutoSync('divine');
 
     if (document.getElementById('cast-auto-ai').checked) {
       switchWorkbenchTab('ai');
@@ -2903,16 +3706,14 @@ export function renderAiReadingPanel() {
   const strat = chart.strategy || state.activeStrategy || { version: 1, name: '正统基线策略' };
   const ai = state.aiStatus || {};
   const ctxShort = formatTokenShort(ai.contextWindow || 1048576);
-  const outShort = formatTokenShort(ai.maxOutputTokens ?? 8192);
   const reasonLbl = REASONING_LABELS[ai.reasoningEffort || 'auto'] || '自动';
-  state.lastReadingHeaderKey = `${chart.chartId}|${strat.version || 1}|${Boolean(ai.configured)}|${ai.model || ''}|${ctxShort}|${outShort}|${reasonLbl}`;
+  state.lastReadingHeaderKey = `${chart.chartId}|${strat.version || 1}|${Boolean(ai.configured)}|${ai.model || ''}|${ctxShort}|${reasonLbl}`;
 
   document.getElementById('ai-reading-badges').innerHTML =
     `<span class="strategy-mini-badge">v${escapeHtml(strat.version || 1)} · ${escapeHtml(strat.name || '基线策略')}</span>`
     + (ai.configured
       ? `<span class="rule-tag tone-good">${escapeHtml(ai.model || ai.provider)}</span>`
         + `<span class="rule-tag tone-info">上下文 ${ctxShort}</span>`
-        + `<span class="rule-tag">输出 ${outShort}</span>`
         + `<span class="rule-tag tone-ochre">思考 ${reasonLbl}</span>`
       : `<span class="rule-tag tone-warn">外部 AI 未配置（点右上角配置模型，或先用本地策略推演）</span>`);
 
@@ -3060,6 +3861,7 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
         showToast('已完成本地策略推演并已保存');
       }
       if (trimmedQ) document.getElementById('ai-followup-input').value = '';
+      scheduleAutoSync('ai-interpret');
       return;
     }
 
@@ -3178,6 +3980,7 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
     }
 
     if (trimmedQ) document.getElementById('ai-followup-input').value = '';
+    scheduleAutoSync('ai-interpret');
   } catch (err) {
     if (state.aiUserAborted || err.name === 'AbortError') {
       if (accumulated) {
@@ -3380,6 +4183,7 @@ export async function submitVerificationForm(formBox, chartId) {
     showToast(offlineDegraded
       ? `离线暂存验卦反馈（待同步 ${state.storagePrefs.pendingSyncCount} 条）`
       : `验卦反馈已持久化写入${getStorageLabel()}`);
+    if (!offlineDegraded) scheduleAutoSync('verify');
   } catch (err) {
     showToast(`保存验卦失败：${err.message}`);
   } finally {
@@ -4420,6 +5224,7 @@ export async function runStrategyOptimize(apply) {
       showToast('已生成策略优化提案，请审阅');
     }
     await loadStrategyCenter();
+    scheduleAutoSync('strategy-optimize');
   } catch (err) {
     statusEl.textContent = `策略优化提示：${err.message}`;
     showToast(`策略优化失败：${err.message}`);
@@ -4469,6 +5274,7 @@ export async function handleAiConfigCardAction(evt) {
       else await apiJson(`/api/ai/configs/${cfgId}/activate`, {});
       showToast(`已激活 AI 服务「${cfg.name}」`);
       await loadAiConfigs();
+      scheduleAutoSync('ai-config-activate');
     } catch (err) {
       showToast(`激活失败：${err.message}`);
     }
@@ -4489,6 +5295,7 @@ export async function handleAiConfigCardAction(evt) {
         resetAiConfigForm();
       }
       await loadAiConfigs();
+      scheduleAutoSync('ai-config-delete');
     } catch (err) {
       showToast(`删除失败：${err.message}`);
     }
@@ -4505,27 +5312,36 @@ export async function handleAiConfigCardAction(evt) {
  */
 export function resetAdminRuntimeState() {
   state.admin.overview = null;
+  state.admin.settings = null;
   state.admin.users = [];
+  state.admin.reviews = [];
+  state.admin.reviewsPendingCount = 0;
+  state.admin.invites = [];
+  state.admin.invitesActiveCount = 0;
+  state.admin.invitesTotal = 0;
+  state.admin.recentlyCreatedInvites = [];
   state.admin.readings = [];
   state.admin.readingsTotal = 0;
   state.admin.optimizations = [];
   state.admin.auditLogs = [];
   state.admin.auditTotal = 0;
   state.admin.selectedUserIds = [];
+  state.admin.selectedReviewIds = [];
   state.admin.selectedChartIds = [];
   state.admin.selectedChartMeta = {};
-  state.admin.expandedResetUserId = null;
+  state.admin.expandedDetailUserId = null;
+  state.admin.userDetailCache = {};
   state.admin.expandedVerifyChartKey = null;
 }
 
 /**
- * 切换管理后台四大功能子页签（用户管理 / 用户数据稽核 / 选定样本决策更新 / 安全审计日志）。
- * @param {'users'|'data'|'decision'|'audit'} tabId - 目标管理子页签标识。
+ * 切换管理后台六大功能子页签（用户管理 / 用户审核 / 邀请码管理 / 用户数据稽核 / 选定样本决策更新 / 安全审计日志）。
+ * @param {'users'|'reviews'|'invites'|'data'|'decision'|'audit'} tabId - 目标管理子页签标识。
  * @param {boolean} [autoLoad=true] - 切换后是否自动刷新该子页签数据。
  * @returns {void}
  */
 export function switchAdminTab(tabId, autoLoad = true) {
-  const nextTab = ['users', 'data', 'decision', 'audit'].includes(tabId) ? tabId : 'users';
+  const nextTab = ['users', 'reviews', 'invites', 'data', 'decision', 'audit'].includes(tabId) ? tabId : 'users';
   state.admin.tab = nextTab;
   document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
     const active = btn.dataset.adminTab === nextTab;
@@ -4541,6 +5357,8 @@ export function switchAdminTab(tabId, autoLoad = true) {
   }
   if (!autoLoad || !isCurrentUserAdmin()) return;
   if (nextTab === 'users') loadAdminUsers();
+  else if (nextTab === 'reviews') Promise.all([loadAdminSettings(), loadAdminReviews()]);
+  else if (nextTab === 'invites') loadAdminInvites();
   else if (nextTab === 'data') loadAdminReadings();
   else if (nextTab === 'decision') loadAdminOptimizations();
   else if (nextTab === 'audit') loadAdminAuditLogs();
@@ -4563,18 +5381,22 @@ export function setAdminTargetScope(scope) {
 }
 
 /**
- * 仅拉取管理后台顶部 4 格总览 KPI 指标数据并刷新视图。
+ * 仅拉取管理后台顶部 4 格总览 KPI 指标数据并刷新视图与角标。
  * @returns {Promise<void>}
  */
 export async function loadAdminOverviewOnly() {
   if (!isCurrentUserAdmin()) return;
   const overview = await apiJson('/api/admin/overview');
   state.admin.overview = overview;
+  if (overview.settings) {
+    state.admin.settings = overview.settings;
+    renderAdminSettings();
+  }
   renderAdminOverview();
 }
 
 /**
- * 并发拉取管理后台全部核心数据（总览 KPI、用户列表、数据稽核列表、定向决策审计、安全审计日志）。
+ * 并发拉取管理后台全部核心数据（总览 KPI、用户、审核与注册策略、邀请码、数据稽核、定向决策、安全审计日志）。
  * @returns {Promise<void>}
  */
 export async function loadAdminDashboard() {
@@ -4583,6 +5405,9 @@ export async function loadAdminDashboard() {
     await Promise.all([
       loadAdminOverviewOnly(),
       loadAdminUsers(),
+      loadAdminSettings(),
+      loadAdminReviews(),
+      loadAdminInvites(),
       loadAdminReadings(),
       loadAdminOptimizations(),
       loadAdminAuditLogs()
@@ -4590,6 +5415,448 @@ export async function loadAdminDashboard() {
     renderAdminCohortSummary();
   } catch (err) {
     showToast(`加载管理后台失败：${err.message}`);
+  }
+}
+
+/**
+ * 拉取全站注册与邀请策略设置（对接 `GET /api/admin/settings`）并同步控件状态。
+ * @returns {Promise<void>}
+ */
+export async function loadAdminSettings() {
+  if (!isCurrentUserAdmin()) return;
+  try {
+    const res = await apiJson('/api/admin/settings');
+    state.admin.settings = res.settings || res.policy || res;
+    renderAdminSettings();
+  } catch (err) {
+    showToast(`读取注册策略失败：${err.message}`);
+  }
+}
+
+/**
+ * 将 `state.admin.settings` 同步渲染到「用户审核 → 全站注册与邀请策略设置」Bento 卡片。
+ * @returns {void}
+ */
+export function renderAdminSettings() {
+  const s = state.admin.settings;
+  if (!s) return;
+  const mode = REGISTRATION_POLICY_META[s.registrationMode] ? s.registrationMode : 'open';
+  document.querySelectorAll('[data-admin-policy-mode]').forEach((btn) => {
+    const active = btn.dataset.adminPolicyMode === mode;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-checked', String(active));
+  });
+  document.getElementById('admin-policy-mode-desc').textContent = REGISTRATION_POLICY_META[mode].desc;
+  document.getElementById('admin-set-allow-user-invite').checked = Boolean(s.allowUserInvite);
+  document.getElementById('admin-set-user-invite-auto').checked = Boolean(s.userInviteAutoApprove);
+  document.getElementById('admin-set-require-email').checked = Boolean(s.requireEmailOnRegister);
+  document.getElementById('admin-set-require-reason').checked = Boolean(s.requireReasonOnApproval);
+  document.getElementById('admin-set-user-invite-quota').value = String(s.userInviteQuota ?? 5);
+}
+
+/**
+ * 提交全站注册与邀请策略配置（对接 `PUT /api/admin/settings`）。
+ * @returns {Promise<void>}
+ */
+export async function handleAdminSaveSettings() {
+  const btn = document.getElementById('btn-admin-save-settings');
+  const msgEl = document.getElementById('admin-settings-msg');
+  const activeModeBtn = document.querySelector('[data-admin-policy-mode].is-active');
+  const payload = {
+    registrationMode: activeModeBtn ? activeModeBtn.dataset.adminPolicyMode : 'open',
+    allowUserInvite: document.getElementById('admin-set-allow-user-invite').checked,
+    userInviteAutoApprove: document.getElementById('admin-set-user-invite-auto').checked,
+    requireEmailOnRegister: document.getElementById('admin-set-require-email').checked,
+    requireReasonOnApproval: document.getElementById('admin-set-require-reason').checked,
+    userInviteQuota: Math.max(0, Math.min(100, Number.parseInt(document.getElementById('admin-set-user-invite-quota').value, 10) || 0))
+  };
+
+  btn.disabled = true;
+  btn.textContent = '保存中…';
+  try {
+    const res = await apiJson('/api/admin/settings', payload, 'PUT');
+    state.admin.settings = res.settings || res.policy || payload;
+    state.authPolicy = state.admin.settings;
+    renderAdminSettings();
+    msgEl.textContent = '策略已保存生效';
+    showToast(`全站注册策略已更新为「${REGISTRATION_POLICY_META[payload.registrationMode]?.label || payload.registrationMode}」`);
+    loadAdminAuditLogs();
+  } catch (err) {
+    msgEl.textContent = `保存失败：${err.message}`;
+    showToast(`保存策略失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '保存策略设置';
+  }
+}
+
+/**
+ * 拉取管理后台「用户审核」队列数据（对接 `GET /api/admin/reviews`）。
+ * @returns {Promise<void>}
+ */
+export async function loadAdminReviews() {
+  if (!isCurrentUserAdmin()) return;
+  const { status, search } = state.admin.reviewFilter;
+  const params = new URLSearchParams();
+  if (status) params.set('status', status);
+  if (search.trim()) params.set('search', search.trim());
+  try {
+    const res = await apiJson(`/api/admin/reviews?${params.toString()}`);
+    state.admin.reviews = Array.isArray(res.items) ? res.items : [];
+    state.admin.reviewsPendingCount = Number(res.pendingCount ?? state.admin.reviews.filter((u) => u.status === 'pending').length);
+    const validIds = new Set(state.admin.reviews.map((u) => u.id));
+    state.admin.selectedReviewIds = state.admin.selectedReviewIds.filter((id) => validIds.has(id));
+    renderAdminReviews();
+  } catch (err) {
+    showToast(`读取审核队列失败：${err.message}`);
+  }
+}
+
+/**
+ * 同步「用户审核」子页签中的待审核红金角标与批量已选计数条。
+ * @returns {void}
+ */
+export function syncAdminReviewSelectionUi() {
+  const pendingCount = state.admin.reviewsPendingCount;
+  const badgeEl = document.getElementById('admin-tab-reviews-badge');
+  badgeEl.textContent = String(pendingCount);
+  badgeEl.className = `subtab-badge${pendingCount > 0 ? ' is-alert-badge' : ''}`;
+  const selCount = state.admin.selectedReviewIds.length;
+  document.getElementById('admin-selected-reviews-text').textContent = selCount > 0
+    ? `已选 ${selCount} 条注册申请，可一键批量通过或驳回`
+    : '已选 0 条注册申请';
+}
+
+/**
+ * 渲染管理后台「用户审核」注册申请卡片列表（含申请理由、邀请码与单条通过/驳回入口）。
+ * @returns {void}
+ */
+export function renderAdminReviews() {
+  syncAdminReviewSelectionUi();
+  const container = document.getElementById('admin-reviews-list');
+  const items = state.admin.reviews || [];
+  const selSet = new Set(state.admin.selectedReviewIds);
+
+  if (!items.length) {
+    container.innerHTML = '<div class="folio-box empty-stage" style="margin:0;"><p class="empty-symbol" aria-hidden="true">䷍</p><h3 class="empty-title">当前筛选下暂无注册申请</h3><p class="empty-desc">所有待审核注册申请处理完毕后将实时归档，可切换筛选查看历史已通过或已驳回记录。</p></div>';
+    return;
+  }
+
+  container.innerHTML = items.map((u) => {
+    const isSel = selSet.has(u.id);
+    const stMeta = USER_STATUS_META[u.status] || USER_STATUS_META.pending;
+    const initial = (u.displayName || u.username || '易').slice(0, 1).toUpperCase();
+    const createdStr = u.createdAt ? String(u.createdAt).slice(0, 19).replace('T', ' ') : '';
+    const reviewedStr = u.reviewedAt ? String(u.reviewedAt).slice(0, 19).replace('T', ' ') : '';
+    const isPending = u.status === 'pending';
+
+    return `<article class="admin-review-card${isSel ? ' is-selected' : ''}" data-review-user-id="${escapeHtml(u.id)}">`
+      + `<div class="admin-review-head">`
+      + `<label class="admin-user-check-label">`
+      + `<input type="checkbox" class="admin-checkbox admin-review-checkbox" value="${escapeHtml(u.id)}"${isSel ? ' checked' : ''} aria-label="选定申请 ${escapeHtml(u.username)}">`
+      + `<span class="admin-user-avatar" aria-hidden="true">${escapeHtml(initial)}</span>`
+      + `<div class="admin-user-ident">`
+      + `<div class="admin-user-title-row">`
+      + `<span class="admin-user-display">${escapeHtml(u.displayName || u.username)}</span>`
+      + `<span class="admin-status-badge ${stMeta.cls}">${stMeta.label}</span>`
+      + (u.inviteCode ? `<span class="rule-tag tone-info">邀请码：${escapeHtml(u.inviteCode)}</span>` : '')
+      + `</div>`
+      + `<div class="admin-user-sub">@${escapeHtml(u.username)}${u.email ? ` · ${escapeHtml(u.email)}` : ''} · 提交于 ${escapeHtml(createdStr)}</div>`
+      + `</div>`
+      + `</label>`
+      + `<div class="admin-review-actions">`
+      + (isPending || u.status === 'rejected'
+        ? `<button type="button" class="btn-primary-sm btn-xs btn-admin-review-approve">通过审核</button>`
+        : '')
+      + (isPending
+        ? `<button type="button" class="btn-danger-outline btn-xs btn-admin-review-reject">驳回申请</button>`
+        : '')
+      + `</div>`
+      + `</div>`
+      + (u.registerNote ? `<div class="admin-review-note-box"><strong>申请说明：</strong>${escapeHtml(u.registerNote)}</div>` : '')
+      + (u.reviewNote || reviewedStr
+        ? `<div class="admin-review-audit-line">审核记录：${reviewedStr ? escapeHtml(reviewedStr) : ''}${u.reviewNote ? ` · 意见：${escapeHtml(u.reviewNote)}` : ''}</div>`
+        : '')
+      + `</article>`;
+  }).join('');
+}
+
+/**
+ * 拉取管理后台「邀请码管理」列表与核销追踪记录（对接 `GET /api/admin/invites`）。
+ * @returns {Promise<void>}
+ */
+export async function loadAdminInvites() {
+  if (!isCurrentUserAdmin()) return;
+  const { status, search } = state.admin.inviteFilter;
+  const params = new URLSearchParams();
+  if (status && status !== 'all') params.set('status', status);
+  if (search.trim()) params.set('search', search.trim());
+  try {
+    const res = await apiJson(`/api/admin/invites?${params.toString()}`);
+    state.admin.invites = Array.isArray(res.items) ? res.items : [];
+    state.admin.invitesTotal = Number(res.total ?? state.admin.invites.length);
+    state.admin.invitesActiveCount = Number(res.activeCount ?? state.admin.invites.filter((i) => (i.effectiveStatus || i.status) === 'active').length);
+    renderAdminInvites();
+  } catch (err) {
+    showToast(`读取邀请码列表失败：${err.message}`);
+  }
+}
+
+/**
+ * 渲染管理后台「邀请码管理」列表卡片（含使用进度条、核销受邀用户芯片、一键复制与吊销/启用/删除操作）。
+ * @returns {void}
+ */
+export function renderAdminInvites() {
+  document.getElementById('admin-tab-invites-badge').textContent = String(state.admin.invitesActiveCount);
+  const container = document.getElementById('admin-invites-list');
+  const items = state.admin.invites || [];
+
+  if (!items.length) {
+    container.innerHTML = '<div class="folio-box empty-stage" style="grid-column:1/-1;margin:0;"><p class="empty-symbol" aria-hidden="true">䷪</p><h3 class="empty-title">暂无匹配的邀请码</h3><p class="empty-desc">可在上方「生成邀请码」面板批量签发新邀请码，并一键复制分享注册链接。</p></div>';
+    return;
+  }
+
+  container.innerHTML = items.map((inv) => {
+    const eff = inv.effectiveStatus || inv.status || 'active';
+    const stMeta = INVITE_STATUS_META[eff] || INVITE_STATUS_META.active;
+    const maxUses = Number(inv.maxUses ?? 1);
+    const usedCount = Number(inv.usedCount ?? 0);
+    const maxLabel = maxUses === 0 ? '不限' : String(maxUses);
+    const pct = maxUses > 0 ? Math.min(100, Math.round((usedCount / maxUses) * 100)) : (usedCount > 0 ? 100 : 0);
+    const expStr = inv.expiresAt ? String(inv.expiresAt).slice(0, 16).replace('T', ' ') : '永久有效';
+    const creator = inv.createdByName || inv.creatorUsername || inv.createdBy || '系统';
+    const usages = Array.isArray(inv.usages) ? inv.usages : [];
+
+    return `<article class="admin-invite-card${eff !== 'active' ? ' is-inactive-invite' : ''}" data-admin-invite-id="${escapeHtml(inv.id)}" data-admin-invite-code="${escapeHtml(inv.code)}">`
+      + `<div class="admin-invite-card-head">`
+      + `<div class="admin-invite-code-group">`
+      + `<code class="invite-code-mono is-lg">${escapeHtml(inv.code)}</code>`
+      + `<span class="admin-status-badge ${stMeta.cls}">${stMeta.label}</span>`
+      + `<span class="admin-role-badge${inv.role === 'admin' ? '' : ' is-user'}">${inv.role === 'admin' ? '管理员' : '普通用户'}</span>`
+      + `<span class="rule-tag ${inv.autoApprove ? 'tone-good' : 'tone-warn'}">${inv.autoApprove ? '免审直通' : '需审核'}</span>`
+      + `</div>`
+      + `<div class="admin-invite-copy-btns">`
+      + `<button type="button" class="btn-outline btn-xs btn-admin-inv-copy-code">复制代码</button>`
+      + `<button type="button" class="btn-secondary btn-xs btn-admin-inv-copy-link">复制邀请链接</button>`
+      + `</div>`
+      + `</div>`
+      + `<div class="admin-invite-progress-row">`
+      + `<span class="box-hint">使用进度：<strong>${usedCount} / ${maxLabel}</strong></span>`
+      + `<div class="invite-progress-bar"><span class="invite-progress-fill" style="width:${pct}%"></span></div>`
+      + `<span class="box-hint">有效期：${escapeHtml(expStr)}</span>`
+      + `</div>`
+      + `<div class="admin-invite-meta-row">`
+      + `<span>创建者：<strong>${escapeHtml(creator)}</strong></span>`
+      + (inv.boundEmail ? `<span>限定邮箱：<code>${escapeHtml(inv.boundEmail)}</code></span>` : '')
+      + (inv.note ? `<span>备注：${escapeHtml(inv.note)}</span>` : '')
+      + `</div>`
+      + (usages.length
+        ? `<div class="admin-invite-usages"><span class="box-hint">受邀注册：</span>${usages.map((u) => `<span class="admin-cohort-chip">@${escapeHtml(u.username)}</span>`).join('')}</div>`
+        : '')
+      + `<div class="admin-user-actions">`
+      + (eff === 'active'
+        ? `<button type="button" class="btn-danger-outline btn-xs btn-admin-inv-revoke">吊销</button>`
+        : (inv.status === 'revoked' ? `<button type="button" class="btn-outline btn-xs btn-admin-inv-enable">重新启用</button>` : ''))
+      + `<button type="button" class="btn-ghost btn-xs btn-admin-inv-delete">删除</button>`
+      + `</div>`
+      + `</article>`;
+  }).join('');
+}
+
+/**
+ * 处理管理员批量生成邀请码提交并高亮展示新生成的邀请码及一键复制入口（对接 `POST /api/admin/invites`）。
+ * @param {Event} evt - 表单提交事件。
+ * @returns {Promise<void>}
+ */
+export async function handleAdminCreateInvites(evt) {
+  evt.preventDefault();
+  const btn = document.getElementById('btn-admin-create-invites');
+  const count = Math.max(1, Math.min(20, Number.parseInt(document.getElementById('admin-inv-count').value, 10) || 1));
+  const prefix = document.getElementById('admin-inv-prefix').value.trim() || 'YJ';
+  const role = document.getElementById('admin-inv-role').value;
+  const maxUses = Number.parseInt(document.getElementById('admin-inv-max-uses').value, 10);
+  const expiresInDays = Number.parseInt(document.getElementById('admin-inv-expires').value, 10);
+  const boundEmail = document.getElementById('admin-inv-bound-email').value.trim();
+  const note = document.getElementById('admin-inv-note').value.trim();
+  const autoApprove = document.getElementById('admin-inv-auto-approve').checked;
+
+  btn.disabled = true;
+  btn.textContent = '生成中…';
+  try {
+    const res = await apiJson('/api/admin/invites', {
+      count,
+      prefix,
+      role,
+      autoApprove,
+      maxUses: Number.isFinite(maxUses) ? maxUses : 1,
+      expiresInDays: Number.isFinite(expiresInDays) && expiresInDays > 0 ? expiresInDays : undefined,
+      boundEmail: boundEmail || undefined,
+      note: note || undefined
+    });
+    const created = Array.isArray(res.items) ? res.items : (res.invite ? [res.invite] : []);
+    state.admin.recentlyCreatedInvites = created;
+    const box = document.getElementById('admin-inv-created-box');
+    const listEl = document.getElementById('admin-inv-created-list');
+    listEl.innerHTML = created.map((inv) => (
+      `<div class="admin-inv-created-chip">`
+      + `<code class="invite-code-mono">${escapeHtml(inv.code)}</code>`
+      + `<button type="button" class="link-btn btn-copy-created-link" data-code="${escapeHtml(inv.code)}">复制链接</button>`
+      + `</div>`
+    )).join('');
+    box.classList.remove('is-hidden');
+    document.getElementById('admin-inv-bound-email').value = '';
+    document.getElementById('admin-inv-note').value = '';
+    showToast(`已成功签发 ${created.length} 枚邀请码`);
+    await Promise.all([loadAdminOverviewOnly(), loadAdminInvites(), loadAdminAuditLogs()]);
+  } catch (err) {
+    showToast(`生成邀请码失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '立即生成邀请码';
+  }
+}
+
+/**
+ * 加载单用户深度详情与治理面板数据（对接 `GET /api/admin/users/:id/data`：活跃会话、邀请链与名下邀请码）。
+ * @param {string} userId - 目标用户 ID。
+ * @returns {Promise<void>}
+ */
+export async function loadAdminUserDetail(userId) {
+  if (!isCurrentUserAdmin() || !userId) return;
+  try {
+    const res = await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/data`);
+    state.admin.userDetailCache[userId] = res;
+    renderAdminUsers();
+  } catch (err) {
+    showToast(`加载用户详情失败：${err.message}`);
+  }
+}
+
+/**
+ * 执行管理员对用户的批量治理动作（批量通过 / 驳回 / 启用 / 禁用 / 调整角色，对接 `POST /api/admin/users/batch-action`）。
+ * @param {string[]} userIds - 目标用户 ID 数组。
+ * @param {'approve'|'reject'|'enable'|'disable'|'set_role'} action - 批量治理动作。
+ * @param {object} [extra={}] - 附加字段（如 `role` 或 `reviewNote`）。
+ * @returns {Promise<boolean>} 是否成功提交执行。
+ */
+export async function runAdminBatchUserAction(userIds, action, extra = {}) {
+  if (!userIds.length) {
+    showToast('请先勾选至少一位目标用户');
+    return false;
+  }
+  try {
+    const res = await apiJson('/api/admin/users/batch-action', {
+      userIds,
+      action,
+      ...extra
+    });
+    const skippedNote = res.skippedIds?.length ? `，保护跳过 ${res.skippedIds.length} 项` : '';
+    showToast(`批量操作完成：生效 ${res.affectedCount ?? 0} 位用户${skippedNote}`);
+    await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReviews(), loadAdminAuditLogs()]);
+    return true;
+  } catch (err) {
+    showToast(`批量操作失败：${err.message}`);
+    return false;
+  }
+}
+
+/**
+ * 管理员导出单个用户完整脱敏数据 JSON（对接 `GET /api/admin/users/:id/export`）。
+ * @param {string} userId - 目标用户 ID。
+ * @param {string} username - 用户名（用于导出文件名）。
+ * @returns {Promise<void>}
+ */
+export async function handleAdminExportSingleUser(userId, username) {
+  try {
+    const headers = { Accept: 'application/json' };
+    if (state.storagePrefs.token && !state.serverSyncState?.connected) {
+      headers.Authorization = `Bearer ${state.storagePrefs.token}`;
+    }
+    const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/export`, {
+      method: 'GET',
+      headers,
+      credentials: 'same-origin'
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || `HTTP ${res.status}`);
+    }
+    const jsonText = await res.text();
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `易道卷宗-用户数据-${username || userId}-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast(`已导出用户「${username || userId}」的脱敏数据 JSON`);
+    loadAdminAuditLogs();
+  } catch (err) {
+    showToast(`导出单用户数据失败：${err.message}`);
+  }
+}
+
+/**
+ * 管理员导出「用户数据稽核」中已勾选的卦录数据集 JSON（对接 `POST /api/admin/readings/export`）。
+ * @returns {Promise<void>}
+ */
+export async function handleAdminExportSelectedReadings() {
+  const chartIds = [...state.admin.selectedChartIds];
+  const userIds = chartIds.length ? undefined : (state.admin.selectedUserIds.length ? [...state.admin.selectedUserIds] : undefined);
+  if (!chartIds.length && !userIds) {
+    showToast('请先勾选需要导出的卦录记录');
+    return;
+  }
+  try {
+    const res = await apiJson('/api/admin/readings/export', {
+      chartIds: chartIds.length ? chartIds : undefined,
+      userIds
+    });
+    const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `易道卷宗-所选卦录数据-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast(`已导出 ${res.total ?? chartIds.length} 条所选卦录数据 JSON`);
+    loadAdminAuditLogs();
+  } catch (err) {
+    showToast(`导出所选数据失败：${err.message}`);
+  }
+}
+
+/**
+ * 管理员批量删除「用户数据稽核」中已勾选的卦录记录（对接 `POST /api/admin/readings/batch-delete`）。
+ * @returns {Promise<void>}
+ */
+export async function handleAdminBatchDeleteReadings() {
+  const chartIds = [...state.admin.selectedChartIds];
+  if (!chartIds.length) {
+    showToast('请先勾选需要删除的卦录记录');
+    return;
+  }
+  const confirmed = await openConfirmDialog({
+    title: '批量删除所选卦录',
+    message: `确定要永久删除已勾选的 ${chartIds.length} 条用户卦录吗？`,
+    detail: '关联的验卦反馈与 AI 解卦对话记录将同步清除，操作不可撤销。',
+    confirmText: '确认批量删除',
+    danger: true
+  });
+  if (!confirmed) return;
+
+  try {
+    const items = chartIds.map((chartId) => ({
+      chartId,
+      ownerId: state.admin.selectedChartMeta[chartId]?.ownerId || undefined
+    }));
+    const res = await apiJson('/api/admin/readings/batch-delete', { items, chartIds });
+    state.admin.selectedChartIds = [];
+    state.admin.selectedChartMeta = {};
+    showToast(`已批量删除 ${res.deletedCount ?? chartIds.length} 条卦录记录`);
+    await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings(), loadAdminAuditLogs()]);
+  } catch (err) {
+    showToast(`批量删除失败：${err.message}`);
   }
 }
 
@@ -4791,28 +6058,37 @@ export async function handleAdminExportBackup() {
 }
 
 /**
- * 渲染管理后台顶部 4 格 Bento KPI 卡片。
+ * 渲染管理后台顶部 4 格 Bento KPI 卡片（含可点击朱砂高亮「待审核申请数」卡及有效邀请码统计）。
  * @returns {void}
  */
 export function renderAdminOverview() {
   const ov = state.admin.overview || {};
   const totalUsers = ov.totalUsers ?? 0;
-  const activeUsers = ov.activeUsers ?? 0;
-  const disabledUsers = ov.disabledUsers ?? 0;
-  const adminCount = ov.adminCount ?? 0;
+  const activeUsers = ov.activeUsersCount ?? ov.activeUsers ?? 0;
+  const disabledUsers = ov.disabledUsersCount ?? ov.disabledUsers ?? 0;
+  const rejectedUsers = ov.rejectedUsersCount ?? 0;
+  const pendingUsers = ov.pendingUsersCount ?? state.admin.reviewsPendingCount ?? 0;
   const totalReadings = ov.totalReadings ?? 0;
   const verifiedReadings = ov.verifiedReadings ?? 0;
   const accText = ov.globalAccuracyRate != null ? `${Math.round(ov.globalAccuracyRate * 100)}%` : '—';
   const avgText = ov.averageScore != null ? `均分 ${Number(ov.averageScore).toFixed(1)}★` : '尚无评分';
-  const globalVer = ov.activeGlobalStrategy?.version ?? 1;
   const verifyCoverage = totalReadings > 0 ? `${Math.round((verifiedReadings / totalReadings) * 100)}%` : '0%';
-  const recentOpt = ov.recentOptimizationsCount ?? state.admin.optimizations.length;
+  const activeInvites = ov.activeInvitesCount ?? state.admin.invitesActiveCount ?? 0;
+
+  state.admin.reviewsPendingCount = Number(pendingUsers);
+  const revBadge = document.getElementById('admin-tab-reviews-badge');
+  if (revBadge) {
+    revBadge.textContent = String(pendingUsers);
+    revBadge.className = `subtab-badge${pendingUsers > 0 ? ' is-alert-badge' : ''}`;
+  }
+  const invBadge = document.getElementById('admin-tab-invites-badge');
+  if (invBadge) invBadge.textContent = String(activeInvites);
 
   document.getElementById('admin-kpi-grid').innerHTML =
-    `<div class="kpi-card"><div class="kpi-label">注册用户总数</div><div class="kpi-value">${escapeHtml(totalUsers)}</div><div class="kpi-sub">活跃 ${escapeHtml(activeUsers)} · 禁用 ${escapeHtml(disabledUsers)} · 管理员 ${escapeHtml(adminCount)}</div></div>`
-    + `<div class="kpi-card"><div class="kpi-label">全站累计卦例</div><div class="kpi-value">${escapeHtml(totalReadings)}</div><div class="kpi-sub">定向优化记录 ${escapeHtml(recentOpt)} 次</div></div>`
-    + `<div class="kpi-card"><div class="kpi-label">全站已验卦样本</div><div class="kpi-value">${escapeHtml(verifiedReadings)}</div><div class="kpi-sub">验卦覆盖率 ${escapeHtml(verifyCoverage)}</div></div>`
-    + `<div class="kpi-card is-accent"><div class="kpi-label">全站综合准确率</div><div class="kpi-value">${escapeHtml(accText)}</div><div class="kpi-sub">${escapeHtml(avgText)} · 全局默认 v${escapeHtml(globalVer)}</div></div>`;
+    `<div class="kpi-card"><div class="kpi-label">注册用户总数</div><div class="kpi-value">${escapeHtml(totalUsers)}</div><div class="kpi-sub">活跃 ${escapeHtml(activeUsers)} · 禁用 ${escapeHtml(disabledUsers)}${rejectedUsers ? ` · 驳回 ${escapeHtml(rejectedUsers)}` : ''}</div></div>`
+    + `<button type="button" class="kpi-card kpi-card-btn${pendingUsers > 0 ? ' is-pending-alert' : ''}" data-admin-kpi-jump="reviews"><div class="kpi-label">待审核申请数</div><div class="kpi-value">${escapeHtml(pendingUsers)}</div><div class="kpi-sub">${pendingUsers > 0 ? '点击前往「用户审核」立即处理 →' : '当前无积压注册申请'}</div></button>`
+    + `<div class="kpi-card"><div class="kpi-label">全站累计卦例</div><div class="kpi-value">${escapeHtml(totalReadings)}</div><div class="kpi-sub">已验 ${escapeHtml(verifiedReadings)} 条 · 验卦率 ${escapeHtml(verifyCoverage)}</div></div>`
+    + `<div class="kpi-card is-accent"><div class="kpi-label">全站综合准确率</div><div class="kpi-value">${escapeHtml(accText)}</div><div class="kpi-sub">${escapeHtml(avgText)} · 有效邀请码 ${escapeHtml(activeInvites)} 枚</div></div>`;
 }
 
 /**
@@ -4823,8 +6099,8 @@ export function syncAdminUserSelectionUi() {
   const selCount = state.admin.selectedUserIds.length;
   document.getElementById('admin-tab-users-badge').textContent = String(state.admin.users.length);
   document.getElementById('admin-selected-users-text').textContent = selCount > 0
-    ? `已选 ${selCount} 位用户（可直接筛选数据或生成定向决策更新）`
-    : '已选 0 位用户（勾选用户即可筛选其数据或定向推送策略更新）';
+    ? `已选 ${selCount} 位用户（可批量启禁/调整角色、稽核数据或定向决策更新）`
+    : '已选 0 位用户（勾选用户即可批量治理、筛选数据或定向推送策略）';
 
   const selectEl = document.getElementById('admin-data-user-filter');
   const prevVal = state.admin.dataFilter.userScope || 'all';
@@ -4846,7 +6122,7 @@ export function syncAdminUserSelectionUi() {
 }
 
 /**
- * 渲染管理后台「用户管理」多选卡片列表及行内操作（查看数据 / 角色 / 启禁 / 重置密码 / 删除）。
+ * 渲染管理后台「用户管理」多选卡片列表及内联「用户详情与数据管理」展开面板。
  * @returns {void}
  */
 export function renderAdminUsers() {
@@ -4864,13 +6140,53 @@ export function renderAdminUsers() {
     const isSel = selSet.has(u.id);
     const isAdminUser = u.role === 'admin';
     const isDisabled = u.status === 'disabled';
+    const isPending = u.status === 'pending';
+    const stMeta = USER_STATUS_META[u.status] || USER_STATUS_META.active;
     const isSelf = me && me.id === u.id;
     const accStr = u.accuracyRate != null ? `${Math.round(u.accuracyRate * 100)}%` : '—';
     const stratVer = u.activeStrategyVersion ?? 1;
     const initial = (u.displayName || u.username || '易').slice(0, 1).toUpperCase();
-    const resetOpen = state.admin.expandedResetUserId === u.id;
+    const detailOpen = state.admin.expandedDetailUserId === u.id;
+    const detailData = detailOpen ? state.admin.userDetailCache[u.id] : null;
+    const lastLoginStr = u.lastLoginAt ? String(u.lastLoginAt).slice(0, 16).replace('T', ' ') : '尚未登录';
+    const inviteSource = u.inviterName
+      ? `由 ${u.inviterName} 邀请`
+      : (u.inviteCode ? `邀请码 ${u.inviteCode}` : '自主注册');
 
-    return `<article class="admin-user-card${isSel ? ' is-selected' : ''}${isDisabled ? ' is-disabled-card' : ''}" data-admin-user-id="${escapeHtml(u.id)}">`
+    let detailHtml = '';
+    if (detailOpen) {
+      if (!detailData) {
+        detailHtml = '<div class="admin-user-detail-panel"><span class="box-hint">正在加载该用户的会话与邀请链详情…</span></div>';
+      } else {
+        const sessions = Array.isArray(detailData.sessions) ? detailData.sessions : [];
+        const invitedUsers = Array.isArray(detailData.invitedUsers) ? detailData.invitedUsers : [];
+        const inviter = detailData.inviter;
+        const userInvites = Array.isArray(detailData.invitations) ? detailData.invitations : [];
+        detailHtml = `<div class="admin-user-detail-panel">`
+          + `<div class="admin-user-detail-grid">`
+          + `<div><strong>邀请链：</strong>${inviter ? `上游邀请人 @${escapeHtml(inviter.username)}` : escapeHtml(inviteSource)} · 下游受邀 ${invitedUsers.length} 人 · 创建邀请码 ${userInvites.length} 枚</div>`
+          + (u.bio ? `<div><strong>个人简介：</strong>${escapeHtml(u.bio)}</div>` : '')
+          + (u.registerNote ? `<div><strong>注册说明：</strong>${escapeHtml(u.registerNote)}</div>` : '')
+          + (u.reviewNote ? `<div><strong>审核意见：</strong>${escapeHtml(u.reviewNote)}</div>` : '')
+          + `</div>`
+          + `<div class="admin-detail-sessions-box">`
+          + `<div class="admin-detail-subhead"><span>活跃设备会话（${sessions.length} 台）</span>`
+          + `<button type="button" class="btn-danger-outline btn-xs btn-admin-user-kick-sessions"${!sessions.length ? ' disabled' : ''}>强踢全部会话</button></div>`
+          + (sessions.length
+            ? `<div class="admin-detail-sessions-list">${sessions.map((s) => (
+              `<div class="admin-detail-session-row"><span>${escapeHtml(s.deviceLabel || '终端设备')}</span><span class="mono-text">${escapeHtml(s.ip || '本地')} · ${escapeHtml(String(s.lastSeenAt || s.createdAt || '').slice(0, 16).replace('T', ' '))}</span></div>`
+            )).join('')}</div>`
+            : '<div class="box-hint">当前无活跃登录会话</div>')
+          + `</div>`
+          + `<div class="admin-detail-gov-actions">`
+          + `<button type="button" class="btn-outline btn-xs btn-admin-user-export">导出该用户数据 JSON</button>`
+          + `<button type="button" class="btn-danger-outline btn-xs btn-admin-user-clear-data">清理该用户业务数据</button>`
+          + `</div>`
+          + `</div>`;
+      }
+    }
+
+    return `<article class="admin-user-card${isSel ? ' is-selected' : ''}${isDisabled ? ' is-disabled-card' : ''}${detailOpen ? ' is-expanded' : ''}" data-admin-user-id="${escapeHtml(u.id)}">`
       + `<div class="admin-user-card-head">`
       + `<label class="admin-user-check-label">`
       + `<input type="checkbox" class="admin-checkbox admin-user-checkbox" value="${escapeHtml(u.id)}"${isSel ? ' checked' : ''} aria-label="选定用户 ${escapeHtml(u.username)}">`
@@ -4879,10 +6195,11 @@ export function renderAdminUsers() {
       + `<div class="admin-user-title-row">`
       + `<span class="admin-user-display">${escapeHtml(u.displayName || u.username)}</span>`
       + `<span class="admin-role-badge${isAdminUser ? '' : ' is-user'}">${isAdminUser ? '管理员' : '普通用户'}</span>`
-      + `<span class="admin-status-badge ${isDisabled ? 'is-disabled' : 'is-active'}">${isDisabled ? '已禁用' : '正常'}</span>`
+      + `<span class="admin-status-badge ${stMeta.cls}">${stMeta.label}</span>`
       + (isSelf ? '<span class="cat-pill">当前登录</span>' : '')
       + `</div>`
       + `<div class="admin-user-sub">@${escapeHtml(u.username)}${u.email ? ` · ${escapeHtml(u.email)}` : ''}</div>`
+      + `<div class="admin-user-extra-meta"><span>来源：${escapeHtml(inviteSource)}</span><span>最近登录：${escapeHtml(lastLoginStr)}${u.loginCount ? ` (${u.loginCount}次)` : ''}</span></div>`
       + `</div>`
       + `</label>`
       + `</div>`
@@ -4893,19 +6210,17 @@ export function renderAdminUsers() {
       + `<div class="admin-metric-cell"><span class="admin-metric-k">当前策略</span><span class="admin-metric-v">v${escapeHtml(stratVer)}</span></div>`
       + `</div>`
       + `<div class="admin-user-actions">`
-      + `<button type="button" class="btn-outline btn-xs btn-admin-user-data">查看数据</button>`
-      + `<button type="button" class="btn-outline btn-xs btn-admin-user-role"${isSelf ? ' disabled title="不可降权自身"' : ''}>${isAdminUser ? '降为普通' : '升为管理员'}</button>`
-      + `<button type="button" class="btn-outline btn-xs btn-admin-user-status"${isSelf ? ' disabled title="不可禁用自身"' : ''}>${isDisabled ? '启用账号' : '禁用账号'}</button>`
-      + `<button type="button" class="btn-outline btn-xs btn-admin-user-reset-toggle">重置密码</button>`
+      + `<button type="button" class="btn-outline btn-xs btn-admin-user-detail">${detailOpen ? '收起详情' : '详情与治理'}</button>`
+      + `<button type="button" class="btn-outline btn-xs btn-admin-user-data">查看卦录</button>`
+      + (isPending
+        ? `<button type="button" class="btn-primary-sm btn-xs btn-admin-user-approve">通过</button>`
+          + `<button type="button" class="btn-danger-outline btn-xs btn-admin-user-reject">驳回</button>`
+        : `<button type="button" class="btn-outline btn-xs btn-admin-user-role"${isSelf ? ' disabled title="不可降权自身"' : ''}>${isAdminUser ? '降为普通' : '升为管理员'}</button>`
+          + `<button type="button" class="btn-outline btn-xs btn-admin-user-status"${isSelf ? ' disabled title="不可禁用自身"' : ''}>${isDisabled ? '启用账号' : '禁用账号'}</button>`)
+      + `<button type="button" class="btn-outline btn-xs btn-admin-user-reset-pwd">重置密码</button>`
       + (!isSelf ? `<button type="button" class="btn-ghost btn-xs btn-admin-user-delete">删除</button>` : '')
       + `</div>`
-      + (resetOpen
-        ? `<div class="admin-inline-reset-box">`
-          + `<input type="password" class="text-input admin-reset-pwd-input" placeholder="输入新密码（至少 6 位）" minlength="6">`
-          + `<button type="button" class="btn-primary-sm btn-xs btn-admin-user-reset-confirm">保存新密码</button>`
-          + `<button type="button" class="btn-ghost btn-xs btn-admin-user-reset-cancel">取消</button>`
-          + `</div>`
-        : '')
+      + detailHtml
       + `</article>`;
   }).join('');
 }
@@ -5245,8 +6560,12 @@ export function bindAdminEvents() {
   document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchAdminTab(btn.dataset.adminTab));
   });
+  document.getElementById('admin-kpi-grid').addEventListener('click', (evt) => {
+    const jumpCard = evt.target.closest('[data-admin-kpi-jump]');
+    if (jumpCard) switchAdminTab(jumpCard.dataset.adminKpiJump);
+  });
 
-  // 子页签 1：用户管理筛选与新建
+  // 子页签 1：用户管理筛选、批量治理与新建
   let userSearchTimer = null;
   document.getElementById('admin-user-search').addEventListener('input', (evt) => {
     state.admin.userFilter.search = evt.target.value;
@@ -5283,6 +6602,29 @@ export function bindAdminEvents() {
     renderAdminUsers();
     renderAdminCohortSummary();
   });
+  document.getElementById('btn-admin-batch-enable').addEventListener('click', () => {
+    runAdminBatchUserAction([...state.admin.selectedUserIds], 'enable');
+  });
+  document.getElementById('btn-admin-batch-disable').addEventListener('click', async () => {
+    if (!state.admin.selectedUserIds.length) {
+      showToast('请先勾选至少一位目标用户');
+      return;
+    }
+    const ok = await openConfirmDialog({
+      title: '批量禁用所选用户',
+      message: `确定要禁用已选的 ${state.admin.selectedUserIds.length} 位用户吗？`,
+      detail: '当前操作管理员与最后一个活跃管理员将受安全护栏保护自动跳过。',
+      confirmText: '确认批量禁用',
+      danger: true
+    });
+    if (ok) runAdminBatchUserAction([...state.admin.selectedUserIds], 'disable');
+  });
+  document.getElementById('btn-admin-batch-role-user').addEventListener('click', () => {
+    runAdminBatchUserAction([...state.admin.selectedUserIds], 'set_role', { role: 'user' });
+  });
+  document.getElementById('btn-admin-batch-role-admin').addEventListener('click', () => {
+    runAdminBatchUserAction([...state.admin.selectedUserIds], 'set_role', { role: 'admin' });
+  });
   document.getElementById('btn-admin-view-selected-data').addEventListener('click', () => {
     state.admin.dataFilter.userScope = state.admin.selectedUserIds.length ? 'selected' : 'all';
     syncAdminUserSelectionUi();
@@ -5295,7 +6637,7 @@ export function bindAdminEvents() {
     switchAdminTab('decision');
   });
 
-  // 用户列表复选框与行内操作委托
+  // 用户列表复选框与行内详情/治理委托
   document.getElementById('admin-users-list').addEventListener('change', (evt) => {
     const cb = evt.target.closest('.admin-user-checkbox');
     if (!cb) return;
@@ -5325,10 +6667,56 @@ export function bindAdminEvents() {
     const user = state.admin.users.find((u) => u.id === userId);
     if (!user) return;
 
+    if (evt.target.closest('.btn-admin-user-detail')) {
+      state.admin.expandedDetailUserId = state.admin.expandedDetailUserId === userId ? null : userId;
+      renderAdminUsers();
+      if (state.admin.expandedDetailUserId === userId) {
+        loadAdminUserDetail(userId);
+      }
+      return;
+    }
+
     if (evt.target.closest('.btn-admin-user-data')) {
       state.admin.dataFilter.userScope = `user:${userId}`;
       syncAdminUserSelectionUi();
       switchAdminTab('data');
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-approve')) {
+      const pr = await showAppPrompt({
+        title: '通过用户注册审核',
+        message: `确认批准用户「${user.displayName || user.username}」(@${user.username}) 的注册申请？`,
+        confirmText: '批准通过',
+        input: { label: '审核意见（可选）', placeholder: '例如：资料核验通过', required: false }
+      });
+      if (!pr.confirmed) return;
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/approve`, { reviewNote: pr.value || undefined });
+        showToast(`已通过「${user.displayName || user.username}」的注册审核`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReviews(), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`审核通过失败：${err.message}`);
+      }
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-reject')) {
+      const pr = await showAppPrompt({
+        title: '驳回用户注册申请',
+        message: `确定驳回「${user.displayName || user.username}」(@${user.username}) 的注册申请？`,
+        confirmText: '确认驳回',
+        danger: true,
+        input: { label: '驳回理由（将展示给申请人）', placeholder: '例：邀请信息不符或暂不符合准入要求', required: false }
+      });
+      if (!pr.confirmed) return;
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/reject`, { reviewNote: pr.value || undefined });
+        showToast(`已驳回「${user.displayName || user.username}」的注册申请`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReviews(), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`驳回申请失败：${err.message}`);
+      }
       return;
     }
 
@@ -5337,7 +6725,7 @@ export function bindAdminEvents() {
       try {
         await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { role: nextRole }, 'PUT');
         showToast(`已将「${user.displayName || user.username}」角色更新为${nextRole === 'admin' ? '管理员' : '普通用户'}`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers()]);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminAuditLogs()]);
       } catch (err) {
         showToast(`调整角色失败：${err.message}`);
       }
@@ -5349,39 +6737,71 @@ export function bindAdminEvents() {
       try {
         await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { status: nextStatus }, 'PUT');
         showToast(`已${nextStatus === 'disabled' ? '禁用' : '启用'}用户「${user.displayName || user.username}」`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers()]);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminAuditLogs()]);
       } catch (err) {
         showToast(`更新状态失败：${err.message}`);
       }
       return;
     }
 
-    if (evt.target.closest('.btn-admin-user-reset-toggle')) {
-      state.admin.expandedResetUserId = state.admin.expandedResetUserId === userId ? null : userId;
-      renderAdminUsers();
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-reset-cancel')) {
-      state.admin.expandedResetUserId = null;
-      renderAdminUsers();
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-reset-confirm')) {
-      const pwdInput = card.querySelector('.admin-reset-pwd-input');
-      const newPwd = pwdInput ? pwdInput.value : '';
-      if (newPwd.length < 6) {
-        showToast('新密码长度至少为 6 位');
-        return;
-      }
+    if (evt.target.closest('.btn-admin-user-reset-pwd')) {
+      const pr = await showAppPrompt({
+        title: '重置用户登录密码',
+        message: `正在为「${user.displayName || user.username}」(@${user.username}) 重置登录密码。`,
+        detail: '重置后请通过安全渠道告知新密码，并建议提醒用户尽快修改。',
+        confirmText: '保存新密码',
+        input: { label: '新密码（至少 6 位）', placeholder: '请输入至少 6 位新密码', type: 'password', required: true, minLength: 6 }
+      });
+      if (!pr.confirmed) return;
       try {
-        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { resetPassword: newPwd }, 'PUT');
-        state.admin.expandedResetUserId = null;
+        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { resetPassword: pr.value }, 'PUT');
         showToast(`已重置「${user.displayName || user.username}」的登录密码`);
-        renderAdminUsers();
+        loadAdminAuditLogs();
       } catch (err) {
         showToast(`重置密码失败：${err.message}`);
+      }
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-kick-sessions')) {
+      const ok = await openConfirmDialog({
+        title: '强制踢出该用户全部会话',
+        message: `确定立即吊销「${user.displayName || user.username}」(@${user.username}) 的全部活跃设备会话吗？`,
+        detail: '该用户在所有终端上将立即失去登录态，需重新输入密码认证。',
+        confirmText: '确认强踢下线',
+        danger: true
+      });
+      if (!ok) return;
+      try {
+        const res = await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/sessions`, undefined, 'DELETE');
+        showToast(`已强踢该用户 ${res.revokedCount ?? 0} 个活跃会话`);
+        await Promise.all([loadAdminUserDetail(userId), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`强踢会话失败：${err.message}`);
+      }
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-export')) {
+      handleAdminExportSingleUser(userId, user.username);
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-user-clear-data')) {
+      const ok = await openConfirmDialog({
+        title: '清理单用户业务数据',
+        message: `确定清空「${user.displayName || user.username}」(@${user.username}) 名下的全部卦录、验卦与 AI 解卦记录吗？`,
+        detail: '账号本身将保留，仅清空其业务数据；此操作不可恢复。',
+        confirmText: '确认清理数据',
+        danger: true
+      });
+      if (!ok) return;
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/data`, undefined, 'DELETE');
+        showToast(`已清理「${user.displayName || user.username}」名下业务数据`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminUserDetail(userId), loadAdminReadings(), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`清理用户数据失败：${err.message}`);
       }
       return;
     }
@@ -5398,6 +6818,8 @@ export function bindAdminEvents() {
       try {
         await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, undefined, 'DELETE');
         state.admin.selectedUserIds = state.admin.selectedUserIds.filter((id) => id !== userId);
+        if (state.admin.expandedDetailUserId === userId) state.admin.expandedDetailUserId = null;
+        delete state.admin.userDetailCache[userId];
         showToast(`已删除用户「${user.displayName || user.username}」及其名下数据`);
         await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings(), loadAdminAuditLogs()]);
       } catch (err) {
@@ -5406,7 +6828,199 @@ export function bindAdminEvents() {
     }
   });
 
-  // 子页签 2：用户数据稽核筛选与勾选
+  // 子页签 2：用户审核与全站注册策略设置
+  document.querySelectorAll('[data-admin-policy-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.adminPolicyMode;
+      document.querySelectorAll('[data-admin-policy-mode]').forEach((el) => {
+        const active = el === btn;
+        el.classList.toggle('is-active', active);
+        el.setAttribute('aria-checked', String(active));
+      });
+      document.getElementById('admin-policy-mode-desc').textContent = REGISTRATION_POLICY_META[mode]?.desc || '';
+    });
+  });
+  document.getElementById('btn-admin-save-settings').addEventListener('click', handleAdminSaveSettings);
+
+  document.getElementById('admin-review-status-filter').addEventListener('change', (evt) => {
+    state.admin.reviewFilter.status = evt.target.value;
+    loadAdminReviews();
+  });
+  let reviewSearchTimer = null;
+  document.getElementById('admin-review-search').addEventListener('input', (evt) => {
+    state.admin.reviewFilter.search = evt.target.value;
+    window.clearTimeout(reviewSearchTimer);
+    reviewSearchTimer = window.setTimeout(() => loadAdminReviews(), 200);
+  });
+  document.getElementById('btn-admin-reviews-refresh').addEventListener('click', () => loadAdminReviews());
+
+  document.getElementById('btn-admin-select-all-reviews').addEventListener('click', () => {
+    state.admin.selectedReviewIds = state.admin.reviews.map((u) => u.id);
+    renderAdminReviews();
+  });
+  document.getElementById('btn-admin-clear-reviews').addEventListener('click', () => {
+    state.admin.selectedReviewIds = [];
+    renderAdminReviews();
+  });
+  document.getElementById('btn-admin-batch-approve').addEventListener('click', async () => {
+    if (!state.admin.selectedReviewIds.length) {
+      showToast('请先勾选至少一条注册申请');
+      return;
+    }
+    const ok = await runAdminBatchUserAction([...state.admin.selectedReviewIds], 'approve');
+    if (ok) state.admin.selectedReviewIds = [];
+  });
+  document.getElementById('btn-admin-batch-reject').addEventListener('click', async () => {
+    if (!state.admin.selectedReviewIds.length) {
+      showToast('请先勾选至少一条注册申请');
+      return;
+    }
+    const pr = await showAppPrompt({
+      title: '批量驳回注册申请',
+      message: `确定要批量驳回已选的 ${state.admin.selectedReviewIds.length} 条注册申请吗？`,
+      confirmText: '确认批量驳回',
+      danger: true,
+      input: { label: '统一驳回理由（可选）', placeholder: '将统一写入审核意见供申请人查看', required: false }
+    });
+    if (!pr.confirmed) return;
+    const ok = await runAdminBatchUserAction([...state.admin.selectedReviewIds], 'reject', { reviewNote: pr.value || undefined });
+    if (ok) state.admin.selectedReviewIds = [];
+  });
+
+  document.getElementById('admin-reviews-list').addEventListener('change', (evt) => {
+    const cb = evt.target.closest('.admin-review-checkbox');
+    if (!cb) return;
+    const set = new Set(state.admin.selectedReviewIds);
+    if (cb.checked) set.add(cb.value);
+    else set.delete(cb.value);
+    state.admin.selectedReviewIds = [...set];
+    cb.closest('.admin-review-card')?.classList.toggle('is-selected', cb.checked);
+    syncAdminReviewSelectionUi();
+  });
+
+  document.getElementById('admin-reviews-list').addEventListener('click', async (evt) => {
+    const card = evt.target.closest('[data-review-user-id]');
+    if (!card) return;
+    const uid = card.dataset.reviewUserId;
+    const u = state.admin.reviews.find((item) => item.id === uid);
+    if (!u) return;
+
+    if (evt.target.closest('.btn-admin-review-approve')) {
+      const pr = await showAppPrompt({
+        title: '通过注册审核',
+        message: `批准「${u.displayName || u.username}」(@${u.username}) 成为活跃用户？`,
+        confirmText: '确认通过',
+        input: { label: '审核意见（可选）', placeholder: '留空则直接批准开通', required: false }
+      });
+      if (!pr.confirmed) return;
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(uid)}/approve`, { reviewNote: pr.value || undefined });
+        showToast(`已审核通过「${u.displayName || u.username}」`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminReviews(), loadAdminUsers(), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`通过审核失败：${err.message}`);
+      }
+      return;
+    }
+
+    if (evt.target.closest('.btn-admin-review-reject')) {
+      const pr = await showAppPrompt({
+        title: '驳回注册申请',
+        message: `确定驳回「${u.displayName || u.username}」(@${u.username}) 的注册申请？`,
+        confirmText: '确认驳回',
+        danger: true,
+        input: { label: '拒绝理由（可选）', placeholder: '输入拒绝原因，用户登录时可见', required: false }
+      });
+      if (!pr.confirmed) return;
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(uid)}/reject`, { reviewNote: pr.value || undefined });
+        showToast(`已驳回「${u.displayName || u.username}」的申请`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminReviews(), loadAdminUsers(), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`驳回申请失败：${err.message}`);
+      }
+    }
+  });
+
+  // 子页签 3：邀请码管理
+  document.getElementById('admin-invite-create-form').addEventListener('submit', handleAdminCreateInvites);
+  document.getElementById('btn-admin-copy-new-invites').addEventListener('click', () => {
+    const links = state.admin.recentlyCreatedInvites.map((inv) => `${inv.code}  ${buildInviteShareUrl(inv.code)}`);
+    if (links.length) copyTextToClipboard(links.join('\n'), `已复制全部 ${links.length} 条邀请链接`);
+  });
+  document.getElementById('btn-admin-close-new-invites').addEventListener('click', () => {
+    document.getElementById('admin-inv-created-box').classList.add('is-hidden');
+  });
+  document.getElementById('admin-inv-created-list').addEventListener('click', (evt) => {
+    const btn = evt.target.closest('.btn-copy-created-link');
+    if (btn) copyTextToClipboard(buildInviteShareUrl(btn.dataset.code), `已复制邀请链接（${btn.dataset.code}）`);
+  });
+  document.getElementById('admin-invite-status-filter').addEventListener('change', (evt) => {
+    state.admin.inviteFilter.status = evt.target.value;
+    loadAdminInvites();
+  });
+  let invSearchTimer = null;
+  document.getElementById('admin-invite-search').addEventListener('input', (evt) => {
+    state.admin.inviteFilter.search = evt.target.value;
+    window.clearTimeout(invSearchTimer);
+    invSearchTimer = window.setTimeout(() => loadAdminInvites(), 200);
+  });
+  document.getElementById('btn-admin-invites-refresh').addEventListener('click', () => loadAdminInvites());
+
+  document.getElementById('admin-invites-list').addEventListener('click', async (evt) => {
+    const card = evt.target.closest('[data-admin-invite-id]');
+    if (!card) return;
+    const invId = card.dataset.adminInviteId;
+    const code = card.dataset.adminInviteCode;
+
+    if (evt.target.closest('.btn-admin-inv-copy-code')) {
+      copyTextToClipboard(code, `已复制邀请码：${code}`);
+      return;
+    }
+    if (evt.target.closest('.btn-admin-inv-copy-link')) {
+      copyTextToClipboard(buildInviteShareUrl(code), `已复制完整邀请链接（${code}）`);
+      return;
+    }
+    if (evt.target.closest('.btn-admin-inv-revoke')) {
+      try {
+        await apiJson(`/api/admin/invites/${encodeURIComponent(invId)}`, { status: 'revoked' }, 'PUT');
+        showToast(`已吊销邀请码 ${code}`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminInvites(), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`吊销失败：${err.message}`);
+      }
+      return;
+    }
+    if (evt.target.closest('.btn-admin-inv-enable')) {
+      try {
+        await apiJson(`/api/admin/invites/${encodeURIComponent(invId)}`, { status: 'active' }, 'PUT');
+        showToast(`已重新启用邀请码 ${code}`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminInvites(), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`启用失败：${err.message}`);
+      }
+      return;
+    }
+    if (evt.target.closest('.btn-admin-inv-delete')) {
+      const ok = await openConfirmDialog({
+        title: '删除邀请码记录',
+        message: `确定永久删除邀请码「${code}」吗？`,
+        detail: '删除后该邀请码将不可再核销，已注册用户账号不受影响。',
+        confirmText: '确认删除',
+        danger: true
+      });
+      if (!ok) return;
+      try {
+        await apiJson(`/api/admin/invites/${encodeURIComponent(invId)}`, undefined, 'DELETE');
+        showToast(`已删除邀请码 ${code}`);
+        await Promise.all([loadAdminOverviewOnly(), loadAdminInvites(), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`删除邀请码失败：${err.message}`);
+      }
+    }
+  });
+
+  // 子页签 4：用户数据稽核筛选、勾选、导出与批量删除
   document.getElementById('admin-data-user-filter').addEventListener('change', (evt) => {
     state.admin.dataFilter.userScope = evt.target.value;
     loadAdminReadings();
@@ -5489,6 +7103,8 @@ export function bindAdminEvents() {
     renderAdminReadings();
     renderAdminCohortSummary();
   });
+  document.getElementById('btn-admin-export-selected-charts').addEventListener('click', handleAdminExportSelectedReadings);
+  document.getElementById('btn-admin-delete-selected-charts').addEventListener('click', handleAdminBatchDeleteReadings);
   document.getElementById('btn-admin-goto-decision-from-data').addEventListener('click', () => {
     switchAdminTab('decision');
   });
@@ -5716,15 +7332,69 @@ export async function initApp() {
     }
   });
   document.getElementById('btn-auth-mode-login').addEventListener('click', () => setAuthFormMode('login'));
-  document.getElementById('btn-auth-mode-register').addEventListener('click', () => setAuthFormMode('register'));
+  document.getElementById('btn-auth-mode-register').addEventListener('click', () => {
+    setAuthFormMode('register');
+    fetchAuthPolicy(document.getElementById('auth-invite-code').value.trim());
+  });
+  document.getElementById('btn-auth-back-login').addEventListener('click', () => setAuthFormMode('login'));
+  document.getElementById('auth-password').addEventListener('input', (evt) => evaluatePasswordStrength(evt.target.value));
+  document.getElementById('auth-invite-code').addEventListener('blur', (evt) => {
+    const code = evt.target.value.trim();
+    if (state.authMode === 'register') fetchAuthPolicy(code);
+  });
+  document.getElementById('btn-auth-check-invite').addEventListener('click', () => {
+    fetchAuthPolicy(document.getElementById('auth-invite-code').value.trim());
+  });
   document.getElementById('auth-form').addEventListener('submit', handleAuthSubmit);
-  document.getElementById('btn-sync-now').addEventListener('click', handleSyncNow);
+
+  document.querySelectorAll('[data-account-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchAccountTab(btn.dataset.accountTab));
+  });
   document.getElementById('btn-account-export-data').addEventListener('click', handleExportAccountData);
   document.getElementById('btn-guest-export-data').addEventListener('click', handleExportAccountData);
-  document.getElementById('btn-refresh-sessions').addEventListener('click', () => loadAccountSessions());
-  document.getElementById('account-sessions-details').addEventListener('toggle', (evt) => {
-    if (evt.target.open) loadAccountSessions();
+  const accImportInput = document.getElementById('account-import-file');
+  document.getElementById('btn-account-import-data').addEventListener('click', () => accImportInput.click());
+  accImportInput.addEventListener('change', async () => {
+    const file = accImportInput.files[0];
+    if (file) await handleImportAccountData(file);
+    accImportInput.value = '';
   });
+  document.getElementById('btn-account-clear-data').addEventListener('click', handleClearAccountData);
+  document.getElementById('btn-account-self-delete').addEventListener('click', handleSelfDeleteAccount);
+
+  document.getElementById('btn-my-invite-create').addEventListener('click', handleCreatePersonalInvite);
+  document.getElementById('btn-my-invites-refresh').addEventListener('click', () => loadAccountInvites());
+  document.getElementById('my-invites-list').addEventListener('click', async (evt) => {
+    const row = evt.target.closest('[data-my-invite-id]');
+    if (!row) return;
+    const invId = row.dataset.myInviteId;
+    const code = row.dataset.myInviteCode;
+    if (evt.target.closest('.btn-my-invite-copy-code')) {
+      copyTextToClipboard(code, `已复制邀请码：${code}`);
+    } else if (evt.target.closest('.btn-my-invite-copy-link')) {
+      copyTextToClipboard(buildInviteShareUrl(code), `已复制完整邀请链接（${code}）`);
+    } else if (evt.target.closest('.btn-my-invite-revoke')) {
+      const ok = await openConfirmDialog({
+        title: '吊销专属邀请码',
+        message: `确定要吊销邀请码「${code}」吗？`,
+        detail: '吊销后新用户无法再使用该邀请码注册。',
+        confirmText: '确认吊销',
+        danger: true
+      });
+      if (!ok) return;
+      try {
+        const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+        await apiJson(`${base}/api/account/invites/${encodeURIComponent(invId)}`, undefined, 'DELETE', { token: state.storagePrefs.token });
+        showToast(`已吊销邀请码 ${code}`);
+        await loadAccountInvites();
+      } catch (err) {
+        showToast(`吊销邀请码失败：${err.message}`);
+      }
+    }
+  });
+
+  document.getElementById('btn-refresh-sessions').addEventListener('click', () => loadAccountSessions());
+  document.getElementById('btn-revoke-other-sessions').addEventListener('click', handleRevokeOtherSessions);
   document.getElementById('account-sessions-list').addEventListener('click', async (evt) => {
     const revokeBtn = evt.target.closest('.btn-session-revoke');
     if (!revokeBtn) return;
@@ -5755,15 +7425,22 @@ export async function initApp() {
   });
   document.getElementById('account-sync-ai-keys').addEventListener('change', (evt) => {
     state.storagePrefs = saveStoragePrefs({ syncAiKeys: evt.target.checked });
+    scheduleAutoSync('sync-pref');
   });
   document.getElementById('profile-update-form').addEventListener('submit', handleProfileUpdate);
   document.getElementById('btn-auth-logout').addEventListener('click', handleAuthLogout);
 
-  // 内置企业级确认对话框与连接探针监听
+  // 内置企业级确认/输入对话框与全自动连接探针监听
   document.getElementById('btn-confirm-ok').addEventListener('click', () => closeConfirmDialog(true));
   document.getElementById('btn-confirm-cancel').addEventListener('click', () => closeConfirmDialog(false));
   document.getElementById('btn-confirm-close').addEventListener('click', () => closeConfirmDialog(false));
   document.getElementById('app-confirm-backdrop').addEventListener('click', () => closeConfirmDialog(false));
+  document.getElementById('confirm-modal-input').addEventListener('keydown', (evt) => {
+    if (evt.key === 'Enter') {
+      evt.preventDefault();
+      closeConfirmDialog(true);
+    }
+  });
   document.getElementById('sidebar-status-card').addEventListener('click', () => {
     runHealthProbe({ silent: false, autoSyncOnRecover: true });
   });
@@ -5777,6 +7454,22 @@ export async function initApp() {
     state.connection.serverHealthy = false;
     updateConnectionStatusUi();
     showToast('网络已断开，已自动切入本机暂存保护');
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      const now = Date.now();
+      if (now - state.connection.lastFocusSyncAt >= 15000) {
+        state.connection.lastFocusSyncAt = now;
+        runHealthProbe({ silent: true, autoSyncOnRecover: true });
+      }
+    }
+  });
+  window.addEventListener('focus', () => {
+    const now = Date.now();
+    if (now - state.connection.lastFocusSyncAt >= 15000) {
+      state.connection.lastFocusSyncAt = now;
+      runHealthProbe({ silent: true, autoSyncOnRecover: true });
+    }
   });
 
   document.getElementById('btn-ai-status').addEventListener('click', () => openAiDrawer());
@@ -5918,25 +7611,11 @@ export async function initApp() {
     btn.addEventListener('click', () => switchStrategyTab(btn.dataset.strategyTab));
   });
 
-  const copyText = async (text, msg) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
-    showToast(msg);
-  };
-
   document.getElementById('btn-copy-text').addEventListener('click', () => {
-    if (state.currentChart) copyText(state.currentChart.textChart, '已复制纯文本卦盘');
+    if (state.currentChart) copyTextToClipboard(state.currentChart.textChart, '已复制纯文本卦盘');
   });
   document.getElementById('btn-copy-prompt').addEventListener('click', () => {
-    if (state.currentChart) copyText(state.currentChart.aiPrompt, '已复制零幻觉 AI Prompt');
+    if (state.currentChart) copyTextToClipboard(state.currentChart.aiPrompt, '已复制零幻觉 AI Prompt');
   });
   document.getElementById('btn-export-html').addEventListener('click', async () => {
     if (!state.currentChart) return;
@@ -5982,7 +7661,7 @@ export async function initApp() {
     const idx = Number(copyBtn.dataset.copyAiIdx);
     const msg = state.currentInterpretations[idx];
     if (!msg?.content) return;
-    await copyText(msg.content, '已复制此段 AI 解卦内容');
+    await copyTextToClipboard(msg.content, '已复制此段 AI 解卦内容');
     copyBtn.classList.add('is-copied');
     copyBtn.textContent = '已复制';
     window.setTimeout(() => {
@@ -6215,6 +7894,7 @@ export async function initApp() {
         document.getElementById('ledger-master-detail').classList.remove('is-mobile-detail-open');
         showToast(`已从${getStorageLabel()}删除该卦录`);
         await loadLedgerReadings();
+        scheduleAutoSync('reading-delete');
       } catch (err) {
         showToast(`删除失败：${err.message}`);
       }
@@ -6232,6 +7912,7 @@ export async function initApp() {
       document.getElementById('ledger-migrate-banner').classList.add('is-hidden');
       showToast(`已成功迁移 ${res.imported ?? items.length} 条旧卦录至${getStorageLabel()}`);
       loadLedgerReadings();
+      scheduleAutoSync('legacy-migrate');
     } catch (err) {
       showToast(`迁移失败：${err.message}`);
     }
@@ -6276,6 +7957,7 @@ export async function initApp() {
         : await apiJson('/api/readings/import', { items: parsed });
       showToast(`导入成功：入库 ${res.imported ?? 0} 条，跳过 ${res.skipped ?? 0} 条`);
       loadLedgerReadings();
+      scheduleAutoSync('ledger-import');
     } catch (err) {
       showToast(`导入失败：${err.message}`);
     } finally {
@@ -6295,18 +7977,11 @@ export async function initApp() {
   document.getElementById('ai-cfg-provider').addEventListener('change', syncAiParamChips);
   document.getElementById('ai-cfg-model').addEventListener('input', syncAiParamChips);
   document.getElementById('ai-cfg-context-window').addEventListener('input', syncAiParamChips);
-  document.getElementById('ai-cfg-max-output').addEventListener('input', syncAiParamChips);
 
   document.getElementById('ai-ctx-presets').addEventListener('click', (evt) => {
     const btn = evt.target.closest('[data-ctx-tokens]');
     if (!btn) return;
     document.getElementById('ai-cfg-context-window').value = btn.dataset.ctxTokens;
-    syncAiParamChips();
-  });
-  document.getElementById('ai-out-presets').addEventListener('click', (evt) => {
-    const btn = evt.target.closest('[data-out-tokens]');
-    if (!btn) return;
-    document.getElementById('ai-cfg-max-output').value = btn.dataset.outTokens;
     syncAiParamChips();
   });
   document.getElementById('ai-reasoning-presets').addEventListener('click', (evt) => {
@@ -6347,7 +8022,6 @@ export async function initApp() {
     const saveBtn = document.getElementById('btn-ai-cfg-save');
     const idVal = document.getElementById('ai-cfg-id').value;
     const ctxVal = Number.parseInt(document.getElementById('ai-cfg-context-window').value, 10);
-    const outVal = Number.parseInt(document.getElementById('ai-cfg-max-output').value, 10);
     const payload = {
       id: idVal ? Number(idVal) : undefined,
       name: document.getElementById('ai-cfg-name').value.trim(),
@@ -6356,7 +8030,6 @@ export async function initApp() {
       apiKey: document.getElementById('ai-cfg-apikey').value.trim() || undefined,
       model: document.getElementById('ai-cfg-model').value.trim(),
       contextWindow: Number.isFinite(ctxVal) && ctxVal >= 4096 ? ctxVal : 1048576,
-      maxOutputTokens: Number.isFinite(outVal) && outVal >= 0 ? outVal : 8192,
       reasoningEffort: state.aiFormReasoning || 'auto',
       isActive: document.getElementById('ai-cfg-active').checked
     };
@@ -6377,6 +8050,7 @@ export async function initApp() {
       document.getElementById('ai-cfg-apikey').value = '';
       showToast(`AI 配置「${payload.name}」已保存（${formatTokenShort(payload.contextWindow)}）`);
       await loadAiConfigs();
+      scheduleAutoSync('ai-config-save');
     } catch (err) {
       showToast(`保存 AI 配置失败：${err.message}`);
     } finally {
@@ -6392,7 +8066,6 @@ export async function initApp() {
     resultEl.textContent = '正在发送健康探测请求测试模型连通性…';
     const idVal = document.getElementById('ai-cfg-id').value;
     const ctxVal = Number.parseInt(document.getElementById('ai-cfg-context-window').value, 10);
-    const outVal = Number.parseInt(document.getElementById('ai-cfg-max-output').value, 10);
     const payload = {
       id: idVal ? Number(idVal) : undefined,
       configId: idVal ? Number(idVal) : undefined,
@@ -6402,7 +8075,6 @@ export async function initApp() {
       apiKey: document.getElementById('ai-cfg-apikey').value.trim() || undefined,
       model: document.getElementById('ai-cfg-model').value.trim(),
       contextWindow: Number.isFinite(ctxVal) ? ctxVal : 1048576,
-      maxOutputTokens: Number.isFinite(outVal) ? outVal : 8192,
       reasoningEffort: state.aiFormReasoning || 'auto'
     };
 
@@ -6481,7 +8153,7 @@ export async function initApp() {
   });
   document.getElementById('skill-platform-notice').addEventListener('click', (evt) => {
     const btn = evt.target.closest('[data-copy-cli]');
-    if (btn) copyText(btn.dataset.copyCli, '已复制一键安装 CLI 命令');
+    if (btn) copyTextToClipboard(btn.dataset.copyCli, '已复制一键安装 CLI 命令');
   });
 
   document.getElementById('optimization-runs-list').addEventListener('click', async (evt) => {
@@ -6496,6 +8168,7 @@ export async function initApp() {
         const verNum = res.appliedStrategy?.version || res.strategy?.version || '';
         showToast(`提案 #${runId} 已采纳并激活为 v${verNum}`);
         await loadStrategyCenter();
+        scheduleAutoSync('strategy-apply');
       } catch (err) {
         showToast(`采纳提案失败：${err.message}`);
       }
@@ -6505,6 +8178,7 @@ export async function initApp() {
         else await apiJson(`/api/strategy/optimizations/${runId}/reject`, {});
         showToast(`已驳回提案 #${runId}`);
         await loadStrategyCenter();
+        scheduleAutoSync('strategy-reject');
       } catch (err) {
         showToast(`驳回提案失败：${err.message}`);
       }
@@ -6530,6 +8204,7 @@ export async function initApp() {
         : await apiJson(`/api/strategy/versions/${verId}/activate`, {});
       showToast(`已回滚并激活策略 v${res.strategy?.version || verId}`);
       await loadStrategyCenter();
+      scheduleAutoSync('strategy-rollback');
     } catch (err) {
       showToast(`回滚失败：${err.message}`);
     }
@@ -6586,7 +8261,6 @@ export async function initApp() {
       providerPresets: presetsList.length ? presetsList : FALLBACK_PROVIDER_PRESETS,
       aiPresets: {
         contextWindows: meta.aiPresets?.contextWindows?.length ? meta.aiPresets.contextWindows : DEFAULT_AI_PRESETS.contextWindows,
-        maxOutputs: meta.aiPresets?.maxOutputs?.length ? meta.aiPresets.maxOutputs : DEFAULT_AI_PRESETS.maxOutputs,
         reasoningEfforts: meta.aiPresets?.reasoningEfforts?.length ? meta.aiPresets.reasoningEfforts : DEFAULT_AI_PRESETS.reasoningEfforts
       },
       immutableLaws: Array.isArray(meta.immutableLaws) ? meta.immutableLaws : []
@@ -6642,9 +8316,23 @@ export async function initApp() {
           runHealthProbe({ silent: true, autoSyncOnRecover: false });
         }
       }, 45000);
+      window.clearInterval(state.connection.autoSyncPollTimer);
+      state.connection.autoSyncPollTimer = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          executeSilentAutoSync('poll');
+        }
+      }, 60000);
     }
-    if (isCurrentUserAdmin()) {
+
+    // URL 邀请码自动接管（?invite=CODE 或 hash）：未登录时自动打开登录抽屉并切至注册态预检邀请码
+    const urlInvite = parseUrlInviteCode();
+    if (urlInvite && !getActiveUser()) {
+      state.pendingUrlInviteCode = urlInvite;
+      await openAccountDrawer({ authMode: 'register', inviteCode: urlInvite });
+    } else if (isCurrentUserAdmin()) {
       switchView('admin', 'users');
+    } else if (getActiveUser()) {
+      scheduleAutoSync('startup', 800);
     }
   } catch (err) {
     showToast(`加载元数据失败：${err.message}`);

@@ -477,7 +477,6 @@ export async function interpretReading(db, {
   }
 
   const contextWindow = useLocal ? 1048576 : (aiConfig.contextWindow || 1048576);
-  const maxOutputTokens = useLocal ? 0 : (aiConfig.maxOutputTokens ?? 8192);
   const reasoningEffort = useLocal ? 'off' : (aiConfig.reasoningEffort || 'auto');
   const maxRelatedCases = contextWindow >= 262144 ? 8 : (contextWindow >= 131072 ? 5 : 3);
 
@@ -520,7 +519,6 @@ export async function interpretReading(db, {
       ? await streamAiCompletion(aiConfig, {
         systemPrompt,
         messages,
-        maxOutputTokens,
         reasoningEffort,
         onDelta,
         signal
@@ -528,7 +526,6 @@ export async function interpretReading(db, {
       : await callAiCompletion(aiConfig, {
         systemPrompt,
         messages,
-        maxOutputTokens,
         reasoningEffort,
         signal
       });
@@ -566,7 +563,6 @@ export async function interpretReading(db, {
       messageCount: messages.length,
       relatedCaseCount: relatedCases.length,
       contextWindow,
-      maxOutputTokens,
       reasoningEffort,
       appliedGuidelineIds: appliedGuidelines.map((g) => g.id)
     }),
@@ -579,7 +575,6 @@ export async function interpretReading(db, {
     provider,
     model,
     contextWindow,
-    maxOutputTokens,
     reasoningEffort,
     latencyMs: Date.now() - startedAt,
     strategyVersion: activeStrategy

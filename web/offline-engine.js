@@ -68,14 +68,6 @@ export const OFFLINE_AI_PRESETS = {
     { id: '64k', label: '64K', tokens: 65536, note: '轻量高速或中小型模型' },
     { id: '32k', label: '32K', tokens: 32768, note: '本地 Ollama / 紧凑窗口' }
   ],
-  maxOutputs: [
-    { id: 'auto', label: '自动', tokens: 0 },
-    { id: '4k', label: '4K', tokens: 4096 },
-    { id: '8k', label: '8K', tokens: 8192 },
-    { id: '16k', label: '16K', tokens: 16384 },
-    { id: '32k', label: '32K', tokens: 32768 },
-    { id: '64k', label: '64K', tokens: 65536 }
-  ],
   reasoningEfforts: [
     { id: 'auto', label: '自动', note: '遵循模型默认推理策略' },
     { id: 'low', label: '轻度', note: '快速响应、简洁直断' },
@@ -86,15 +78,15 @@ export const OFFLINE_AI_PRESETS = {
 };
 
 export const OFFLINE_PROVIDER_PRESETS = [
-  { id: 'deepseek', name: 'DeepSeek', provider: 'deepseek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-reasoner', recommendedModels: ['deepseek-reasoner', 'deepseek-chat'], defaultContextWindow: 131072, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto', requiresApiKey: true },
-  { id: 'openai', name: 'OpenAI', provider: 'openai', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5', recommendedModels: ['gpt-5', 'gpt-4.1', 'o4-mini'], defaultContextWindow: 1048576, defaultMaxOutputTokens: 16384, defaultReasoningEffort: 'medium', requiresApiKey: true },
-  { id: 'gemini', name: 'Google Gemini', provider: 'gemini', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'gemini-2.5-pro', recommendedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'], defaultContextWindow: 1048576, defaultMaxOutputTokens: 16384, defaultReasoningEffort: 'medium', requiresApiKey: true },
-  { id: 'anthropic', name: 'Anthropic Claude', provider: 'anthropic', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-5', recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-1'], defaultContextWindow: 1048576, defaultMaxOutputTokens: 16384, defaultReasoningEffort: 'auto', requiresApiKey: true },
-  { id: 'qwen', name: '通义千问', provider: 'qwen', protocol: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', defaultModel: 'qwen3-max', recommendedModels: ['qwen3-max', 'qwen-long'], defaultContextWindow: 1048576, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto', requiresApiKey: true },
-  { id: 'zhipu', name: '智谱 GLM', provider: 'zhipu', protocol: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', defaultModel: 'glm-4.5', recommendedModels: ['glm-4.5', 'glm-4-plus'], defaultContextWindow: 131072, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto', requiresApiKey: true },
-  { id: 'kimi', name: 'Kimi', provider: 'kimi', protocol: 'openai', baseUrl: 'https://api.moonshot.cn/v1', defaultModel: 'kimi-k2', recommendedModels: ['kimi-k2', 'moonshot-v1-128k'], defaultContextWindow: 262144, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto', requiresApiKey: true },
-  { id: 'ollama', name: 'Ollama 本地', provider: 'ollama', protocol: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'qwen3:14b', recommendedModels: ['qwen3:14b', 'deepseek-r1:14b'], defaultContextWindow: 65536, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto', requiresApiKey: false },
-  { id: 'custom', name: '自定义兼容', provider: 'custom', protocol: 'openai', baseUrl: 'http://127.0.0.1:8000/v1', defaultModel: 'custom-model', recommendedModels: [], defaultContextWindow: 1048576, defaultMaxOutputTokens: 8192, defaultReasoningEffort: 'auto', requiresApiKey: false }
+  { id: 'deepseek', name: 'DeepSeek', provider: 'deepseek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-reasoner', recommendedModels: ['deepseek-reasoner', 'deepseek-chat'], defaultContextWindow: 131072, defaultReasoningEffort: 'auto', requiresApiKey: true },
+  { id: 'openai', name: 'OpenAI', provider: 'openai', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5', recommendedModels: ['gpt-5', 'gpt-4.1', 'o4-mini'], defaultContextWindow: 1048576, defaultReasoningEffort: 'medium', requiresApiKey: true },
+  { id: 'gemini', name: 'Google Gemini', provider: 'gemini', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'gemini-2.5-pro', recommendedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'], defaultContextWindow: 1048576, defaultReasoningEffort: 'medium', requiresApiKey: true },
+  { id: 'anthropic', name: 'Anthropic Claude', provider: 'anthropic', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-5', recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-1'], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto', requiresApiKey: true },
+  { id: 'qwen', name: '通义千问', provider: 'qwen', protocol: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', defaultModel: 'qwen3-max', recommendedModels: ['qwen3-max', 'qwen-long'], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto', requiresApiKey: true },
+  { id: 'zhipu', name: '智谱 GLM', provider: 'zhipu', protocol: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', defaultModel: 'glm-4.5', recommendedModels: ['glm-4.5', 'glm-4-plus'], defaultContextWindow: 131072, defaultReasoningEffort: 'auto', requiresApiKey: true },
+  { id: 'kimi', name: 'Kimi', provider: 'kimi', protocol: 'openai', baseUrl: 'https://api.moonshot.cn/v1', defaultModel: 'kimi-k2', recommendedModels: ['kimi-k2', 'moonshot-v1-128k'], defaultContextWindow: 262144, defaultReasoningEffort: 'auto', requiresApiKey: true },
+  { id: 'ollama', name: 'Ollama 本地', provider: 'ollama', protocol: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'qwen3:14b', recommendedModels: ['qwen3:14b', 'deepseek-r1:14b'], defaultContextWindow: 65536, defaultReasoningEffort: 'auto', requiresApiKey: false },
+  { id: 'custom', name: '自定义兼容', provider: 'custom', protocol: 'openai', baseUrl: 'http://127.0.0.1:8000/v1', defaultModel: 'custom-model', recommendedModels: [], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto', requiresApiKey: false }
 ];
 
 const STRATEGY_BOUNDS = {
@@ -1838,7 +1830,6 @@ export async function streamBrowserDirectAi(aiConfig, chart, strategyProfile, {
   const preset = OFFLINE_PROVIDER_PRESETS.find((p) => p.id === aiConfig.provider) || OFFLINE_PROVIDER_PRESETS[OFFLINE_PROVIDER_PRESETS.length - 1];
   const protocol = aiConfig.protocol || preset.protocol || 'openai';
   const cleanBase = String(aiConfig.baseUrl || preset.baseUrl || '').replace(/\/+$/, '');
-  const maxOut = Number(aiConfig.maxOutputTokens ?? 8192);
   const effort = aiConfig.reasoningEffort || 'auto';
 
   const systemPrompt = `你是精通中国传统易学文献的严谨研究者，严守流派隔离与一事不二占（原盘 ${chart.chartId}），策略版本 v${strategyProfile?.version ?? 1}，严禁篡改排盘事实。`;
@@ -1856,7 +1847,6 @@ export async function streamBrowserDirectAi(aiConfig, chart, strategyProfile, {
     const keyQ = aiConfig.apiKey ? `&key=${encodeURIComponent(aiConfig.apiKey)}` : '';
     url = `${cleanBase}/models/${encodeURIComponent(aiConfig.model)}:streamGenerateContent?alt=sse${keyQ}`;
     const generationConfig = {};
-    if (maxOut > 0) generationConfig.maxOutputTokens = maxOut;
     if (effort !== 'auto' && GEMINI_THINKING_BUDGET[effort] !== undefined) {
       generationConfig.thinkingConfig = { thinkingBudget: GEMINI_THINKING_BUDGET[effort] };
     }
@@ -1870,12 +1860,11 @@ export async function streamBrowserDirectAi(aiConfig, chart, strategyProfile, {
     headers['anthropic-version'] = '2023-06-01';
     headers['anthropic-dangerous-direct-browser-access'] = 'true';
     if (aiConfig.apiKey) headers['x-api-key'] = aiConfig.apiKey;
-    body = { model: aiConfig.model, max_tokens: maxOut > 0 ? maxOut : 8192, system: systemPrompt, messages, stream: true };
+    body = { model: aiConfig.model, max_tokens: Number(aiConfig._internalProbeLimit || 16384), system: systemPrompt, messages, stream: true };
   } else {
     url = /\/chat\/completions$/.test(cleanBase) ? cleanBase : `${cleanBase}/chat/completions`;
     if (aiConfig.apiKey) headers.Authorization = `Bearer ${aiConfig.apiKey}`;
     body = { model: aiConfig.model, messages: [{ role: 'system', content: systemPrompt }, ...messages], stream: true };
-    if (maxOut > 0) body.max_tokens = maxOut;
     if (effort === 'low' || effort === 'medium' || effort === 'high') body.reasoning_effort = effort;
   }
 
@@ -1963,7 +1952,7 @@ export async function probeBrowserDirectAi(aiConfig, action = 'test') {
   }
 
   const out = await streamBrowserDirectAi(
-    { ...aiConfig, maxOutputTokens: 32, reasoningEffort: 'off' },
+    { ...aiConfig, _internalProbeLimit: 64, reasoningEffort: 'off' },
     { chartId: 'PING', aiPrompt: '请只回复 OK 两个字母。' },
     { version: 1 },
     {}

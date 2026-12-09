@@ -36,7 +36,6 @@ import {
 } from './ai/strategy-schema.mjs';
 import {
   CONTEXT_WINDOW_PRESETS,
-  MAX_OUTPUT_PRESETS,
   PROVIDER_PRESETS,
   REASONING_EFFORT_PRESETS,
   fetchProviderModels,
@@ -228,7 +227,7 @@ function sendSseEvent(res, event, data) {
  * 汇总当前租户生效的 AI 服务接入状态与现代化模型参数（不暴露明文 API Key）。
  *
  * @param {object} db 数据库实例或租户作用域句柄
- * @returns {{ configured: boolean, provider: string|null, model: string, name: string, id: number|null, isLocalRule: boolean, contextWindow: number, maxOutputTokens: number, reasoningEffort: string }} AI 状态摘要
+ * @returns {{ configured: boolean, provider: string|null, model: string, name: string, id: number|null, isLocalRule: boolean, contextWindow: number, reasoningEffort: string }} AI 状态摘要
  */
 function buildAiStatus(db) {
   const active = resolveActiveAiConfig(db);
@@ -241,7 +240,6 @@ function buildAiStatus(db) {
       id: null,
       isLocalRule: false,
       contextWindow: 1048576,
-      maxOutputTokens: 8192,
       reasoningEffort: 'auto'
     };
   }
@@ -256,7 +254,6 @@ function buildAiStatus(db) {
     id: active.id ?? null,
     isLocalRule,
     contextWindow: active.contextWindow,
-    maxOutputTokens: active.maxOutputTokens,
     reasoningEffort: active.reasoningEffort
   };
 }
@@ -448,6 +445,7 @@ export function createAppServer(options = {}) {
           runtimeMode,
           cloudServerUrl,
           auth: { authenticated: Boolean(authUser), user: authUser },
+          policy: db.getAuthPolicy(),
           sync: db.getSyncState(),
           supportsLocalHarnessInstall,
           capabilities: {
@@ -462,13 +460,22 @@ export function createAppServer(options = {}) {
           providerPresets: PROVIDER_PRESETS,
           aiPresets: {
             contextWindows: CONTEXT_WINDOW_PRESETS,
-            maxOutputs: MAX_OUTPUT_PRESETS,
             reasoningEfforts: REASONING_EFFORT_PRESETS
           },
           immutableLaws: IMMUTABLE_LAWS,
           strategyBounds: STRATEGY_BOUNDS,
           activeStrategy: scopedDb.getActiveStrategy(),
           aiStatus: buildAiStatus(scopedDb)
+        });
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/ai/presets') {
+        replyJson(200, {
+          ok: true,
+          presets: PROVIDER_PRESETS,
+          providerPresets: PROVIDER_PRESETS,
+          contextWindows: CONTEXT_WINDOW_PRESETS,
+          reasoningEfforts: REASONING_EFFORT_PRESETS
         });
         return;
       }
@@ -483,9 +490,34 @@ export function createAppServer(options = {}) {
         return;
       }
 
-      // 2. 账号认证、多设备会话管理、数据导出与个人资料 API
+      // 2. 账号认证、注册策略、邀请码、多设备会话管理、个人数据治理与资料 API
+      if (method === 'GET' && pathname === '/api/auth/policy') {
+        const policy = db.getAuthPolicy();
+        const rawInvite = url.searchParams.get('invite') || url.searchParams.get('inviteCode') || url.searchParams.get('code') || '';
+        const inspected = rawInvite.trim() ? db.inspectInvitation(rawInvite) : null;
+        const invitePreview = inspected
+          ? {
+            code: inspected.code,
+            valid: inspected.valid,
+            reason: inspected.reason,
+            autoApprove: inspected.autoApprove,
+            role: inspected.role,
+            inviterName: inspected.inviterName,
+            boundEmail: inspected.boundEmail,
+            remainingUses: inspected.remainingUses,
+            expiresAt: inspected.expiresAt
+          }
+          : null;
+        replyJson(200, { ok: true, policy, invitePreview });
+        return;
+      }
       if (method === 'POST' && pathname === '/api/auth/register') {
         const body = await parseJsonBody();
+        const currentPolicy = db.getAuthPolicy();
+        if (currentPolicy.registrationMode === 'closed') {
+          replyJson(403, { error: '系统当前暂停开放注册，请联系管理员', code: 'REGISTRATION_CLOSED' });
+          return;
+        }
         const username = String(body.username || '').trim();
         const password = String(body.password || '');
         const email = body.email && String(body.email).trim() ? String(body.email).trim() : null;
@@ -502,12 +534,37 @@ export function createAppServer(options = {}) {
           return;
         }
         const passwordHash = hashPassword(password);
-        const user = db.createUser({
+        const { user, policy } = db.registerUserWithPolicy({
           username,
           email,
           displayName: body.displayName || username,
-          passwordHash
+          passwordHash,
+          inviteCode: body.inviteCode || '',
+          registerNote: body.registerNote || '',
+          auditMeta: { ip: clientIp, requestId }
         });
+        if (user.status === 'pending') {
+          writeAudit({
+            action: 'auth.register_pending',
+            actorId: user.id,
+            actorUsername: user.username,
+            targetType: 'user',
+            targetId: user.id,
+            detail: {
+              registrationMode: policy.registrationMode,
+              inviteCode: user.inviteCode,
+              registerNote: user.registerNote
+            }
+          });
+          replyJson(200, {
+            ok: true,
+            pendingApproval: true,
+            status: 'pending',
+            user,
+            message: '注册申请已提交，请等待管理员审核通过后登录'
+          });
+          return;
+        }
         const claimed = body.claimLocalData === true ? db.claimLocalDataToUser(user.id) : null;
         const { token, tokenHash } = generateSessionToken();
         const deviceLabel = body.deviceLabel || 'web';
@@ -518,9 +575,18 @@ export function createAppServer(options = {}) {
           actorUsername: user.username,
           targetType: 'user',
           targetId: user.id,
-          detail: { sessionId: session.id, deviceLabel, claimedLocalData: body.claimLocalData === true }
+          detail: {
+            sessionId: session.id,
+            deviceLabel,
+            claimedLocalData: body.claimLocalData === true,
+            inviteCode: user.inviteCode
+          }
         });
-        replyJson(200, { ok: true, user, token, sessionId: session.id, claimed }, { 'Set-Cookie': buildSessionCookie(token, SESSION_MAX_AGE_SEC) });
+        replyJson(
+          200,
+          { ok: true, pendingApproval: false, status: 'active', user, token, sessionId: session.id, claimed },
+          { 'Set-Cookie': buildSessionCookie(token, SESSION_MAX_AGE_SEC) }
+        );
         return;
       }
       if (method === 'POST' && pathname === '/api/auth/login') {
@@ -542,6 +608,25 @@ export function createAppServer(options = {}) {
           return;
         }
         if (found.status !== 'active') {
+          const reasonMap = {
+            pending: {
+              reason: 'account_pending',
+              code: 'ACCOUNT_PENDING',
+              error: '您的账号正在等待管理员审核，审核通过后即可登录'
+            },
+            rejected: {
+              reason: 'account_rejected',
+              code: 'ACCOUNT_REJECTED',
+              error: found.reviewNote
+                ? `您的注册申请未通过审核：${found.reviewNote}`
+                : '您的注册申请未通过审核，请联系管理员'
+            }
+          };
+          const blocked = reasonMap[found.status] || {
+            reason: 'account_disabled',
+            code: 'ACCOUNT_DISABLED',
+            error: '该账号已被管理员禁用，请联系系统管理员处理'
+          };
           writeAudit({
             action: 'auth.login_failed',
             actorId: found.id,
@@ -549,11 +634,14 @@ export function createAppServer(options = {}) {
             targetType: 'user',
             targetId: found.id,
             status: 'failed',
-            detail: { reason: 'account_disabled' }
+            detail: { reason: blocked.reason }
           });
-          replyJson(403, { error: '该账号已被管理员禁用，请联系系统管理员处理' });
+          const payload = { error: blocked.error, code: blocked.code };
+          if (found.status === 'rejected') payload.reviewNote = found.reviewNote || '';
+          replyJson(403, payload);
           return;
         }
+        db.recordUserLogin(found.id);
         const claimed = body.claimLocalData === true ? db.claimLocalDataToUser(found.id) : null;
         const { token, tokenHash } = generateSessionToken();
         const deviceLabel = body.deviceLabel || 'web';
@@ -585,9 +673,13 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'GET' && pathname === '/api/auth/me') {
+        const policy = db.getAuthPolicy();
+        const stats = authUser ? db.getUserAccountStats(authUser.id, authUser.role) : null;
         replyJson(200, {
           authenticated: Boolean(authUser),
           user: authUser,
+          stats,
+          policy,
           runtimeMode,
           sync: db.getSyncState()
         });
@@ -600,6 +692,21 @@ export function createAppServer(options = {}) {
         }
         const items = db.listUserSessions(authUser.id, hashToken(authToken));
         replyJson(200, { items });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/auth/sessions/revoke-others') {
+        if (!authUser) {
+          replyJson(401, { error: '请先登录账号' });
+          return;
+        }
+        const revokedCount = db.revokeOtherUserSessions(authUser.id, hashToken(authToken));
+        writeAudit({
+          action: 'auth.sessions_revoke_others',
+          targetType: 'user',
+          targetId: authUser.id,
+          detail: { revokedCount }
+        });
+        replyJson(200, { ok: true, revokedCount });
         return;
       }
       const sessionDeleteMatch = pathname.match(/^\/api\/auth\/sessions\/([^/]+)$/);
@@ -619,6 +726,53 @@ export function createAppServer(options = {}) {
         replyJson(200, { ok: true, revoked: result.revoked, sessionId });
         return;
       }
+      if (method === 'GET' && pathname === '/api/account/invites') {
+        if (!authUser) {
+          replyJson(401, { error: '请先登录账号' });
+          return;
+        }
+        replyJson(200, { ok: true, ...db.getAccountInvitesOverview(authUser.id, authUser.role) });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/account/invites') {
+        if (!authUser) {
+          replyJson(401, { error: '请先登录账号' });
+          return;
+        }
+        const body = await parseJsonBody();
+        const { invite, remainingQuota } = db.createAccountInvite(authUser.id, authUser.role, body);
+        writeAudit({
+          action: 'invite.create',
+          targetType: 'invitation',
+          targetId: invite.id,
+          detail: {
+            code: invite.code,
+            maxUses: invite.maxUses,
+            autoApprove: invite.autoApprove,
+            role: invite.role,
+            scope: 'personal'
+          }
+        });
+        replyJson(200, { ok: true, invite, remainingQuota });
+        return;
+      }
+      const accountInviteDeleteMatch = pathname.match(/^\/api\/account\/invites\/([^/]+)$/);
+      if (method === 'DELETE' && accountInviteDeleteMatch) {
+        if (!authUser) {
+          replyJson(401, { error: '请先登录账号' });
+          return;
+        }
+        const inviteId = accountInviteDeleteMatch[1];
+        const { invite, deletedUnused } = db.revokeAccountInvite(authUser.id, inviteId);
+        writeAudit({
+          action: 'invite.revoke',
+          targetType: 'invitation',
+          targetId: inviteId,
+          detail: { code: invite.code, deletedUnused, scope: 'personal' }
+        });
+        replyJson(200, { ok: true, invite });
+        return;
+      }
       if (method === 'GET' && pathname === '/api/account/export') {
         if (!authUser) {
           replyJson(401, { error: '请先登录账号' });
@@ -636,6 +790,67 @@ export function createAppServer(options = {}) {
         replyJson(200, bundle, {
           'Content-Disposition': `attachment; filename="yijing-account-${safeName}-${dateStamp}.json"`
         });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/account/import') {
+        if (!authUser) {
+          replyJson(401, { error: '请先登录账号' });
+          return;
+        }
+        const body = await parseJsonBody();
+        const imported = db.importAccountBundle(authUser.id, body);
+        writeAudit({
+          action: 'account.import',
+          targetType: 'user',
+          targetId: authUser.id,
+          detail: imported
+        });
+        replyJson(200, { ok: true, imported });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/account/clear-data') {
+        if (!authUser) {
+          replyJson(401, { error: '请先登录账号' });
+          return;
+        }
+        const body = await parseJsonBody();
+        const fullUser = db.getUserById(authUser.id, { includePasswordHash: true });
+        if (!verifyPassword(String(body.password || ''), fullUser.passwordHash)) {
+          replyJson(400, { error: '当前密码不正确，无法清理数据' });
+          return;
+        }
+        const includeStrategies = body.includeStrategies === true;
+        const cleared = db.clearUserData(authUser.id, { includeStrategies });
+        writeAudit({
+          action: 'account.clear_data',
+          targetType: 'user',
+          targetId: authUser.id,
+          detail: { includeStrategies, cleared }
+        });
+        replyJson(200, { ok: true, cleared });
+        return;
+      }
+      if (method === 'DELETE' && pathname === '/api/account') {
+        if (!authUser) {
+          replyJson(401, { error: '请先登录账号' });
+          return;
+        }
+        const body = await parseJsonBody();
+        const fullUser = db.getUserById(authUser.id, { includePasswordHash: true });
+        if (!verifyPassword(String(body.password || ''), fullUser.passwordHash)) {
+          replyJson(400, { error: '当前密码不正确，无法注销账号' });
+          return;
+        }
+        const result = db.selfDeleteUser(authUser.id);
+        writeAudit({
+          action: 'account.self_delete',
+          actorId: authUser.id,
+          actorUsername: authUser.username,
+          targetType: 'user',
+          targetId: authUser.id,
+          detail: { username: result.username }
+        });
+        replyJson(200, { ok: true, deleted: true, username: result.username }, { 'Set-Cookie': buildSessionCookie('', 0) });
         return;
       }
       if (method === 'PUT' && pathname === '/api/auth/profile') {
@@ -685,16 +900,28 @@ export function createAppServer(options = {}) {
         const updated = db.updateUserProfile(authUser.id, {
           displayName: body.displayName,
           email: body.email,
+          bio: body.bio,
           passwordHash
         });
+        let revokedOtherCount = 0;
+        if (body.revokeOtherSessions === true) {
+          revokedOtherCount = db.revokeOtherUserSessions(authUser.id, hashToken(authToken));
+          writeAudit({
+            action: 'auth.sessions_revoke_others',
+            targetType: 'user',
+            targetId: authUser.id,
+            detail: { revokedCount: revokedOtherCount, source: 'profile_update' }
+          });
+        }
         if (passwordHash) {
           writeAudit({
             action: 'auth.password_change',
             targetType: 'user',
-            targetId: authUser.id
+            targetId: authUser.id,
+            detail: { revokedOtherCount }
           });
         }
-        replyJson(200, { ok: true, user: updated });
+        replyJson(200, { ok: true, user: updated, revokedOtherCount });
         return;
       }
 
@@ -924,7 +1151,6 @@ export function createAppServer(options = {}) {
           presets: PROVIDER_PRESETS,
           aiPresets: {
             contextWindows: CONTEXT_WINDOW_PRESETS,
-            maxOutputs: MAX_OUTPUT_PRESETS,
             reasoningEfforts: REASONING_EFFORT_PRESETS
           },
           aiStatus: buildAiStatus(scopedDb)
@@ -1023,7 +1249,6 @@ export function createAppServer(options = {}) {
             provider: resolvedTarget?.provider || 'local-rule',
             model: resolvedTarget?.model || 'classical-rule-engine',
             contextWindow: resolvedTarget?.contextWindow ?? 1048576,
-            maxOutputTokens: resolvedTarget?.maxOutputTokens ?? 0,
             reasoningEffort: resolvedTarget?.reasoningEffort ?? 'off'
           });
           try {
@@ -1167,6 +1392,32 @@ export function createAppServer(options = {}) {
           replyJson(200, db.getAdminOverview());
           return;
         }
+        if (method === 'GET' && pathname === '/api/admin/settings') {
+          const settings = db.getAuthPolicy();
+          replyJson(200, { ok: true, settings, policy: settings });
+          return;
+        }
+        if (method === 'PUT' && pathname === '/api/admin/settings') {
+          const body = await parseJsonBody();
+          const patch = body.settings || body.policy || body;
+          const settings = db.updateAuthPolicy(patch, authUser.id);
+          writeAudit({
+            action: 'admin.settings_update',
+            targetType: 'settings',
+            targetId: 'auth_policy',
+            detail: settings
+          });
+          replyJson(200, { ok: true, settings, policy: settings });
+          return;
+        }
+        if (method === 'GET' && pathname === '/api/admin/reviews') {
+          const result = db.listReviewsAdmin({
+            status: url.searchParams.get('status') || 'pending',
+            search: url.searchParams.get('search') || ''
+          });
+          replyJson(200, { ok: true, ...result });
+          return;
+        }
         if (method === 'GET' && pathname === '/api/admin/users') {
           const users = db.listUsersAdmin({
             search: url.searchParams.get('search') || undefined,
@@ -1188,22 +1439,124 @@ export function createAppServer(options = {}) {
           replyJson(200, { ok: true, user });
           return;
         }
+        if (method === 'POST' && pathname === '/api/admin/users/batch-action') {
+          const body = await parseJsonBody();
+          const result = db.adminBatchUserAction(body, { operatorId: authUser.id });
+          const auditAction = body.action === 'approve'
+            ? 'admin.user_approve'
+            : (body.action === 'reject' ? 'admin.user_reject' : 'admin.user_update');
+          writeAudit({
+            action: auditAction,
+            targetType: 'users_batch',
+            targetId: result.items.map((u) => u.id).slice(0, 20).join(',') || null,
+            detail: {
+              batchAction: body.action,
+              role: body.role,
+              reviewNote: body.reviewNote || '',
+              affectedCount: result.affectedCount,
+              skippedIds: result.skippedIds
+            }
+          });
+          replyJson(200, { ok: true, ...result });
+          return;
+        }
+        const adminUserApproveMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/approve$/);
+        if (method === 'POST' && adminUserApproveMatch) {
+          const userId = adminUserApproveMatch[1];
+          const body = await parseJsonBody();
+          const user = db.adminApproveUser(userId, body, { operatorId: authUser.id });
+          writeAudit({
+            action: 'admin.user_approve',
+            targetType: 'user',
+            targetId: userId,
+            detail: { username: user.username, role: user.role, reviewNote: user.reviewNote }
+          });
+          replyJson(200, { ok: true, user });
+          return;
+        }
+        const adminUserRejectMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/reject$/);
+        if (method === 'POST' && adminUserRejectMatch) {
+          const userId = adminUserRejectMatch[1];
+          const body = await parseJsonBody();
+          const user = db.adminRejectUser(userId, body, { operatorId: authUser.id });
+          writeAudit({
+            action: 'admin.user_reject',
+            targetType: 'user',
+            targetId: userId,
+            detail: { username: user.username, reviewNote: user.reviewNote }
+          });
+          replyJson(200, { ok: true, user });
+          return;
+        }
         const adminUserDataMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/data$/);
-        if (method === 'GET' && adminUserDataMatch) {
+        if (adminUserDataMatch) {
           const userId = adminUserDataMatch[1];
-          const user = db.getUserById(userId);
-          if (!user) {
+          if (method === 'GET') {
+            const detail = db.getUserAdminDetail(userId);
+            if (!detail) {
+              replyJson(404, { error: `未找到用户账号: ${userId}` });
+              return;
+            }
+            replyJson(200, detail);
+            return;
+          }
+          if (method === 'DELETE') {
+            const targetUser = db.getUserById(userId);
+            if (!targetUser) {
+              replyJson(404, { error: `未找到用户账号: ${userId}` });
+              return;
+            }
+            const body = await parseJsonBody();
+            const qInc = url.searchParams.get('includeStrategies');
+            const includeStrategies = qInc === '1' || qInc === 'true' || body.includeStrategies === true;
+            const cleared = db.clearUserData(userId, { includeStrategies });
+            writeAudit({
+              action: 'admin.user_data_clear',
+              targetType: 'user',
+              targetId: userId,
+              detail: { username: targetUser.username, includeStrategies, cleared }
+            });
+            replyJson(200, { ok: true, userId, cleared });
+            return;
+          }
+        }
+        const adminUserSessionsMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/sessions$/);
+        if (method === 'DELETE' && adminUserSessionsMatch) {
+          const userId = adminUserSessionsMatch[1];
+          const targetUser = db.getUserById(userId);
+          if (!targetUser) {
             replyJson(404, { error: `未找到用户账号: ${userId}` });
             return;
           }
-          const readingsRes = db.listReadings({ ownerId: userId, limit: 200, offset: 0 });
-          replyJson(200, {
-            user,
-            readings: readingsRes.items,
-            readingsTotal: readingsRes.total,
-            analytics: db.getVerificationAnalytics(userId),
-            activeStrategy: db.getActiveStrategy(userId),
-            strategies: db.listStrategies(userId)
+          const revokedCount = db.revokeAllUserSessions(userId);
+          writeAudit({
+            action: 'admin.user_sessions_revoke',
+            targetType: 'user',
+            targetId: userId,
+            detail: { username: targetUser.username, revokedCount }
+          });
+          replyJson(200, { ok: true, revokedCount, userId });
+          return;
+        }
+        const adminUserExportMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/export$/);
+        if (method === 'GET' && adminUserExportMatch) {
+          const userId = adminUserExportMatch[1];
+          const targetUser = db.getUserById(userId);
+          if (!targetUser) {
+            replyJson(404, { error: `未找到用户账号: ${userId}` });
+            return;
+          }
+          const bundle = db.exportAccountBundle(userId);
+          const safeName = String(targetUser.username || userId).replace(/[^a-zA-Z0-9._-]/g, '_');
+          const dateStamp = new Date().toISOString().slice(0, 10);
+          writeAudit({
+            action: 'admin.user_export',
+            targetType: 'user',
+            targetId: userId,
+            detail: { username: targetUser.username, readings: bundle.readings.length }
+          });
+          replyJson(200, bundle, {
+            'Content-Disposition': `attachment; filename="yijing-user-${safeName}-${dateStamp}.json"`
           });
           return;
         }
@@ -1239,6 +1592,77 @@ export function createAppServer(options = {}) {
             return;
           }
         }
+        if (method === 'GET' && pathname === '/api/admin/invites') {
+          const result = db.listInvitationsAdmin({
+            status: url.searchParams.get('status') || undefined,
+            search: url.searchParams.get('search') || undefined,
+            createdBy: url.searchParams.get('createdBy') || undefined
+          });
+          replyJson(200, { ok: true, ...result });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/admin/invites') {
+          const body = await parseJsonBody();
+          const items = db.createInvitations({
+            createdBy: authUser.id,
+            createdByRole: 'admin',
+            count: body.count ?? 1,
+            prefix: body.prefix || 'YJ',
+            role: body.role || 'user',
+            autoApprove: body.autoApprove !== false,
+            maxUses: body.maxUses ?? 1,
+            expiresInDays: body.expiresInDays,
+            boundEmail: body.boundEmail,
+            note: body.note || ''
+          });
+          writeAudit({
+            action: 'invite.create',
+            targetType: 'invitation',
+            targetId: items[0]?.id || null,
+            detail: {
+              count: items.length,
+              codes: items.map((i) => i.code),
+              role: items[0]?.role,
+              autoApprove: items[0]?.autoApprove,
+              maxUses: items[0]?.maxUses
+            }
+          });
+          replyJson(200, { ok: true, items, invite: items[0] });
+          return;
+        }
+        const adminInviteMatch = pathname.match(/^\/api\/admin\/invites\/([^/]+)$/);
+        if (adminInviteMatch) {
+          const inviteId = adminInviteMatch[1];
+          if (method === 'PUT') {
+            const before = db.getInvitationById(inviteId);
+            if (!before) {
+              replyJson(404, { error: `未找到邀请码 ID: ${inviteId}` });
+              return;
+            }
+            const body = await parseJsonBody();
+            const invite = db.updateInvitationAdmin(inviteId, body);
+            const actionName = body.status === 'revoked' && before.status !== 'revoked' ? 'invite.revoke' : 'invite.update';
+            writeAudit({
+              action: actionName,
+              targetType: 'invitation',
+              targetId: inviteId,
+              detail: { code: invite.code, status: invite.status, maxUses: invite.maxUses, role: invite.role }
+            });
+            replyJson(200, { ok: true, invite });
+            return;
+          }
+          if (method === 'DELETE') {
+            const result = db.deleteInvitationAdmin(inviteId);
+            writeAudit({
+              action: 'invite.delete',
+              targetType: 'invitation',
+              targetId: inviteId,
+              detail: { code: result.code }
+            });
+            replyJson(200, { ok: true, deleted: true, id: inviteId });
+            return;
+          }
+        }
         if (method === 'GET' && pathname === '/api/admin/readings') {
           const onlyVerifiedParam = url.searchParams.get('onlyVerified');
           const result = db.listReadingsAdmin({
@@ -1253,6 +1677,36 @@ export function createAppServer(options = {}) {
             offset: url.searchParams.get('offset') ? Number(url.searchParams.get('offset')) : 0
           });
           replyJson(200, result);
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/admin/readings/batch-delete') {
+          const body = await parseJsonBody();
+          const result = db.adminBatchDeleteReadings(body);
+          writeAudit({
+            action: 'admin.reading_batch_delete',
+            targetType: 'reading',
+            targetId: result.deletedChartIds.slice(0, 20).join(',') || null,
+            detail: { deletedCount: result.deletedCount }
+          });
+          replyJson(200, { ok: true, ...result });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/admin/readings/export') {
+          const body = await parseJsonBody();
+          const result = db.exportReadingsAdmin({
+            userIds: body.userIds,
+            chartIds: body.chartIds
+          });
+          const dateStamp = new Date().toISOString().slice(0, 10);
+          writeAudit({
+            action: 'admin.readings_export',
+            targetType: 'reading',
+            targetId: 'batch-export',
+            detail: { total: result.total }
+          });
+          replyJson(200, result, {
+            'Content-Disposition': `attachment; filename="yijing-readings-export-${dateStamp}.json"`
+          });
           return;
         }
         const adminVerifyMatch = pathname.match(/^\/api\/admin\/readings\/([^/]+)\/verify$/);
@@ -1443,7 +1897,8 @@ export function createAppServer(options = {}) {
               : (msg.includes('请先登录') || msg.includes('会话已过期') ? 401 : 400))));
       if (!res.headersSent) {
         const extra = status === 413 ? { Connection: 'close' } : {};
-        replyJson(status, { error: msg }, extra);
+        const errPayload = err.code ? { error: msg, code: err.code } : { error: msg };
+        replyJson(status, errPayload, extra);
       } else if (!res.writableEnded) {
         res.end();
       }

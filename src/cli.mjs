@@ -28,14 +28,17 @@ const BOOL_FLAGS = new Set([
   'sync-status',
   'sync-run',
   'no-selfcheck',
-  'sync-ai-keys'
+  'sync-ai-keys',
+  'list-pending-users',
+  'no-auto-approve'
 ]);
 
 const OPTIONAL_VALUE_FLAGS = new Set([
   'install-skill',
   'uninstall-skill',
   'audit-logs',
-  'backup'
+  'backup',
+  'create-invite'
 ]);
 
 /**
@@ -140,6 +143,8 @@ SQLite 卦簿、直连 AI 解卦与策略优化选项:
   --sync-ai-keys                        搭配 --sync-run 显式允许同步明文 AI API 密钥
   --create-admin <username> <password>  在 SQLite 中创建新的管理员账号（可搭配 --email / --display-name）
   --promote-admin <username>            将已有用户提升为活跃管理员账号
+  --create-invite [count]               生成邀请码（支持 --prefix / --role / --max-uses / --expires-days / --bound-email / --note / --no-auto-approve）
+  --list-pending-users                  列出当前待审核注册账号列表（支持 --format json）
   --audit-logs [limit]                  查询安全审计日志（支持 --action / --actor / --status / --search / --limit / --format json）
   --backup [文件路径]                    导出全站脱敏 JSON 备份（绝不含密码哈希、会话令牌与明文 API 密钥，可搭配 --out）
   -h, --help                            显示本帮助`);
@@ -255,6 +260,8 @@ export async function main(argv = process.argv.slice(2)) {
     || args['sync-run']
     || args['create-admin']
     || args['promote-admin']
+    || args['create-invite']
+    || args['list-pending-users']
     || args['audit-logs']
     || args.backup
   );
@@ -296,6 +303,60 @@ export async function main(argv = process.argv.slice(2)) {
         return;
       }
       console.log(`已将用户 @${user.username}（${user.displayName}）提升为活跃管理员（SQLite=${db.dbPath}）`);
+      return;
+    }
+
+    if (args['create-invite']) {
+      const countArg = typeof args['create-invite'] === 'string' && /^\d+$/.test(args['create-invite'])
+        ? Number(args['create-invite'])
+        : (args.count ? Number(args.count) : 1);
+      const items = db.createInvitations({
+        createdBy: 'cli',
+        createdByRole: 'admin',
+        count: countArg,
+        prefix: args.prefix || 'YJ',
+        role: args.role || 'user',
+        autoApprove: !args['no-auto-approve'],
+        maxUses: args['max-uses'] !== undefined ? Number(args['max-uses']) : 1,
+        expiresInDays: args['expires-days'] !== undefined ? Number(args['expires-days']) : null,
+        boundEmail: args['bound-email'] || null,
+        note: args.note || ''
+      });
+      db.recordAuditLog({
+        actorUsername: 'cli',
+        action: 'invite.create',
+        targetType: 'invitation',
+        targetId: items[0]?.id || null,
+        detail: { count: items.length, codes: items.map((i) => i.code), source: 'cli' }
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, items, invite: items[0] }, null, 2));
+        return;
+      }
+      console.log(`已生成 ${items.length} 个邀请码（SQLite=${db.dbPath}）：`);
+      for (const inv of items) {
+        const expText = inv.expiresAt ? `有效期至 ${inv.expiresAt}` : '永久有效';
+        const usesText = inv.maxUses === 0 ? '不限次数' : `最多 ${inv.maxUses} 次`;
+        console.log(`  - ${inv.code} | 角色=${inv.role} | ${inv.autoApprove ? '免审直通' : '需审核'} | ${usesText} | ${expText}`);
+      }
+      return;
+    }
+
+    if (args['list-pending-users']) {
+      const result = db.listReviewsAdmin({ status: 'pending', search: args.search || '' });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, dbPath: db.dbPath, ...result }, null, 2));
+        return;
+      }
+      console.log(`待审核注册申请（共 ${result.pendingCount} 条 | SQLite: ${db.dbPath}）：`);
+      if (result.items.length === 0) {
+        console.log('  （当前无待审核申请）');
+        return;
+      }
+      for (const u of result.items) {
+        console.log(`  - @${u.username}（${u.displayName}，ID=${u.id}）| 邮箱=${u.email || '-'} | 邀请码=${u.inviteCode || '-'} | 提交=${u.createdAt}`);
+        if (u.registerNote) console.log(`    申请说明：${u.registerNote}`);
+      }
       return;
     }
 

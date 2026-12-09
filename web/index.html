@@ -767,8 +767,8 @@
       <section id="view-admin" class="view-panel" role="tabpanel" aria-label="管理后台">
         <div class="strategy-top-bar admin-top-bar">
           <div>
-            <h2 class="box-title">Web 管理后台 · 用户数据与定向决策中枢</h2>
-            <p class="box-hint">面向管理员的多用户治理、跨用户卦录验卦稽核，以及基于选定样本的精准决策策略更新。</p>
+            <h2 class="box-title">Web 管理后台 · 企业级用户治理与定向决策中枢</h2>
+            <p class="box-hint">多用户全生命周期治理、注册审核与邀请码配额、跨用户数据稽核与选定样本精准策略更新。</p>
           </div>
           <div class="strategy-top-actions">
             <button type="button" id="btn-admin-backup-export" class="btn-secondary" title="导出全站脱敏备份 JSON（不含密码哈希与会话令牌）">导出全站脱敏备份</button>
@@ -779,11 +779,19 @@
         <!-- 顶部 4 格 Bento KPI 卡 -->
         <div id="admin-kpi-grid" class="kpi-grid admin-kpi-grid"></div>
 
-        <!-- 管理后台四大企业级子页签 -->
+        <!-- 管理后台六大企业级子页签 -->
         <div class="subtab-bar admin-subtabs" role="tablist" aria-label="管理后台功能子页签">
           <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-admin-tab="users">
             <span>用户管理</span>
             <span id="admin-tab-users-badge" class="subtab-badge">0</span>
+          </button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="reviews">
+            <span>用户审核</span>
+            <span id="admin-tab-reviews-badge" class="subtab-badge">0</span>
+          </button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="invites">
+            <span>邀请码管理</span>
+            <span id="admin-tab-invites-badge" class="subtab-badge">0</span>
           </button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="data">
             <span>用户数据稽核</span>
@@ -812,6 +820,8 @@
               <select id="admin-user-status-filter" class="select-input admin-compact-select" aria-label="按状态筛选">
                 <option value="">全部状态</option>
                 <option value="active">正常活跃</option>
+                <option value="pending">待审核</option>
+                <option value="rejected">已驳回</option>
                 <option value="disabled">已禁用</option>
               </select>
             </div>
@@ -852,25 +862,216 @@
             </details>
           </section>
 
-          <!-- 已选用户快捷操作条 -->
+          <!-- 已选用户增强批量治理条 -->
           <div id="admin-selected-users-bar" class="folio-box admin-selection-bar">
             <div class="admin-selection-info">
               <span class="status-dot is-online" aria-hidden="true"></span>
-              <span id="admin-selected-users-text">已选 0 位用户（用于筛选数据或定向决策更新）</span>
+              <span id="admin-selected-users-text">已选 0 位用户（用于批量治理、筛选数据或定向决策更新）</span>
             </div>
             <div class="admin-selection-actions">
               <button type="button" id="btn-admin-select-all-users" class="btn-outline btn-xs">全选当前页</button>
               <button type="button" id="btn-admin-invert-users" class="btn-outline btn-xs">反选</button>
               <button type="button" id="btn-admin-clear-users" class="btn-ghost btn-xs">清空已选</button>
-              <button type="button" id="btn-admin-view-selected-data" class="btn-secondary btn-xs">稽核所选用户数据</button>
-              <button type="button" id="btn-admin-goto-decision-from-users" class="btn-primary-sm btn-xs">前往定向决策更新</button>
+              <button type="button" id="btn-admin-batch-enable" class="btn-outline btn-xs">批量启用</button>
+              <button type="button" id="btn-admin-batch-disable" class="btn-danger-outline btn-xs">批量禁用</button>
+              <button type="button" id="btn-admin-batch-role-user" class="btn-outline btn-xs">批量设普通</button>
+              <button type="button" id="btn-admin-batch-role-admin" class="btn-outline btn-xs">批量设管理员</button>
+              <button type="button" id="btn-admin-view-selected-data" class="btn-secondary btn-xs">稽核所选数据</button>
+              <button type="button" id="btn-admin-goto-decision-from-users" class="btn-primary-sm btn-xs">前往定向决策</button>
             </div>
           </div>
 
           <div id="admin-users-list" class="admin-users-grid"></div>
         </div>
 
-        <!-- 管理子页签 2：用户数据稽核 -->
+        <!-- 管理子页签 2：用户审核与全站注册策略 -->
+        <div id="admin-panel-reviews" class="admin-tab-panel" role="tabpanel">
+          <!-- 全站注册与邀请策略设置 Bento 卡 -->
+          <section id="admin-policy-settings-card" class="folio-box admin-policy-card">
+            <div class="box-header compact-header">
+              <div>
+                <h3 class="box-title">全站注册与邀请策略设置</h3>
+                <p class="box-hint">即时控制新用户注册准入门槛、审核机制、邮箱与申请说明要求以及普通用户邀请配额。</p>
+              </div>
+              <button type="button" id="btn-admin-save-settings" class="btn-primary-sm">保存策略设置</button>
+            </div>
+
+            <div class="field-group compact-field">
+              <span class="field-label">注册准入策略</span>
+              <div id="admin-policy-mode-seg" class="fl-segmented admin-policy-segmented" role="radiogroup" aria-label="全站注册策略模式">
+                <button type="button" class="fl-segment-btn is-active" data-admin-policy-mode="open" aria-checked="true">开放注册</button>
+                <button type="button" class="fl-segment-btn" data-admin-policy-mode="approval" aria-checked="false">注册需审核</button>
+                <button type="button" class="fl-segment-btn" data-admin-policy-mode="invite_only" aria-checked="false">仅限邀请码</button>
+                <button type="button" class="fl-segment-btn" data-admin-policy-mode="invite_or_approval" aria-checked="false">邀请直通·无码审核</button>
+                <button type="button" class="fl-segment-btn" data-admin-policy-mode="closed" aria-checked="false">暂停注册</button>
+              </div>
+              <p id="admin-policy-mode-desc" class="param-helper-note">允许任意新用户直接注册并即时登录使用。</p>
+            </div>
+
+            <div class="admin-policy-switches-grid">
+              <label class="fl-switch-row admin-policy-switch-item" for="admin-set-allow-user-invite">
+                <span class="fl-switch">
+                  <input type="checkbox" id="admin-set-allow-user-invite" class="fl-switch-input" checked>
+                  <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                </span>
+                <span>允许普通用户生成邀请码</span>
+              </label>
+              <label class="fl-switch-row admin-policy-switch-item" for="admin-set-user-invite-auto">
+                <span class="fl-switch">
+                  <input type="checkbox" id="admin-set-user-invite-auto" class="fl-switch-input" checked>
+                  <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                </span>
+                <span>普通用户邀请免审直通</span>
+              </label>
+              <label class="fl-switch-row admin-policy-switch-item" for="admin-set-require-email">
+                <span class="fl-switch">
+                  <input type="checkbox" id="admin-set-require-email" class="fl-switch-input">
+                  <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                </span>
+                <span>注册必填绑定邮箱</span>
+              </label>
+              <label class="fl-switch-row admin-policy-switch-item" for="admin-set-require-reason">
+                <span class="fl-switch">
+                  <input type="checkbox" id="admin-set-require-reason" class="fl-switch-input">
+                  <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                </span>
+                <span>审核注册必填申请说明</span>
+              </label>
+            </div>
+
+            <div class="admin-policy-quota-row">
+              <label class="field-label" for="admin-set-user-invite-quota" style="margin:0;">普通用户个人邀请码配额上限</label>
+              <input type="number" id="admin-set-user-invite-quota" class="text-input mono-input custom-token-input" min="0" max="100" step="1" value="5">
+              <span class="box-hint">设为 0 表示仅管理员可生成邀请码</span>
+              <span id="admin-settings-msg" class="box-hint" aria-live="polite"></span>
+            </div>
+          </section>
+
+          <!-- 注册审核队列工具栏 -->
+          <section class="folio-box admin-toolbar-box">
+            <div class="admin-filter-bar">
+              <select id="admin-review-status-filter" class="select-input admin-compact-select" aria-label="按审核状态筛选">
+                <option value="pending" selected>待审核</option>
+                <option value="approved">已通过</option>
+                <option value="rejected">已驳回</option>
+                <option value="all">全部记录</option>
+              </select>
+              <input type="search" id="admin-review-search" class="text-input admin-search-input" placeholder="检索申请人用户名、昵称、邮箱或申请理由…">
+              <button type="button" id="btn-admin-reviews-refresh" class="btn-outline btn-xs">刷新队列</button>
+            </div>
+          </section>
+
+          <!-- 审核批量操作条 -->
+          <div id="admin-selected-reviews-bar" class="folio-box admin-selection-bar is-accent-bar">
+            <div class="admin-selection-info">
+              <span class="status-dot is-warn" aria-hidden="true"></span>
+              <span id="admin-selected-reviews-text">已选 0 条注册申请</span>
+            </div>
+            <div class="admin-selection-actions">
+              <button type="button" id="btn-admin-select-all-reviews" class="btn-outline btn-xs">全选当前页</button>
+              <button type="button" id="btn-admin-clear-reviews" class="btn-ghost btn-xs">清空已选</button>
+              <button type="button" id="btn-admin-batch-approve" class="btn-primary-sm btn-xs">批量通过</button>
+              <button type="button" id="btn-admin-batch-reject" class="btn-danger-outline btn-xs">批量驳回</button>
+            </div>
+          </div>
+
+          <div id="admin-reviews-list" class="admin-reviews-list"></div>
+        </div>
+
+        <!-- 管理子页签 3：邀请码管理 -->
+        <div id="admin-panel-invites" class="admin-tab-panel" role="tabpanel">
+          <section class="folio-box admin-invite-create-card">
+            <div class="box-header compact-header">
+              <div>
+                <h3 class="box-title">生成邀请码</h3>
+                <p class="box-hint">支持批量签发专属邀请码、限定角色与免审直通，以及按次/按期/按绑定邮箱精准控权。</p>
+              </div>
+            </div>
+
+            <form id="admin-invite-create-form" class="admin-invite-form">
+              <div class="admin-invite-form-grid">
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-inv-count">生成数量（1~20）</label>
+                  <input type="number" id="admin-inv-count" class="text-input mono-input" min="1" max="20" value="1">
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-inv-prefix">邀请码前缀</label>
+                  <input type="text" id="admin-inv-prefix" class="text-input mono-input" maxlength="8" value="YJ" placeholder="YJ">
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-inv-role">分配角色</label>
+                  <select id="admin-inv-role" class="select-input">
+                    <option value="user">普通用户</option>
+                    <option value="admin">系统管理员</option>
+                  </select>
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-inv-max-uses">单码最大使用次数</label>
+                  <select id="admin-inv-max-uses" class="select-input">
+                    <option value="1" selected>1 次（单人专用）</option>
+                    <option value="5">5 次</option>
+                    <option value="10">10 次</option>
+                    <option value="0">不限次数</option>
+                  </select>
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-inv-expires">有效期</label>
+                  <select id="admin-inv-expires" class="select-input">
+                    <option value="1">1 天</option>
+                    <option value="7" selected>7 天</option>
+                    <option value="30">30 天</option>
+                    <option value="0">永久有效</option>
+                  </select>
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-inv-bound-email">限定邮箱（可选）</label>
+                  <input type="email" id="admin-inv-bound-email" class="text-input mono-input" placeholder="留空不限邮箱">
+                </div>
+              </div>
+              <div class="admin-invite-form-bottom">
+                <input type="text" id="admin-inv-note" class="text-input admin-search-input" maxlength="120" placeholder="备注说明（可选，如：春季研修班首批特邀）">
+                <label class="fl-switch-row admin-inline-switch" for="admin-inv-auto-approve">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-inv-auto-approve" class="fl-switch-input" checked>
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>免审核直通</span>
+                </label>
+                <button type="submit" id="btn-admin-create-invites" class="btn-primary-sm">立即生成邀请码</button>
+              </div>
+            </form>
+
+            <!-- 新生成邀请码高亮回执区 -->
+            <div id="admin-inv-created-box" class="admin-inv-created-box is-hidden" aria-live="polite">
+              <div class="admin-inv-created-head">
+                <strong>新签发邀请码已就绪</strong>
+                <div class="admin-selection-actions">
+                  <button type="button" id="btn-admin-copy-new-invites" class="btn-primary-sm btn-xs">一键复制全部邀请链接</button>
+                  <button type="button" id="btn-admin-close-new-invites" class="btn-ghost btn-xs">收起</button>
+                </div>
+              </div>
+              <div id="admin-inv-created-list" class="admin-inv-created-list"></div>
+            </div>
+          </section>
+
+          <section class="folio-box admin-toolbar-box">
+            <div class="admin-filter-bar">
+              <select id="admin-invite-status-filter" class="select-input admin-compact-select" aria-label="按邀请码状态筛选">
+                <option value="all">全部状态</option>
+                <option value="active">生效中</option>
+                <option value="exhausted">已用完</option>
+                <option value="expired">已过期</option>
+                <option value="revoked">已吊销</option>
+              </select>
+              <input type="search" id="admin-invite-search" class="text-input admin-search-input" placeholder="检索邀请码、创建者、限定邮箱或备注…">
+              <button type="button" id="btn-admin-invites-refresh" class="btn-outline btn-xs">刷新列表</button>
+            </div>
+          </section>
+
+          <div id="admin-invites-list" class="admin-invites-grid"></div>
+        </div>
+
+        <!-- 管理子页签 4：用户数据稽核 -->
         <div id="admin-panel-data" class="admin-tab-panel" role="tabpanel">
           <section class="folio-box admin-toolbar-box">
             <div class="admin-data-filters">
@@ -913,6 +1114,8 @@
               <button type="button" id="btn-admin-invert-charts" class="btn-outline btn-xs">反选</button>
               <button type="button" id="btn-admin-select-verified-charts" class="btn-outline btn-xs">勾选当前页已验卦</button>
               <button type="button" id="btn-admin-clear-charts" class="btn-ghost btn-xs">清空勾选</button>
+              <button type="button" id="btn-admin-export-selected-charts" class="btn-outline btn-xs">导出所选数据 JSON</button>
+              <button type="button" id="btn-admin-delete-selected-charts" class="btn-danger-outline btn-xs">批量删除所选卦录</button>
               <button type="button" id="btn-admin-goto-decision-from-data" class="btn-primary-sm btn-xs">去生成定向决策更新</button>
             </div>
           </div>
@@ -1009,15 +1212,33 @@
                 <option value="auth.login">登录成功</option>
                 <option value="auth.login_failed">登录失败</option>
                 <option value="auth.register">账号注册</option>
+                <option value="auth.register_pending">注册待审核</option>
                 <option value="auth.logout">退出登录</option>
                 <option value="auth.password_change">密码变更</option>
                 <option value="auth.session_revoke">设备会话吊销</option>
+                <option value="auth.sessions_revoke_others">下线其他设备</option>
                 <option value="account.export">个人数据导出</option>
+                <option value="account.import">个人数据导入</option>
+                <option value="account.clear_data">清空个人数据</option>
+                <option value="account.self_delete">用户自主注销</option>
                 <option value="sync.merge">云端增量同步</option>
+                <option value="invite.create">生成邀请码</option>
+                <option value="invite.update">更新邀请码</option>
+                <option value="invite.revoke">吊销邀请码</option>
+                <option value="invite.delete">删除邀请码</option>
+                <option value="invite.redeem">核销邀请码</option>
+                <option value="admin.settings_update">更新注册策略</option>
                 <option value="admin.user_create">新建用户</option>
                 <option value="admin.user_update">变更用户状态/角色</option>
+                <option value="admin.user_approve">审核通过用户</option>
+                <option value="admin.user_reject">审核驳回用户</option>
+                <option value="admin.user_sessions_revoke">强踢用户会话</option>
+                <option value="admin.user_export">导出单用户数据</option>
+                <option value="admin.user_data_clear">清理单用户数据</option>
                 <option value="admin.user_delete">删除用户</option>
                 <option value="admin.reading_delete">删除卦录</option>
+                <option value="admin.reading_batch_delete">批量删除卦录</option>
+                <option value="admin.readings_export">导出所选卦录</option>
                 <option value="admin.strategy_optimize">生成定向优化提案</option>
                 <option value="admin.strategy_apply">下发定向策略</option>
                 <option value="admin.backup_export">导出全站脱敏备份</option>
@@ -1113,11 +1334,24 @@
     </div>
 
     <div class="drawer-body">
-      <!-- 未登录态：极简账号登录 / 注册 -->
+      <!-- 未登录态：动态策略驱动账号登录 / 注册 -->
       <section id="account-guest-panel" class="drawer-form">
         <div class="auth-mode-tabs" role="tablist" aria-label="账号登录或注册">
           <button type="button" id="btn-auth-mode-login" class="subtab-btn is-active" role="tab" aria-selected="true" data-auth-mode="login">账号登录</button>
           <button type="button" id="btn-auth-mode-register" class="subtab-btn" role="tab" aria-selected="false" data-auth-mode="register">注册新账号</button>
+        </div>
+
+        <!-- 动态注册政策横幅与受邀横幅 -->
+        <div id="auth-policy-banner" class="auth-policy-banner is-hidden" aria-live="polite"></div>
+        <div id="auth-invite-banner" class="auth-invite-banner is-hidden" aria-live="polite"></div>
+
+        <!-- 注册待审核回执面板 -->
+        <div id="auth-pending-receipt" class="auth-pending-receipt is-hidden" aria-live="polite">
+          <div class="auth-pending-icon" aria-hidden="true">审</div>
+          <h3 class="auth-pending-title">注册申请已提交 · 等待管理员审核</h3>
+          <p id="auth-pending-msg" class="auth-pending-desc">您的账号资料已安全提交，审核通过后即可使用该用户名与密码登录。</p>
+          <div id="auth-pending-detail" class="auth-pending-detail"></div>
+          <button type="button" id="btn-auth-back-login" class="btn-secondary btn-full">返回账号登录</button>
         </div>
 
         <form id="auth-form">
@@ -1135,25 +1369,49 @@
                 <input type="text" id="auth-username" class="text-input mono-input" autocomplete="username" placeholder="2-32 位非空白字符">
               </div>
               <div class="field-group compact-field">
-                <label class="field-label" for="auth-display-name">昵称</label>
+                <label class="field-label" for="auth-display-name">显示昵称</label>
                 <input type="text" id="auth-display-name" class="text-input" placeholder="例：松烟居士">
               </div>
             </div>
             <div class="field-group compact-field">
-              <label class="field-label" for="auth-email">邮箱（可选）</label>
+              <label class="field-label" id="auth-email-label" for="auth-email">邮箱（可选）</label>
               <input type="email" id="auth-email" class="text-input mono-input" autocomplete="email" placeholder="name@example.com">
+            </div>
+            <div class="field-group compact-field">
+              <label class="field-label" id="auth-invite-label" for="auth-invite-code">邀请码（可选）</label>
+              <div class="model-input-row">
+                <input type="text" id="auth-invite-code" class="text-input mono-input" autocomplete="off" placeholder="输入受邀代码，失焦自动核验">
+                <button type="button" id="btn-auth-check-invite" class="btn-outline btn-fetch-models">核验</button>
+              </div>
+            </div>
+            <div id="auth-register-note-wrap" class="field-group compact-field is-hidden">
+              <label class="field-label" id="auth-register-note-label" for="auth-register-note">申请说明 / 注册备注（可选）</label>
+              <textarea id="auth-register-note" class="textarea-input auth-note-textarea" maxlength="240" placeholder="简述研习背景或使用说明，便于管理员快速审核"></textarea>
             </div>
           </div>
 
           <div class="field-group compact-field">
             <label class="field-label" for="auth-password">密码</label>
             <input type="password" id="auth-password" class="text-input" autocomplete="current-password" placeholder="至少 6 位密码" required>
+            <div id="auth-pwd-strength" class="pwd-strength-box is-hidden" aria-live="polite">
+              <div class="pwd-strength-bars">
+                <span class="pwd-strength-seg" data-seg="1"></span>
+                <span class="pwd-strength-seg" data-seg="2"></span>
+                <span class="pwd-strength-seg" data-seg="3"></span>
+              </div>
+              <span id="auth-pwd-strength-label" class="pwd-strength-label">密码强度：待输入</span>
+            </div>
+          </div>
+
+          <div id="auth-password-confirm-wrap" class="field-group compact-field is-hidden">
+            <label class="field-label" for="auth-password-confirm">确认密码</label>
+            <input type="password" id="auth-password-confirm" class="text-input" autocomplete="new-password" placeholder="再次输入密码以确认">
           </div>
 
           <div class="field-group compact-field">
             <label class="checkbox-row">
               <input type="checkbox" id="auth-claim-local" checked>
-              <span>登录时合并本机已有记录到账号</span>
+              <span>登录时自动静默合并本机暂存记录到云端账号</span>
             </label>
           </div>
 
@@ -1172,8 +1430,9 @@
         </div>
       </section>
 
-      <!-- 已登录态：雅致用户中心 -->
-      <section id="account-user-panel" class="drawer-form is-hidden">
+      <!-- 已登录态：企业级四页签用户中心 -->
+      <section id="account-user-panel" class="drawer-form account-user-center is-hidden">
+        <!-- 顶部身份卡（含实时无感同步状态徽章） -->
         <div class="account-profile-card">
           <span id="account-avatar" class="account-avatar" aria-hidden="true">易</span>
           <div class="account-identity">
@@ -1182,70 +1441,169 @@
               <span id="account-role-badge" class="admin-role-badge is-hidden">管理员</span>
             </div>
             <div id="account-user-meta" class="account-user-meta">@username</div>
-            <div id="account-conn-badge" class="rule-tag tone-info" style="margin-top:4px;">已连接云端账号</div>
+            <div class="account-live-status-row">
+              <span id="account-live-sync-badge" class="account-live-sync-pill">
+                <span id="account-live-sync-dot" class="status-dot is-online" aria-hidden="true"></span>
+                <span id="account-live-sync-text">云端实时同步中</span>
+              </span>
+            </div>
           </div>
         </div>
         <button type="button" id="btn-account-goto-admin" class="btn-primary btn-full is-hidden" style="margin-bottom:10px;">进入管理后台</button>
 
-        <div class="sync-center-box">
-          <div class="sync-meta-row">
-            <span>云端同步状态</span>
-            <strong id="account-sync-status">云端在线</strong>
-          </div>
-          <div class="sync-meta-row">
-            <span>服务连接延迟</span>
-            <strong id="account-health-latency" class="mono-text">探测中…</strong>
-          </div>
-          <div class="sync-meta-row">
-            <span>上次同步时间</span>
-            <strong id="account-last-sync" class="mono-text">尚未同步</strong>
-          </div>
-          <label class="fl-switch-row" for="account-sync-ai-keys" style="margin:8px 0;">
-            <span class="fl-switch">
-              <input type="checkbox" id="account-sync-ai-keys" class="fl-switch-input">
-              <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
-            </span>
-            <span>同步 AI API 密钥（默认关闭）</span>
-          </label>
-          <div class="account-sync-actions">
-            <button type="button" id="btn-sync-now" class="btn-primary">立即同步</button>
-            <button type="button" id="btn-account-export-data" class="btn-outline" title="导出当前账号全部卦录、验卦、AI 解卦与脱敏配置 JSON">导出我的全部数据</button>
-          </div>
-          <div id="account-sync-report" class="ai-test-result is-hidden" aria-live="polite"></div>
+        <!-- 用户中心 4 大清晰子页签 -->
+        <div class="subtab-bar account-subtabs" role="tablist" aria-label="用户中心功能页签">
+          <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-account-tab="overview">概览与数据</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-account-tab="profile">资料与安全</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-account-tab="invites">我的邀请</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-account-tab="sessions">
+            <span>在线设备</span>
+            <span id="account-sessions-count" class="subtab-badge">0</span>
+          </button>
         </div>
 
-        <details id="account-sessions-details" class="cuo-zong-details account-sessions-details">
-          <summary class="cuo-zong-summary account-sessions-summary">
-            <span>在线设备与会话管理</span>
-            <span id="account-sessions-count" class="subtab-badge">0 台</span>
-          </summary>
-          <div class="account-sessions-body">
-            <div class="account-sessions-bar">
-              <span class="box-hint">查看当前账号所有活跃登录设备，异常设备可一键远程下线。</span>
-              <button type="button" id="btn-refresh-sessions" class="btn-outline btn-xs">刷新设备</button>
-            </div>
-            <div id="account-sessions-list" class="account-sessions-list"></div>
-          </div>
-        </details>
+        <!-- 页签 1：概览与数据 -->
+        <div id="account-panel-overview" class="account-tab-panel is-active" role="tabpanel">
+          <div id="account-stats-grid" class="account-bento-stats"></div>
+          <div id="account-meta-info" class="account-meta-card"></div>
 
-        <details class="cuo-zong-details account-profile-details">
-          <summary class="cuo-zong-summary">修改昵称与密码</summary>
-          <form id="profile-update-form" style="margin-top:10px;">
+          <div class="account-data-card">
+            <div class="account-card-head">
+              <span class="field-label" style="margin:0;">个人数据管理</span>
+              <span class="box-hint">支持全量 JSON 备份导出与安全合并恢复</span>
+            </div>
+            <div class="account-sync-actions">
+              <button type="button" id="btn-account-export-data" class="btn-outline" title="导出当前账号全部卦录、验卦、AI 解卦与脱敏配置 JSON">导出我的全部数据</button>
+              <button type="button" id="btn-account-import-data" class="btn-outline" title="从 JSON 备份安全合并恢复至当前账号">导入恢复个人数据</button>
+              <input type="file" id="account-import-file" accept=".json,application/json" class="is-hidden">
+            </div>
+            <div class="account-danger-zone">
+              <span class="account-danger-title">高危账号与数据操作（需验证当前密码）</span>
+              <div class="account-sync-actions">
+                <button type="button" id="btn-account-clear-data" class="btn-danger-outline btn-xs">清空个人卦录数据</button>
+                <button type="button" id="btn-account-self-delete" class="btn-danger-outline btn-xs">注销当前账号</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 页签 2：资料与安全 -->
+        <div id="account-panel-profile" class="account-tab-panel" role="tabpanel">
+          <form id="profile-update-form" class="account-sub-card">
             <div class="field-group compact-field">
-              <label class="field-label" for="profile-display-name">新昵称</label>
+              <label class="field-label" for="profile-display-name">显示昵称</label>
               <input type="text" id="profile-display-name" class="text-input" placeholder="输入新的展示昵称">
             </div>
             <div class="field-group compact-field">
-              <label class="field-label" for="profile-current-password">当前密码（修改密码时必填）</label>
-              <input type="password" id="profile-current-password" class="text-input" autocomplete="current-password">
+              <label class="field-label" for="profile-email">绑定邮箱</label>
+              <input type="email" id="profile-email" class="text-input mono-input" placeholder="name@example.com">
             </div>
             <div class="field-group compact-field">
-              <label class="field-label" for="profile-new-password">新密码（留空则不改密码）</label>
+              <label class="field-label" for="profile-bio">个人简介（Bio）</label>
+              <textarea id="profile-bio" class="textarea-input auth-note-textarea" maxlength="240" placeholder="记录您的易学研习方向或个人签名（可选）"></textarea>
+            </div>
+            <div class="account-pwd-divider">修改登录密码（留空则仅保存基础资料）</div>
+            <div class="field-group compact-field">
+              <label class="field-label" for="profile-current-password">当前密码</label>
+              <input type="password" id="profile-current-password" class="text-input" autocomplete="current-password" placeholder="修改密码时必填">
+            </div>
+            <div class="field-group compact-field">
+              <label class="field-label" for="profile-new-password">新密码</label>
               <input type="password" id="profile-new-password" class="text-input" autocomplete="new-password" placeholder="至少 6 位新密码">
             </div>
-            <button type="submit" id="btn-profile-save" class="btn-secondary btn-full">保存账号资料</button>
+            <div class="field-group compact-field">
+              <label class="fl-switch-row" for="profile-revoke-others">
+                <span class="fl-switch">
+                  <input type="checkbox" id="profile-revoke-others" class="fl-switch-input" checked>
+                  <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                </span>
+                <span>改密后自动下线其他所有设备</span>
+              </label>
+            </div>
+            <button type="submit" id="btn-profile-save" class="btn-secondary btn-full">保存资料与安全设置</button>
           </form>
-        </details>
+
+          <div class="account-sub-card account-privacy-pref">
+            <div class="account-card-head">
+              <span class="field-label" style="margin:0;">高级隐私偏好</span>
+            </div>
+            <label class="fl-switch-row" for="account-sync-ai-keys">
+              <span class="fl-switch">
+                <input type="checkbox" id="account-sync-ai-keys" class="fl-switch-input">
+                <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+              </span>
+              <span>同步明文 AI API 密钥（默认关闭）</span>
+            </label>
+            <p class="param-helper-note">默认仅在本机加密保存模型密钥，开启后才会随后台自动同步安全同步至您的云端账号库。</p>
+          </div>
+        </div>
+
+        <!-- 页签 3：我的邀请 -->
+        <div id="account-panel-invites" class="account-tab-panel" role="tabpanel">
+          <div id="my-invites-quota-box" class="account-sub-card">
+            <div class="account-card-head">
+              <span class="field-label" style="margin:0;">我的专属邀请配额</span>
+              <span id="my-invite-quota-badge" class="rule-tag tone-info">加载中…</span>
+            </div>
+            <p id="my-invite-policy-hint" class="param-helper-note" style="margin:0 0 8px;">生成专属邀请码并分享链接给易友，访问链接将自动填入邀请码。</p>
+            <div id="my-invite-create-controls" class="my-invite-create-controls">
+              <div class="form-grid-2">
+                <div class="field-group compact-field">
+                  <label class="field-label" for="my-invite-max-uses">可用次数</label>
+                  <select id="my-invite-max-uses" class="select-input">
+                    <option value="1" selected>1 次</option>
+                    <option value="3">3 次</option>
+                    <option value="5">5 次</option>
+                    <option value="10">10 次</option>
+                  </select>
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="my-invite-expires">有效期</label>
+                  <select id="my-invite-expires" class="select-input">
+                    <option value="1">1 天</option>
+                    <option value="7" selected>7 天</option>
+                    <option value="30">30 天</option>
+                    <option value="0">永久</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-group compact-field">
+                <input type="text" id="my-invite-note" class="text-input" maxlength="80" placeholder="备注（可选，如：给同门师兄）">
+              </div>
+              <button type="button" id="btn-my-invite-create" class="btn-primary-sm btn-full">一键生成专属邀请码</button>
+            </div>
+          </div>
+
+          <div class="account-sub-card">
+            <div class="account-card-head">
+              <span class="field-label" style="margin:0;">我创建的邀请码</span>
+              <button type="button" id="btn-my-invites-refresh" class="btn-outline btn-xs">刷新</button>
+            </div>
+            <div id="my-invites-list" class="my-invites-list"></div>
+          </div>
+
+          <div class="account-sub-card">
+            <div class="account-card-head">
+              <span class="field-label" style="margin:0;">已成功邀请的易友</span>
+              <span id="my-invited-users-count" class="lib-count">0 人</span>
+            </div>
+            <div id="my-invited-users-list" class="my-invited-users-list"></div>
+          </div>
+        </div>
+
+        <!-- 页签 4：在线设备 -->
+        <div id="account-panel-sessions" class="account-tab-panel" role="tabpanel">
+          <div class="account-sub-card">
+            <div class="account-sessions-bar">
+              <span class="box-hint">查看当前账号全部活跃登录终端，异常设备可随时远程下线。</span>
+            </div>
+            <div class="account-sessions-toolbar">
+              <button type="button" id="btn-refresh-sessions" class="btn-outline btn-xs">刷新设备列表</button>
+              <button type="button" id="btn-revoke-other-sessions" class="btn-danger-outline btn-xs">一键下线其他全部设备</button>
+            </div>
+            <div id="account-sessions-list" class="account-sessions-list"></div>
+          </div>
+        </div>
 
         <div class="stage-actions drawer-actions" style="margin-top:12px;">
           <button type="button" id="btn-auth-logout" class="btn-danger-outline btn-full">退出登录</button>
@@ -1275,7 +1633,7 @@
         <div id="ai-drawer-configs-list" class="drawer-configs-list"></div>
       </section>
 
-      <!-- 现代化参数表单（上下文窗口 / 最大输出 / 思考深度） -->
+      <!-- 现代化参数表单（上下文窗口 / 思考深度） -->
       <form id="ai-config-form" class="drawer-form">
         <input type="hidden" id="ai-cfg-id" value="">
         <div class="drawer-form-heading" id="ai-form-heading">新增 / 编辑 AI 模型配置</div>
@@ -1350,19 +1708,6 @@
           <p id="ai-ctx-note" class="param-helper-note">1M / 512K / 256K 超大上下文将自动纳入最多 24 轮同盘追问与 8 条同类历史验卦参考。</p>
         </div>
 
-        <!-- 最大输出上限预设芯片 -->
-        <div class="field-group compact-field modern-param-block">
-          <div class="label-row">
-            <label class="field-label" for="ai-cfg-max-output">最大输出上限（Max Output）</label>
-            <span id="ai-out-badge" class="param-live-badge">8K</span>
-          </div>
-          <div id="ai-out-presets" class="param-chip-grid" role="group" aria-label="最大输出上限预设"></div>
-          <div class="custom-token-row">
-            <span class="custom-token-label">自定义（0=自动）：</span>
-            <input type="number" id="ai-cfg-max-output" class="text-input mono-input custom-token-input" min="0" max="262144" step="1" value="8192">
-          </div>
-        </div>
-
         <!-- 思考深度（推理力度）预设芯片 -->
         <div class="field-group compact-field modern-param-block">
           <div class="label-row">
@@ -1417,6 +1762,11 @@
     <div class="confirm-modal-body">
       <p id="confirm-modal-message" class="confirm-modal-message"></p>
       <div id="confirm-modal-detail" class="confirm-modal-detail is-hidden"></div>
+      <div id="confirm-modal-input-wrap" class="confirm-modal-input-wrap is-hidden">
+        <label id="confirm-modal-input-label" class="field-label" for="confirm-modal-input"></label>
+        <input type="text" id="confirm-modal-input" class="text-input" autocomplete="off">
+        <p id="confirm-modal-input-err" class="confirm-modal-input-err is-hidden" aria-live="polite"></p>
+      </div>
     </div>
     <div class="confirm-modal-actions">
       <button type="button" id="btn-confirm-cancel" class="btn-ghost">取消</button>

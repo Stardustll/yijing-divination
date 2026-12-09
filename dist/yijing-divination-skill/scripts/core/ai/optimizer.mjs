@@ -449,7 +449,6 @@ async function buildDualEngineProposal(aiConfig, currentStrategy, analytics, ver
       const aiRes = await callAiCompletion(aiConfig, {
         systemPrompt,
         messages: [{ role: 'user', content: JSON.stringify(userPayload, null, 2) }],
-        maxOutputTokens: aiConfig.maxOutputTokens,
         reasoningEffort: aiConfig.reasoningEffort,
         responseFormatJson: true
       });

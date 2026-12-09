@@ -24,7 +24,7 @@
   <br />
   <img src="https://img.shields.io/badge/Core-Zero_npm_Dependencies-8B6424?style=flat-square&logo=javascript&logoColor=white" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Selfcheck-15%2F15_Verified-A93226?style=flat-square" alt="Selfcheck 15/15 Verified" />
-  <img src="https://img.shields.io/badge/Tests-45%2F45_PASS-2E5266?style=flat-square" alt="Tests 45/45 PASS" />
+  <img src="https://img.shields.io/badge/Tests-51%2F51_PASS-2E5266?style=flat-square" alt="Tests 51/51 PASS" />
   <img src="https://img.shields.io/badge/Rust-6%2F6_PASS-A93226?style=flat-square&logo=rust&logoColor=white" alt="Rust 6/6 PASS" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1D1C1A?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -66,8 +66,8 @@
 | **真随机与起卦数学** | 伪随机或编造卦象，大衍概率常写错 | 仅支持单一金钱卦或随机数近似 | **CSPRNG 真随机源**，大衍严格收敛 `1:5:7:3`（老阳 18.75% / 少阴 43.75% / 少阳 31.25% / 老阴 6.25%），金钱卦 `12.5:37.5:37.5:12.5` |
 | **三派正统与流派隔离** | 常见六亲、体用、八字术语大杂烩 | 仅覆盖单一体系 | **六爻 / 梅花 / 周易古筮三大独立计算核**，严守梅花禁混六亲世应、乾坤无互互其变卦、变爻六亲依本宫等铁律 |
 | **古籍语料与实证回归** | 大模型默写经文，频繁错字串爻 | 缺少系统回归测试 | `src/data/` **64 卦 384 爻 + 乾用九/坤用六**全量不变量校验 + **6 大《增删卜易》《卜筮正宗》古例**自动化回归 |
-| **AI 推演与持续演进** | 无验卦闭环，同盘复问结论漂移 | 仅输出静态排盘文本 | 多服务商 **SSE 流式直解 + 同盘追问**，验卦反馈驱动**有界字段级 Diff 策略提案**、定向下发与一键回滚 |
-| **企业级安全与运维** | 明文存 Key、无鉴权、无审计与限流 | 本地命令行工具，无多用户管理 | **AES-256-GCM 静态加密**、`scrypt` 加盐、多设备会话吊销、滑动限流 `429`、体积防护 `413`、RBAC 后台与审计日志 |
+| **AI 推演与持续演进** | 无验卦闭环，同盘复问结论漂移 | 仅输出静态排盘文本 | 多服务商 **SSE 流式直解 + 同盘追问**（精简现代配置仅保留 `1M/512K` 上下文窗口与思考深度，不设人为输出截断），验卦反馈驱动**有界字段级 Diff 策略提案**、定向下发与一键回滚 |
+| **企业级用户治理与安全** | 明文存 Key、无鉴权、无审计与限流 | 本地命令行工具，无多用户管理 | **5 档注册策略**、原子核销邀请码与审核队列、**四页签用户中心 + 无感 B/S 实时自动同步**、**AES-256-GCM 静态加密**、`scrypt` 加盐、多设备吊销、限流 `429`、六子页签 RBAC 后台与全链路审计日志 |
 | **跨端交付与 Agent 生态** | 仅单一网页壳 | 需自行配环境与依赖 | **零外部 npm 依赖**：Web/PWA + **Tauri 2 无边框桌面端** + Android APK + Docker + **9 大本机 AI Harness 一键装 Skill** |
 
 ### 三大正统易学体系（严格流派隔离）
@@ -98,9 +98,9 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/preview-admin-dashboard.png" alt="企业管理后台：4 格全站 KPI 与 4 大管理子页签（用户治理 / 数据稽核 / 定向决策 / 安全审计日志）" width="100%" />
+      <img src="docs/assets/preview-admin-dashboard.png" alt="企业管理后台：4 格全站 KPI 与 6 大管理子页签（用户管理 / 用户审核 / 邀请码管理 / 用户数据稽核 / 选定样本决策更新 / 安全审计日志）" width="100%" />
       <br />
-      <sub><strong>企业管理后台 · 全站治理与审计中心</strong><br />4 格全站 KPI · 4 大管理子页签（用户治理 / 数据稽核 / 定向决策 / 安全审计日志）</sub>
+      <sub><strong>企业管理后台 · 全站用户治理与定向决策中枢</strong><br />4 格全站 KPI（含待审核高亮）· 6 大管理子页签（用户管理 / 用户审核 / 邀请码管理 / 数据稽核 / 定向决策 / 审计日志）</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/assets/preview-mobile-showcase.png" alt="390px 手机移动端与底部固定导航" width="100%" />
@@ -132,7 +132,7 @@ flowchart LR
     subgraph Gateway["企业安全与治理网关（src/server.mjs）"]
         G1["安全响应头 &amp; X-Request-Id<br/>白名单 CORS · 413 体积上限"]
         G2["滑动窗口限流器<br/>429 + Retry-After"]
-        G3["scrypt 鉴权 &amp; 多设备会话<br/>RBAC 管理员守卫 · 审计落库"]
+        G3["scrypt 鉴权 · 5 档注册与邀请审核<br/>多设备会话 · 6 域 RBAC 守卫 · 审计落库"]
         G4["探针 /api/health &amp; /api/ready<br/>数据导出 &amp; 脱敏全站备份"]
     end
 
@@ -140,7 +140,7 @@ flowchart LR
         E1["Meeus 天文历法底座<br/>24 节气 · 真太阳时 · 子时口径"]
         E2["三派正统独立计算核<br/>六爻 · 梅花 · 周易古筮"]
         E3["静态古籍真值库<br/>64 卦 384 爻 · 用神古诀"]
-        DB[("Node 24 原生 SQLite<br/>WAL 模式 + AES-256-GCM 密钥库<br/>双向增量同步协议 v2")]
+        DB[("Node 24 原生 SQLite<br/>WAL 模式 + AES-256-GCM 密钥库<br/>无感 B/S 实时自动同步协议 v2")]
     end
 
     subgraph AI["AI 推演与有界自优化闭环"]
@@ -168,7 +168,7 @@ flowchart LR
 | **天文节气与历法** | 《钦定协纪辨方书》、许剑伟《寿星天文历》、Jean Meeus《Astronomical Algorithms》 | 立春 315° 交节换年、十二节交节换月、1900–2100 农历对照、JDN 日干支与均时差 `EoT` |
 | **起卦数学精确分布** | 《周易·系辞上》、朱熹《筮仪》、《火珠林》三钱古法 | CSPRNG 大衍收敛 `6: 6.25% (1/16) · 7: 31.25% (5/16) · 8: 43.75% (7/16) · 9: 18.75% (3/16)`（老阳:少阴:少阳:老阴 = **`3:7:5:1`**）；三钱收敛 `12.5% : 37.5% : 37.5% : 12.5%` |
 | **经典古例回归测试** | 野鹤老人《增删卜易》、王洪绪《卜筮正宗》、《黄金策》 | **6 大真实历史古例**（飞伏神、化进退神、真空/假空、暗动 vs 日破、三合局、回头生克）端到端自动化断言 |
-| **持续质量门禁** | Node 24 `node:test` + Rust `cargo test` + 脱离仓库便携 Skill 验证 | `npm test` **45/45 PASS**、Rust `cargo test` **6/6 PASS**、`npm run selfcheck` 与便携 Skill 双 **15/15 PASS** |
+| **持续质量门禁** | Node 24 `node:test` + Rust `cargo test` + 脱离仓库便携 Skill 验证 | `npm test` **51/51 PASS**、Rust `cargo test` **6/6 PASS**、`npm run selfcheck` 与便携 Skill 双 **15/15 PASS** |
 
 ---
 
@@ -261,9 +261,11 @@ node src/cli.mjs --mode liuyao --method coins --category career -q "晋升答辩
 node src/cli.mjs --verify partial --chart-id YJ-20260512-A1B2C3 --score 4 --timing late --tags "用神准确,应期偏晚" --actual "延后一周落实"
 node src/cli.mjs --optimize --focus "校准近期应期偏晚与空破反馈"
 
-# 4. 企业运维：创建/提权管理员、查看安全审计日志与导出脱敏备份
+# 4. 企业运维：创建/提权管理员、签发邀请码、查看待审核队列、安全审计日志与导出脱敏备份
 node src/cli.mjs --create-admin ops_admin "StrongPass#2026" --display-name "运维管理员"
 node src/cli.mjs --promote-admin alice
+node src/cli.mjs --create-invite 3 --prefix VIP --format json
+node src/cli.mjs --list-pending-users --format json
 node src/cli.mjs --audit-logs 30 --action auth --format json
 node src/cli.mjs --backup ./backup-snapshot.json
 ```
@@ -312,16 +314,23 @@ node src/cli.mjs --uninstall-skill claude-code
 <a id="enterprise"></a>
 ## 企业级治理、安全基线与配置参考
 
-### 1. 管理员 RBAC 与选定样本定向决策更新
+### 1. 新一代企业级用户管理、无感 B/S 同步与定向决策
 
 > [!WARNING]
 > **默认初始管理员凭据与生产改密提醒**：首次初始化空数据库时，系统将自动引导一名初始管理员账号（默认用户名 `admin`、默认初始密码 `admin123456`，可通过 `YIJING_ADMIN_USERNAME` / `YIJING_ADMIN_PASSWORD` / `YIJING_ADMIN_NAME` 在首次启动前自定义）。**面向团队或公网部署前，请务必第一时间修改默认密码并配置强随机 `YIJING_MASTER_KEY`！**
 
-使用管理员账号登录后，左侧导航栏自动解锁 **「管理后台」**（具备最后活跃管理员保护与防自删保护），提供四大治理模块：
-- **用户管理**：搜索、角色/状态筛选、新建用户、角色升降、一键启禁（禁用账号立即吊销会话并拒绝登录）、内联重置密码与安全删除。
-- **用户数据稽核**：按选定用户、流派、占问类别、验卦结果筛选全站卦录，支持人工复核验卦与多选精准圈定高价值样本 `chartId`。
-- **选定样本决策更新**：严格隔离所选用户/卦录样本，生成带字段级 Diff 的策略优化提案，审阅后支持按三档范围下发：**全局新用户默认（`global_default`）**、**仅选定用户（`selected_users`）** 或 **全站全部用户（`all_users`）**，全链路留痕且支持随时回滚。
-- **安全审计日志与全站备份**：按操作动作、操作人、状态与关键词实时检索全站安全审计记录，支持一键导出不含密码哈希与会话令牌的全站脱敏快照（`GET /api/admin/backup`）。
+- **标准 B/S 无感实时自动同步 & 四页签用户中心**：
+  - 彻底移除传统手工「立即同步」按钮与“尚未同步”状态卡；登录后起卦、验卦、AI 解卦、模型配置与策略演进全部防抖静默自动同步并直连服务端落库，顶栏与侧栏状态胶囊实时显示云端在线延迟，联动网络恢复、窗口聚焦与后台心跳。
+  - 支持 `?invite=CODE` 邀请链接自动接管注册（自动展开抽屉、预填并核验邀请码、展示动态注册策略与受邀横幅），待审核申请清晰呈现回执面板而不伪造登录态。
+  - 已登录用户中心升级为四大页签：**概览与数据**（4 格个人 Bento 统计、全量 JSON 导出/导入合并恢复、密码确认清空个人数据与自注销，严格保护唯一管理员）、**资料与安全**（昵称/邮箱/Bio、改密自动下线其他设备、AI 密钥同步高级隐私开关）、**我的邀请**（个人邀请码配额、一键生成/复制链接/吊销与受邀易友追踪）、**在线设备**（单台下线与一键下线其他全部设备）。
+- **精简现代 AI 模型配置**：遵循最新推理与旗舰大模型规范，移除过时的 `temperature` 与人为「最大输出上限」截断参数，仅保留 **上下文窗口（`1M / 512K / 256K / 128K / 64K / 32K`）** 与 **思考深度（`自动 / 轻度 / 均衡 / 深度 / 关闭`）**；OpenAI 与 Gemini 协议发包不传输出截断字段，Anthropic 内部自动补齐协议必填 `max_tokens`。
+- **六大子页签 Web 管理后台（RBAC + 最后活跃管理员保护）**：管理员登录后自动切入管理后台，顶部 4 格全站 KPI 实时高亮待审核申请数与有效邀请码数，并提供六大治理模块：
+  - **用户管理**：4 状态筛选、批量启禁与改角色（保护自身与最后活跃管理员）、内联用户详情与数据治理面板（在线会话强踢、邀请链溯源、单用户数据导出与清理、内置弹窗重置密码）。
+  - **用户审核**：5 档全站注册准入策略分段器（`开放注册` / `注册需审核` / `仅限邀请码` / `邀请直通·无码审核` / `暂停注册`）、4 项开关与个人邀请配额即时保存，以及单条/批量审批通过与附理由驳回队列。
+  - **邀请码管理**：单/批量签发（支持自定义前缀、分配角色、免审直通、次数上限、有效期与绑定邮箱）、防并发超发原子核销、使用进度与核销明细追踪、一键复制邀请链接与吊销/恢复/删除。
+  - **用户数据稽核**：按选定用户、流派、占问类别、验卦结果筛选全站卦录，支持人工复核验卦、批量删卦录、按选定范围导出 JSON 及精准圈定高价值样本 `chartId`。
+  - **选定样本决策更新**：严格隔离所选用户/卦录样本，生成带字段级 Diff 的策略优化提案，审阅后支持按三档范围下发：**全局新用户默认（`global_default`）**、**仅选定用户（`selected_users`）** 或 **全站全部用户（`all_users`）**，全链路留痕且支持随时回滚。
+  - **安全审计日志与全站备份**：覆盖认证、待审、邀请码签发/核销/吊销、批量治理、会话强踢、单用户导出/清理与自注销等全套安全审计事件检索，并支持一键导出不含密码哈希与会话令牌的全站脱敏快照（`GET /api/admin/backup`）。
 
 ### 2. 企业级安全基线（详见 [SECURITY.md](SECURITY.md)）
 
@@ -360,7 +369,7 @@ node src/cli.mjs --uninstall-skill claude-code
 | `YIJING_RATE_LIMIT_AUTH_MAX` | `30` | 单 IP 每窗口 `POST /api/auth/login` 与 `/register` 最大尝试次数 |
 | `YIJING_RATE_LIMIT_API_MAX` | `300` | 单 IP 每窗口常规 `/api/*` 最大请求数（`/api/health` 与 `/api/ready` 豁免） |
 | `YIJING_AI_PROVIDER` / `BASE_URL` / `API_KEY` / `MODEL` | *(留空)* | 可选服务端兜底 AI 配置（仅当用户账号库内无激活 AI 配置时生效） |
-| `YIJING_AI_CONTEXT_WINDOW` / `MAX_OUTPUT_TOKENS` / `REASONING_EFFORT` | `1048576` / `8192` / `auto` | 可选服务端兜底 AI 上下文窗口、输出上限与思考深度默认值 |
+| `YIJING_AI_CONTEXT_WINDOW` / `YIJING_AI_REASONING_EFFORT` | `1048576` / `auto` | 可选服务端兜底 AI 上下文窗口与思考深度默认值（遵循现代模型规范，不设人为输出截断） |
 
 </details>
 
@@ -375,12 +384,12 @@ node src/cli.mjs --uninstall-skill claude-code
 | **元数据与离线库** | `GET /api/meta` · `GET /data/:file.json` · `GET /api/hexagram/:number` | 运行态能力协商、四大静态古籍 JSON 与 64 卦经传/纳甲详查 |
 | **排盘与导出** | `POST /api/cast-step` · `POST /api/divine` · `POST /api/export-html` | CSPRNG 单爻起卦、三派同源排盘落库、宣纸卷宗离线 HTML 导出 |
 | **卦簿与验卦** | `GET /api/readings` · `GET\|DELETE /api/readings/:chartId` · `POST /api/readings/import` · `PUT /api/readings/:chartId/verify` · `GET /api/analytics` | 多维检索、旧数据导入、结构化验卦反馈与准确率分析 |
-| **AI 直解** | `GET\|POST /api/ai/configs` · `POST /api/ai/configs/:id/activate` · `DELETE /api/ai/configs/:id` · `POST /api/ai/models` · `POST /api/ai/test` · `POST /api/ai/interpret` | 多租户隔离 AI 配置（掩码/静态加密）、在线拉取模型、连通测试与 SSE 流式直解追问 |
+| **AI 直解** | `GET /api/ai/presets` · `GET\|POST /api/ai/configs` · `POST /api/ai/configs/:id/activate` · `DELETE /api/ai/configs/:id` · `POST /api/ai/models` · `POST /api/ai/test` · `POST /api/ai/interpret` | 现代预设（上下文窗口/思考深度，无最大输出截断）、多租户隔离配置（掩码/静态加密）、在线拉取模型、连通测试与 SSE 流式直解追问 |
 | **个人策略演进** | `GET\|PUT /api/strategy/current` · `GET /api/strategy/versions` · `POST /api/strategy/versions/:id/activate` · `GET /api/strategy/optimizations` · `POST /api/strategy/optimize` · `POST /api/strategy/optimizations/:id/(apply\|reject)` | 有界策略微调、历史版本一键回滚、提案生成、审阅与采纳/驳回 |
-| **账号与会话** | `POST /api/auth/register` · `POST /api/auth/login` · `POST /api/auth/logout` · `GET /api/auth/me` · `PUT /api/auth/profile` · `GET /api/auth/sessions` · `DELETE /api/auth/sessions/:id` · `GET /api/account/export` | 注册/登录（支持认领本地数据）、改密、多设备在线会话查看与精准吊销、个人数据一键导出 |
-| **多端云同步** | `POST /api/sync/merge` · `GET /api/sync/status` · `POST /api/sync/connect` · `POST /api/sync/run` · `POST /api/sync/disconnect` | `protocolVersion: 2` 幂等双向增量合并（Last-Write-Wins + 软删除墓碑） |
+| **账号、邀请与数据管理** | `GET /api/auth/policy` · `POST /api/auth/register` · `POST /api/auth/login` · `POST /api/auth/logout` · `GET /api/auth/me` · `PUT /api/auth/profile` · `GET /api/auth/sessions` · `POST /api/auth/sessions/revoke-others` · `DELETE /api/auth/sessions/:id` · `GET\|POST\|DELETE /api/account/invites` · `GET /api/account/export` · `POST /api/account/import` · `POST /api/account/clear-data` · `DELETE /api/account` | 5 档策略与邀请码预检、待审核流、改密踢他端与多设备会话管理、个人配额邀请、个人全量导出/导入合并、密码确认清数据与自注销 |
+| **无感多端云同步** | `POST /api/sync/merge` · `GET /api/sync/status` · `POST /api/sync/connect` · `POST /api/sync/run` · `POST /api/sync/disconnect` | `protocolVersion: 2` 无感 B/S 自动同步与跨端幂等增量合并（Last-Write-Wins + 软删除墓碑 + 远程待审核优雅回执） |
 | **本机 Skill 安装** | `GET /api/skill/harnesses` · `POST /api/skill/install` · `POST\|DELETE /api/skill/uninstall` | 9 大本机 AI Harness 探测、一键安装（含 `--selfcheck`）与安全卸载（仅非 `cloud-server` 模式开放） |
-| **管理员治理（RBAC）** | `GET /api/admin/overview` · `GET\|POST /api/admin/users` · `GET /api/admin/users/:id/data` · `PUT\|DELETE /api/admin/users/:id` · `GET /api/admin/readings` · `GET\|DELETE /api/admin/readings/:chartId` · `PUT /api/admin/readings/:chartId/verify` · `GET /api/admin/strategy/optimizations` · `POST /api/admin/strategy/optimize` · `POST /api/admin/strategy/optimizations/:id/(apply\|reject)` · `GET /api/admin/audit-logs` · `GET /api/admin/backup` | 全站 KPI 总览、用户全生命周期管理、数据稽核、选定样本定向策略优化与下发、安全审计日志检索及全站脱敏备份 |
+| **管理员治理（RBAC）** | `GET /api/admin/overview` · `GET\|PUT /api/admin/settings` · `GET /api/admin/reviews` · `GET\|POST /api/admin/users` · `POST /api/admin/users/batch-action` · `POST /api/admin/users/:id/(approve\|reject)` · `GET\|DELETE /api/admin/users/:id/data` · `DELETE /api/admin/users/:id/sessions` · `GET /api/admin/users/:id/export` · `PUT\|DELETE /api/admin/users/:id` · `GET\|POST\|PUT\|DELETE /api/admin/invites` · `GET /api/admin/readings` · `POST /api/admin/readings/(batch-delete\|export)` · `GET\|DELETE /api/admin/readings/:chartId` · `PUT /api/admin/readings/:chartId/verify` · `GET /api/admin/strategy/optimizations` · `POST /api/admin/strategy/optimize` · `POST /api/admin/strategy/optimizations/:id/(apply\|reject)` · `GET /api/admin/audit-logs` · `GET /api/admin/backup` | 全站 KPI 总览、5 档注册策略配置、用户审核与批量治理、单用户强踢/导出/清数据、邀请码全生命周期管理、跨用户数据稽核与筛选导出、选定样本定向策略优化下发、全套安全审计日志及脱敏备份 |
 
 </details>
 

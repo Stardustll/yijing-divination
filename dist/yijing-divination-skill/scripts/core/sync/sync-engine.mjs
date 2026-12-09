@@ -229,7 +229,8 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 
 }
 
 /**
- * 本地运行版连接远程账号服务器（支持登录或注册），保存连接会话至本地 sync_state 并立即触发首次双向同步。
+ * 本地运行版连接远程账号服务器（支持登录或注册，透传邀请码与申请说明），若注册进入待审核态则友好返回回执，
+ * 激活态则保存连接会话至本地 sync_state 并立即触发首次双向同步。
  *
  * @param {object} localDb 本地桌面/运行版 SQLite 数据库实例
  * @param {object} options 连接参数
@@ -240,10 +241,12 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 
  * @param {string} [options.email] 注册邮箱（可选）
  * @param {string} options.password 密码
  * @param {string} [options.displayName] 注册昵称（可选）
+ * @param {string} [options.inviteCode] 注册邀请码（可选）
+ * @param {string} [options.registerNote] 注册审核申请说明（可选）
  * @param {boolean} [options.syncAiKeys=false] 是否同步明文 AI API 密钥
  * @param {boolean} [options.autoSync=true] 是否开启自动同步标记
  * @param {string} [options.deviceLabel='desktop-local-app'] 设备标识
- * @returns {Promise<{ ok: boolean, connected: boolean, protocolVersion: number, remoteUrl: string, user: object, serverTime: string, sync: object, syncResult: object }>} 连接与首次同步结果
+ * @returns {Promise<object>} 连接与首次同步结果（或待审核回执）
  */
 export async function connectRemoteAccount(localDb, {
   remoteUrl,
@@ -253,6 +256,8 @@ export async function connectRemoteAccount(localDb, {
   email,
   password,
   displayName,
+  inviteCode,
+  registerNote,
   syncAiKeys = false,
   autoSync = true,
   deviceLabel = 'desktop-local-app'
@@ -273,6 +278,8 @@ export async function connectRemoteAccount(localDb, {
       email: email ? String(email).trim() : undefined,
       password,
       displayName: String(displayName || username || account || '').trim(),
+      inviteCode: inviteCode ? String(inviteCode).trim() : undefined,
+      registerNote: registerNote ? String(registerNote).trim() : undefined,
       deviceLabel
     }
     : {
@@ -289,6 +296,17 @@ export async function connectRemoteAccount(localDb, {
   });
   const rawText = await res.text();
   const authData = rawText.trim().startsWith('{') ? JSON.parse(rawText) : {};
+  if (res.ok && authData.pendingApproval === true) {
+    return {
+      ok: true,
+      connected: false,
+      pendingApproval: true,
+      status: 'pending',
+      remoteUrl: cleanUrl,
+      user: authData.user || null,
+      message: authData.message || '注册申请已提交，请等待管理员审核通过后登录'
+    };
+  }
   if (!res.ok || !authData.token || !authData.user) {
     throw new Error(authData.error || `连接远程账号失败 (HTTP ${res.status})`);
   }

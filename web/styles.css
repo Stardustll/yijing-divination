@@ -3680,7 +3680,7 @@ details[open] > .collapsible-summary::after {
 }
 
 .account-drawer {
-  width: min(500px, 95vw);
+  width: min(560px, 95vw);
 }
 
 .drawer-header {
@@ -3931,7 +3931,7 @@ details[open] > .collapsible-summary::after {
   background-color: var(--bg-card);
 }
 
-/* 现代参数芯片块（上下文窗口 / 最大输出 / 思考深度） */
+/* 现代参数芯片块（上下文窗口 / 思考深度） */
 .modern-param-block {
   padding: 10px 11px;
   background: var(--bg-card);
@@ -4487,12 +4487,811 @@ details[open] > .collapsible-summary::after {
   color: var(--cinnabar);
 }
 
+.admin-status-badge.is-pending {
+  background: var(--ochre-soft);
+  color: var(--ochre);
+}
+
+.admin-status-badge.is-rejected {
+  background: var(--cinnabar-soft);
+  color: var(--cinnabar);
+}
+
+.admin-status-badge.is-exhausted {
+  background: var(--indigo-soft);
+  color: var(--indigo);
+}
+
+.admin-status-badge.is-expired {
+  background: var(--bg-elevated);
+  color: var(--ink-muted);
+}
+
+/* 企业级动态注册横幅、受邀横幅、待审核回执、密码强度与四页签用户中心 */
+.auth-policy-banner,
+.auth-invite-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-line);
+  background: var(--bg-card);
+  font-size: 0.79rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.auth-policy-banner {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.auth-policy-banner.tone-good {
+  border-color: var(--jade);
+  background: var(--jade-soft);
+  color: var(--ink-primary);
+}
+
+.auth-policy-banner.tone-warn {
+  border-color: var(--ochre);
+  background: var(--ochre-soft);
+  color: var(--ink-primary);
+}
+
+.auth-policy-banner.tone-info {
+  border-color: var(--indigo-border);
+  background: var(--indigo-soft);
+  color: var(--ink-primary);
+}
+
+.auth-policy-banner.tone-danger {
+  border-color: var(--cinnabar-border);
+  background: var(--cinnabar-soft);
+  color: var(--cinnabar);
+}
+
+.auth-policy-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  font-weight: 700;
+  font-size: 0.72rem;
+  color: var(--ink-primary);
+}
+
+.auth-invite-banner.is-valid {
+  border-color: var(--jade);
+  border-left: 3px solid var(--jade);
+  background: var(--jade-soft);
+  color: var(--ink-primary);
+}
+
+.auth-invite-banner.is-invalid {
+  border-color: var(--cinnabar-border);
+  border-left: 3px solid var(--cinnabar);
+  background: var(--cinnabar-soft);
+  color: var(--cinnabar);
+}
+
+.auth-invite-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.auth-invite-banner-sub {
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+  word-break: break-word;
+}
+
+.auth-pending-receipt {
+  padding: 18px 16px;
+  text-align: center;
+  background: var(--bg-card);
+  border: 1px solid var(--ochre);
+  border-top: 3px solid var(--ochre);
+  border-radius: var(--radius-panel);
+  margin-bottom: 12px;
+}
+
+.auth-pending-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 8px;
+  border-radius: 12px;
+  background: var(--ochre-soft);
+  border: 1px solid var(--ochre);
+  color: var(--ochre);
+  font-family: var(--font-serif);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.auth-pending-title {
+  margin: 0 0 6px;
+  font-family: var(--font-serif);
+  font-size: 1rem;
+  color: var(--ink-primary);
+}
+
+.auth-pending-desc {
+  margin: 0 0 12px;
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+
+.auth-pending-detail {
+  text-align: left;
+  padding: 9px 11px;
+  margin-bottom: 12px;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-control);
+}
+
+.auth-note-textarea {
+  min-height: 62px;
+  resize: vertical;
+}
+
+.pwd-strength-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.pwd-strength-bars {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  width: 84px;
+  flex-shrink: 0;
+}
+
+.pwd-strength-seg {
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--border-line);
+  transition: background-color 0.16s ease;
+}
+
+.pwd-strength-box.is-weak .pwd-strength-seg.is-lit {
+  background: var(--cinnabar);
+}
+
+.pwd-strength-box.is-medium .pwd-strength-seg.is-lit {
+  background: var(--ochre);
+}
+
+.pwd-strength-box.is-strong .pwd-strength-seg.is-lit {
+  background: var(--jade);
+}
+
+.pwd-strength-label {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.auth-status-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.auth-status-alert.is-warn-alert {
+  background: var(--ochre-soft);
+  border-color: var(--ochre);
+  color: var(--ink-primary);
+}
+
+.auth-status-alert-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.auth-status-alert-note {
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px dashed var(--border-strong);
+  font-size: 0.77rem;
+  color: var(--ink-secondary);
+}
+
+.account-live-status-row {
+  margin-top: 6px;
+}
+
+.account-live-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-paper);
+  border: 1px solid var(--border-line);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.account-live-sync-pill.is-warn {
+  border-color: var(--ochre);
+  background: var(--ochre-soft);
+  color: var(--ochre);
+}
+
+.account-subtabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-radius: var(--radius-panel);
+  margin-bottom: 12px;
+}
+
+.account-subtabs .subtab-btn {
+  padding: 7px 6px;
+  font-size: 0.78rem;
+  border-radius: 10px;
+  gap: 4px;
+}
+
+.account-tab-panel {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.account-tab-panel.is-active {
+  display: flex;
+}
+
+.account-bento-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.account-stat-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-panel);
+}
+
+.account-stat-cell.is-accent {
+  border-color: var(--cinnabar-border);
+  background: var(--cinnabar-soft);
+}
+
+.account-stat-k {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.account-stat-v {
+  font-family: var(--font-mono);
+  font-size: 1.18rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.account-meta-card,
+.account-data-card,
+.account-sub-card {
+  padding: 12px 13px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-bio-preview {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-line);
+  font-size: 0.8rem;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.account-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.account-danger-zone {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--cinnabar-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-danger-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--cinnabar);
+}
+
+.account-pwd-divider {
+  margin: 4px 0 2px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-line);
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--indigo);
+}
+
+.account-privacy-pref {
+  background: var(--bg-paper);
+}
+
+.my-invites-list,
+.my-invited-users-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.my-invite-item {
+  padding: 9px 11px;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.my-invite-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.invite-code-mono {
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-primary);
+  word-break: break-all;
+}
+
+.invite-code-mono.is-lg {
+  font-size: 0.92rem;
+  padding: 3px 10px;
+}
+
+.my-invite-meta {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+  word-break: break-word;
+}
+
+.my-invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.invited-friend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-control);
+  font-size: 0.8rem;
+}
+
+.invited-friend-name {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.account-sessions-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* ==========================================================================
-   视图六：Web 管理后台（用户治理 / 数据稽核 / 选定样本定向决策更新）
+   视图六：Web 管理后台（六大企业级子页签：用户治理 / 审核策略 / 邀请码 / 稽核 / 决策 / 审计）
    ========================================================================== */
 
 .admin-subtabs {
   margin-bottom: 14px;
+  flex-wrap: wrap;
+  border-radius: var(--radius-panel);
+  padding: 5px;
+  gap: 5px;
+}
+
+.admin-subtabs .subtab-btn {
+  flex: 1 1 138px;
+  border-radius: 10px;
+  padding: 8px 11px;
+  font-size: 0.84rem;
+}
+
+.subtab-badge.is-alert-badge {
+  background: var(--cinnabar);
+  color: #FCF9F2;
+  border-color: var(--cinnabar);
+}
+
+.kpi-card-btn {
+  text-align: left;
+  width: 100%;
+  cursor: pointer;
+  font: inherit;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.kpi-card-btn:hover {
+  border-color: var(--cinnabar-border);
+  box-shadow: var(--surface-inner-glow), var(--shadow-card-hover);
+}
+
+.kpi-card.is-pending-alert {
+  border-color: var(--cinnabar);
+  border-left: 4px solid var(--cinnabar);
+  background: var(--cinnabar-soft);
+}
+
+.kpi-card.is-pending-alert .kpi-value {
+  color: var(--cinnabar);
+}
+
+.admin-user-extra-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 3px;
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.admin-user-detail-panel {
+  margin-top: 4px;
+  padding: 11px 12px;
+  background: var(--bg-paper);
+  border: 1px solid var(--indigo-border);
+  border-radius: var(--radius-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.admin-user-detail-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+  word-break: break-word;
+}
+
+.admin-detail-sessions-box {
+  padding: 8px 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-detail-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.admin-detail-sessions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.admin-detail-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.73rem;
+  color: var(--ink-secondary);
+  padding: 4px 6px;
+  background: var(--bg-paper);
+  border-radius: 6px;
+}
+
+.admin-detail-gov-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 用户审核子页签：注册策略设置与审核队列 */
+.admin-policy-segmented {
+  flex-wrap: wrap;
+  border-radius: var(--radius-panel);
+  padding: 4px;
+}
+
+.admin-policy-segmented .fl-segment-btn {
+  flex: 1 1 130px;
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 0.82rem;
+}
+
+.admin-policy-switches-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 10px 0;
+}
+
+.admin-policy-switch-item {
+  padding: 8px 11px;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-control);
+}
+
+.admin-policy-quota-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-line);
+}
+
+.admin-reviews-list {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.admin-review-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 15px 18px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-bento);
+  box-shadow: var(--surface-inner-glow), var(--shadow-card);
+  min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.admin-review-card.is-selected {
+  border-color: var(--cinnabar);
+  background: var(--cinnabar-soft);
+}
+
+.admin-review-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.admin-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.admin-review-note-box {
+  padding: 8px 11px;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-line);
+  border-left: 3px solid var(--ochre);
+  border-radius: var(--radius-control);
+  font-size: 0.82rem;
+  color: var(--ink-primary);
+  word-break: break-word;
+}
+
+.admin-review-audit-line {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+/* 邀请码管理子页签 */
+.admin-invite-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-invite-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.admin-invite-form-bottom {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.admin-inv-created-box {
+  margin-top: 12px;
+  padding: 11px 13px;
+  background: var(--jade-soft);
+  border: 1px solid var(--jade);
+  border-radius: var(--radius-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-inv-created-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: var(--ink-primary);
+}
+
+.admin-inv-created-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.admin-inv-created-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-control);
+}
+
+.admin-invites-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 12px;
+}
+
+.admin-invite-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 16px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-bento);
+  box-shadow: var(--surface-inner-glow), var(--shadow-card);
+  min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.admin-invite-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--surface-inner-glow), var(--shadow-card-hover);
+}
+
+.admin-invite-card.is-inactive-invite {
+  opacity: 0.78;
+}
+
+.admin-invite-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-invite-code-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-invite-copy-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-invite-progress-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.invite-progress-bar {
+  flex: 1 1 80px;
+  min-width: 60px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.invite-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--indigo);
+  transition: width 0.2s ease;
+}
+
+.admin-invite-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 0.77rem;
+  color: var(--ink-secondary);
+  word-break: break-word;
+}
+
+.admin-invite-usages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 
 .admin-tab-panel {
@@ -5188,6 +5987,19 @@ details[open] > .collapsible-summary::after {
   color: var(--ink-primary);
 }
 
+.confirm-modal-input-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.confirm-modal-input-err {
+  margin: 0;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--cinnabar);
+}
+
 .confirm-modal-actions {
   display: flex;
   align-items: center;
@@ -5223,8 +6035,15 @@ html[data-theme="dark"] .admin-reading-card.is-selected {
 }
 
 html[data-theme="dark"] .admin-user-metrics,
-html[data-theme="dark"] .admin-cohort-group {
+html[data-theme="dark"] .admin-cohort-group,
+html[data-theme="dark"] .admin-user-detail-panel,
+html[data-theme="dark"] .admin-policy-switch-item,
+html[data-theme="dark"] .my-invite-item {
   background: #171513;
+}
+
+html[data-theme="dark"] .kpi-card.is-pending-alert {
+  box-shadow: inset 3px 0 0 var(--cinnabar), var(--shadow-card);
 }
 
 html[data-theme="dark"] .opt-diff-table th,
@@ -5332,7 +6151,8 @@ html[data-theme="dark"] .confirm-modal {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .admin-create-grid {
+  .admin-create-grid,
+  .admin-invite-form-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -5404,8 +6224,35 @@ html[data-theme="dark"] .confirm-modal {
   }
 
   .admin-users-grid,
-  .admin-create-grid {
+  .admin-invites-grid,
+  .admin-create-grid,
+  .admin-invite-form-grid,
+  .admin-policy-switches-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-subtabs {
+    overflow-x: visible;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .admin-subtabs .subtab-btn {
+    flex: none;
+    width: 100%;
+    padding: 7px 6px;
+    font-size: 0.78rem;
+  }
+
+  .account-subtabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .admin-review-card,
+  .admin-invite-card {
+    border-radius: 16px;
+    padding: 13px 13px;
   }
 
   .admin-user-card,

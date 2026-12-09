@@ -15,6 +15,7 @@ import {
   computeStrategyDiff,
   validateAndClampStrategyPatch
 } from '../src/ai/strategy-schema.mjs';
+import * as providerMod from '../src/ai/provider.mjs';
 import { createAppServer } from '../src/server.mjs';
 import { divine } from '../src/core/divine.mjs';
 
@@ -997,7 +998,7 @@ async function startModernMockOpenAiServer(handler) {
   };
 }
 
-test('第四阶段门禁1A：旧版 SQLite ai_configs 表无损自动迁移（补齐三列并保留原密钥与 max_tokens）', (t) => {
+test('第四阶段门禁1A：旧版 SQLite ai_configs 表无损自动迁移（保留原密钥且不再暴露 maxOutputTokens/maxTokens）', (t) => {
   mkdirSync(TEMP_DIR_P4, { recursive: true });
   const oldDbPath = join(TEMP_DIR_P4, `legacy-migrate-${process.pid}-${Date.now()}.db`);
   cleanupDbFiles(oldDbPath);
@@ -1055,12 +1056,12 @@ test('第四阶段门禁1A：旧版 SQLite ai_configs 表无损自动迁移（�
   const migrated = db.getActiveAiConfig({ includeSecret: true });
   assert.ok(migrated, '旧库激活配置必须完整保留');
   assert.equal(migrated.apiKey, legacySecret, '旧库明文 API Key 必须无损保留');
-  assert.equal(migrated.maxOutputTokens, 3600, '旧库 max_tokens 必须迁移至 maxOutputTokens');
-  assert.equal(migrated.maxTokens, 3600, '兼容别名 maxTokens 必须同步保留');
+  assert.equal(Object.hasOwn(migrated, 'maxOutputTokens'), false, 'formatAiConfigRow 不再对外暴露 maxOutputTokens');
+  assert.equal(Object.hasOwn(migrated, 'maxTokens'), false, 'formatAiConfigRow 不再对外暴露 maxTokens');
   assert.equal(migrated.contextWindow, 1048576, '旧库补齐的默认 contextWindow 应为 1M (1048576)');
   assert.equal(migrated.reasoningEffort, 'auto', '旧库补齐的默认 reasoningEffort 应为 auto');
 
-  // 验证迁移后的旧表（即使原 temperature 为 NOT NULL）仍可不传 temperature 正常更新与新增
+  // 验证迁移后的旧表（即使原 temperature 为 NOT NULL）仍可不传 temperature 正常更新与新增，历史 maxOutputTokens 入参被静默忽略
   const updated = db.upsertAiConfig({
     id: migrated.id,
     name: migrated.name,
@@ -1074,7 +1075,8 @@ test('第四阶段门禁1A：旧版 SQLite ai_configs 表无损自动迁移（�
     isActive: true
   });
   assert.equal(updated.contextWindow, 524288);
-  assert.equal(updated.maxOutputTokens, 16384);
+  assert.equal(Object.hasOwn(updated, 'maxOutputTokens'), false, 'upsertAiConfig 静默忽略旧 maxOutputTokens 且不再暴露');
+  assert.equal(Object.hasOwn(updated, 'maxTokens'), false, 'upsertAiConfig 静默忽略旧 maxTokens 且不再暴露');
   assert.equal(updated.reasoningEffort, 'high');
   assert.equal(db.getActiveAiConfig({ includeSecret: true }).apiKey, legacySecret, '旧库更新留空密钥后原密钥仍须无损保留');
 
@@ -1090,6 +1092,7 @@ test('第四阶段门禁1A：旧版 SQLite ai_configs 表无损自动迁移（�
     isActive: false
   });
   assert.ok(addedOnLegacy.id, '旧库迁移后插入不带 temperature 的新配置不得报错');
+  assert.equal(Object.hasOwn(addedOnLegacy, 'maxOutputTokens'), false, '新增配置亦不得暴露 maxOutputTokens');
 });
 
 test('第四阶段门禁1B：无 temperature 传输、1M/512K 预设与落库、reasoning_effort 400 降级重试、在线模型拉取与大上下文验卦预算', async (t) => {
@@ -1162,7 +1165,12 @@ test('第四阶段门禁1B：无 temperature 传输、1M/512K 预设与落库、
     cleanupDbFiles(dbPath);
   });
 
-  // 1. 校验 GET /api/meta 返回完整现代化 aiPresets
+  // 1. 校验 GET /api/meta 与 GET /api/ai/presets 返回精简现代 aiPresets，不再暴露任何最大输出字段
+  assert.equal(Object.hasOwn(providerMod, 'MAX_OUTPUT_PRESETS'), false, 'provider.mjs 不得再导出 MAX_OUTPUT_PRESETS');
+  for (const [providerId, preset] of Object.entries(providerMod.PROVIDER_PRESETS)) {
+    assert.equal(Object.hasOwn(preset, 'defaultMaxOutputTokens'), false, `PROVIDER_PRESETS.${providerId} 不得暴露 defaultMaxOutputTokens`);
+  }
+
   const metaRes = await fetch(`${app.baseUrl}/api/meta`);
   assert.equal(metaRes.status, 200);
   const meta = await metaRes.json();
@@ -1174,10 +1182,20 @@ test('第四阶段门禁1B：无 temperature 传输、1M/512K 预设与落库、
   assert.equal(ctxMap.get('128K'), 131072, 'contextWindows 必须包含 128K = 131072');
   assert.equal(ctxMap.get('64K'), 65536, 'contextWindows 必须包含 64K = 65536');
   assert.equal(ctxMap.get('32K'), 32768, 'contextWindows 必须包含 32K = 32768');
-  assert.ok(Array.isArray(meta.aiPresets.maxOutputs) && meta.aiPresets.maxOutputs.some((m) => m.tokens === 16384), 'maxOutputs 必须包含 16K');
+  for (const forbiddenKey of ['maxOutputTokens', 'maxTokens', 'maxOutputs', 'maxOutputPresets']) {
+    assert.equal(Object.hasOwn(meta.aiPresets, forbiddenKey), false, `/api/meta aiPresets 不得暴露 ${forbiddenKey}`);
+    assert.equal(Object.hasOwn(meta.aiStatus, forbiddenKey), false, `/api/meta aiStatus 不得暴露 ${forbiddenKey}`);
+  }
   assert.ok(Array.isArray(meta.aiPresets.reasoningEfforts) && meta.aiPresets.reasoningEfforts.some((r) => r.id === 'high'), 'reasoningEfforts 必须包含 high');
 
-  // 2. 保存 1M / 16K / high 现代化配置（不传 temperature），校验落库与返回
+  const presetsRes = await fetch(`${app.baseUrl}/api/ai/presets`);
+  assert.equal(presetsRes.status, 200);
+  const presetsData = await presetsRes.json();
+  for (const forbiddenKey of ['maxOutputTokens', 'maxTokens', 'maxOutputs', 'maxOutputPresets']) {
+    assert.equal(Object.hasOwn(presetsData, forbiddenKey), false, `/api/ai/presets 不得暴露 ${forbiddenKey}`);
+  }
+
+  // 2. 保存 1M / high 现代化配置（即使入参附带旧 maxOutputTokens 也不对外暴露），校验落库与返回
   const savedKey = 'sk-modern-1m-key-202604';
   const createRes = await fetch(`${app.baseUrl}/api/ai/configs`, {
     method: 'POST',
@@ -1197,15 +1215,18 @@ test('第四阶段门禁1B：无 temperature 传输、1M/512K 预设与落库、
   assert.equal(createRes.status, 200);
   const created = await createRes.json();
   assert.equal(created.config.contextWindow, 1048576);
-  assert.equal(created.config.maxOutputTokens, 16384);
+  assert.equal(Object.hasOwn(created.config, 'maxOutputTokens'), false, 'formatAiConfigRow 不得暴露 maxOutputTokens');
+  assert.equal(Object.hasOwn(created.config, 'maxTokens'), false, 'formatAiConfigRow 不得暴露 maxTokens');
   assert.equal(created.config.reasoningEffort, 'high');
   assert.equal(created.aiStatus.contextWindow, 1048576);
-  assert.equal(created.aiStatus.maxOutputTokens, 16384);
+  assert.equal(Object.hasOwn(created.aiStatus, 'maxOutputTokens'), false, 'buildAiStatus 不得暴露 maxOutputTokens');
+  assert.equal(Object.hasOwn(created.aiStatus, 'maxTokens'), false, 'buildAiStatus 不得暴露 maxTokens');
   assert.equal(created.aiStatus.reasoningEffort, 'high');
 
   const metaAfterSave = await (await fetch(`${app.baseUrl}/api/meta`)).json();
   assert.equal(metaAfterSave.aiStatus.contextWindow, 1048576);
-  assert.equal(metaAfterSave.aiStatus.maxOutputTokens, 16384);
+  assert.equal(Object.hasOwn(metaAfterSave.aiStatus, 'maxOutputTokens'), false, '/api/meta aiStatus 保存后不得暴露 maxOutputTokens');
+  assert.equal(Object.hasOwn(metaAfterSave.aiStatus, 'maxTokens'), false, '/api/meta aiStatus 保存后不得暴露 maxTokens');
   assert.equal(metaAfterSave.aiStatus.reasoningEffort, 'high');
 
   // 3. 在线拉取模型列表（POST /api/ai/models）：分别测试 configId（库中密钥）与直传配置
@@ -1291,7 +1312,7 @@ test('第四阶段门禁1B：无 temperature 传输、1M/512K 预设与落库、
   assert.equal(syncRes.status, 200, '当上游对 reasoning_effort 返回 400 时，同步解卦必须自动剥离重试成功');
   const syncData = await syncRes.json();
   assert.equal(syncData.contextWindow, 1048576);
-  assert.equal(syncData.maxOutputTokens, 16384);
+  assert.equal(Object.hasOwn(syncData, 'maxOutputTokens'), false, '解卦响应不得再包含 maxOutputTokens');
   assert.equal(syncData.reasoningEffort, 'high');
   assert.ok(typeof syncData.latencyMs === 'number' && syncData.latencyMs >= 0);
 
@@ -1383,7 +1404,7 @@ test('第四阶段门禁1B：无 temperature 传输、1M/512K 预设与落库、
   const afterAbortCount = (await (await fetch(`${app.baseUrl}/api/readings/${encodeURIComponent(targetChart.chartId)}`)).json()).interpretations.length;
   assert.equal(afterAbortCount, beforeAbortCount, 'SSE 中途停止生成不得将半截文本误写入 ai_interpretations');
 
-  // 9. 全面断言本次捕获的每一条 /chat/completions 请求体均不含过时 temperature 字段
+  // 9. 全面断言本次捕获的每一条 /chat/completions 请求体均不含 temperature / max_tokens / maxOutputTokens
   const chatRequests = mockAi.requests.filter((r) => r.path.includes('/chat/completions'));
   assert.ok(chatRequests.length >= 6, `应捕获足够样本验证协议请求体，实得 ${chatRequests.length}`);
   for (const [idx, reqItem] of chatRequests.entries()) {
@@ -1392,5 +1413,69 @@ test('第四阶段门禁1B：无 temperature 传输、1M/512K 预设与落库、
       false,
       `第 ${idx + 1} 次 /chat/completions 请求体严禁包含过时 temperature 字段，实际 body keys: ${Object.keys(reqItem.body).join(', ')}`
     );
+    assert.equal(
+      Object.hasOwn(reqItem.body, 'max_tokens'),
+      false,
+      `第 ${idx + 1} 次 OpenAI 请求体不得发送 max_tokens，实际 body keys: ${Object.keys(reqItem.body).join(', ')}`
+    );
+    assert.equal(
+      Object.hasOwn(reqItem.body, 'maxOutputTokens'),
+      false,
+      `第 ${idx + 1} 次 OpenAI 请求体不得发送 maxOutputTokens，实际 body keys: ${Object.keys(reqItem.body).join(', ')}`
+    );
+  }
+
+  // 10. 三大协议实发请求体校验：OpenAI 与 Gemini 不发 max_tokens / maxOutputTokens，Anthropic 内部自动补齐协议必填 max_tokens
+  const protoCaptured = [];
+  const protoMock = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      protoCaptured.push({ url: req.url, body: parsed });
+      if (req.url.includes('/v1/messages')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ content: [{ type: 'text', text: '连接正常' }], model: parsed.model }));
+      } else if (req.url.includes('generateContent')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: '连接正常' }] } }] }));
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: '连接正常' } }], model: parsed.model }));
+      }
+    });
+  });
+  await new Promise((r) => protoMock.listen(0, '127.0.0.1', r));
+  const protoUrl = `http://127.0.0.1:${protoMock.address().port}`;
+  try {
+    await providerMod.callAiCompletion(
+      { provider: 'openai', baseUrl: `${protoUrl}/v1`, apiKey: 'sk-p', model: 'gpt-5', maxOutputTokens: 2048 },
+      { messages: [{ role: 'user', content: 'ping' }] }
+    );
+    const oaBody = protoCaptured.at(-1).body;
+    assert.equal(Object.hasOwn(oaBody, 'max_tokens'), false, 'OpenAI 实发请求体不得包含 max_tokens');
+    assert.equal(Object.hasOwn(oaBody, 'maxOutputTokens'), false, 'OpenAI 实发请求体不得包含 maxOutputTokens');
+
+    await providerMod.callAiCompletion(
+      { provider: 'gemini', baseUrl: `${protoUrl}/v1beta`, apiKey: 'gm-p', model: 'gemini-2.5-pro', reasoningEffort: 'medium', maxOutputTokens: 2048 },
+      { messages: [{ role: 'user', content: 'ping' }] }
+    );
+    const gmBody = protoCaptured.at(-1).body;
+    assert.equal(gmBody.generationConfig?.maxOutputTokens, undefined, 'Gemini 实发请求体不得包含 generationConfig.maxOutputTokens');
+    assert.equal(Object.hasOwn(gmBody, 'max_tokens'), false, 'Gemini 实发请求体不得包含 max_tokens');
+
+    await providerMod.callAiCompletion(
+      { provider: 'anthropic', baseUrl: protoUrl, apiKey: 'ak-p', model: 'claude-sonnet-4-5' },
+      { messages: [{ role: 'user', content: 'ping' }] }
+    );
+    assert.equal(protoCaptured.at(-1).body.max_tokens, 16384, 'Anthropic 常规补全必须内部自动补齐协议必填 max_tokens=16384');
+
+    const probe = await providerMod.testAiConnection(
+      { provider: 'anthropic', baseUrl: protoUrl, apiKey: 'ak-p', model: 'claude-sonnet-4-5' }
+    );
+    assert.equal(probe.ok, true);
+    assert.equal(protoCaptured.at(-1).body.max_tokens, 64, 'Anthropic 内部连通探针必须自动补齐 max_tokens=64');
+  } finally {
+    await new Promise((r) => protoMock.close(r));
   }
 });
