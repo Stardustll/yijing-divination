@@ -2,8 +2,8 @@
   <defs>
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#151412"/>
-      <stop offset="55%" stop-color="#1C1A16"/>
-      <stop offset="100%" stop-color="#141311"/>
+      <stop offset="55%" stop-color="#1B1915"/>
+      <stop offset="100%" stop-color="#131210"/>
     </linearGradient>
     <linearGradient id="sealGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#DF6B5A"/>
@@ -18,15 +18,13 @@
       <stop offset="100%" stop-color="#75ABC7" stop-opacity="0"/>
     </radialGradient>
     <filter id="sealShadow" x="-15%" y="-15%" width="130%" height="135%">
-      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.45"/>
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000000" flood-opacity="0.42"/>
     </filter>
   </defs>
 
-  <!-- 宣纸 / 曜墨基底画布与双层书卷边栏 -->
-  <rect x="1" y="1" width="1198" height="318" rx="22" fill="url(#bgGrad)" stroke="#38322A" stroke-width="1.5"/>
+  <rect x="1" y="1" width="1198" height="318" rx="22" fill="url(#bgGrad)" stroke="#363028" stroke-width="1.5"/>
   <rect x="13" y="13" width="1174" height="294" rx="14" fill="none" stroke="#4A4136" stroke-opacity="0.45" stroke-width="1"/>
 
-  <!-- 古典四角折角装饰 -->
   <g stroke="#D86555" stroke-opacity="0.45" stroke-width="2" fill="none" stroke-linecap="round">
     <path d="M 25 42 L 25 25 L 42 25"/>
     <path d="M 1158 25 L 1175 25 L 1175 42"/>
@@ -34,37 +32,35 @@
     <path d="M 1158 295 L 1175 295 L 1175 278"/>
   </g>
 
-  <!-- 右侧先天八卦与二十四节气星盘 -->
-  
   <g aria-hidden="true">
     <circle cx="1054" cy="160" r="124" fill="url(#astroGlow)"/>
-    <circle cx="1054" cy="160" r="114" fill="none" stroke="#9A8F7A" stroke-opacity="0.22" stroke-width="1"/>
-    <circle cx="1054" cy="160" r="96" fill="none" stroke="#9A8F7A" stroke-opacity="0.26" stroke-width="1" stroke-dasharray="2 5"/>
-    <circle cx="1054" cy="160" r="47" fill="none" stroke="#9A8F7A" stroke-opacity="0.24" stroke-width="1"/>
-    <line x1="1156.00" y1="160.00" x2="1168.00" y2="160.00" stroke="#D86555" stroke-opacity="0.62" stroke-width="1.8" stroke-linecap="round"/>
-    <line x1="1159.29" y1="188.21" x2="1164.12" y2="189.51" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1148.40" y1="214.50" x2="1152.73" y2="217.00" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1128.95" y1="234.95" x2="1134.61" y2="240.61" stroke="#9A8F7A" stroke-opacity="0.45" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1108.50" y1="254.40" x2="1111.00" y2="258.73" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1082.21" y1="265.29" x2="1083.51" y2="270.12" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1054.00" y1="262.00" x2="1054.00" y2="274.00" stroke="#D86555" stroke-opacity="0.62" stroke-width="1.8" stroke-linecap="round"/>
-    <line x1="1025.79" y1="265.29" x2="1024.49" y2="270.12" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="999.50" y1="254.40" x2="997.00" y2="258.73" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="979.05" y1="234.95" x2="973.39" y2="240.61" stroke="#9A8F7A" stroke-opacity="0.45" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="959.60" y1="214.50" x2="955.27" y2="217.00" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="948.71" y1="188.21" x2="943.88" y2="189.51" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="952.00" y1="160.00" x2="940.00" y2="160.00" stroke="#D86555" stroke-opacity="0.62" stroke-width="1.8" stroke-linecap="round"/>
-    <line x1="948.71" y1="131.79" x2="943.88" y2="130.49" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="959.60" y1="105.50" x2="955.27" y2="103.00" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="979.05" y1="85.05" x2="973.39" y2="79.39" stroke="#9A8F7A" stroke-opacity="0.45" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="999.50" y1="65.60" x2="997.00" y2="61.27" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1025.79" y1="54.71" x2="1024.49" y2="49.88" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1054.00" y1="58.00" x2="1054.00" y2="46.00" stroke="#D86555" stroke-opacity="0.62" stroke-width="1.8" stroke-linecap="round"/>
-    <line x1="1082.21" y1="54.71" x2="1083.51" y2="49.88" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1108.50" y1="65.60" x2="1111.00" y2="61.27" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1128.95" y1="85.05" x2="1134.61" y2="79.39" stroke="#9A8F7A" stroke-opacity="0.45" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1148.40" y1="105.50" x2="1152.73" y2="103.00" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
-    <line x1="1159.29" y1="131.79" x2="1164.12" y2="130.49" stroke="#9A8F7A" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <circle cx="1054" cy="160" r="114" fill="none" stroke="#8E8573" stroke-opacity="0.22" stroke-width="1"/>
+    <circle cx="1054" cy="160" r="96" fill="none" stroke="#8E8573" stroke-opacity="0.26" stroke-width="1" stroke-dasharray="2 5"/>
+    <circle cx="1054" cy="160" r="47" fill="none" stroke="#8E8573" stroke-opacity="0.24" stroke-width="1"/>
+    <line x1="1156.00" y1="160.00" x2="1168.00" y2="160.00" stroke="#D86555" stroke-opacity="0.65" stroke-width="1.8" stroke-linecap="round"/>
+    <line x1="1158.32" y1="187.95" x2="1163.15" y2="189.25" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1147.53" y1="214.00" x2="1151.86" y2="216.50" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1130.37" y1="236.37" x2="1133.90" y2="239.90" stroke="#8E8573" stroke-opacity="0.45" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1108.00" y1="253.53" x2="1110.50" y2="257.86" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1081.95" y1="264.32" x2="1083.25" y2="269.15" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1054.00" y1="262.00" x2="1054.00" y2="274.00" stroke="#D86555" stroke-opacity="0.65" stroke-width="1.8" stroke-linecap="round"/>
+    <line x1="1026.05" y1="264.32" x2="1024.75" y2="269.15" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1000.00" y1="253.53" x2="997.50" y2="257.86" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="977.63" y1="236.37" x2="974.10" y2="239.90" stroke="#8E8573" stroke-opacity="0.45" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="960.47" y1="214.00" x2="956.14" y2="216.50" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="949.68" y1="187.95" x2="944.85" y2="189.25" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="952.00" y1="160.00" x2="940.00" y2="160.00" stroke="#D86555" stroke-opacity="0.65" stroke-width="1.8" stroke-linecap="round"/>
+    <line x1="949.68" y1="132.05" x2="944.85" y2="130.75" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="960.47" y1="106.00" x2="956.14" y2="103.50" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="977.63" y1="83.63" x2="974.10" y2="80.10" stroke="#8E8573" stroke-opacity="0.45" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1000.00" y1="66.47" x2="997.50" y2="62.14" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1026.05" y1="55.68" x2="1024.75" y2="50.85" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1054.00" y1="58.00" x2="1054.00" y2="46.00" stroke="#D86555" stroke-opacity="0.65" stroke-width="1.8" stroke-linecap="round"/>
+    <line x1="1081.95" y1="55.68" x2="1083.25" y2="50.85" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1108.00" y1="66.47" x2="1110.50" y2="62.14" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1130.37" y1="83.63" x2="1133.90" y2="80.10" stroke="#8E8573" stroke-opacity="0.45" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1147.53" y1="106.00" x2="1151.86" y2="103.50" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+    <line x1="1158.32" y1="132.05" x2="1163.15" y2="130.75" stroke="#8E8573" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
     <g transform="translate(1054,160) rotate(0)"><rect x="-14" y="-60.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-68.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-76.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/></g>
     <g transform="translate(1054,160) rotate(45)"><rect x="-14" y="-60.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="2.4" y="-60.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-68.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-76.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/></g>
     <g transform="translate(1054,160) rotate(90)"><rect x="-14" y="-60.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="2.4" y="-60.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-68.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-76.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="2.4" y="-76.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/></g>
@@ -73,14 +69,13 @@
     <g transform="translate(1054,160) rotate(225)"><rect x="-14" y="-60.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-68.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="2.4" y="-68.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-76.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="2.4" y="-76.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/></g>
     <g transform="translate(1054,160) rotate(270)"><rect x="-14" y="-60.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-68.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="2.4" y="-68.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-76.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/></g>
     <g transform="translate(1054,160) rotate(-45)"><rect x="-14" y="-60.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-68.0" width="28" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="-14" y="-76.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/><rect x="2.4" y="-76.0" width="11.6" height="3.8" rx="1.5" fill="#CFC4AC" fill-opacity="0.72"/></g>
-    <circle cx="1054" cy="160" r="35" fill="none" stroke="#9A8F7A" stroke-opacity="0.32" stroke-width="1" stroke-dasharray="3 4"/>
-    <circle cx="1054" cy="160" r="28" fill="#2A2621" stroke="#9A8F7A" stroke-opacity="0.45" stroke-width="1.2"/>
+    <circle cx="1054" cy="160" r="35" fill="none" stroke="#8E8573" stroke-opacity="0.32" stroke-width="1" stroke-dasharray="3 4"/>
+    <circle cx="1054" cy="160" r="28" fill="#1E1C18" stroke="#8E8573" stroke-opacity="0.45" stroke-width="1.2"/>
     <path d="M 1054 132 A 28 28 0 0 1 1054 188 A 14 14 0 0 1 1054 160 A 14 14 0 0 0 1054 132 Z" fill="#D86555" fill-opacity="0.82"/>
     <circle cx="1054" cy="146" r="4" fill="#D86555" fill-opacity="0.85"/>
-    <circle cx="1054" cy="174" r="4" fill="#2A2621"/>
+    <circle cx="1054" cy="174" r="4" fill="#1E1C18"/>
   </g>
 
-  <!-- 左侧朱砂「易」印章徽标 -->
   <g>
     <circle cx="136" cy="160" r="92" fill="url(#sealAura)"/>
     <circle cx="136" cy="160" r="82" fill="none" stroke="#D86555" stroke-opacity="0.24" stroke-width="1" stroke-dasharray="4 5"/>
@@ -90,52 +85,44 @@
       <rect x="92" y="116" width="88" height="88" rx="9" fill="none" stroke="#FAF4E8" stroke-opacity="0.42" stroke-width="1.2"/>
       <text x="136" y="185" text-anchor="middle" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="72" font-weight="700" fill="#FAF4E8">易</text>
     </g>
-    <text x="136" y="248" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.5" letter-spacing="2.2" fill="#8D8472">CLASSIC · ZERO-DEP</text>
+    <text x="136" y="248" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.5" letter-spacing="2.2" fill="#8E8573">Yijing Divination</text>
   </g>
 
-  <!-- 中部旗舰标题与定位文案 -->
   <g>
-    <!-- Eyebrow 标签胶囊 -->
-    <rect x="256" y="42" width="318" height="28" rx="14" fill="#24211D" stroke="#3D362E" stroke-width="1"/>
+    <rect x="256" y="42" width="346" height="28" rx="14" fill="#1E1C18" stroke="#38322A" stroke-width="1"/>
     <circle cx="273" cy="56" r="3.5" fill="#D86555"/>
-    <text x="285" y="60.5" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="11.2" font-weight="600" letter-spacing="0.6" fill="#D6B06C">ENTERPRISE EDITION · NODE 24 · TAURI 2</text>
+    <text x="285" y="60.5" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="11.2" font-weight="600" letter-spacing="0.5" fill="#D6B06C">Node.js 24+ · Tauri 2 · Android · PWA</text>
 
-    <!-- 双语主标题 -->
     <text x="256" y="124" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="46" font-weight="700" letter-spacing="2" fill="#EDE5D2">易道卷宗</text>
     <line x1="466" y1="88" x2="466" y2="130" stroke="#D86555" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round"/>
-    <text x="484" y="121" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="29" font-weight="600" letter-spacing="0.6" fill="#89BBD5">Yijing Divination</text>
+    <text x="484" y="121" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="29" font-weight="600" letter-spacing="0.6" fill="#75ABC7">Yijing Divination</text>
 
-    <!-- 核心理念标语 -->
-    <text x="256" y="162" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="16.5" font-weight="600" letter-spacing="0.9" fill="#BFB59F">代码管排盘 · 模型管推演 · 古籍管依据 · 验卦促演进</text>
+    <text x="256" y="162" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="16.5" font-weight="600" letter-spacing="0.8" fill="#C2B8A2">起卦、查经文，留一份自己的验卦记录。</text>
+    <text x="256" y="191" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" letter-spacing="0.2" fill="#8E8573">京房纳甲六爻 · 梅花易数 · 周易古筮</text>
 
-    <!-- 英文技术定位副标题 -->
-    <text x="256" y="191" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" letter-spacing="0.2" fill="#8D8472">Zero-Hallucination Classical Divination · AI Strategy Engine · Tauri 2 / Web / Android / Skill</text>
-
-    <!-- 四大能力芯片 -->
     
     <g>
-      <rect x="256" y="220" width="152" height="34" rx="17" fill="#221F1B" stroke="#3A342C" stroke-width="1"/>
+      <rect x="256" y="220" width="148" height="34" rx="17" fill="#1E1C18" stroke="#38322A" stroke-width="1"/>
       <circle cx="273" cy="237" r="4" fill="#D86555"/>
-      <text x="287" y="241.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" font-weight="600" fill="#E2D9C5">零幻觉天文历法</text>
+      <text x="286" y="241.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" font-weight="600" fill="#EDE5D2">本地历法计算</text>
     </g>
     <g>
-      <rect x="420" y="220" width="140" height="34" rx="17" fill="#221F1B" stroke="#3A342C" stroke-width="1"/>
-      <circle cx="437" cy="237" r="4" fill="#75ABC7"/>
-      <text x="451" y="241.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" font-weight="600" fill="#E2D9C5">三派正统排盘</text>
+      <rect x="414" y="220" width="138" height="34" rx="17" fill="#1E1C18" stroke="#38322A" stroke-width="1"/>
+      <circle cx="431" cy="237" r="4" fill="#75ABC7"/>
+      <text x="444" y="241.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" font-weight="600" fill="#EDE5D2">三种排盘方式</text>
     </g>
     <g>
-      <rect x="572" y="220" width="148" height="34" rx="17" fill="#221F1B" stroke="#3A342C" stroke-width="1"/>
-      <circle cx="589" cy="237" r="4" fill="#D6B06C"/>
-      <text x="603" y="241.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" font-weight="600" fill="#E2D9C5">AI 自优化闭环</text>
+      <rect x="562" y="220" width="162" height="34" rx="17" fill="#1E1C18" stroke="#38322A" stroke-width="1"/>
+      <circle cx="579" cy="237" r="4" fill="#D6B06C"/>
+      <text x="592" y="241.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" font-weight="600" fill="#EDE5D2">策略调整与撤回</text>
     </g>
     <g>
-      <rect x="732" y="220" width="154" height="34" rx="17" fill="#221F1B" stroke="#3A342C" stroke-width="1"/>
-      <circle cx="749" cy="237" r="4" fill="#6FB695"/>
-      <text x="763" y="241.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" font-weight="600" fill="#E2D9C5">企业级多租户治理</text>
+      <rect x="734" y="220" width="156" height="34" rx="17" fill="#1E1C18" stroke="#38322A" stroke-width="1"/>
+      <circle cx="751" cy="237" r="4" fill="#6FB695"/>
+      <text x="764" y="241.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" font-weight="600" fill="#EDE5D2">可选跨端同步</text>
     </g>
 
-    <!-- 底部考据基准条 -->
-    <line x1="256" y1="272" x2="886" y2="272" stroke="#352F28" stroke-width="1"/>
-    <text x="256" y="292" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#8D8472">64 卦 384 爻程序校验   ·   大衍 3:7:5:1 数学收敛   ·   原生 SQLite + AES-256-GCM   ·   MIT License</text>
+    <line x1="256" y1="272" x2="890" y2="272" stroke="#302B24" stroke-width="1"/>
+    <text x="256" y="292" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#8E8573">本地排盘无需联网  ·  账号与 AI 服务按需配置  ·  MIT License</text>
   </g>
 </svg>

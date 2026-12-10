@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="252" viewBox="0 0 480 252" role="img" aria-label="易道卷宗 Yijing Divination">
+  <rect x="1" y="1" width="478" height="250" rx="20" fill="#F4EFE5" stroke="#DDD1BC"/>
+  <rect x="12" y="12" width="456" height="228" rx="12" fill="none" stroke="#DDD1BC"/>
+  <rect x="30" y="38" width="68" height="68" rx="13" fill="#A93226"/>
+  <rect x="37" y="45" width="54" height="54" rx="8" fill="none" stroke="#FFFDF9" stroke-width="2"/>
+  <text x="64" y="88" text-anchor="middle" font-family="'Noto Serif SC','Source Han Serif SC','SimSun',serif" font-size="44" fill="#FFFDF9">易</text>
+  <text x="118" y="66" font-family="'Noto Serif SC','Source Han Serif SC','SimSun',serif" font-size="32" font-weight="700" fill="#1D1C1A">易道卷宗</text>
+  <text x="119" y="95" font-family="'Noto Serif SC','Source Han Serif SC','SimSun',serif" font-size="19" fill="#2E5266">Yijing Divination</text>
+  <text x="30" y="144" font-family="'Microsoft YaHei','PingFang SC','Segoe UI',sans-serif" font-size="18" fill="#4B443B">起卦、查经文，</text>
+  <text x="30" y="173" font-family="'Microsoft YaHei','PingFang SC','Segoe UI',sans-serif" font-size="18" fill="#4B443B">留一份自己的验卦记录。</text>
+  <line x1="30" y1="194" x2="450" y2="194" stroke="#DDD1BC"/>
+  <text x="30" y="221" font-family="'Microsoft YaHei','PingFang SC','Segoe UI',sans-serif" font-size="15" fill="#786F62">京房纳甲六爻 · 梅花易数 · 周易古筮</text>
+</svg>

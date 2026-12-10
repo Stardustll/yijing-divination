@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="132" viewBox="0 0 480 132" role="img" aria-label="开源项目调研">
+  <rect x="1" y="1" width="478" height="130" rx="16" fill="#1E1C18" stroke="#363028" stroke-width="1.3"/>
+  <rect x="1" y="22" width="3.6" height="88" rx="1.8" fill="#D86555"/>
+
+  <g transform="translate(20,18)">
+    <rect x="0" y="0" width="28" height="28" rx="8" fill="#2E1E1B"/>
+    <path d="M 8 7.5 H 18.5 A 1.5 1.5 0 0 1 20 9 V 20.5 A 1 1 0 0 1 19 21.5 H 9.5 A 1.5 1.5 0 0 1 8 20 Z" fill="none" stroke="#D86555" stroke-width="1.6"/>
+    <line x1="11" y1="12" x2="17" y2="12" stroke="#D86555" stroke-width="1.4" stroke-linecap="round"/>
+    <line x1="11" y1="16" x2="15.5" y2="16" stroke="#D86555" stroke-width="1.4" stroke-linecap="round"/>
+
+    <text x="38" y="20" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="16" font-weight="700" fill="#EDE5D2">开源项目调研</text>
+    <text x="440" y="20" text-anchor="end" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="14" font-weight="700" fill="#D86555">↗</text>
+
+    <text x="0" y="51" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.2" fill="#C2B8A2">对照已有术数项目、MCP 服务与 Agent Skill。</text>
+    <text x="0" y="71" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.2" fill="#8E8573">记录历法、筮法概率与流派规则的实现差异。</text>
+
+    <circle cx="5" cy="94" r="4" fill="#D86555"/>
+    <text x="15" y="98" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.2" font-weight="600" fill="#C2B8A2">调研笔记</text>
+    <text x="440" y="98" text-anchor="end" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.8" fill="#8E8573">research / projects</text>
+  </g>
+</svg>

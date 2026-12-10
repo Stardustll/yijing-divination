@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="284" viewBox="0 0 960 284" role="img" aria-label="客户端、排盘与数据模块">
+  <rect x="1" y="1" width="958" height="282" rx="20" fill="#141311" stroke="#363028" stroke-width="1.3"/>
+  <text x="22" y="33" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="16" font-weight="700" fill="#EDE5D2">客户端、排盘与数据</text>
+  <text x="190" y="32.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12" fill="#8E8573">共享排盘规则；本地保存记录，按需连接云端</text>
+  <rect x="814" y="14" width="126" height="24" rx="12" fill="#1E1C18" stroke="#38322A" stroke-width="1"/>
+  <text x="877" y="30" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.5" font-weight="600" fill="#75ABC7">Sync Protocol v2</text>
+
+  
+    <g transform="translate(18,54)">
+      <rect x="0" y="0" width="216" height="210" rx="16" fill="#1E1C18" stroke="#38322A" stroke-width="1.2"/>
+      <rect x="18" y="0" width="46" height="3.2" rx="1.6" fill="#75ABC7"/>
+      <rect x="18" y="16" width="84" height="20" rx="10" fill="#1B272E"/>
+      <text x="60" y="30" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="9.8" font-weight="700" fill="#75ABC7">CLIENTS</text>
+      <text x="18" y="60" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="16" font-weight="700" fill="#EDE5D2">使用入口</text>
+      
+        <rect x="14" y="76" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="88.5" r="2.8" fill="#75ABC7"/>
+        <text x="35" y="93" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">Web / PWA 离线工作台</text>
+      
+        <rect x="14" y="107" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="119.5" r="2.8" fill="#75ABC7"/>
+        <text x="35" y="124" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">Tauri 2 桌面端</text>
+      
+        <rect x="14" y="138" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="150.5" r="2.8" fill="#75ABC7"/>
+        <text x="35" y="155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">Android WebView APK</text>
+      
+        <rect x="14" y="169" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="181.5" r="2.8" fill="#75ABC7"/>
+        <text x="35" y="186" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">CLI 与 Agent Skill</text>
+      
+    </g>
+    <g transform="translate(254,54)">
+      <rect x="0" y="0" width="216" height="210" rx="16" fill="#1E1C18" stroke="#38322A" stroke-width="1.2"/>
+      <rect x="18" y="0" width="46" height="3.2" rx="1.6" fill="#6FB695"/>
+      <rect x="18" y="16" width="84" height="20" rx="10" fill="#1A2A23"/>
+      <text x="60" y="30" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="9.8" font-weight="700" fill="#6FB695">GATEWAY</text>
+      <text x="18" y="60" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="16" font-weight="700" fill="#EDE5D2">服务端接口</text>
+      
+        <rect x="14" y="76" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="88.5" r="2.8" fill="#6FB695"/>
+        <text x="35" y="93" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">CORS 白名单 · 413 体积防护</text>
+      
+        <rect x="14" y="107" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="119.5" r="2.8" fill="#6FB695"/>
+        <text x="35" y="124" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">429 滑动窗口双级限流</text>
+      
+        <rect x="14" y="138" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="150.5" r="2.8" fill="#6FB695"/>
+        <text x="35" y="155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">账号登录与角色权限</text>
+      
+        <rect x="14" y="169" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="181.5" r="2.8" fill="#6FB695"/>
+        <text x="35" y="186" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">/api/ready 探针 · 审计备份</text>
+      
+    </g>
+    <g transform="translate(490,54)">
+      <rect x="0" y="0" width="216" height="210" rx="16" fill="#1E1C18" stroke="#38322A" stroke-width="1.2"/>
+      <rect x="18" y="0" width="46" height="3.2" rx="1.6" fill="#D86555"/>
+      <rect x="18" y="16" width="84" height="20" rx="10" fill="#2E1E1B"/>
+      <text x="60" y="30" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="9.8" font-weight="700" fill="#D86555">CORE &amp; DB</text>
+      <text x="18" y="60" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="16" font-weight="700" fill="#EDE5D2">排盘与存储</text>
+      
+        <rect x="14" y="76" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="88.5" r="2.8" fill="#D86555"/>
+        <text x="35" y="93" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">Meeus 节气历法与真太阳时</text>
+      
+        <rect x="14" y="107" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="119.5" r="2.8" fill="#D86555"/>
+        <text x="35" y="124" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">六爻 / 梅花 / 古筮独立核</text>
+      
+        <rect x="14" y="138" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="150.5" r="2.8" fill="#D86555"/>
+        <text x="35" y="155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">64 卦与 384 爻经文</text>
+      
+        <rect x="14" y="169" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="181.5" r="2.8" fill="#D86555"/>
+        <text x="35" y="186" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">SQLite / IndexedDB</text>
+      
+    </g>
+    <g transform="translate(726,54)">
+      <rect x="0" y="0" width="216" height="210" rx="16" fill="#1E1C18" stroke="#38322A" stroke-width="1.2"/>
+      <rect x="18" y="0" width="46" height="3.2" rx="1.6" fill="#D6B06C"/>
+      <rect x="18" y="16" width="84" height="20" rx="10" fill="#2B2418"/>
+      <text x="60" y="30" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="9.8" font-weight="700" fill="#D6B06C">AI &amp; STRATEGY</text>
+      <text x="18" y="60" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="16" font-weight="700" fill="#EDE5D2">解读与策略</text>
+      
+        <rect x="14" y="76" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="88.5" r="2.8" fill="#D6B06C"/>
+        <text x="35" y="93" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">多服务商流式解读</text>
+      
+        <rect x="14" y="107" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="119.5" r="2.8" fill="#D6B06C"/>
+        <text x="35" y="124" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">基于验卦记录生成提案</text>
+      
+        <rect x="14" y="138" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="150.5" r="2.8" fill="#D6B06C"/>
+        <text x="35" y="155" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">可视化手动调整策略</text>
+      
+        <rect x="14" y="169" width="188" height="25" rx="7" fill="#25221D" stroke="#38322A" stroke-width="0.8"/>
+        <circle cx="26" cy="181.5" r="2.8" fill="#D6B06C"/>
+        <text x="35" y="186" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.3" fill="#C2B8A2">提案检索、差异与撤回</text>
+      
+    </g>
+  
+    <g stroke="#8E8573" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="236" y1="159" x2="251" y2="159"/>
+      <polyline points="247,154.5 252,159 247,163.5"/>
+    </g>
+    <g stroke="#8E8573" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="472" y1="159" x2="487" y2="159"/>
+      <polyline points="483,154.5 488,159 483,163.5"/>
+    </g>
+    <g stroke="#8E8573" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="708" y1="159" x2="723" y2="159"/>
+      <polyline points="719,154.5 724,159 719,163.5"/>
+    </g>
+</svg>

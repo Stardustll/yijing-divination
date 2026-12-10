@@ -1,198 +1,144 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="440" viewBox="0 0 1200 440" role="img" aria-label="易道卷宗六大核心特性总览">
-  <rect x="1" y="1" width="1198" height="438" rx="22" fill="#F4EFE6" stroke="#E0D6C4" stroke-width="1.2"/>
-  
-  <g transform="translate(16,14)">
-    <rect x="0" y="0" width="376" height="196" rx="18" fill="#FFFDF8" stroke="#E0D6C4" stroke-width="1.2"/>
-    <!-- 顶部语义色微条 -->
-    <rect x="22" y="0" width="56" height="3.2" rx="1.6" fill="#A93226"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="456" viewBox="0 0 960 456" role="img" aria-label="易道卷宗的排盘、历法与辅助功能">
+  <rect x="1" y="1" width="958" height="454" rx="22" fill="#F4EFE5" stroke="#DDD1BC" stroke-width="1.3"/>
 
-    <!-- 左上图标徽章 -->
-    <g transform="translate(22,22)">
-      <rect x="0" y="0" width="38" height="38" rx="11" fill="#F8ECEA"/>
-      
-        <rect x="9" y="10" width="20" height="3" rx="1.5" fill="#A93226"/>
-        <rect x="9" y="17.5" width="8.5" height="3" rx="1.5" fill="#A93226"/>
-        <rect x="20.5" y="17.5" width="8.5" height="3" rx="1.5" fill="#A93226"/>
-        <rect x="9" y="25" width="20" height="3" rx="1.5" fill="#A93226"/>
+  <!-- Cell 1: 各按各的规则排盘 (Wide 440 x 206) -->
+  <g transform="translate(16,16)">
+    <rect x="0" y="0" width="440" height="206" rx="18" fill="#FFFDF9" stroke="#DFD4C0" stroke-width="1.2"/>
+    <rect x="22" y="0" width="54" height="3.2" rx="1.6" fill="#A93226"/>
+
+    <rect x="22" y="20" width="92" height="24" rx="12" fill="#F8ECEA"/>
+    <text x="68" y="36" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.2" font-weight="700" fill="#A93226">排盘规则</text>
+
+    <text x="22" y="72" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="18.5" font-weight="700" fill="#1D1C1A">各按各的规则排盘</text>
+    <text x="22" y="101" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#4B443B">六爻、梅花易数、周易古筮</text>
+    <text x="22" y="123" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#786F62">本宫六亲、体用生克、朱熹变占法</text>
+    <text x="22" y="145" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#786F62">三种排盘方式分别计算，不混用规则</text>
+
+    <rect x="22" y="164" width="120" height="24" rx="12" fill="#F3ECE0" stroke="#DFD4C0" stroke-width="0.9"/>
+    <text x="82" y="180" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#4B443B">64 卦 384 爻校核</text>
+    <rect x="150" y="164" width="124" height="24" rx="12" fill="#F3ECE0" stroke="#DFD4C0" stroke-width="0.9"/>
+    <text x="212" y="180" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#4B443B">古例回归测试</text>
+
+    <!-- 右侧微缩卦盘示意 -->
+    <g transform="translate(302,20)">
+      <rect x="0" y="0" width="118" height="166" rx="13" fill="#F8F3E8" stroke="#DFD4C0" stroke-width="1"/>
+      <text x="59" y="20" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10" font-weight="700" fill="#A93226">HEXAGRAM</text>
+      <g transform="translate(4,24)"><rect x="14" y="12" width="66" height="6" rx="2.5" fill="#4B443B"/><text x="90" y="18" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="10.5" font-weight="700" fill="#786F62">应</text><rect x="14" y="26" width="29" height="6" rx="2.5" fill="#4B443B"/><rect x="51" y="26" width="29" height="6" rx="2.5" fill="#4B443B"/><rect x="14" y="40" width="66" height="6" rx="2.5" fill="#A93226"/><text x="90" y="46" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="10.5" font-weight="700" fill="#A93226">○</text><rect x="14" y="54" width="66" height="6" rx="2.5" fill="#4B443B"/><text x="90" y="60" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="10.5" font-weight="700" fill="#786F62">世</text><rect x="14" y="68" width="29" height="6" rx="2.5" fill="#4B443B"/><rect x="51" y="68" width="29" height="6" rx="2.5" fill="#4B443B"/><rect x="14" y="82" width="66" height="6" rx="2.5" fill="#4B443B"/></g>
+      <line x1="12" y1="130" x2="106" y2="130" stroke="#E5DCCB" stroke-width="1"/>
+      <text x="59" y="149" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="10.5" font-weight="600" fill="#786F62">六爻 · 梅花 · 古筮</text>
     </g>
-
-    <!-- 右上语义英文微标 -->
-    <rect x="234" y="28" width="120" height="24" rx="12" fill="#F8ECEA"/>
-    <text x="294" y="43.5" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10" font-weight="700" letter-spacing="0.6" fill="#A93226">THREE SCHOOLS</text>
-
-    <!-- 卡片主标题 -->
-    <text x="22" y="88" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="17.5" font-weight="700" fill="#1D1C1A">三派正统 · 严守流派隔离</text>
-
-    <!-- 两行精炼说明 -->
-    <text x="22" y="116" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#504940">京房纳甲六爻、梅花易数与周易古筮独立解算</text>
-    <text x="22" y="137" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#787065">完整落地《增删卜易》《卜筮正宗》与朱熹七法</text>
-
-    <!-- 底部硬核指标双胶囊 -->
-    <rect x="22" y="155" width="146" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="95" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">64 卦 384 爻校核</text>
-
-    <rect x="178" y="155" width="156" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="256" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">6 大古例自动化回归</text>
   </g>
-  <g transform="translate(412,14)">
-    <rect x="0" y="0" width="376" height="196" rx="18" fill="#FFFDF8" stroke="#E0D6C4" stroke-width="1.2"/>
-    <!-- 顶部语义色微条 -->
-    <rect x="22" y="0" width="56" height="3.2" rx="1.6" fill="#2E5266"/>
 
-    <!-- 左上图标徽章 -->
-    <g transform="translate(22,22)">
-      <rect x="0" y="0" width="38" height="38" rx="11" fill="#EBF1F4"/>
-      
-        <circle cx="19" cy="19" r="5" fill="none" stroke="#2E5266" stroke-width="2"/>
-        <ellipse cx="19" cy="19" rx="12" ry="6.5" transform="rotate(-28 19 19)" fill="none" stroke="#2E5266" stroke-width="1.6"/>
-        <circle cx="28.5" cy="13.5" r="2.2" fill="#2E5266"/>
+  <!-- Cell 2: 历法计算 (230 x 206) -->
+  <g transform="translate(470,16)">
+    <rect x="0" y="0" width="230" height="206" rx="18" fill="#FFFDF9" stroke="#DFD4C0" stroke-width="1.2"/>
+    <rect x="20" y="0" width="48" height="3.2" rx="1.6" fill="#2E5266"/>
+
+    <g transform="translate(20,20)">
+      <rect x="0" y="0" width="96" height="24" rx="12" fill="#EBF1F4"/>
+      <text x="48" y="16" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.2" font-weight="700" fill="#2E5266">历法计算</text>
+      <!-- 黄道节气微弧 -->
+      <path d="M 136 22 A 28 16 0 0 1 188 22" fill="none" stroke="#2E5266" stroke-width="1.6" stroke-dasharray="3 3"/>
+      <circle cx="164" cy="14" r="4" fill="#A93226"/>
+      <text x="164" y="32" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="9.5" font-weight="700" fill="#2E5266">315° 立春</text>
     </g>
 
-    <!-- 右上语义英文微标 -->
-    <rect x="234" y="28" width="120" height="24" rx="12" fill="#EBF1F4"/>
-    <text x="294" y="43.5" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10" font-weight="700" letter-spacing="0.6" fill="#2E5266">ASTRONOMY</text>
+    <text x="20" y="72" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="17.5" font-weight="700" fill="#1D1C1A">节气与真太阳时</text>
+    <text x="20" y="101" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.2" fill="#4B443B">Meeus 视黄经求 24 节气</text>
+    <text x="20" y="122" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.2" fill="#786F62">真太阳时 EoT 与早晚子时切换</text>
+    <text x="20" y="143" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.2" fill="#786F62">使用系统加密随机数</text>
 
-    <!-- 卡片主标题 -->
-    <text x="22" y="88" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="17.5" font-weight="700" fill="#1D1C1A">天文历法 · 零幻觉真随机</text>
-
-    <!-- 两行精炼说明 -->
-    <text x="22" y="116" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#504940">Meeus 太阳视黄经精确求解 24 节气与真太阳时</text>
-    <text x="22" y="137" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#787065">CSPRNG 起卦严守大衍 3:7:5:1 与金钱卦概率</text>
-
-    <!-- 底部硬核指标双胶囊 -->
-    <rect x="22" y="155" width="146" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="95" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">立春换年 / 节换月</text>
-
-    <rect x="178" y="155" width="156" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="256" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">早晚子时切换</text>
+    <rect x="20" y="164" width="190" height="24" rx="12" fill="#F3ECE0" stroke="#DFD4C0" stroke-width="0.9"/>
+    <text x="115" y="180" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#4B443B">立春换年 · 十二节换月</text>
   </g>
-  <g transform="translate(808,14)">
-    <rect x="0" y="0" width="376" height="196" rx="18" fill="#FFFDF8" stroke="#E0D6C4" stroke-width="1.2"/>
-    <!-- 顶部语义色微条 -->
-    <rect x="22" y="0" width="56" height="3.2" rx="1.6" fill="#8B6424"/>
 
-    <!-- 左上图标徽章 -->
-    <g transform="translate(22,22)">
-      <rect x="0" y="0" width="38" height="38" rx="11" fill="#F6F0E4"/>
-      
-        <circle cx="12" cy="19" r="3" fill="#8B6424"/>
-        <circle cx="26" cy="13" r="3" fill="#8B6424"/>
-        <circle cx="26" cy="25" r="3" fill="#8B6424"/>
-        <path d="M14.8 17.8 L23.2 14.2 M14.8 20.2 L23.2 23.8" stroke="#8B6424" stroke-width="1.8" stroke-linecap="round"/>
+  <!-- Cell 3: 账号与密钥管理 (230 x 206) -->
+  <g transform="translate(714,16)">
+    <rect x="0" y="0" width="230" height="206" rx="18" fill="#FFFDF9" stroke="#DFD4C0" stroke-width="1.2"/>
+    <rect x="20" y="0" width="48" height="3.2" rx="1.6" fill="#2B6B50"/>
+
+    <g transform="translate(20,20)">
+      <rect x="0" y="0" width="96" height="24" rx="12" fill="#E9F3EE"/>
+      <text x="48" y="16" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.2" font-weight="700" fill="#2B6B50">账号与权限</text>
+      <path d="M 174 3 L 186 7.5 V 15.5 C 186 21 181 25 174 27.5 C 167 25 162 21 162 15.5 V 7.5 Z" fill="#E9F3EE" stroke="#2B6B50" stroke-width="1.6"/>
+      <path d="M 169.5 15.5 L 172.8 18.8 L 179 12.6" fill="none" stroke="#2B6B50" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
 
-    <!-- 右上语义英文微标 -->
-    <rect x="234" y="28" width="120" height="24" rx="12" fill="#F6F0E4"/>
-    <text x="294" y="43.5" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10" font-weight="700" letter-spacing="0.6" fill="#8B6424">AI STRATEGY</text>
+    <text x="20" y="72" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="17.5" font-weight="700" fill="#1D1C1A">账号与密钥管理</text>
+    <text x="20" y="101" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.2" fill="#4B443B">API 密钥加密存储</text>
+    <text x="20" y="122" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.2" fill="#786F62">scrypt 密码哈希与邀请注册</text>
+    <text x="20" y="143" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.2" fill="#786F62">设备、角色权限与操作日志</text>
 
-    <!-- 卡片主标题 -->
-    <text x="22" y="88" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="17.5" font-weight="700" fill="#1D1C1A">多模型 AI 直解 · 自优化闭环</text>
-
-    <!-- 两行精炼说明 -->
-    <text x="22" y="116" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#504940">直连 DeepSeek、OpenAI、Claude、Gemini 等主流模型</text>
-    <text x="22" y="137" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#787065">验卦反馈驱动有界 Diff 提案、定向下发与回滚</text>
-
-    <!-- 底部硬核指标双胶囊 -->
-    <rect x="22" y="155" width="146" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="95" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">SSE 流式直解</text>
-
-    <rect x="178" y="155" width="156" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="256" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">字段级 Diff 审阅</text>
+    <rect x="20" y="164" width="190" height="24" rx="12" fill="#F3ECE0" stroke="#DFD4C0" stroke-width="0.9"/>
+    <text x="115" y="180" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#4B443B">部署时请配置独立主密钥</text>
   </g>
-  <g transform="translate(16,230)">
-    <rect x="0" y="0" width="376" height="196" rx="18" fill="#FFFDF8" stroke="#E0D6C4" stroke-width="1.2"/>
-    <!-- 顶部语义色微条 -->
-    <rect x="22" y="0" width="56" height="3.2" rx="1.6" fill="#2B6B50"/>
 
-    <!-- 左上图标徽章 -->
-    <g transform="translate(22,22)">
-      <rect x="0" y="0" width="38" height="38" rx="11" fill="#E9F3EE"/>
-      
-        <path d="M19 8.5 L28 12.2 V19.5 C28 24.4 24.1 27.9 19 29.8 C13.9 27.9 10 24.4 10 19.5 V12.2 Z" fill="none" stroke="#2B6B50" stroke-width="1.9" stroke-linejoin="round"/>
-        <path d="M15.2 19.2 L18 22 L23.2 16.5" fill="none" stroke="#2B6B50" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Cell 4: 本地存储与可选同步 (326 x 204) -->
+  <g transform="translate(16,236)">
+    <rect x="0" y="0" width="326" height="204" rx="18" fill="#FFFDF9" stroke="#DFD4C0" stroke-width="1.2"/>
+    <rect x="22" y="0" width="52" height="3.2" rx="1.6" fill="#2E5266"/>
+
+    <rect x="22" y="20" width="112" height="24" rx="12" fill="#EBF1F4"/>
+    <text x="78" y="36" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.2" font-weight="700" fill="#2E5266">离线使用</text>
+
+    <text x="22" y="72" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="18" font-weight="700" fill="#1D1C1A">本地用，也能同步</text>
+    <text x="22" y="101" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.4" fill="#4B443B">Web/PWA 离线版与 Tauri 2 桌面端</text>
+    <text x="22" y="122" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.4" fill="#786F62">Android APK 与 Agent Skill</text>
+    <text x="22" y="143" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.4" fill="#786F62">本机存储，云端同步按需配置</text>
+
+    <g transform="translate(22,162)" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.5" font-weight="600" fill="#4B443B">
+      <rect x="0" y="0" width="64" height="24" rx="10" fill="#F3ECE0" stroke="#DFD4C0" stroke-width="0.9"/>
+      <text x="32" y="16" text-anchor="middle">Tauri 2</text>
+      <rect x="72" y="0" width="66" height="24" rx="10" fill="#F3ECE0" stroke="#DFD4C0" stroke-width="0.9"/>
+      <text x="105" y="16" text-anchor="middle">Android</text>
+      <rect x="146" y="0" width="60" height="24" rx="10" fill="#F3ECE0" stroke="#DFD4C0" stroke-width="0.9"/>
+      <text x="176" y="16" text-anchor="middle">PWA</text>
+      <rect x="214" y="0" width="68" height="24" rx="10" fill="#F3ECE0" stroke="#DFD4C0" stroke-width="0.9"/>
+      <text x="248" y="16" text-anchor="middle">Skills</text>
     </g>
-
-    <!-- 右上语义英文微标 -->
-    <rect x="234" y="28" width="120" height="24" rx="12" fill="#E9F3EE"/>
-    <text x="294" y="43.5" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10" font-weight="700" letter-spacing="0.6" fill="#2B6B50">ENTERPRISE</text>
-
-    <!-- 卡片主标题 -->
-    <text x="22" y="88" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="17.5" font-weight="700" fill="#1D1C1A">企业级安全 · 治理与审计</text>
-
-    <!-- 两行精炼说明 -->
-    <text x="22" y="116" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#504940">AES-256-GCM 密钥静态加密、scrypt 与滑动限流</text>
-    <text x="22" y="137" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#787065">多设备会话吊销、RBAC 后台、审计日志与备份</text>
-
-    <!-- 底部硬核指标双胶囊 -->
-    <rect x="22" y="155" width="146" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="95" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">429 / 413 防护</text>
-
-    <rect x="178" y="155" width="156" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="256" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">Docker &amp; Nginx</text>
   </g>
-  <g transform="translate(412,230)">
-    <rect x="0" y="0" width="376" height="196" rx="18" fill="#FFFDF8" stroke="#E0D6C4" stroke-width="1.2"/>
-    <!-- 顶部语义色微条 -->
-    <rect x="22" y="0" width="56" height="3.2" rx="1.6" fill="#A93226"/>
 
-    <!-- 左上图标徽章 -->
-    <g transform="translate(22,22)">
-      <rect x="0" y="0" width="38" height="38" rx="11" fill="#F8ECEA"/>
-      
-        <rect x="8.5" y="11" width="16" height="12" rx="2" fill="none" stroke="#A93226" stroke-width="1.8"/>
-        <line x1="13" y1="26" x2="20" y2="26" stroke="#A93226" stroke-width="1.8" stroke-linecap="round"/>
-        <rect x="21.5" y="15.5" width="8.5" height="13.5" rx="2" fill="#FFFDF8" stroke="#A93226" stroke-width="1.8"/>
-        <circle cx="25.75" cy="26.2" r="0.9" fill="#A93226"/>
+  <!-- Cell 5: AI 解读与策略调整 (Wide 588 x 204) -->
+  <g transform="translate(356,236)">
+    <rect x="0" y="0" width="588" height="204" rx="18" fill="#FFFDF9" stroke="#DFD4C0" stroke-width="1.2"/>
+    <rect x="22" y="0" width="58" height="3.2" rx="1.6" fill="#8B6424"/>
+
+    <rect x="22" y="20" width="132" height="24" rx="12" fill="#F6EFE2"/>
+    <text x="88" y="36" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.2" font-weight="700" fill="#8B6424">AI 与策略</text>
+
+    <text x="22" y="72" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="18.2" font-weight="700" fill="#1D1C1A">解读与策略调整</text>
+    <text x="22" y="101" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.3" fill="#4B443B">AI 解读支持多服务商</text>
+    <text x="22" y="122" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.3" fill="#786F62">可基于验卦记录提案，也可手动调整</text>
+    <text x="22" y="143" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.3" fill="#786F62">应用前查看差异，之后可检索与撤回</text>
+
+    <rect x="22" y="162" width="138" height="24" rx="12" fill="#F3ECE0" stroke="#DFD4C0" stroke-width="0.9"/>
+    <text x="91" y="178" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#4B443B">字段级 Diff 预览</text>
+    <rect x="168" y="162" width="146" height="24" rx="12" fill="#F3ECE0" stroke="#DFD4C0" stroke-width="0.9"/>
+    <text x="241" y="178" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#4B443B">核心排盘规则保留</text>
+
+    <!-- 右侧嵌入式微缩策略 Diff 卡片 -->
+    <g transform="translate(344,20)">
+      <rect x="0" y="0" width="222" height="164" rx="13" fill="#F8F3E8" stroke="#DFD4C0" stroke-width="1"/>
+      <text x="14" y="24" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.8" font-weight="700" fill="#1D1C1A">策略调整示例</text>
+      <rect x="148" y="10" width="62" height="20" rx="10" fill="#F8ECEA"/>
+      <text x="179" y="24" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="10" font-weight="700" fill="#A93226">↺ 撤回</text>
+      <line x1="12" y1="36" x2="210" y2="36" stroke="#E5DCCB" stroke-width="1"/>
+
+      <text x="14" y="56" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.2" fill="#786F62">liuyaoWeights.monthPower</text>
+      <rect x="14" y="63" width="54" height="19" rx="5" fill="#FBEAE8"/>
+      <text x="41" y="76" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.2" font-weight="700" fill="#A93226">- 1.00</text>
+      <text x="77" y="76" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.5" fill="#786F62">→</text>
+      <rect x="92" y="63" width="56" height="19" rx="5" fill="#E7F3EC"/>
+      <text x="120" y="76" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.2" font-weight="700" fill="#246148">+ 1.25</text>
+
+      <text x="14" y="101" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.2" fill="#786F62">casting.useTrueSolarTime</text>
+      <rect x="14" y="108" width="58" height="19" rx="5" fill="#FBEAE8"/>
+      <text x="43" y="121" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.2" font-weight="700" fill="#A93226">- false</text>
+      <text x="80" y="121" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.5" fill="#786F62">→</text>
+      <rect x="95" y="108" width="54" height="19" rx="5" fill="#E7F3EC"/>
+      <text x="122" y="121" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.2" font-weight="700" fill="#246148">+ true</text>
+
+      <text x="14" y="149" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="10.2" font-weight="600" fill="#2B6B50">经文与纳甲规则不参与微调</text>
     </g>
-
-    <!-- 右上语义英文微标 -->
-    <rect x="234" y="28" width="120" height="24" rx="12" fill="#F8ECEA"/>
-    <text x="294" y="43.5" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10" font-weight="700" letter-spacing="0.6" fill="#A93226">MULTI-PLATFORM</text>
-
-    <!-- 卡片主标题 -->
-    <text x="22" y="88" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="17.5" font-weight="700" fill="#1D1C1A">全端原生形态 · 双向云同步</text>
-
-    <!-- 两行精炼说明 -->
-    <text x="22" y="116" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#504940">Tauri 2 无边框桌面端、Android APK 与 PWA 离线版</text>
-    <text x="22" y="137" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#787065">Node 24 原生 SQLite 与浏览器 IndexedDB 增量合并</text>
-
-    <!-- 底部硬核指标双胶囊 -->
-    <rect x="22" y="155" width="146" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="95" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">Win / macOS / Linux</text>
-
-    <rect x="178" y="155" width="156" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="256" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">零外部 npm 依赖</text>
-  </g>
-  <g transform="translate(808,230)">
-    <rect x="0" y="0" width="376" height="196" rx="18" fill="#FFFDF8" stroke="#E0D6C4" stroke-width="1.2"/>
-    <!-- 顶部语义色微条 -->
-    <rect x="22" y="0" width="56" height="3.2" rx="1.6" fill="#2E5266"/>
-
-    <!-- 左上图标徽章 -->
-    <g transform="translate(22,22)">
-      <rect x="0" y="0" width="38" height="38" rx="11" fill="#EBF1F4"/>
-      
-        <rect x="8.5" y="10.5" width="21" height="17" rx="3" fill="none" stroke="#2E5266" stroke-width="1.8"/>
-        <path d="M13.5 16.5 L17 19.5 L13.5 22.5" fill="none" stroke="#2E5266" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
-        <line x1="19.5" y1="22.5" x2="24.5" y2="22.5" stroke="#2E5266" stroke-width="1.9" stroke-linecap="round"/>
-    </g>
-
-    <!-- 右上语义英文微标 -->
-    <rect x="234" y="28" width="120" height="24" rx="12" fill="#EBF1F4"/>
-    <text x="294" y="43.5" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10" font-weight="700" letter-spacing="0.6" fill="#2E5266">AGENT SKILL</text>
-
-    <!-- 卡片主标题 -->
-    <text x="22" y="88" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="17.5" font-weight="700" fill="#1D1C1A">AI Agent Skill 一键装配</text>
-
-    <!-- 两行精炼说明 -->
-    <text x="22" y="116" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#504940">自动扫描本机 9 大主流 AI Harness 工具一键安装</text>
-    <text x="22" y="137" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#787065">自包含便携副本脱离原仓库运行并自动 --selfcheck</text>
-
-    <!-- 底部硬核指标双胶囊 -->
-    <rect x="22" y="155" width="146" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="95" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">Claude / Codex / Cursor</text>
-
-    <rect x="178" y="155" width="156" height="24" rx="12" fill="#F4EEE3" stroke="#DFD4C0" stroke-width="0.9"/>
-    <text x="256" y="170.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#494238">15/15 独立自检</text>
   </g>
 </svg>
