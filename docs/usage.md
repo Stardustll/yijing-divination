@@ -124,6 +124,32 @@ curl -fsS http://127.0.0.1:3864/api/ready
 > [!TIP]
 > 生产环境接入 HTTPS 时，请直接参考 [deploy/nginx.conf.example](../deploy/nginx.conf.example)（已为 `POST /api/ai/interpret` 显式配置 `proxy_buffering off`、`gzip off`、`X-Accel-Buffering: no` 与 `300s` 长超时，防止反向代理缓冲破坏 AI 逐字 SSE 流式输出，并将 `client_max_body_size 2m` 与服务端 2 MiB `413` 防护严格对齐）。
 
+### Docker Hub 自动发布
+
+可以让 GitHub Actions 在正式 GitHub Release 发布后自动构建并推送 Docker 镜像，无需在本机执行 `docker build` 或 `docker push`。
+
+1. 在 [Docker Hub](https://hub.docker.com/) 创建仓库 `yijing-divination`。选择 Public 后，服务器可以匿名拉取；Private 仓库需要服务器使用只读访问令牌登录。
+2. 在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中配置：
+   - **Repository variable** `DOCKERHUB_USERNAME`：Docker Hub 用户名或组织名，使用小写形式。
+   - **Repository secret** `DOCKERHUB_TOKEN`：Docker Hub Access Token，权限选择 Read & Write。令牌只供 Action 登录 Docker Hub，不要提交到仓库或写入 Dockerfile。
+3. 按现有 [Release 工作流](../.github/workflows/release.yml) 创建发行标签并等待 CI 完成。工作流会先创建 Draft Release；检查候选产物后发布正式 Release，随后 `docker-publish.yml` 自动构建并推送：
+   - 稳定版：`<DOCKERHUB_USERNAME>/yijing-divination:<版本号>` 和 `:latest`。
+   - 预发行版：只推送对应版本标签，不更新 `latest`。
+   - 镜像包含 `linux/amd64` 与 `linux/arm64` 两种平台。
+
+镜像推送成功后，在服务器把 Compose 的 `image` 改为自己的 Docker Hub 地址，再拉取运行：
+
+```yaml
+image: 你的DockerHub用户名/yijing-divination:1.0.0
+```
+
+```bash
+docker compose pull yijing-divination
+docker compose up -d --no-build
+```
+
+镜像构建只在 GitHub Release **正式发布**后触发，上传不会自动更新正在运行的服务器。服务器仍需在 `.env` 配置 `YIJING_MASTER_KEY` 与至少 12 位的 `YIJING_ADMIN_PASSWORD`；升级时保留原密钥和 Docker 数据卷。触发定义及固定版本的 Docker Actions 见 [docker-publish.yml](../.github/workflows/docker-publish.yml)。
+
 ### 方式 4：终端 CLI 排盘与企业运维
 
 可通过 `npm run cli -- ...` 或直接运行 `node src/cli.mjs` 调用全部排盘、查经、入库直解、验卦演进与企业运维能力：

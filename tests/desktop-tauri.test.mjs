@@ -383,6 +383,24 @@ test('门禁3A：CI/CD 流水线、根脚本、.gitignore 与前端原生菜单�
     assert.ok(releaseYml.includes(token), `release.yml 缺少必需发行配置：${token}`);
   }
 
+  const dockerPublishYml = readFileSync(join(PROJECT_ROOT, '.github', 'workflows', 'docker-publish.yml'), 'utf8');
+  for (const token of [
+    'types: [published]',
+    'DOCKERHUB_USERNAME',
+    'DOCKERHUB_TOKEN',
+    'yijing-divination:',
+    'platforms: linux/amd64,linux/arm64',
+    'docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130',
+    'docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f',
+    'docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9',
+    'docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8'
+  ]) {
+    assert.ok(dockerPublishYml.includes(token), `docker-publish.yml 缺少必需配置：${token}`);
+  }
+  assert.match(dockerPublishYml, /if \[\[ "\$PRERELEASE" != "true" \]\]/, 'Docker 预发行版本不得覆盖 latest 标签');
+  assert.match(dockerPublishYml, /RELEASE_TAG.*package_version/s, 'Docker 镜像发布前必须核对 release tag 与 package.json 版本');
+  assert.doesNotMatch(dockerPublishYml, /pull_request:/, 'PR 工作流不得获取 Docker Hub 发布凭据');
+
   const appJs = readFileSync(join(PROJECT_ROOT, 'web', 'app.js'), 'utf8');
   assert.ok(appJs.includes('window.__yijingDesktopAction = handleDesktopAction'), 'web/app.js 必须挂载 window.__yijingDesktopAction');
   for (const action of ['view-cast', 'view-workbench', 'view-library', 'view-ledger', 'view-strategy', 'open-ai', 'open-account', 'open-skill-install']) {
