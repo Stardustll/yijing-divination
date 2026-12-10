@@ -878,7 +878,7 @@ mod tests {
 
     #[test]
     fn remote_loopback_acl_allows_window_and_custom_commands() {
-        let mut ctx: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let mut ctx: tauri::Context<tauri::Wry> = tauri::generate_context!(test = true);
         allow_local_remote_app_commands(ctx.runtime_authority_mut());
         let auth = ctx.runtime_authority_mut();
 

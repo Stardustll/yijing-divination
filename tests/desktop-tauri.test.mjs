@@ -157,6 +157,8 @@ test('门禁1A：Tauri 2 工程静态契约、v2 Schema 与 Rust 源码严谨审
     assert.ok(libRs.includes(requiredToken), `lib.rs 缺少必需逻辑标识：${requiredToken}`);
   }
   assert.doesNotMatch(libRs, /window\.eval\(&script\)/, 'Tauri v2 WebviewWindow::eval 接受 impl Into<String>，禁止传 &String 触发 E0277');
+  assert.match(libRs, /pub fn run\(\)[\s\S]*?let mut context = tauri::generate_context!\(\);/, '生产入口必须保留默认 Context，正常嵌入 macOS Info.plist');
+  assert.match(libRs, /fn remote_loopback_acl_allows_window_and_custom_commands\(\)[\s\S]*?tauri::generate_context!\(\s*test\s*=\s*true\s*\)/, 'ACL 测试必须使用 test = true，避免 macOS 重复嵌入 _EMBED_INFO_PLIST');
 });
 
 test('门禁1B：prepare-assets.mjs 生成全套多分辨率图标（PNG/ICO/ICNS）与 app-bundle / runtime 资源', (t) => {
