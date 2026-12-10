@@ -11,7 +11,6 @@ const PROJECT_ROOT = resolve(HERE, '..');
 const WORKSPACE_TEMP_PARENT = resolve(PROJECT_ROOT, '..', 'temp');
 const TAURI_ROOT = join(PROJECT_ROOT, 'packaging', 'tauri');
 const SRC_TAURI_DIR = join(TAURI_ROOT, 'src-tauri');
-const PREPARE_SCRIPT = join(TAURI_ROOT, 'scripts', 'prepare-assets.mjs');
 const LAUNCHER_SCRIPT = join(PROJECT_ROOT, 'packaging', 'desktop', 'launcher.mjs');
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -163,14 +162,18 @@ test('门禁1A：Tauri 2 工程静态契约、v2 Schema 与 Rust 源码严谨审
 test('门禁1B：prepare-assets.mjs 生成全套多分辨率图标（PNG/ICO/ICNS）与 app-bundle / runtime 资源', (t) => {
   const tempDir = createVerifierTempDir('assets');
   const fakeNodeDir = join(tempDir, 'fake-node');
-  const resourcesDir = join(SRC_TAURI_DIR, 'resources');
-  const distDir = join(TAURI_ROOT, 'dist');
-  const hadResources = existsSync(resourcesDir);
-  const hadDist = existsSync(distDir);
-  const backupResourcesDir = join(tempDir, 'backup-resources');
-  const backupDistDir = join(tempDir, 'backup-dist');
-  if (hadResources) cpSync(resourcesDir, backupResourcesDir, { recursive: true });
-  if (hadDist) cpSync(distDir, backupDistDir, { recursive: true });
+  t.after(() => rmSync(tempDir, { recursive: true, force: true }));
+  const project = join(tempDir, 'fixture');
+  const tauri = join(project, 'packaging', 'tauri');
+  const prepare = join(tauri, 'scripts', 'prepare-assets.mjs');
+  const resourcesDir = join(tauri, 'src-tauri', 'resources');
+  const distDir = join(tauri, 'dist');
+  for (const file of ['src', 'web', 'skill', 'package.json', 'packaging/desktop/launcher.mjs',
+    'packaging/scripts/release-policy.mjs', 'packaging/tauri/scripts/prepare-assets.mjs']) {
+    const target = join(project, file);
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(join(PROJECT_ROOT, file), target, { recursive: true });
+  }
 
   mkdirSync(fakeNodeDir, { recursive: true });
   const fakeNodeBin = process.platform === 'win32'
@@ -179,21 +182,13 @@ test('门禁1B：prepare-assets.mjs 生成全套多分辨率图标（PNG/ICO/ICN
   mkdirSync(dirname(fakeNodeBin), { recursive: true });
   writeFileSync(fakeNodeBin, 'fake-portable-node-binary', 'utf8');
 
-  t.after(() => {
-    rmSync(resourcesDir, { recursive: true, force: true });
-    if (hadResources) cpSync(backupResourcesDir, resourcesDir, { recursive: true });
-    rmSync(distDir, { recursive: true, force: true });
-    if (hadDist) cpSync(backupDistDir, distDir, { recursive: true });
-    rmSync(tempDir, { recursive: true, force: true });
-  });
-
   execFileSync(
     process.execPath,
-    [PREPARE_SCRIPT, '--cloud-url', 'https://sync.yijing.test/', '--node-dir', fakeNodeDir],
-    { cwd: PROJECT_ROOT, encoding: 'utf8' }
+    [prepare, '--cloud-url', 'https://sync.yijing.test/', '--node-dir', fakeNodeDir],
+    { cwd: project, encoding: 'utf8' }
   );
 
-  const iconsDir = join(SRC_TAURI_DIR, 'icons');
+  const iconsDir = join(tauri, 'src-tauri', 'icons');
   const pngSpecs = [
     ['32x32.png', 32],
     ['128x128.png', 128],
@@ -259,7 +254,7 @@ test('门禁1B：prepare-assets.mjs 生成全套多分辨率图标（PNG/ICO/ICN
   assert.ok(bootHtml.includes('#F6F1E7') && bootHtml.includes('__yijingShowBootError'), 'dist/index.html 必须含宣纸背景与错误回调');
 
   // 验证 --preserve-staged 不会误删已注入的 runtime 与 app-config.json
-  execFileSync(process.execPath, [PREPARE_SCRIPT, '--preserve-staged'], { cwd: PROJECT_ROOT, encoding: 'utf8' });
+  execFileSync(process.execPath, [prepare, '--preserve-staged'], { cwd: project, encoding: 'utf8' });
   assert.ok(existsSync(stagedNode), '--preserve-staged 不应删除已有 runtime');
   const preservedCfg = JSON.parse(readFileSync(join(bundleDir, 'web', 'app-config.json'), 'utf8'));
   assert.equal(preservedCfg.cloudServerUrl, 'https://sync.yijing.test');
@@ -361,11 +356,11 @@ test('门禁3A：CI/CD 流水线、根脚本、.gitignore 与前端原生菜单�
   const ciYml = readFileSync(join(PROJECT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   for (const token of [
     'tauri-check:',
-    'ubuntu-latest',
-    'windows-latest',
-    'macos-latest',
+    'ubuntu-24.04',
+    'windows-2025',
+    'macos-15',
     'node packaging/tauri/scripts/prepare-assets.mjs',
-    'cargo check --manifest-path packaging/tauri/src-tauri/Cargo.toml'
+    'cargo +1.100.1 check --locked --manifest-path packaging/tauri/src-tauri/Cargo.toml'
   ]) {
     assert.ok(ciYml.includes(token), `ci.yml 缺少必需步骤/配置：${token}`);
   }
@@ -377,7 +372,7 @@ test('门禁3A：CI/CD 流水线、根脚本、.gitignore 与前端原生菜单�
     'target: macos-x64',
     'bundles: dmg',
     'bundles: appimage,deb',
-    'latest-v24.x/SHASUMS256.txt',
+    'uses: ./.github/workflows/ci.yml',
     '--node-dir',
     'build-android:',
     'build-skill:',

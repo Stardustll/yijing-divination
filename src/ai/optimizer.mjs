@@ -611,7 +611,7 @@ export async function runStrategyOptimization(db, {
  */
 export function applyOptimizationProposal(db, runId) {
   const run = db.getOptimizationRun(runId);
-  if (!run) {
+  if (!run || run.scopeType !== 'self') {
     throw new Error(`未找到优化提案 ID: ${runId}`);
   }
   if (run.status === 'applied' && run.appliedStrategyId) {
@@ -657,7 +657,7 @@ export function applyOptimizationProposal(db, runId) {
  */
 export function rejectOptimizationProposal(db, runId) {
   const run = db.getOptimizationRun(runId);
-  if (!run) {
+  if (!run || run.scopeType !== 'self') {
     throw new Error(`未找到优化提案 ID: ${runId}`);
   }
   if (run.status === 'applied') {
@@ -852,6 +852,7 @@ export function applyAdminOptimizationProposal(db, runId, { targetScope, userIds
   if (run.scopeType !== 'admin_cohort') {
     throw new Error(`优化提案 #${runId} 不属于管理员定向优化提案`);
   }
+  if (run.status === 'rolled_back') throw new Error('该提案已回退，请重新生成提案');
   if (run.status === 'applied') {
     return { run, appliedResult: run.metrics?.appliedResult || null };
   }
@@ -875,34 +876,36 @@ export function applyAdminOptimizationProposal(db, runId, { targetScope, userIds
     ? run.metrics.changeSummary.slice(0, 28)
     : `${run.analyzerMode === 'ai' ? 'AI' : '统计'}定向决策优化`;
 
-  const appliedResult = db.applyStrategyToTargetScope({
-    config: validated.config,
-    name: `定向决策 #${run.id} · ${briefTag}`,
-    changeSummary: run.metrics?.changeSummary || `管理员定向策略优化 #${run.id}（变更 ${run.diff.length} 项）`,
-    rationale: run.rationale,
-    evidenceChartIds: run.evidenceChartIds,
-    targetScope: finalScope,
-    userIds: finalUserIds,
-    createdBy: run.analyzerMode === 'ai' ? 'admin-ai-optimizer' : 'admin-stat-optimizer'
+  return db.runInTransaction(() => {
+    const appliedResult = db.applyStrategyToTargetScope({
+      config: validated.config,
+      name: `定向决策 #${run.id} · ${briefTag}`,
+      changeSummary: run.metrics?.changeSummary || `管理员定向策略优化 #${run.id}（变更 ${run.diff.length} 项）`,
+      rationale: run.rationale,
+      evidenceChartIds: run.evidenceChartIds,
+      targetScope: finalScope,
+      userIds: finalUserIds,
+      createdBy: run.analyzerMode === 'ai' ? 'admin-ai-optimizer' : 'admin-stat-optimizer'
+    });
+
+    const primaryStrategyId = appliedResult.globalStrategy?.id
+      ?? appliedResult.appliedStrategies?.[0]?.strategyId
+      ?? null;
+
+    const updatedRun = db.updateOptimizationRun(run.id, {
+      status: 'applied',
+      targetScope: finalScope,
+      selectedUserIds: finalScope === 'selected_users' ? appliedResult.affectedUserIds : run.selectedUserIds,
+      appliedStrategyId: primaryStrategyId,
+      metrics: {
+        ...(run.metrics || {}),
+        appliedResult
+      },
+      resolvedAt: new Date().toISOString()
+    });
+
+    return { run: updatedRun, appliedResult };
   });
-
-  const primaryStrategyId = appliedResult.globalStrategy?.id
-    ?? appliedResult.appliedStrategies?.[0]?.strategyId
-    ?? null;
-
-  const updatedRun = db.updateOptimizationRun(run.id, {
-    status: 'applied',
-    targetScope: finalScope,
-    selectedUserIds: finalScope === 'selected_users' ? appliedResult.affectedUserIds : run.selectedUserIds,
-    appliedStrategyId: primaryStrategyId,
-    metrics: {
-      ...(run.metrics || {}),
-      appliedResult
-    },
-    resolvedAt: new Date().toISOString()
-  });
-
-  return { run: updatedRun, appliedResult };
 }
 
 /**
@@ -920,6 +923,7 @@ export function rejectAdminOptimizationProposal(db, runId) {
   if (run.scopeType !== 'admin_cohort') {
     throw new Error(`优化提案 #${runId} 不属于管理员定向优化提案`);
   }
+  if (run.status === 'rolled_back') throw new Error('该提案已回退，请重新生成提案');
   if (run.status === 'applied') {
     throw new Error('该优化提案已采纳下发，无法驳回');
   }

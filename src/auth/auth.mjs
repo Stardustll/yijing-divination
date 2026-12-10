@@ -79,7 +79,8 @@ export function extractAuthToken(req) {
       const key = pair.slice(0, idx).trim();
       if (key === SESSION_COOKIE_NAME) {
         const val = pair.slice(idx + 1).trim();
-        if (val) return decodeURIComponent(val);
+        // Session cookies are generated as hex; percent-decoding untrusted cookie data is unnecessary.
+        if (/^[0-9a-f]{64}$/.test(val)) return val;
       }
     }
   }

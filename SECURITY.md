@@ -48,7 +48,7 @@
 
 在公网或企业内网部署 `cloud-server` 模式前，请务必逐项核对：
 
-1. **修改默认管理员密码**：首次启动前通过环境变量 `YIJING_ADMIN_PASSWORD` 注入强随机密码，或在启动后第一时间通过「用户中心 → 修改密码」完成改密。
+1. **修改默认管理员密码**：云端模式启动时必须通过 `YIJING_ADMIN_PASSWORD` 提供至少 12 位的强随机密码，并设置 `YIJING_MASTER_KEY`；Web 和桌面的本机默认配置不得当作生产凭据。
 2. **启用 AI 密钥静态加密**：设置高熵 32 字节以上随机字符串作为 `YIJING_MASTER_KEY`，并妥善离线备份该主密钥（丢失主密钥将导致已加密的 `enc:v1:` API Key 无法解密）。
 3. **前置 HTTPS 反向代理**：使用 `deploy/nginx.conf.example` 或 Caddy/Traefik 终结 TLS 1.2/1.3，将应用监听绑定至 `127.0.0.1:3864` 并开启 `YIJING_TRUST_PROXY=1`。
 4. **收紧 CORS 白名单**：在 `.env` 中将 `YIJING_CORS_ORIGINS` 明确限定为实际访问域名。

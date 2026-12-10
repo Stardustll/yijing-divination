@@ -1420,7 +1420,9 @@ export async function divineOffline(options = {}) {
   const categoryObj = data.categoryMap.has(categoryId)
     ? { id: categoryId, name: data.categoryMap.get(categoryId).name }
     : { id: 'general', name: '综合占问' };
-  const mode = ['liuyao', 'meihua', 'zhouyi'].includes(options.mode) ? options.mode : (castStrat.defaultMode || 'liuyao');
+  const modes = ['liuyao', 'meihua', 'zhouyi'];
+  const preferred = castStrat.categoryPreferredMode?.[categoryId];
+  const mode = [options.mode, preferred, castStrat.defaultMode].find(value => modes.includes(value)) || 'liuyao';
   const method = options.method || (options.lines ? 'manual' : options.numbers ? 'numbers' : options.text ? 'text' : (castStrat.defaultMethodByMode?.[mode] || 'coins'));
 
   const calendar = buildOfflineCalendar({

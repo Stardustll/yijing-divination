@@ -7,12 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { hashPassword, hashToken, verifyPassword } from '../src/auth/auth.mjs';
 import { createAppServer } from '../src/server.mjs';
+import { randomUUID } from 'node:crypto';
 import { divine } from '../src/core/divine.mjs';
 import {
   detectHarnesses,
   installSkillToHarnesses,
   uninstallSkillFromHarness
 } from '../src/installer/harness-installer.mjs';
+
+process.env.YIJING_MASTER_KEY = randomUUID();
+process.env.YIJING_ADMIN_PASSWORD = randomUUID();
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = resolve(HERE, '..');
@@ -98,7 +102,7 @@ test('门禁1A：账号安全哈希、登录登出改密与多用户严格隔离
   t.after(async () => {
     await app.close();
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   // 1. 密码哈希独立单元验证
@@ -294,7 +298,7 @@ test('门禁1B：claimLocalData 将本地离线卦录与配置安全合并入账
   t.after(async () => {
     await app.close();
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   // 未登录在 local 空间起 2 卦 + 1 验卦 + 1 AI 配置
@@ -360,7 +364,7 @@ test('门禁1C：POST /api/sync/merge LWW 合并、软删除墓碑传播与 API 
   t.after(async () => {
     await app.close();
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   // 未登录拒绝合并
@@ -600,7 +604,7 @@ test('门禁1D：本地桌面 SQLite ↔ 远程账号服务器真实跨实例双
     await remoteServer.close();
     cleanupDbFiles(localDbPath);
     cleanupDbFiles(remoteDbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   // 校验 cloud-server 与 local-app 能力边界
@@ -646,6 +650,7 @@ test('门禁1D：本地桌面 SQLite ↔ 远程账号服务器真实跨实例双
       remoteUrl,
       mode: 'login',
       account: 'desktop_syncer',
+      claimLocalData: true,
       password: 'SyncPassword#2026',
       syncAiKeys: false
     }
@@ -731,7 +736,7 @@ test('门禁2：本机 Harness Skill 隔离探测、一键安装、脱离自检�
     await cloudApp.close();
     cleanupDbFiles(dbPath);
     cleanupDbFiles(join(workDir, 'cloud.db'));
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   // 1. 模块直调：精准识别已存在 vs 未存在 Harness

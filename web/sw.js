@@ -2,7 +2,8 @@
  * @fileoverview 易道卷宗 PWA 与离线静态资源 Service Worker（跳过所有 /api/* 动态接口）。
  */
 
-const CACHE_NAME = 'yijing-folio-static-v6';
+const CACHE_PREFIX = `yijing-folio:${self.registration.scope}:static:`;
+const CACHE_NAME = CACHE_PREFIX + 'v7';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -10,6 +11,7 @@ const STATIC_ASSETS = [
   './app.js',
   './hexagram-svg.js',
   './local-store.js',
+  './sync-batches.mjs',
   './offline-engine.js',
   './icon.svg',
   './manifest.webmanifest',
@@ -18,6 +20,8 @@ const STATIC_ASSETS = [
   './data/ganzhi-rules.json',
   './data/yongshen-categories.json'
 ];
+
+const cacheable = new Set([...STATIC_ASSETS, './app-config.json'].map(path => new URL(path, self.registration.scope).href));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -30,7 +34,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -40,17 +44,20 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
+  const key = req.mode === 'navigate' && url.pathname === new URL(self.registration.scope).pathname
+    ? self.registration.scope : req.url;
+  if (!cacheable.has(key)) return;
 
   event.respondWith(
     fetch(req)
-      .then((res) => {
+      .then(async (res) => {
         if (res.ok && res.type === 'basic') {
           const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(key, clone).catch(() => {});
         }
         return res;
       })
-      .catch(() => caches.match(req))
+      .catch(() => caches.open(CACHE_NAME).then(cache => cache.match(key)))
   );
 });

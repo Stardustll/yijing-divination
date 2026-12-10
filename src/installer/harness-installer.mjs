@@ -197,6 +197,10 @@ export function bundleSkill(options = {}) {
   cpSync(join(skillDir, 'scripts', 'divine.mjs'), join(outDir, 'scripts', 'divine.mjs'));
   cpSync(join(srcDir, 'cli.mjs'), join(outDir, 'scripts', 'core', 'cli.mjs'));
 
+  if (existsSync(join(srcDir, 'sync', 'sync-engine.mjs'))) {
+    mkdirSync(join(outDir, 'scripts', 'web'), { recursive: true });
+    cpSync(join(projectRoot, 'web', 'sync-batches.mjs'), join(outDir, 'scripts', 'web', 'sync-batches.mjs'));
+  }
   const copiedModules = [];
   for (const mod of [...REQUIRED_SRC_MODULES, ...OPTIONAL_SRC_MODULES]) {
     const srcModDir = join(srcDir, mod);
@@ -311,6 +315,7 @@ function ensureFreshSkillBundle(projectRootOverride) {
     const bundleStamp = getLatestMtimeMs(join(defaultOutDir, 'scripts', 'core', 'cli.mjs'));
     const sourceLatest = Math.max(
       getLatestMtimeMs(join(projectRoot, 'skill')),
+      getLatestMtimeMs(join(projectRoot, 'web', 'sync-batches.mjs')),
       getLatestMtimeMs(join(projectRoot, 'src', 'cli.mjs')),
       ...expectedModules.map((mod) => getLatestMtimeMs(join(projectRoot, 'src', mod)))
     );

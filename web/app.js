@@ -15,6 +15,7 @@ import {
   normalizeServerUrl,
   probeServerHealth,
   saveStoragePrefs,
+  STORAGE_PREFS_KEY,
   syncWithAccountServer
 } from './local-store.js';
 import {
@@ -45,7 +46,7 @@ const VIEW_META = {
 const ADMIN_SCOPE_META = {
   global_default: {
     label: '更新全局默认策略',
-    desc: '更新全局默认策略基线，新注册用户与本地默认排盘将自动继承最新优化版本。'
+    desc: '只更新新账号的初始模板和本地默认策略，不更改任何已有账号（包括管理员）。'
   },
   selected_users: {
     label: '推送至所选用户',
@@ -89,6 +90,7 @@ const AUDIT_ACTION_META = {
   'admin.reading_batch_delete': { label: '批量删卦录', tone: 'danger' },
   'admin.readings_export': { label: '导出所选卦录', tone: 'sync' },
   'admin.strategy_optimize': { label: '生成定向提案', tone: 'strategy' },
+  'admin.strategy_rollback': { label: '回退定向策略', tone: 'strategy' },
   'admin.strategy_apply': { label: '下发定向策略', tone: 'strategy' },
   'admin.backup_export': { label: '全站脱敏备份', tone: 'strategy' },
   'skill.install': { label: '安装 Skill', tone: 'sync' },
@@ -835,7 +837,8 @@ export function notifyRateLimit(retryAfterSec) {
  */
 export function handleAuthExpiredSession() {
   if (!state.storagePrefs.token && !state.storagePrefs.user) return;
-  state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+  state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0 });
+  state.localClient = createLocalDataClient();
   state.accountStats = null;
   state.accountInvitesData = null;
   state.accountSessions = [];
@@ -854,12 +857,18 @@ export function handleAuthExpiredSession() {
  * @returns {Promise<any>} 解析后的 JSON 响应对象。
  */
 export async function apiJson(url, payload, method, opts = {}) {
+  const requestSession = state.storagePrefs.token;
   const httpMethod = method || (payload === undefined ? 'GET' : 'POST');
   const headers = { Accept: 'application/json' };
   const isAbsolute = /^https?:\/\//i.test(url);
+  const sameAccountServer = !state.storagePrefs.accountServer || state.storagePrefs.accountServer === window.location.origin;
   const authToken = opts.token !== undefined
     ? opts.token
-    : (!isAbsolute && !state.serverSyncState?.connected ? state.storagePrefs.token : '');
+    : (!isAbsolute && sameAccountServer && !state.serverSyncState?.connected ? state.storagePrefs.token : '');
+  if (authToken && state.storagePrefs.accountServer
+      && new URL(url, window.location.href).origin !== new URL(state.storagePrefs.accountServer).origin) {
+    throw new Error('账号服务器与请求地址不一致，请检查云端地址后重试');
+  }
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
@@ -904,7 +913,7 @@ export async function apiJson(url, payload, method, opts = {}) {
     }
     if (res.status === 401) {
       const isAuthEntry = /\/api\/auth\/(login|register)/.test(url);
-      if (!isAuthEntry && !opts.skipAuthReset) {
+      if (!isAuthEntry && !opts.skipAuthReset && state.storagePrefs.token === requestSession) {
         handleAuthExpiredSession();
       }
       const err = new Error(isAuthEntry ? (data.error || '用户名或密码错误') : '登录凭证已失效，请重新登录');
@@ -918,6 +927,7 @@ export async function apiJson(url, payload, method, opts = {}) {
     err.data = data;
     throw err;
   }
+  if (!ct.includes('application/json')) throw new Error('服务端没有返回 JSON，请检查 API 地址与反向代理配置');
   return data;
 }
 
@@ -1178,6 +1188,7 @@ export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = 
     return { ok: true, pushed: 0, pulled: 0 };
   }
 
+  const syncSession = state.storagePrefs.token;
   state.connection.autoSyncing = true;
   updateConnectionStatusUi();
   try {
@@ -1190,18 +1201,29 @@ export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = 
       state.storagePrefs = saveStoragePrefs({ lastSyncedAt: syncedAt, pendingSyncCount: 0 });
     } else if (state.storagePrefs.token) {
       const base = state.backendAvailable ? '' : state.cloudServerUrl;
+      const token = state.storagePrefs.token;
       const res = await syncWithAccountServer({
         localClient: state.localClient,
         serverUrl: base,
         token: state.storagePrefs.token,
         since: '',
+        pullSince: state.storagePrefs.lastSyncedAt,
         syncAiKeys: state.storagePrefs.syncAiKeys,
         maxRetries: 3
       });
       stats = res.stats || stats;
-      state.storagePrefs = loadStoragePrefs();
+      if (state.storagePrefs.token === token) {
+        state.storagePrefs.lastSyncedAt = res.serverTime;
+        state.storagePrefs.pendingSyncCount = 0;
+      }
     }
 
+    if (state.storagePrefs.token === syncSession && (isDesktopRemote || isOfflineCloud)) {
+      state.activeStrategy = isDesktopRemote
+        ? (await apiJson('/api/strategy/current')).strategy
+        : await state.localClient.getActiveStrategy();
+      if (state.activeView === 'strategy') await loadStrategyCenter();
+    }
     if (toastOnSuccess && (stats.pushed > 0 || stats.pulled > 0 || reason === 'recover')) {
       showToast('网络恢复，离线暂存数据已自动同步至云端');
     }
@@ -1210,7 +1232,7 @@ export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = 
     }
     return { ok: true, pushed: stats.pushed || 0, pulled: stats.pulled || 0 };
   } catch (err) {
-    if (err.status === 401) handleAuthExpiredSession();
+    if (err.status === 401 && state.storagePrefs.token === syncSession) handleAuthExpiredSession();
     else if (err.status === 429) notifyRateLimit(err.retryAfterSec || 10);
     return { ok: false, pushed: 0, pulled: 0 };
   } finally {
@@ -1564,6 +1586,7 @@ export function switchWorkbenchTab(tabId) {
  * @returns {void}
  */
 export function switchStrategyTab(tabId) {
+  if (tabId === 'skill' && !state.supportsLocalHarnessInstall) tabId = 'optimize';
   state.strategyTab = tabId;
   document.querySelectorAll('[data-strategy-tab]').forEach((btn) => {
     const active = btn.dataset.strategyTab === tabId;
@@ -2250,13 +2273,14 @@ export async function openAccountDrawer(options = {}) {
   const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
   if ((state.backendAvailable || base) && (state.storagePrefs.user || isDesktop)) {
     try {
-      const meRes = await apiJson(`${base}/api/auth/me`, undefined, 'GET', { skipAuthReset: true });
+      const meRes = await apiJson(`${base}/api/auth/me`, undefined, 'GET', { token: state.storagePrefs.token, skipAuthReset: true });
       if (meRes.authenticated && meRes.user) {
         state.storagePrefs = saveStoragePrefs({ user: meRes.user });
         state.accountStats = meRes.stats || null;
         if (meRes.policy) state.authPolicy = meRes.policy;
       } else if (!meRes.sync?.connected && (state.storagePrefs.token || state.storagePrefs.user)) {
-        state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+        state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0 });
+        state.localClient = createLocalDataClient();
         state.accountStats = null;
       }
       if (meRes.sync) state.serverSyncState = meRes.sync;
@@ -2392,6 +2416,7 @@ export async function handleAuthSubmit(evt) {
     if (isDesktop && cloudUrl) {
       const res = await apiJson('/api/sync/connect', {
         remoteUrl: cloudUrl,
+        claimLocalData,
         mode: state.authMode,
         account: isReg ? undefined : account,
         username: isReg ? username : undefined,
@@ -2406,10 +2431,17 @@ export async function handleAuthSubmit(evt) {
       if (res.pendingApproval) {
         pendingResult = res;
       } else {
-        const syncedAt = res.serverTime || res.sync?.lastSyncedAt || new Date().toISOString();
-        state.serverSyncState = res.sync || { connected: true, remoteUrl: cloudUrl, user: res.user, lastSyncedAt: syncedAt };
+        if (!res.sync?.connected || !res.sync.user?.id || !res.sync.remoteUrl || !res.serverTime) {
+          throw new Error('桌面同步未返回有效的账号绑定回执');
+        }
+        const syncedAt = res.serverTime;
+        state.serverSyncState = res.sync;
+        const accountServer = res.sync.remoteUrl;
+        const user = res.sync.user;
+        state.localClient = createLocalDataClient(accountServer, user.id);
         state.storagePrefs = saveStoragePrefs({
-          user: res.user || res.sync?.user || null,
+          accountServer,
+          user,
           token: '',
           lastSyncedAt: syncedAt,
           pendingSyncCount: 0
@@ -2437,28 +2469,25 @@ export async function handleAuthSubmit(evt) {
       } else {
         const token = res.token || '';
         const user = res.user || null;
-        state.storagePrefs = saveStoragePrefs({ token, user });
+        if (!token || !user?.id) throw new Error('登录服务未返回有效会话');
+        const accountServer = base || window.location.origin;
+        state.localClient = createLocalDataClient(accountServer, user.id);
+        state.storagePrefs = saveStoragePrefs({ token, user, accountServer, pendingSyncCount: 0, lastSyncedAt: '' });
 
         let syncNote = '';
-        if (!isDesktop && (claimLocalData || !state.backendAvailable)) {
-          const localExport = await state.localClient.exportAllForSync({ since: '', syncAiKeys: state.storagePrefs.syncAiKeys });
-          const hasLocalPayload = localExport.readings.length > 0
-            || localExport.verifications.length > 0
-            || localExport.interpretations.length > 0
-            || localExport.aiConfigs.length > 0;
-          if (hasLocalPayload || !state.backendAvailable) {
-            const synced = await syncWithAccountServer({
-              localClient: state.localClient,
-              serverUrl: base,
-              token,
-              since: '',
-              syncAiKeys: state.storagePrefs.syncAiKeys
-            });
-            state.storagePrefs = loadStoragePrefs();
-            syncNote = synced.stats.pushed > 0 ? `，已自动合并 ${synced.stats.pushed} 条本机暂存记录` : '';
-          } else {
-            state.storagePrefs = saveStoragePrefs({ pendingSyncCount: 0 });
+        if (!isDesktop) {
+          if (claimLocalData) {
+            const guest = await createLocalDataClient().exportAllForSync({ syncAiKeys: state.storagePrefs.syncAiKeys });
+            await state.localClient.applyRemoteSyncChanges(guest, { syncAiKeys: state.storagePrefs.syncAiKeys });
           }
+          const synced = await syncWithAccountServer({
+            localClient: state.localClient,
+            serverUrl: base,
+            token,
+            syncAiKeys: state.storagePrefs.syncAiKeys
+          });
+          if (state.storagePrefs.token === token) state.storagePrefs.lastSyncedAt = synced.serverTime;
+          syncNote = synced.stats.pushed > 0 ? `，已合并 ${synced.stats.pushed} 条本机记录` : '';
         }
         showToast(`欢迎，${user?.displayName || user?.username || '易友'}${syncNote}`);
       }
@@ -2600,7 +2629,7 @@ export async function handleImportAccountData(file) {
       const res = await apiJson(`${base}/api/account/import`, parsed, 'POST', { token: state.storagePrefs.token });
       const imp = res.imported || {};
       showToast(`导入合并成功：卦录 ${imp.readings ?? 0} 条 / 验卦 ${imp.verifications ?? 0} 条 / 解卦 ${imp.interpretations ?? 0} 条`);
-      const meRes = await apiJson(`${base}/api/auth/me`, undefined, 'GET', { skipAuthReset: true }).catch(() => null);
+      const meRes = await apiJson(`${base}/api/auth/me`, undefined, 'GET', { token: state.storagePrefs.token, skipAuthReset: true }).catch(() => null);
       if (meRes?.stats) {
         state.accountStats = meRes.stats;
         renderAccountOverviewPanel();
@@ -2649,7 +2678,7 @@ export async function handleClearAccountData() {
     );
     const clr = res.cleared || {};
     showToast(`已清空个人数据（卦录 ${clr.readings ?? 0} 条 / 验卦 ${clr.verifications ?? 0} 条）`);
-    const meRes = await apiJson(`${base}/api/auth/me`, undefined, 'GET', { skipAuthReset: true }).catch(() => null);
+    const meRes = await apiJson(`${base}/api/auth/me`, undefined, 'GET', { token: state.storagePrefs.token, skipAuthReset: true }).catch(() => null);
     if (meRes?.stats) state.accountStats = meRes.stats;
     renderAccountOverviewPanel();
     scheduleAutoSync('clear-data');
@@ -2690,7 +2719,8 @@ export async function handleSelfDeleteAccount() {
       'DELETE',
       { token: state.storagePrefs.token }
     );
-    state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+    state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0 });
+    state.localClient = createLocalDataClient();
     state.serverSyncState = null;
     state.accountStats = null;
     state.accountInvitesData = null;
@@ -2942,7 +2972,7 @@ export async function handleExportAccountData() {
 
     if (activeUser && (state.backendAvailable || base) && state.connection.online) {
       const headers = { Accept: 'application/json' };
-      if (state.storagePrefs.token && !state.serverSyncState?.connected) {
+      if (state.storagePrefs.token && !state.serverSyncState?.connected && new URL(base || window.location.origin).origin === new URL(state.storagePrefs.accountServer || window.location.origin).origin) {
         headers.Authorization = `Bearer ${state.storagePrefs.token}`;
       }
       const res = await fetch(`${base}/api/account/export`, {
@@ -2993,31 +3023,20 @@ export async function handleAuthLogout() {
     if (state.backendAvailable && state.serverSyncState?.connected) {
       await apiJson('/api/sync/disconnect', {});
       state.serverSyncState = null;
-    } else if (state.storagePrefs.token) {
-      const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
-      await apiJson(`${base}/api/auth/logout`, {}, 'POST', { token: state.storagePrefs.token });
+    } else if (state.storagePrefs.token || state.storagePrefs.user) {
+      const base = state.backendAvailable ? '' : (state.cloudServerUrl || state.storagePrefs.accountServer || '');
+      await apiJson(`${base}/api/auth/logout`, {}, 'POST', { token: state.storagePrefs.token, skipAuthReset: true });
     }
-  } catch {
-    // 离线状态下直接清除本地会话令牌
+  } catch (err) {
+    if (err.status !== 401) {
+      showToast('未能确认退出。请在恢复连接后重试，再将设备交给其他人。');
+      return;
+    }
   }
 
-  state.storagePrefs = saveStoragePrefs({ token: '', user: null });
-  state.accountStats = null;
-  state.accountInvitesData = null;
-  state.accountSessions = [];
-  state.aiConfigsLoaded = false;
-  resetAdminRuntimeState();
-  if (isBrowserStorageMode()) {
-    state.activeStrategy = await state.localClient.getActiveStrategy();
-  } else {
-    const currentRes = await apiJson('/api/strategy/current');
-    state.activeStrategy = currentRes.strategy || currentRes;
-  }
-  refreshAccountStatus();
-  await loadAiConfigs();
-  if (state.activeView === 'ledger') await loadLedgerReadings();
-  else if (state.activeView === 'strategy') await loadStrategyCenter();
-  showToast('已退出登录，本机记录已妥善保留');
+  state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0 });
+  // 重新载入后不保留前一账号的工作台、AI 对话或后台未完成的请求。
+  window.location.reload();
 }
 
 /* ==========================================================================
@@ -3029,16 +3048,11 @@ export async function handleAuthLogout() {
  * @returns {Promise<void>}
  */
 export async function loadSkillHarnesses() {
+  if (!state.supportsLocalHarnessInstall) return;
   const listEl = document.getElementById('skill-harness-list');
   const noticeEl = document.getElementById('skill-platform-notice');
   const btnAll = document.getElementById('btn-skill-install-detected');
   const btnSel = document.getElementById('btn-skill-install-selected');
-
-  if (!state.backendAvailable) {
-    state.skillData = { supported: false, reason: '纯浏览器离线 / 手机端模式无法直接写入本机文件系统，请在桌面/本地 Node 运行版中使用一键安装，或复制下方 CLI 命令在终端运行。' };
-    renderSkillHarnessPanel();
-    return;
-  }
 
   listEl.innerHTML = '<div class="ai-empty-hint">正在扫描本机 AI Harness 目录…</div>';
   noticeEl.classList.add('is-hidden');
@@ -3132,6 +3146,7 @@ export function renderSkillHarnessPanel() {
  * @returns {Promise<void>}
  */
 export async function installSkillTargets({ targets, customDir = '' } = {}) {
+  if (!state.supportsLocalHarnessInstall) return;
   const resultEl = document.getElementById('skill-action-result');
   resultEl.classList.remove('is-hidden');
   resultEl.textContent = '正在打包自包含 Skill 并执行独立 `--selfcheck` 验证…';
@@ -3165,6 +3180,7 @@ export async function installSkillTargets({ targets, customDir = '' } = {}) {
  * @returns {Promise<void>}
  */
 export async function uninstallSkillTarget(targetId) {
+  if (!state.supportsLocalHarnessInstall) return;
   const resultEl = document.getElementById('skill-action-result');
   resultEl.classList.remove('is-hidden');
   resultEl.textContent = `正在卸载 ${targetId} 中的 Skill…`;
@@ -3866,7 +3882,7 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
     }
 
     const reqHeaders = { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' };
-    if (state.storagePrefs.token && !state.serverSyncState?.connected) {
+    if (state.storagePrefs.token && !state.serverSyncState?.connected && (!state.storagePrefs.accountServer || state.storagePrefs.accountServer === window.location.origin)) {
       reqHeaders.Authorization = `Bearer ${state.storagePrefs.token}`;
     }
     const res = await fetch('/api/ai/interpret', {
@@ -5106,12 +5122,18 @@ export function renderStrategyControlSection() {
     + `<p class="box-hint" style="margin:6px 0 0;">以下易学根基受代码层安全护栏硬性锁死，AI 策略优化器绝不触碰古法红线：</p>`
     + `<ol class="immutable-laws-list">${laws.map((law) => `<li>${escapeHtml(law)}</li>`).join('')}</ol>`;
 
+  const deliveryHint = document.getElementById('strategy-delivery-hint');
+  deliveryHint.textContent = getActiveUser()
+    ? '这里是个人提案。管理员下发不会新增个人提案，请到「策略版本」查看当前生效版本。'
+    : '当前显示本机数据。要查看管理员下发的策略，请先登录目标账号，再查看「策略版本」。';
   const runsEl = document.getElementById('optimization-runs-list');
   if (!state.optimizationRuns.length) {
-    runsEl.innerHTML = '<div class="ai-empty-hint">尚无策略优化诊断记录。完成至少 1 条验卦反馈后，点击上方「生成 AI 诊断优化提案」即可获得带字段级 Diff 对照的针对性优化方案。</div>';
+    runsEl.innerHTML = state.analytics?.verifiedCount > 0
+      ? '<div class="ai-empty-hint">已有验卦反馈。点击「生成 AI 诊断优化提案」，可先查看建议，不会自动应用。</div>'
+      : '<div class="ai-empty-hint">还没有可用于优化的验卦反馈。<button type="button" class="link-btn btn-open-feedback-ledger">去卦簿填写反馈</button></div>';
   } else {
     runsEl.innerHTML = state.optimizationRuns.map((run) => {
-      const statusText = run.status === 'applied' ? '已采纳生效' : run.status === 'rejected' ? '已驳回' : '待审阅提案';
+      const statusText = run.status === 'applied' ? (run.appliedStrategyId === strat?.id ? '当前生效' : '已采纳 · 历史版本') : run.status === 'rejected' ? '已驳回' : '待审阅提案';
       const statusCls = run.status === 'applied' ? 'is-accurate' : run.status === 'rejected' ? 'is-inaccurate' : 'is-partial';
       const diffs = Array.isArray(run.diff) ? run.diff : [];
       const evidenceIds = Array.isArray(run.evidenceChartIds) ? run.evidenceChartIds : [];
@@ -5155,7 +5177,9 @@ export function renderStrategyControlSection() {
             + `<button type="button" class="btn-primary-sm btn-apply-proposal">采纳生效</button>`
             + `<button type="button" class="btn-ghost btn-reject-proposal">驳回提案</button>`
             + `</div>`
-          : '')
+          : run.status === 'applied'
+            ? '<button type="button" class="btn-outline btn-review-versions">查看策略版本与回退</button>'
+            : '')
         + `</div>`
         + `</article>`;
     }).join('');
@@ -5769,7 +5793,7 @@ export async function runAdminBatchUserAction(userIds, action, extra = {}) {
 export async function handleAdminExportSingleUser(userId, username) {
   try {
     const headers = { Accept: 'application/json' };
-    if (state.storagePrefs.token && !state.serverSyncState?.connected) {
+    if (state.storagePrefs.token && !state.serverSyncState?.connected && (!state.storagePrefs.accountServer || state.storagePrefs.accountServer === window.location.origin)) {
       headers.Authorization = `Bearer ${state.storagePrefs.token}`;
     }
     const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/export`, {
@@ -6017,7 +6041,7 @@ export async function handleAdminExportBackup() {
   btn.textContent = '正在导出备份…';
   try {
     const headers = { Accept: 'application/json' };
-    if (state.storagePrefs.token && !state.serverSyncState?.connected) {
+    if (state.storagePrefs.token && !state.serverSyncState?.connected && (!state.storagePrefs.accountServer || state.storagePrefs.accountServer === window.location.origin)) {
       headers.Authorization = `Bearer ${state.storagePrefs.token}`;
     }
     const res = await fetch('/api/admin/backup', {
@@ -6362,8 +6386,8 @@ export function renderAdminOptimizations() {
   const userMap = new Map(state.admin.users.map((u) => [u.id, u]));
 
   listEl.innerHTML = runs.map((run) => {
-    const statusText = run.status === 'applied' ? '已下发生效' : run.status === 'rejected' ? '已驳回' : '待审阅提案';
-    const statusCls = run.status === 'applied' ? 'is-accurate' : run.status === 'rejected' ? 'is-inaccurate' : 'is-partial';
+    const statusText = run.status === 'rolled_back' ? '已回退' : run.status === 'applied' ? (run.targetScope === 'global_default' ? '默认模板已更新' : '服务端已下发') : run.status === 'rejected' ? '已驳回' : '待审阅提案';
+    const statusCls = run.status === 'rolled_back' ? '' : run.status === 'applied' ? 'is-accurate' : run.status === 'rejected' ? 'is-inaccurate' : 'is-partial';
     const diffs = Array.isArray(run.diff) ? run.diff : [];
     const evidenceIds = Array.isArray(run.evidenceChartIds)
       ? run.evidenceChartIds
@@ -6409,9 +6433,9 @@ export function renderAdminOptimizations() {
       + `</div>`
       + `<div class="admin-opt-meta-strip">`
       + `<span><strong>分析样本：</strong>${escapeHtml(sampleCount)} 条已验卦${escapeHtml(accText)}${escapeHtml(avgScoreText)}</span>`
-      + `<span><strong>选定用户：</strong>${userNames.length ? escapeHtml(userNames.join('、')) : '全站范围'}</span>`
+      + `<span><strong>提案所选用户：</strong>${userNames.length ? escapeHtml(userNames.join('、')) : '未按用户勾选'}</span>`
       + (operatorText ? `<span><strong>操作管理员：</strong>${escapeHtml(operatorText)}</span>` : '')
-      + (appliedAffected ? `<span><strong>已下发更新：</strong>${escapeHtml(appliedAffected)} 位用户</span>` : '')
+      + (Number.isInteger(appliedAffected) ? `<span><strong>下发时更改的已有账号：</strong>${appliedAffected} 位${scopeKey === 'global_default' ? '（仅更新默认模板）' : '（非设备签收数）'}</span>` : '')
       + `</div>`
       + (run.diagnosisMarkdown ? `<div class="md-body" style="margin-bottom:9px;">${renderSafeMarkdown(run.diagnosisMarkdown)}</div>` : '')
       + (run.rationale ? `<p class="box-hint" style="margin:0 0 8px;">核心诊断依据：${escapeHtml(run.rationale)}</p>` : '')
@@ -6429,7 +6453,9 @@ export function renderAdminOptimizations() {
           + `<button type="button" class="btn-primary-sm btn-admin-apply-proposal">采纳并下发生效</button>`
           + `<button type="button" class="btn-ghost btn-admin-reject-proposal">驳回提案</button>`
           + `</div>`
-        : '')
+        : run.status === 'applied'
+          ? '<button type="button" class="btn-outline btn-admin-rollback-proposal">回退本次下发</button>'
+          : '')
       + `</div>`
       + `</article>`;
   }).join('');
@@ -6528,7 +6554,7 @@ export async function runAdminDecisionOptimize(apply) {
     if (apply && res.appliedResult) {
       const affected = res.appliedResult.affectedUserCount ?? 0;
       const scopeLabel = ADMIN_SCOPE_META[res.appliedResult.targetScope || targetScope]?.label || targetScope;
-      statusEl.textContent = `已完成定向分析（样本 ${sampleCount} 例，调整 ${diffLen} 项参数）并按「${scopeLabel}」下发生效${affected ? `（更新 ${affected} 位用户）` : ''}。`;
+      statusEl.textContent = `已完成定向分析（样本 ${sampleCount} 例，调整 ${diffLen} 项参数）并按「${scopeLabel}」下发生效（已有账号 ${affected} 位变更）。`;
       showToast('定向决策优化已下发生效');
     } else {
       statusEl.textContent = `定向决策提案 #${res.run?.id ?? ''} 已生成（分析 ${sampleCount} 条已验样本，提出 ${diffLen} 项参数调整），请在下方审阅 Diff 后采纳下发或驳回。`;
@@ -7226,22 +7252,45 @@ export function bindAdminEvents() {
     const runId = Number(card.dataset.adminRunId);
     const run = state.admin.optimizations.find((r) => Number(r.id) === runId);
 
+    const rollbackBtn = evt.target.closest('.btn-admin-rollback-proposal');
+    if (rollbackBtn) {
+      const scope = ADMIN_SCOPE_META[run?.targetScope]?.label || '原下发范围';
+      if (!await openConfirmDialog({
+        title: `回退定向决策 #${runId}？`,
+        message: `将「${scope}」恢复到本次下发前各自的策略版本。`,
+        detail: '不会删除卦录或历史策略。若任一目标已切换版本，本次操作不会修改任何目标。',
+        confirmText: '确认回退', danger: true
+      })) return;
+      rollbackBtn.disabled = true;
+      try {
+        await apiJson(`/api/admin/strategy/optimizations/${runId}/rollback`, {});
+      } catch (err) {
+        showToast(`回退失败：${err.message}`);
+        rollbackBtn.disabled = false;
+        return;
+      }
+      try {
+        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminOptimizations()]);
+        const current = await apiJson('/api/strategy/current');
+        state.activeStrategy = current.strategy || current;
+        refreshHeaderStatus();
+        showToast(`定向决策 #${runId} 已回退`);
+      } catch {
+        showToast('回退已完成，刷新页面即可查看最新状态');
+      }
+      return;
+    }
+
     if (evt.target.closest('.btn-admin-apply-proposal')) {
       const btn = evt.target.closest('.btn-admin-apply-proposal');
       btn.disabled = true;
       btn.textContent = '下发中…';
       try {
-        const targetScope = run?.targetScope || state.admin.targetScope || 'global_default';
-        const userIds = Array.isArray(run?.selectedUserIds) && run.selectedUserIds.length
-          ? run.selectedUserIds
-          : state.admin.selectedUserIds;
-        const res = await apiJson(`/api/admin/strategy/optimizations/${runId}/apply`, {
-          targetScope,
-          userIds: userIds.length ? userIds : undefined
-        });
+        const targetScope = run.targetScope;
+        const res = await apiJson(`/api/admin/strategy/optimizations/${runId}/apply`, {});
         const affected = res.appliedResult?.affectedUserCount ?? res.affectedUserCount ?? 0;
         const scopeLabel = ADMIN_SCOPE_META[targetScope]?.label || targetScope;
-        showToast(`提案 #${runId} 已按「${scopeLabel}」下发生效${affected ? `（影响 ${affected} 位用户）` : ''}`);
+        showToast(`提案 #${runId} 已按「${scopeLabel}」下发生效（已有账号 ${affected} 位变更）`);
         await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminOptimizations()]);
         const currentRes = await apiJson('/api/strategy/current');
         state.activeStrategy = currentRes.strategy || currentRes;
@@ -7444,6 +7493,11 @@ export async function initApp() {
   document.getElementById('sidebar-status-card').addEventListener('click', () => {
     runHealthProbe({ silent: false, autoSyncOnRecover: true });
   });
+  window.addEventListener('storage', (event) => {
+    if (event.key !== STORAGE_PREFS_KEY && event.key !== null) return;
+    const prefs = loadStoragePrefs();
+    if (prefs.token !== state.storagePrefs.token || prefs.user?.id !== state.storagePrefs.user?.id) window.location.reload();
+  });
   window.addEventListener('online', () => {
     state.connection.online = true;
     updateConnectionStatusUi();
@@ -7628,7 +7682,7 @@ export async function initApp() {
         });
       } else {
         const exportHeaders = { 'Content-Type': 'application/json' };
-        if (state.storagePrefs.token && !state.serverSyncState?.connected) {
+        if (state.storagePrefs.token && !state.serverSyncState?.connected && (!state.storagePrefs.accountServer || state.storagePrefs.accountServer === window.location.origin)) {
           exportHeaders.Authorization = `Bearer ${state.storagePrefs.token}`;
         }
         const res = await fetch('/api/export-html', {
@@ -8157,6 +8211,15 @@ export async function initApp() {
   });
 
   document.getElementById('optimization-runs-list').addEventListener('click', async (evt) => {
+    if (evt.target.closest('.btn-open-feedback-ledger')) {
+      switchView('ledger');
+      return;
+    }
+    if (evt.target.closest('.btn-review-versions')) {
+      switchStrategyTab('versions');
+      document.querySelector('[data-strategy-tab="versions"]').focus();
+      return;
+    }
     const card = evt.target.closest('[data-run-id]');
     if (!card) return;
     const runId = Number(card.dataset.runId);
@@ -8224,14 +8287,18 @@ export async function initApp() {
     let meta;
     try {
       meta = await apiJson('/api/meta');
+      if (!meta?.runtimeMode || !Array.isArray(meta.hexagramsSummary)) throw new Error('不是易道卷宗服务');
       state.backendAvailable = true;
-      state.runtimeMode = meta.runtimeMode || 'web-server';
+      state.runtimeMode = meta.runtimeMode;
       state.cloudServerUrl = normalizeServerUrl(meta.cloudServerUrl || '');
-      state.supportsLocalHarnessInstall = meta.supportsLocalHarnessInstall !== false;
+      state.supportsLocalHarnessInstall = meta.supportsLocalHarnessInstall === true
+        && (meta.runtimeMode === 'desktop' || meta.runtimeMode === 'local-app')
+        && window.__YIJING_PLATFORM__ !== 'android-apk';
       if (meta.auth?.authenticated && meta.auth.user) {
         state.storagePrefs = saveStoragePrefs({ user: meta.auth.user });
       } else if (!meta.sync?.connected && (state.storagePrefs.token || state.storagePrefs.user)) {
-        state.storagePrefs = saveStoragePrefs({ token: '', user: null });
+        state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0 });
+        state.localClient = createLocalDataClient();
       }
       if (meta.sync) state.serverSyncState = meta.sync;
     } catch {
@@ -8248,7 +8315,20 @@ export async function initApp() {
       } catch {
         state.cloudServerUrl = '';
       }
+      if (!state.cloudServerUrl && state.storagePrefs.token && state.storagePrefs.accountServer !== window.location.origin) {
+        state.cloudServerUrl = state.storagePrefs.accountServer;
+      }
     }
+
+    document.querySelector('[data-strategy-tab="skill"]').classList.toggle('is-hidden', !state.supportsLocalHarnessInstall);
+
+    const desktopSync = (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app') && meta.sync?.connected ? meta.sync : null;
+    const accountServer = desktopSync?.remoteUrl || (state.backendAvailable ? window.location.origin : (state.cloudServerUrl || state.storagePrefs.accountServer || window.location.origin));
+    if (state.storagePrefs.accountServer && state.storagePrefs.accountServer !== accountServer) {
+      state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0 });
+    }
+    if (desktopSync) state.storagePrefs = saveStoragePrefs({ accountServer, user: desktopSync.user, token: '' });
+    state.localClient = createLocalDataClient(accountServer, state.storagePrefs.user?.id);
 
     const presetsList = Array.isArray(meta.providerPresets)
       ? meta.providerPresets
@@ -8345,6 +8425,7 @@ export async function initApp() {
  * @returns {boolean|Promise<void>} 动作是否命中处理或异步抽屉打开 Promise。
  */
 export function handleDesktopAction(action) {
+  if (action === 'open-skill-install' && !state.supportsLocalHarnessInstall) return false;
   if (action === 'open-ai') return openAiDrawer();
   if (action === 'open-account') return openAccountDrawer();
 

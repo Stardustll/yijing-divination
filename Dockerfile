@@ -33,7 +33,7 @@ ENV NODE_ENV=production \
     PORT=3864 \
     YIJING_SERVER_MODE=cloud-server \
     YIJING_DB_PATH=/data/yijing.db \
-    YIJING_TRUST_PROXY=1
+    YIJING_TRUST_PROXY=0
 
 VOLUME ["/data"]
 EXPOSE 3864

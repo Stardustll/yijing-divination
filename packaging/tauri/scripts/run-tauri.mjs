@@ -24,13 +24,13 @@ export function runTauri(args = process.argv.slice(2)) {
   const tauriEntry = join(TAURI_ROOT, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
 
   if (!existsSync(tauriBin)) {
-    process.stdout.write('[tauri] 未检测到本地 @tauri-apps/cli，正在自动执行 npm install...\n');
+    process.stdout.write('[tauri] 未检测到本地 @tauri-apps/cli，正在自动执行 npm ci...\n');
     const installResult = isWin
-      ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm install'], {
+      ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm ci'], {
           cwd: TAURI_ROOT,
           stdio: 'inherit'
         })
-      : spawnSync('npm', ['install'], {
+      : spawnSync('npm', ['ci'], {
           cwd: TAURI_ROOT,
           stdio: 'inherit'
         });

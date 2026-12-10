@@ -641,10 +641,10 @@
         <div id="analytics-kpi-grid" class="kpi-grid"></div>
 
         <div class="subtab-bar strategy-subtabs" role="tablist" aria-label="策略演进子页签">
-          <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-strategy-tab="optimize">验卦洞察与 AI 策略优化</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-strategy-tab="versions">策略版本与古法铁律</button>
+          <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-strategy-tab="optimize">验卦洞察</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-strategy-tab="versions">策略版本</button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-strategy-tab="models">AI 模型档案</button>
-          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-strategy-tab="skill">Skill 安装</button>
+          <button type="button" class="subtab-btn is-hidden" role="tab" aria-selected="false" data-strategy-tab="skill">Skill 安装</button>
         </div>
 
         <!-- 子页签 1：验卦洞察与 AI 策略优化 -->
@@ -684,7 +684,8 @@
               <div id="opt-status-msg" class="opt-status-msg is-hidden" aria-live="polite"></div>
             </div>
 
-            <h4 class="sub-block-title">优化诊断提案与审阅记录</h4>
+            <h4 class="sub-block-title">个人优化提案与审阅记录</h4>
+            <p id="strategy-delivery-hint" class="box-hint"></p>
             <div id="optimization-runs-list" class="optimization-runs-list"></div>
           </section>
 
@@ -1240,6 +1241,7 @@
                 <option value="admin.reading_batch_delete">批量删除卦录</option>
                 <option value="admin.readings_export">导出所选卦录</option>
                 <option value="admin.strategy_optimize">生成定向优化提案</option>
+                <option value="admin.strategy_rollback">回退定向策略</option>
                 <option value="admin.strategy_apply">下发定向策略</option>
                 <option value="admin.backup_export">导出全站脱敏备份</option>
                 <option value="skill.install">安装 Skill</option>
@@ -1410,8 +1412,8 @@
 
           <div class="field-group compact-field">
             <label class="checkbox-row">
-              <input type="checkbox" id="auth-claim-local" checked>
-              <span>登录时自动静默合并本机暂存记录到云端账号</span>
+              <input type="checkbox" id="auth-claim-local">
+              <span>将此设备上的访客记录合并到本次登录的账号</span>
             </label>
           </div>
 

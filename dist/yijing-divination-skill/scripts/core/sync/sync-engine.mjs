@@ -1,3 +1,5 @@
+import { encodeSyncBatches } from '../../web/sync-batches.mjs';
+
 export const SYNC_PROTOCOL_VERSION = 2;
 
 /**
@@ -116,6 +118,7 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
     ok: true,
     protocolVersion: SYNC_PROTOCOL_VERSION,
     clientProtocolVersion,
+    strategyDeployment: db.getStrategyDeployment(ownerId),
     serverTime,
     stats: { pushed, pulled, merged: pushed + pulled },
     report: {
@@ -148,7 +151,7 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 
   const effectiveSyncAiKeys = syncAiKeys !== undefined ? Boolean(syncAiKeys) : Boolean(state.syncAiKeys);
   const remoteUrl = state.remoteUrl.replace(/\/+$/, '');
   const localSnapshot = localDb.exportSyncSnapshot('local', null, { syncAiKeys: effectiveSyncAiKeys });
-  const bodyJson = JSON.stringify({
+  const batches = encodeSyncBatches({
     protocolVersion: SYNC_PROTOCOL_VERSION,
     since: state.lastSyncedAt,
     items: localSnapshot,
@@ -157,61 +160,82 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 
 
   const retryLimit = Math.max(0, Math.min(5, Math.floor(Number(maxRetries) || 0)));
   const delayBase = Math.max(50, Number(baseDelayMs) || 300);
-  let res = null;
-  let data = {};
-  let attempts = 0;
+  let data, attempts = 0, pulled = 0, pushed = 0;
+  for (const bodyJson of batches) {
+    let res = null;
 
-  for (let attempt = 0; attempt <= retryLimit; attempt++) {
-    attempts = attempt + 1;
-    let fetchError = null;
-    try {
-      res = await fetch(`${remoteUrl}/api/sync/merge`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${state.authToken}`
-        },
-        body: bodyJson,
-        signal: AbortSignal.timeout(30000)
-      });
-    } catch (err) {
-      fetchError = err;
-    }
 
-    if (fetchError) {
-      if (attempt < retryLimit) {
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, delayBase * (2 ** attempt)));
+    for (let attempt = 0; attempt <= retryLimit; attempt++) {
+      if (attempt && localDb.getSyncState({ includeToken: true }).authToken !== state.authToken) {
+        throw new Error('同步期间账号连接已变更，已取消重试');
+      }
+      attempts++;
+      let fetchError = null;
+      try {
+        res = await fetch(`${remoteUrl}/api/sync/merge`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${state.authToken}`
+          },
+          body: bodyJson,
+          redirect: 'error',
+          signal: AbortSignal.timeout(30000)
+        });
+      } catch (err) {
+        fetchError = err;
+      }
+
+      if (fetchError) {
+        if (attempt < retryLimit) {
+          await new Promise((resolveDelay) => setTimeout(resolveDelay, delayBase * (2 ** attempt)));
+          continue;
+        }
+        throw new Error(`远程同步网络请求失败（已重试 ${attempt} 次）: ${fetchError.message}`);
+      }
+
+      const rawText = await res.text();
+      data = rawText.trim().startsWith('{') ? JSON.parse(rawText) : {};
+      if (res.ok) break;
+
+      if (res.status === 401) {
+        throw new Error(data.error || '远程账号会话已过期，请重新登录连接');
+      }
+
+      const retryable = res.status === 429 || res.status >= 500;
+      if (retryable && attempt < retryLimit) {
+        const retryAfterHeader = Number(res.headers.get('retry-after'));
+        const waitMs = res.status === 429 && Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
+          ? Math.min(10000, retryAfterHeader * 1000)
+          : delayBase * (2 ** attempt);
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, waitMs));
         continue;
       }
-      throw new Error(`远程同步网络请求失败（已重试 ${attempt} 次）: ${fetchError.message}`);
+
+      throw new Error(data.error || `远程同步失败 (HTTP ${res.status})`);
     }
 
-    const rawText = await res.text();
-    data = rawText.trim().startsWith('{') ? JSON.parse(rawText) : {};
-    if (res.ok) break;
-
-    if (res.status === 401) {
-      throw new Error(data.error || '远程账号会话已过期，请重新登录连接');
+    if (data?.ok !== true || typeof data.serverTime !== 'string' || !Number.isFinite(Date.parse(data.serverTime))
+        || !['pushed', 'pulled', 'merged'].every(key => Number.isSafeInteger(data.stats?.[key]) && data.stats[key] >= 0)
+        || !['readings', 'verifications', 'interpretations', 'strategies', 'aiConfigs'].every(key => Array.isArray(data.changes?.[key]))) {
+      throw new Error('同步服务器未返回有效的合并回执，请检查 API 地址与反向代理配置');
     }
-
-    const retryable = res.status === 429 || res.status >= 500;
-    if (retryable && attempt < retryLimit) {
-      const retryAfterHeader = Number(res.headers.get('retry-after'));
-      const waitMs = res.status === 429 && Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
-        ? Math.min(10000, retryAfterHeader * 1000)
-        : delayBase * (2 ** attempt);
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, waitMs));
-      continue;
+    const current = localDb.getSyncState({ includeToken: true });
+    if (!current.connected || current.authToken !== state.authToken || current.remoteUrl !== state.remoteUrl
+        || current.user?.id !== state.user?.id) {
+      throw new Error('同步期间账号连接已变更，已忽略旧会话的回执');
     }
-
-    throw new Error(data.error || `远程同步失败 (HTTP ${res.status})`);
+    const localApply = localDb.runInTransaction(() => {
+      const incoming = data.strategyDeployment ? { ...data.changes, strategies: [...data.changes.strategies, data.strategyDeployment.strategy] } : data.changes;
+      const applied = localDb.applySyncRecords('local', incoming, { acceptClearReceipts: true, syncAiKeys: effectiveSyncAiKeys });
+      if (localDb.receiveStrategyDeployment('local', data.strategyDeployment)) applied.acceptedCount++;
+      return applied;
+    });
+    pulled += localApply.acceptedCount;
+    pushed += data.stats.pushed;
   }
-
-  const localApply = localDb.applySyncRecords('local', data.changes || {}, { syncAiKeys: effectiveSyncAiKeys });
-  const syncedAt = data.serverTime || new Date().toISOString();
+  const syncedAt = data.serverTime;
   const sync = localDb.setSyncState({ lastSyncedAt: syncedAt, syncAiKeys: effectiveSyncAiKeys });
-  const pushed = Number(data.stats?.pushed || 0);
-  const pulled = localApply.acceptedCount;
 
   return {
     ok: true,
@@ -259,17 +283,20 @@ export async function connectRemoteAccount(localDb, {
   inviteCode,
   registerNote,
   syncAiKeys = false,
+  claimLocalData = false,
   autoSync = true,
   deviceLabel = 'desktop-local-app'
 } = {}) {
-  const cleanUrl = String(remoteUrl || '').trim().replace(/\/+$/, '');
-  if (!/^https?:\/\/.+/i.test(cleanUrl)) {
+  const url = URL.canParse(remoteUrl) ? new URL(remoteUrl) : null;
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error('请提供合法的远程服务器地址（需以 http:// 或 https:// 开头）');
   }
+  const cleanUrl = url.href.replace(/\/+$/, '');
   if (!password) {
     throw new Error('请填写账号密码');
   }
 
+  localDb.checkDesktopSyncDestination(cleanUrl);
   const authMode = mode === 'register' ? 'register' : 'login';
   const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
   const reqBody = authMode === 'register'
@@ -294,6 +321,7 @@ export async function connectRemoteAccount(localDb, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(reqBody),
+      redirect: 'error',
       signal: AbortSignal.timeout(20000)
     });
   } catch (err) {
@@ -320,6 +348,7 @@ export async function connectRemoteAccount(localDb, {
   localDb.setSyncState({
     remoteUrl: cleanUrl,
     user: authData.user,
+    claimLocalData: claimLocalData === true,
     authToken: authData.token,
     lastSyncedAt: null,
     autoSync: autoSync !== false,

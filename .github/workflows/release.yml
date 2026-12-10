@@ -11,9 +11,13 @@ on:
         required: false
         default: ''
       cloud_url:
-        description: '可选预置云端同步服务器地址（如 https://yijing.example.com，留空则纯本地运行并支持应用内配置）'
+        description: '可选 HTTPS 源；留空使用仓库变量 RELEASE_CLOUD_URL，联网发行不可为空'
         required: false
         default: ''
+      offline_only:
+        description: '构建明确不提供账号同步的纯离线候选'
+        type: boolean
+        default: false
       prerelease:
         description: '是否标记为预发行版（Pre-release）'
         type: boolean
@@ -21,20 +25,29 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  ci:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+
   verify:
     name: Verify & Resolve Version
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      commit: ${{ steps.meta.outputs.commit }}
       version_code: ${{ steps.meta.outputs.version_code }}
       cloud_url: ${{ steps.meta.outputs.cloud_url }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: yijing-divination
 
@@ -42,74 +55,48 @@ jobs:
         run: mkdir -p temp
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '24'
+          node-version: '24.19.0'
 
       - name: Resolve release version and build options
         id: meta
         shell: bash
         working-directory: yijing-divination
         env:
+          OFFLINE_ONLY: ${{ inputs.offline_only || vars.RELEASE_OFFLINE_ONLY == 'true' }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
-          INPUT_CLOUD_URL: ${{ github.event.inputs.cloud_url }}
-        run: |
-          node --input-type=module - <<'EOF'
-          import { appendFileSync, readFileSync } from 'node:fs';
-
-          const pkgVer = JSON.parse(readFileSync('package.json', 'utf8')).version;
-          const inputVer = (process.env.INPUT_VERSION || '').trim();
-          const refName = (process.env.GITHUB_REF_NAME || '').trim();
-          const raw = inputVer || (refName.startsWith('v') ? refName.slice(1) : pkgVer);
-          const version = raw.replace(/^v/, '');
-          const tag = `v${version}`;
-          const nums = version.split('-')[0].split('.').map((n) => Number.parseInt(n, 10) || 0);
-          const versionCode = Math.max(1, (nums[0] || 0) * 10000 + (nums[1] || 0) * 100 + (nums[2] || 0));
-          const cloudUrl = (process.env.INPUT_CLOUD_URL || '').trim().replace(/\/+$/, '');
-
-          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
-          appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\n`);
-          appendFileSync(process.env.GITHUB_OUTPUT, `version_code=${versionCode}\n`);
-          appendFileSync(process.env.GITHUB_OUTPUT, `cloud_url=${cloudUrl}\n`);
-          console.log({ version, tag, versionCode, cloudUrl: cloudUrl || '(none)' });
-          EOF
-
-      - name: Run unit tests & selfcheck
-        working-directory: yijing-divination
-        run: |
-          npm test
-          npm run selfcheck
-          npm run bundle-skill
+          INPUT_CLOUD_URL: ${{ inputs.cloud_url || vars.RELEASE_CLOUD_URL }}
+        run: node packaging/scripts/release-policy.mjs
 
   build-desktop:
     name: Tauri 2 Desktop (${{ matrix.target }})
-    needs: verify
+    needs: [verify, ci]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: win-x64
-            os: windows-latest
+            os: windows-2025
             rust_target: x86_64-pc-windows-msvc
             node_platform: win-x64
             node_ext: zip
             bundles: nsis,msi
           - target: macos-arm64
-            os: macos-14
+            os: macos-15
             rust_target: aarch64-apple-darwin
             node_platform: darwin-arm64
             node_ext: tar.gz
             bundles: dmg
-          # macos-13 已退役；在 macos-14 上交叉编译 x86_64-apple-darwin 并内嵌 darwin-x64 便携 Node 24
           - target: macos-x64
-            os: macos-14
+            os: macos-15-intel
             rust_target: x86_64-apple-darwin
             node_platform: darwin-x64
             node_ext: tar.gz
             bundles: dmg
           - target: linux-x64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             rust_target: x86_64-unknown-linux-gnu
             node_platform: linux-x64
             node_ext: tar.gz
@@ -117,18 +104,21 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '24'
+          node-version: '24.19.0'
 
       - name: Install Linux Tauri 2 system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          # Ubuntu 24.04 (ubuntu-latest) 使用 libayatana-appindicator3-dev 替代已移除的 libappindicator3-dev
+          # Ubuntu 24.04 (ubuntu-24.04) 使用 libayatana-appindicator3-dev 替代已移除的 libappindicator3-dev
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             build-essential \
@@ -142,12 +132,13 @@ jobs:
             patchelf
 
       - name: Setup Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_target }}
+        shell: bash
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target "${{ matrix.rust_target }}"
+          echo 'RUSTUP_TOOLCHAIN=1.100.1' >> "$GITHUB_ENV"
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: './packaging/tauri/src-tauri -> target'
           prefix-key: tauri-${{ matrix.target }}
@@ -165,16 +156,16 @@ jobs:
           import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
           import { join, resolve } from 'node:path';
 
-          const sumsRes = await fetch('https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt');
-          if (!sumsRes.ok) throw new Error(`Failed to fetch Node 24 SHASUMS256.txt: ${sumsRes.status}`);
-          const sumsText = await sumsRes.text();
-          const escapedExt = process.env.NODE_EXT.replace('.', '\\.');
-          const pattern = new RegExp(`^([0-9a-f]{64})\\s+(node-v24\\.\\d+\\.\\d+-${process.env.NODE_PLATFORM}\\.${escapedExt})$`, 'm');
-          const match = sumsText.match(pattern);
-          if (!match) throw new Error(`Unable to match portable Node 24 archive for ${process.env.NODE_PLATFORM}`);
-
-          const [, expectedHash, filename] = match;
-          const downloadUrl = `https://nodejs.org/dist/latest-v24.x/${filename}`;
+          const version = '24.19.0';
+          const hashes = {
+            'win-x64': '57f71ab3652e797d84acddc79c81cc9ff1c6ddb2a1974cdb83f00fee9bff4c73',
+            'darwin-arm64': '8294b7aa9b03997481c06babf1e8b270c859358f27da57a11509afe537ac381d',
+            'darwin-x64': 'd1b5e999db158c62fe8f7267a4476b035d8bd93b1a605bac24a3f0dd166e3316',
+            'linux-x64': 'f625d97cd707df4ff96254916fbc5ff014f09c09effe5a1e0ca8f6d41a8789d4'
+          };
+          const expectedHash = hashes[process.env.NODE_PLATFORM];
+          const filename = `node-v${version}-${process.env.NODE_PLATFORM}.${process.env.NODE_EXT}`;
+          const downloadUrl = `https://nodejs.org/dist/v${version}/${filename}`;
           console.log('Downloading', downloadUrl);
 
           const binRes = await fetch(downloadUrl);
@@ -226,7 +217,7 @@ jobs:
 
       - name: Install Tauri 2 CLI dependencies
         working-directory: packaging/tauri
-        run: npm install
+        run: npm ci
 
       - name: Generate CI Tauri config override
         id: tauri-config
@@ -266,7 +257,7 @@ jobs:
           npx --no-install tauri build \
             --target "$RUST_TARGET" \
             --bundles "$BUNDLES" \
-            --config "$CI_CONFIG_PATH"
+            --config "$CI_CONFIG_PATH" -- --locked
 
       - name: Collect and standardize Tauri 2 installer artifacts
         shell: bash
@@ -301,8 +292,8 @@ jobs:
               throw new Error(`Expected Tauri bundle subdir missing: ${dir}`);
             }
             const files = readdirSync(dir).filter((name) => extRegex.test(name)).sort();
-            if (files.length === 0) {
-              throw new Error(`No matching bundle file (${extRegex}) found in ${dir}; got: ${readdirSync(dir).join(', ')}`);
+            if (files.length !== 1) {
+              throw new Error(`Expected one matching bundle file (${extRegex}) found in ${dir}; got: ${readdirSync(dir).join(', ')}`);
             }
             const src = join(dir, files[0]);
             const dst = join(outDir, destName);
@@ -324,8 +315,29 @@ jobs:
           }
           EOF
 
+      - name: Smoke-test Windows NSIS install, launch and uninstall on the hosted runner
+        if: matrix.target == 'win-x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packages = @(Get-ChildItem dist/releases/*-win-x64-setup.exe)
+          if ($packages.Count -ne 1) { throw "Expected exactly one Windows setup executable" }
+          $dir = Join-Path $env:RUNNER_TEMP ('yijing-install-' + [guid]::NewGuid())
+          # NSIS requires /D to be the last argument, without enclosing quotes.
+          $setup = Start-Process $packages[0].FullName -ArgumentList "/S /D=$dir" -PassThru -Wait
+          if ($setup.ExitCode -ne 0) { throw "NSIS install failed: $($setup.ExitCode)" }
+          try {
+            ./packaging/scripts/check-windows-payload.ps1 -AppDirectory $dir
+          } finally {
+            $uninstaller = Join-Path $dir 'uninstall.exe'
+            $remove = Start-Process $uninstaller -ArgumentList "/S _?=$dir" -Wait -PassThru
+            if ($remove.ExitCode -ne 0 -or (Test-Path (Join-Path $dir 'yijing-divination-desktop.exe'))) {
+              throw "NSIS uninstall failed: $($remove.ExitCode)"
+            }
+          }
+
       - name: Upload desktop release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-${{ matrix.target }}
           path: dist/releases/yijing-divination-v${{ needs.verify.outputs.version }}-${{ matrix.target }}*
@@ -333,25 +345,28 @@ jobs:
 
   build-android:
     name: Android APK
-    needs: verify
-    runs-on: ubuntu-latest
+    needs: [verify, ci]
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '24'
+          node-version: '24.19.0'
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: '8.10.2'
 
@@ -366,7 +381,8 @@ jobs:
             node packaging/scripts/build-release.mjs --target android-assets
           fi
 
-      - name: Build Android APK
+      - name: Build and verify signed Android release APK
+        shell: bash
         env:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
           VERSION_CODE: ${{ needs.verify.outputs.version_code }}
@@ -374,27 +390,30 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CLOUD_URL: ${{ needs.verify.outputs.cloud_url }}
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
         run: |
-          mkdir -p dist/releases
-          gradle -p packaging/android assembleDebug \
-            -PversionName="$RELEASE_VERSION" \
-            -PversionCode="$VERSION_CODE"
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?Missing release keystore}" "${ANDROID_KEYSTORE_PASSWORD:?Missing keystore password}"
+          : "${ANDROID_KEY_ALIAS:?Missing signing alias}" "${ANDROID_KEY_PASSWORD:?Missing key password}"
+          : "${EXPECTED_CERT_SHA256:?Missing trusted release certificate fingerprint}"
+          umask 077
+          ANDROID_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/yijing-release-XXXXXX")"
+          export ANDROID_KEYSTORE_PATH
+          trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          gradle --no-daemon -p packaging/android assembleRelease \
+            -PversionName="$RELEASE_VERSION" -PversionCode="$VERSION_CODE"
 
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            export ANDROID_KEYSTORE_PATH="/tmp/yijing-release.jks"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
-            gradle -p packaging/android assembleRelease \
-              -PversionName="$RELEASE_VERSION" \
-              -PversionCode="$VERSION_CODE"
-            cp packaging/android/app/build/outputs/apk/release/app-release.apk \
-              "dist/releases/yijing-divination-v${RELEASE_VERSION}-android.apk"
-          else
-            cp packaging/android/app/build/outputs/apk/debug/app-debug.apk \
-              "dist/releases/yijing-divination-v${RELEASE_VERSION}-android.apk"
-          fi
+          apk=packaging/android/app/build/outputs/apk/release/app-release.apk
+          bash packaging/scripts/verify-android-release.sh "$apk"
+          unzip -p "$apk" assets/www/app-config.json | jq -e --arg url "$EXPECTED_CLOUD_URL" '.cloudServerUrl == $url'
+          mkdir -p dist/releases
+          cp "$apk" "dist/releases/yijing-divination-v${RELEASE_VERSION}-android.apk"
 
       - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-android
           path: dist/releases/yijing-divination-v${{ needs.verify.outputs.version }}-android.apk
@@ -402,16 +421,19 @@ jobs:
 
   build-skill:
     name: Portable Agent Skill
-    needs: verify
-    runs-on: ubuntu-latest
+    needs: [verify, ci]
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '24'
+          node-version: '24.19.0'
 
       - name: Build standalone Skill archive
         env:
@@ -419,38 +441,71 @@ jobs:
         run: node packaging/scripts/build-release.mjs --target skill --version "$RELEASE_VERSION"
 
       - name: Upload Skill artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-skill
           path: dist/releases/yijing-divination-skill-v${{ needs.verify.outputs.version }}.zip
           if-no-files-found: error
 
   publish-release:
-    name: Publish GitHub Release
+    permissions:
+      contents: write
+    name: Stage release candidate
     needs: [verify, build-desktop, build-android, build-skill]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
       - name: Download all release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
+          pattern: release-*
           merge-multiple: true
 
       - name: Generate unified SHA256SUMS.txt
         working-directory: release-assets
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          sha256sum yijing-divination-* > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          set -euo pipefail
+          assets=()
+          for suffix in win-x64-setup.exe win-x64.msi macos-arm64.dmg macos-x64.dmg linux-x64.AppImage linux-x64.deb android.apk; do
+            assets+=("yijing-divination-v${VERSION}-$suffix")
+          done
+          assets+=("yijing-divination-skill-v${VERSION}.zip")
+          shopt -s nullglob dotglob
+          actual=(*)
+          [[ ${#actual[@]} == ${#assets[@]} ]]
+          for file in "${assets[@]}"; do [[ -f "$file" && -s "$file" ]]; done
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.verify.outputs.tag }}
-          name: 易道卷宗 ${{ needs.verify.outputs.tag }}（Tauri 2 全平台原生安装包与便携 Skill）
-          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
-          files: release-assets/*
-          body: |
+      - name: Create draft for native acceptance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
+          INPUT_CLOUD_URL: ${{ needs.verify.outputs.cloud_url }}
+          OFFLINE_ONLY: ${{ needs.verify.outputs.cloud_url == '' }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node packaging/scripts/release-policy.mjs
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          if grep -Fxq "$RELEASE_TAG" <<< "$existing"; then
+            echo "::error::A release or draft already exists for $RELEASE_TAG"; exit 1
+          fi
+          options=()
+          if [[ "$PRERELEASE" == true ]]; then options+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" --draft --verify-tag --target "$RELEASE_COMMIT" "${options[@]}" \
+            --title "易道卷宗 $RELEASE_TAG" --notes-file - release-assets/* <<'RELEASE_NOTES'
             ## 易道卷宗（Yijing Divination）${{ needs.verify.outputs.tag }}
+
+            构建提交：`${{ needs.verify.outputs.commit }}`。发行类型：${{ needs.verify.outputs.cloud_url && '已配置云同步' || '纯离线，无账号同步' }}。
 
             桌面端已全面升级为 **Tauri 2 原生桌面壳应用**（复用系统原生 WebView2 / WKWebView / WebKitGTK，内嵌便携 Node 24 与本地 SQLite Sidecar，支持系统托盘、原生中文菜单栏、单实例锁与 stdin-EOF 防僵尸退出机制），无需预装 Node.js 即可开箱即用。
 
@@ -460,7 +515,7 @@ jobs:
             | :--- | :--- | :--- |
             | **Windows x64（安装向导）** | `yijing-divination-v${{ needs.verify.outputs.version }}-win-x64-setup.exe` | Tauri 2 NSIS 安装包（简体中文/英文），复用系统 WebView2，开箱即用 |
             | **Windows x64（企业部署）** | `yijing-divination-v${{ needs.verify.outputs.version }}-win-x64.msi` | Tauri 2 Windows Installer（MSI），适合静默/批量分发 |
-            | **macOS Apple Silicon (M1–M4)** | `yijing-divination-v${{ needs.verify.outputs.version }}-macos-arm64.dmg` | Tauri 2 原生 DMG 镜像，复用系统 WKWebView，拖入「应用程序」即可运行 |
+            | **macOS Apple Silicon (M1–M4)** | `yijing-divination-v${{ needs.verify.outputs.version }}-macos-arm64.dmg` | Tauri 2 原生 DMG 镜像，复用系统 WKWebView，安装前请核对 macOS 签名、公证及 Gatekeeper 验收结果 |
             | **macOS Intel (x64)** | `yijing-divination-v${{ needs.verify.outputs.version }}-macos-x64.dmg` | Tauri 2 Intel 原生 DMG 镜像，复用系统 WKWebView |
             | **Linux x64（便携镜像）** | `yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.AppImage` | 赋予可执行权限（`chmod +x`）即可运行，复用系统 WebKitGTK 4.1 |
             | **Linux x64（Debian/Ubuntu）** | `yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.deb` | 标准 `.deb` 安装包（`sudo apt install ./yijing-divination-*.deb`） |
@@ -479,3 +534,4 @@ jobs:
             ### 数据存储、云端同步与本机 Skill 安装
             - **Tauri 2 桌面端**：卦簿与策略默认持久化于本机系统应用数据目录下的 `yijing.db`（SQLite），断网可用；可通过原生菜单「工具 → 本机 Harness Skill 一键安装」或「用户中心」连接自建/云端同步服务器开启多端增量同步（默认不同步明文 AI API 密钥）。
             - **Android / 浏览器离线版**：内置纯浏览器同源离线排盘引擎与 IndexedDB 本地卦簿，零服务器依赖即可随时起卦；登录账号后支持跨端双向合并。
+          RELEASE_NOTES

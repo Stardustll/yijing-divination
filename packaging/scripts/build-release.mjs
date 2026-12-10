@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cloudOrigin, versionCode } from './release-policy.mjs';
 import { bundleSkill } from '../../src/installer/harness-installer.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -30,7 +31,7 @@ const STAGE_ROOT = join(DIST_DIR, '.stage');
  */
 function readPackageVersion() {
   const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, 'package.json'), 'utf8'));
-  return String(pkg.version || '1.0.0').replace(/^v/, '');
+  return pkg.version;
 }
 
 /**
@@ -43,7 +44,7 @@ function parseBuildArgs(argv) {
   let target = '';
   let nodeDir = '';
   let version = readPackageVersion();
-  let cloudUrl = '';
+  let cloudUrl = process.env.YIJING_CLOUD_URL || '';
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -51,8 +52,8 @@ function parseBuildArgs(argv) {
     else if (arg.startsWith('--target=')) target = arg.slice(9);
     else if (arg === '--node-dir') nodeDir = argv[++i] || '';
     else if (arg.startsWith('--node-dir=')) nodeDir = arg.slice(11);
-    else if (arg === '--version') version = (argv[++i] || version).replace(/^v/, '');
-    else if (arg.startsWith('--version=')) version = arg.slice(10).replace(/^v/, '');
+    else if (arg === '--version') version = argv[++i] ?? '';
+    else if (arg.startsWith('--version=')) version = arg.slice(10);
     else if (arg === '--cloud-url') cloudUrl = argv[++i] || '';
     else if (arg.startsWith('--cloud-url=')) cloudUrl = arg.slice(12);
   }
@@ -66,7 +67,7 @@ function parseBuildArgs(argv) {
     target,
     nodeDir: nodeDir ? resolve(nodeDir) : '',
     version,
-    cloudUrl: String(cloudUrl || '').trim().replace(/\/+$/, '')
+    cloudUrl
   };
 }
 
@@ -144,7 +145,7 @@ export function buildWebOffline(cloudUrl = '') {
   const outDir = join(DIST_DIR, 'web-offline');
   const webDir = join(PROJECT_ROOT, 'web');
   const dataDir = join(PROJECT_ROOT, 'src', 'data');
-  const normalizedCloudUrl = String(cloudUrl || '').trim().replace(/\/+$/, '');
+  const normalizedCloudUrl = cloudOrigin(cloudUrl, { local: true });
 
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(join(outDir, 'data'), { recursive: true });
@@ -201,6 +202,7 @@ function cleanupStageDir(stageDir) {
  * @returns {string} 生成的 Skill ZIP 绝对路径
  */
 export function buildSkillRelease(version) {
+  versionCode(version);
   const { outDir } = bundleSkill({ projectRoot: PROJECT_ROOT });
   const stageDir = join(STAGE_ROOT, 'skill');
   const packagedSkillDir = join(stageDir, 'yijing-divination');
@@ -237,7 +239,7 @@ function copyDesktopAppPayload(appTargetDir, cloudUrl = '') {
   if (existsSync(join(PROJECT_ROOT, 'README.md'))) {
     cpSync(join(PROJECT_ROOT, 'README.md'), join(appTargetDir, 'README.md'));
   }
-  const normalizedCloudUrl = String(cloudUrl || '').trim().replace(/\/+$/, '');
+  const normalizedCloudUrl = cloudOrigin(cloudUrl, { local: true });
   if (normalizedCloudUrl) {
     writeFileSync(
       join(appTargetDir, 'web', 'app-config.json'),
@@ -573,9 +575,10 @@ echo "已安装桌面启动项至 $APPS_DIR/yijing-divination.desktop"
  * @returns {string} 产物路径
  */
 export function runBuildTarget(options) {
-  const version = (options.version || readPackageVersion()).replace(/^v/, '');
+  const version = options.version ?? readPackageVersion();
+  versionCode(version);
   const nodeDir = options.nodeDir || '';
-  const cloudUrl = options.cloudUrl || '';
+  const cloudUrl = cloudOrigin(options.cloudUrl ?? '', { local: true });
 
   switch (options.target) {
     case 'web-offline':

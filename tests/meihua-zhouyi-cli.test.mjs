@@ -215,6 +215,8 @@ test('门禁4.4：代码质量（顶层函数 JSDoc）与项目根目录卫生�
 
   assert.deepEqual(missingJsdoc, [], `以下顶层函数缺少标准 JSDoc 注释:\n${missingJsdoc.join('\n')}`);
 
-  const rootEntries = readdirSync(WORKSPACE_ROOT).sort();
-  assert.deepEqual(rootEntries, ['temp', 'yijing-divination'], `工作区根目录不得残留垃圾文件，实得: ${rootEntries.join(', ')}`);
+  const leakedArtifacts = readdirSync(PROJECT_DIR).filter(name =>
+    /(?:\.db(?:-wal|-shm)?|\.log|\.tmp|\.bak)$/i.test(name)
+  );
+  assert.deepEqual(leakedArtifacts, [], `项目根目录不应残留运行产物: ${leakedArtifacts.join(', ')}`);
 });

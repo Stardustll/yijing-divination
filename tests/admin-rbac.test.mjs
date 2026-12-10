@@ -92,7 +92,7 @@ test('门禁2A：管理员 RBAC 权限红线、禁用即时失效与最后活跃
   t.after(async () => {
     await app.close();
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   // 1. 未登录访问 /api/admin/* 全部严格返回 401
@@ -233,7 +233,7 @@ test('门禁2B：管理员用户与卦录全套 CRUD 及 CLI 运维指令闭环'
   t.after(async () => {
     await app.close();
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const adminToken = (await requestJson(baseUrl, '/api/auth/login', {
@@ -369,7 +369,7 @@ test('门禁2B：管理员用户与卦录全套 CRUD 及 CLI 运维指令闭环'
   t.after(async () => {
     if (cliApp) await cliApp.close();
     cleanupDbFiles(cliDbPath);
-    rmSync(cliWorkDir, { recursive: true, force: true });
+    rmSync(cliWorkDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const cliCreateRaw = execFileSync(
     process.execPath,
@@ -405,7 +405,7 @@ test('门禁2C：选定用户记录定向决策更新闭环（selected_users 严
   t.after(async () => {
     await app.close();
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const adminToken = (await requestJson(baseUrl, '/api/auth/login', {
@@ -632,4 +632,68 @@ test('门禁2C：选定用户记录定向决策更新闭环（selected_users 严
   assert.equal(optLogs.status, 200);
   assert.ok(optLogs.data.items.length >= 3);
   assert.equal(optLogs.data.globalStrategy.config.liuyaoWeights.yingqiBias, 'conservative');
+
+  const rollbackPath = run => `/api/admin/strategy/optimizations/${run.id}/rollback`;
+  const post = (path, token = adminToken, body = {}) => requestJson(baseUrl, path, { method: 'POST', token, body });
+  const getActive = async token => (await requestJson(baseUrl, '/api/strategy/current', { token })).data.strategy;
+  assert.equal((await post(rollbackPath(optA.data.run), userAToken)).status, 403);
+  assert.equal((await post(rollbackPath(optA.data.run), '')).status, 401);
+  assert.equal((await post(rollbackPath(optToReject.data.run))).status, 400);
+
+  assert.equal((await post(`/api/strategy/optimizations/${optA.data.run.id}/reject`)).status, 404);
+
+  // A subsequent site-wide decision shadows the older decision. Do not partially revert it.
+  const all = await post('/api/admin/strategy/optimize', adminToken, {
+    userIds: [userAId], targetScope: 'all_users', apply: true, preferAi: false,
+    focusNote: '校准全站策略'
+  });
+  // A zero-diff diagnosis may remain a proposal, so apply through the review path if needed.
+  assert.equal(all.status, 200);
+  const allRun = all.data.run;
+  if (allRun.status === 'proposed') assert.equal((await post(`/api/admin/strategy/optimizations/${allRun.id}/apply`)).status, 200);
+  assert.equal((await post(rollbackPath(optA.data.run))).status, 409);
+  assert.equal((await post(rollbackPath(optGlobal.data.run))).status, 409);
+  const allA = await getActive(userAToken);
+  const allB = await getActive(userBToken);
+  assert.notEqual(allA.id, stratAAfter.id);
+  assert.notEqual(allB.id, stratBBefore.id);
+  const allGlobal = app.server.db.getGlobalDefaultStrategy().id;
+  const allLocal = app.server.db.getActiveStrategy().id;
+  app.server.db.activateStrategyVersion(stratBBefore.id, userBId);
+  assert.equal((await post(rollbackPath(allRun))).status, 409);
+  assert.equal(app.server.db.getGlobalDefaultStrategy().id, allGlobal);
+  assert.equal(app.server.db.getActiveStrategy().id, allLocal);
+  assert.equal((await getActive(userAToken)).id, allA.id);
+  app.server.db.activateStrategyVersion(allB.id, userBId);
+
+  // Reproduce the legacy all_users receipt: it contained only the global version and original user IDs.
+  const old = app.server.db.getOptimizationRun(allRun.id);
+  const { globalStrategy, affectedUserIds, affectedUserCount, targetScope } = old.metrics.appliedResult;
+  app.server.db.updateOptimizationRun(allRun.id, { metrics: {
+    ...old.metrics, appliedResult: { globalStrategy, affectedUserIds, affectedUserCount, targetScope }
+  } });
+  const legacyMetrics = app.server.db.getOptimizationRun(allRun.id).metrics;
+  app.server.db.updateOptimizationRun(allRun.id, { metrics: { ...legacyMetrics, appliedResult: {
+    ...legacyMetrics.appliedResult, affectedUserIds: [...affectedUserIds, 'missing'], affectedUserCount: affectedUserCount + 1
+  } } });
+  assert.equal((await post(rollbackPath(allRun))).status, 409);
+  assert.equal(app.server.db.getGlobalDefaultStrategy().id, allGlobal);
+  app.server.db.updateOptimizationRun(allRun.id, { metrics: legacyMetrics });
+  const undoneAll = await post(rollbackPath(allRun));
+  assert.equal(undoneAll.status, 200, JSON.stringify(undoneAll.data));
+  assert.equal(undoneAll.data.run.status, 'rolled_back');
+  assert.equal((await getActive(userAToken)).id, stratAAfter.id);
+  assert.equal((await getActive(userBToken)).id, stratBBefore.id);
+  assert.equal((await post(rollbackPath(allRun))).data.changed, false);
+  assert.equal((await post(`/api/admin/strategy/optimizations/${allRun.id}/apply`)).status, 400);
+  assert.equal((await post(`/api/admin/strategy/optimizations/${allRun.id}/reject`)).status, 400);
+  assert.equal((await post(rollbackPath(optGlobal.data.run))).status, 200);
+  assert.equal(app.server.db.getGlobalDefaultStrategy().version, 1);
+  assert.equal(app.server.db.getActiveStrategy().version, 1);
+  assert.equal((await getActive(regC.data.token)).id, stratC.id, '后来注册的账号不属于全局模板回退目标');
+  assert.equal((await post(rollbackPath(optA.data.run))).status, 200);
+  assert.equal((await getActive(userAToken)).id, stratABefore.id);
+  const audit = await requestJson(baseUrl, '/api/admin/audit-logs?action=admin.strategy_rollback', { token: adminToken });
+  assert.equal(audit.data.total, 3, '重复回退和冲突请求不能产生成功审计');
+
 });

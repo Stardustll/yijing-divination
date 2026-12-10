@@ -1,3 +1,5 @@
+import { encodeSyncBatches } from './sync-batches.mjs';
+
 /**
  * @fileoverview 浏览器本地持久化数据层、账号会话偏好管理与双向云同步客户端。
  * 零外部依赖；支持离线独立运行（纯浏览器 / Android APK）及登录账号后与云端服务器无感双向增量合并。
@@ -16,6 +18,7 @@ const POSITIVE_ONLY_TAGS = new Set(['用神准确', '应期准确', '细节精�
 const DEFAULT_PREFS = {
   token: '',
   user: null,
+  accountServer: '',
   lastSyncedAt: '',
   syncAiKeys: false,
   pendingSyncCount: 0
@@ -44,6 +47,7 @@ export function loadStoragePrefs() {
   return {
     token: String(parsed.token || ''),
     user: parsed.user || null,
+    accountServer: String(parsed.accountServer || ''),
     lastSyncedAt: String(parsed.lastSyncedAt || ''),
     syncAiKeys: Boolean(parsed.syncAiKeys),
     pendingSyncCount: Math.max(0, Number(parsed.pendingSyncCount || 0))
@@ -98,9 +102,9 @@ function idbReq(req) {
  * 打开（并按需初始化）浏览器 IndexedDB 本地数据库 `yijing_divination_local_v1`。
  * @returns {Promise<IDBDatabase>} 打开的 IndexedDB 实例。
  */
-function openLocalIdb() {
+function openLocalIdb(name) {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+    const req = indexedDB.open(name, IDB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains('readings')) {
@@ -134,14 +138,17 @@ function openLocalIdb() {
 
 /**
  * 创建基于原生 IndexedDB 的本地数据客户端，对外暴露与后端 REST API 对齐的完整异步数据操作接口。
+ * @param {string} [serverUrl] 账号服务器根地址。
+ * @param {string} [userId] 账号标识；未登录时使用原有访客库。
  * @returns {object} 本地数据客户端句柄。
  */
-export function createLocalDataClient() {
+export function createLocalDataClient(serverUrl = '', userId = '') {
+  const name = userId ? `${IDB_NAME}:${JSON.stringify([normalizeServerUrl(serverUrl), userId])}` : IDB_NAME;
   let dbPromise = null;
 
   const getDb = async () => {
     if (!dbPromise) {
-      dbPromise = openLocalIdb().then(async (db) => {
+      dbPromise = openLocalIdb(name).then(async (db) => {
         const existing = await idbReq(db.transaction('strategies', 'readonly').objectStore('strategies').getAll());
         if (!existing.length) {
           const now = new Date().toISOString();
@@ -756,7 +763,7 @@ export function createLocalDataClient() {
     };
   };
 
-  const applyRemoteSyncChanges = async (changes = {}, { syncAiKeys = false } = {}) => {
+  const applyRemoteSyncChanges = async (changes = {}, { syncAiKeys = false, strategyDeployment = null } = {}) => {
     let pulled = 0;
 
     // 先合并策略以便按版本号映射本地 strategyVersionId
@@ -784,10 +791,57 @@ export function createLocalDataClient() {
       pulled += 1;
     }
 
+    const clearedIds = new Set();
+    if (strategyDeployment) {
+      const { revision, strategy } = strategyDeployment;
+      if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(strategy?.version) || !strategy.config) {
+        throw new Error('云端策略下发回执无效');
+      }
+      const db = await getDb();
+      const tx = db.transaction(['meta', 'strategies'], 'readwrite');
+      const done = new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+      });
+      const meta = tx.objectStore('meta');
+      const store = tx.objectStore('strategies');
+      const [prior, versions] = await Promise.all([idbReq(meta.get('deployment')), idbReq(store.getAll())]);
+      if (!prior || prior.revision < revision) {
+        const target = versions.find(v => v.version === strategy.version);
+        for (const v of versions) if (v.isActive && v.id !== target?.id) store.put({ ...v, isActive: false });
+        const { id: remoteId, parentVersionId, ...fields } = strategy;
+        const local = { ...fields, isActive: true, parentVersionId: target?.parentVersionId ?? null };
+        const id = await idbReq(target ? store.put({ ...local, id: target.id }) : store.add(local));
+        stratByVer.set(strategy.version, { ...local, id });
+        meta.put({ key: 'deployment', revision });
+        pulled++;
+      }
+      await done;
+    }
+
     const incomingReadings = Array.isArray(changes.readings) ? changes.readings : [];
     for (const r of incomingReadings) {
       const chartId = r.chartId || r.chart_id;
       if (!chartId) continue;
+      if (r.cleared === true && r.deletedAt) {
+        const db = await getDb();
+        const tx = db.transaction(['readings', 'verifications', 'interpretations'], 'readwrite');
+        const done = new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onabort = () => reject(tx.error);
+        });
+        tx.objectStore('readings').delete(chartId);
+        tx.objectStore('verifications').delete(chartId);
+        const cursor = tx.objectStore('interpretations').index('chartId').openCursor(chartId);
+        cursor.onsuccess = () => {
+          const item = cursor.result;
+          if (item) { item.delete(); item.continue(); }
+        };
+        await done;
+        clearedIds.add(chartId);
+        pulled++;
+        continue;
+      }
       const local = await getByKey('readings', chartId);
       const rUpd = r.updatedAt || r.updated_at || r.createdAt || r.created_at || '';
       const lUpd = local?.updatedAt || local?.createdAt || '';
@@ -818,7 +872,7 @@ export function createLocalDataClient() {
     const incomingVers = Array.isArray(changes.verifications) ? changes.verifications : [];
     for (const v of incomingVers) {
       const chartId = v.chartId || v.chart_id;
-      if (!chartId) continue;
+      if (!chartId || clearedIds.has(chartId)) continue;
       const local = await getByKey('verifications', chartId);
       const rUpd = v.updatedAt || v.updated_at || '';
       const lUpd = local?.updatedAt || '';
@@ -846,7 +900,7 @@ export function createLocalDataClient() {
       const chartId = it.chartId || it.chart_id;
       const createdAt = it.createdAt || it.created_at || '';
       const uid = it.clientUid || it.client_uid || `${chartId}|${it.role}|${createdAt}`;
-      if (!chartId || seenKeys.has(uid)) continue;
+      if (!chartId || clearedIds.has(chartId) || seenKeys.has(uid)) continue;
       seenKeys.add(uid);
       await addRecord('interpretations', {
         chartId,
@@ -968,7 +1022,7 @@ export async function probeServerHealth(serverUrl = '', timeoutMs = 4500) {
     const ct = res.headers.get('content-type') || '';
     const data = ct.includes('application/json') ? await res.json() : null;
     return {
-      ok: Boolean(res.ok && (data ? data.ok !== false : true)),
+      ok: res.ok && data?.ok === true && data.service === 'yijing-divination',
       latencyMs,
       status: res.status,
       data
@@ -986,7 +1040,8 @@ export async function probeServerHealth(serverUrl = '', timeoutMs = 4500) {
  * @param {object} options.localClient - `createLocalDataClient()` 返回的本地客户端。
  * @param {string} [options.serverUrl=''] - 同步服务器基址（留空走当前同源站点）。
  * @param {string} [options.token=''] - 账号 Bearer Token。
- * @param {string} [options.since=''] - 上次同步时间戳。
+ * @param {string} [options.since=''] - 可选本地上传过滤起点。
+ * @param {string} [options.pullSince] - 服务端已确认的拉取游标，不用于筛选设备本地写入。
  * @param {boolean} [options.syncAiKeys=false] - 是否显式同步 AI API 密钥（默认关闭）。
  * @param {number} [options.maxRetries=3] - 网络波动或 5xx/429 时的最大指数退避重试次数。
  * @returns {Promise<{ok: boolean, serverTime: string, stats: {pushed: number, pulled: number, merged: number}, attempts: number}>} 同步结果报告。
@@ -996,6 +1051,7 @@ export async function syncWithAccountServer({
   serverUrl = '',
   token = '',
   since = '',
+  pullSince = since,
   syncAiKeys = false,
   maxRetries = 3
 }) {
@@ -1003,61 +1059,66 @@ export async function syncWithAccountServer({
   const items = await localClient.exportAllForSync({ since, syncAiKeys });
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const body = JSON.stringify({ since: since || undefined, items, syncAiKeys: Boolean(syncAiKeys) });
+  const batches = encodeSyncBatches({ protocolVersion: 2, since: pullSince || undefined, items, syncAiKeys: Boolean(syncAiKeys) });
 
-  let lastError = null;
-  let data = null;
-  let attempts = 0;
+  let attempts = 0, data;
+  const stats = { pushed: 0, pulled: 0, merged: 0 };
+  for (const body of batches) {
+    let lastError = null;
+    data = null;
 
-  for (let attempt = 1; attempt <= Math.max(1, maxRetries); attempt += 1) {
-    attempts = attempt;
-    try {
-      const res = await fetch(`${base}/api/sync/merge`, {
-        method: 'POST',
-        headers,
-        credentials: base ? 'omit' : 'same-origin',
-        body
-      });
-      const ct = res.headers.get('content-type') || '';
-      const parsed = ct.includes('application/json') ? await res.json() : {};
-      if (res.ok) {
-        data = parsed;
-        lastError = null;
-        break;
+    for (let attempt = 1; attempt <= Math.max(1, maxRetries); attempt += 1) {
+      attempts++;
+      try {
+        const res = await fetch(`${base}/api/sync/merge`, {
+          method: 'POST',
+          headers,
+          credentials: base ? 'omit' : 'same-origin',
+          redirect: 'error',
+          body
+        });
+        const ct = res.headers.get('content-type') || '';
+        const parsed = ct.includes('application/json') ? await res.json() : {};
+        if (res.ok) {
+          data = parsed;
+          lastError = null;
+          break;
+        }
+
+        const retryAfterHeader = Number.parseInt(res.headers.get('retry-after') || '', 10);
+        const retryAfterSec = Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
+          ? retryAfterHeader
+          : Math.max(0, Number(parsed.retryAfterSec || 0));
+        const err = new Error(parsed.error || `云端同步失败（HTTP ${res.status}）`);
+        err.status = res.status;
+        if (retryAfterSec > 0) err.retryAfterSec = retryAfterSec;
+
+        const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+        if (!retryable || attempt >= maxRetries) throw err;
+        const delayMs = res.status === 429 && retryAfterSec > 0
+          ? Math.min(retryAfterSec * 1000, 6000)
+          : 600 * (2 ** (attempt - 1));
+        await new Promise((resolve) => globalThis.setTimeout(resolve, delayMs));
+      } catch (err) {
+        lastError = err;
+        if (err.status && ![429, 502, 503, 504].includes(err.status)) throw err;
+        if (attempt >= maxRetries) throw err;
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 600 * (2 ** (attempt - 1))));
       }
-
-      const retryAfterHeader = Number.parseInt(res.headers.get('retry-after') || '', 10);
-      const retryAfterSec = Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
-        ? retryAfterHeader
-        : Math.max(0, Number(parsed.retryAfterSec || 0));
-      const err = new Error(parsed.error || `云端同步失败（HTTP ${res.status}）`);
-      err.status = res.status;
-      if (retryAfterSec > 0) err.retryAfterSec = retryAfterSec;
-
-      const retryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
-      if (!retryable || attempt >= maxRetries) throw err;
-      const delayMs = res.status === 429 && retryAfterSec > 0
-        ? Math.min(retryAfterSec * 1000, 6000)
-        : 600 * (2 ** (attempt - 1));
-      await new Promise((resolve) => globalThis.setTimeout(resolve, delayMs));
-    } catch (err) {
-      lastError = err;
-      if (err.status && ![429, 502, 503, 504].includes(err.status)) throw err;
-      if (attempt >= maxRetries) throw err;
-      await new Promise((resolve) => globalThis.setTimeout(resolve, 600 * (2 ** (attempt - 1))));
     }
+
+    if (lastError || !data) throw lastError || new Error('云端同步失败');
+
+    if (data?.ok !== true || typeof data.serverTime !== 'string' || !Number.isFinite(Date.parse(data.serverTime))
+        || !['pushed', 'pulled', 'merged'].every(key => Number.isSafeInteger(data.stats?.[key]) && data.stats[key] >= 0)
+        || !['readings', 'verifications', 'interpretations', 'strategies', 'aiConfigs'].every(key => Array.isArray(data.changes?.[key]))) {
+      throw new Error('同步服务器未返回有效的合并回执，请检查 API 地址与反向代理配置');
+    }
+    await localClient.applyRemoteSyncChanges(data.changes, { strategyDeployment: data.strategyDeployment, syncAiKeys });
+    for (const key of Object.keys(stats)) stats[key] += data.stats[key];
   }
+  const serverTime = data.serverTime;
+  if (loadStoragePrefs().token === token) saveStoragePrefs({ lastSyncedAt: serverTime, pendingSyncCount: 0 });
 
-  if (lastError || !data) throw lastError || new Error('云端同步失败');
-
-  const applied = await localClient.applyRemoteSyncChanges(data.changes || {}, { syncAiKeys });
-  const serverTime = data.serverTime || new Date().toISOString();
-  saveStoragePrefs({ lastSyncedAt: serverTime, pendingSyncCount: 0 });
-
-  const stats = {
-    pushed: data.stats?.pushed ?? (items.readings.length + items.verifications.length + items.interpretations.length),
-    pulled: data.stats?.pulled ?? applied.pulled,
-    merged: data.stats?.merged ?? (applied.pulled + (data.stats?.pushed ?? 0))
-  };
   return { ok: true, serverTime, stats, attempts };
 }

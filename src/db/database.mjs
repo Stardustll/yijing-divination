@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -829,19 +829,31 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     txDepth += 1;
     try {
       const result = fn();
-      txDepth -= 1;
       if (isOuter) sqlite.exec('COMMIT');
       return result;
     } catch (err) {
-      txDepth -= 1;
       if (isOuter) sqlite.exec('ROLLBACK');
       throw err;
+    } finally {
+      txDepth -= 1;
     }
   };
 
   sqlite.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
+
+    -- Older versions discarded the previous identity on disconnect.
+    BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS desktop_sync_owner (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      legacy_unverified INTEGER NOT NULL,
+      remote_url TEXT,
+      user_id TEXT
+    );
+    INSERT OR IGNORE INTO desktop_sync_owner (id, legacy_unverified)
+      SELECT 1, EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('readings', 'sync_state'));
+    COMMIT;
 
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -934,6 +946,11 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       updated_at TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS cleared_readings (
+      owner_id TEXT NOT NULL, chart_id TEXT NOT NULL, cleared_at TEXT NOT NULL,
+      PRIMARY KEY(owner_id, chart_id)
+    );
+
     CREATE TABLE IF NOT EXISTS readings (
       chart_id TEXT PRIMARY KEY,
       owner_id TEXT NOT NULL DEFAULT 'local',
@@ -996,6 +1013,14 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       created_at TEXT NOT NULL,
       updated_at TEXT,
       UNIQUE(owner_id, version)
+    );
+
+    CREATE TABLE IF NOT EXISTS strategy_deployments (
+      revision INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT NOT NULL UNIQUE,
+      strategy_id INTEGER NOT NULL REFERENCES strategy_profiles(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS received_strategy_deployments (
+      owner_id TEXT PRIMARY KEY, revision INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS optimization_runs (
@@ -1104,6 +1129,47 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     return formatStrategyRow(row);
   };
 
+  const recordDeployment = (owner, strategyId) => sqlite.prepare(
+    'INSERT OR REPLACE INTO strategy_deployments(owner_id, strategy_id) VALUES (?, ?)'
+  ).run(owner, strategyId);
+
+  const getStrategyDeployment = owner => {
+    const row = sqlite.prepare(`SELECT sp.*, d.revision FROM strategy_deployments d JOIN strategy_profiles sp
+      ON sp.id = d.strategy_id AND sp.owner_id = d.owner_id WHERE d.owner_id = ? AND sp.is_active = 1`).get(owner);
+    return row ? { revision: Number(row.revision), strategy: formatStrategyRow(row) } : null;
+  };
+
+  // 升级旧库时，只回填仍在生效且能由已有下发回执唯一印证的版本。
+  if (!sqlite.prepare("SELECT 1 FROM system_settings WHERE key='deployment_receipts_v1'").get()) {
+    runInTransaction(() => {
+      const runs = sqlite.prepare("SELECT id, metrics_json FROM optimization_runs WHERE scope_type='admin_cohort' AND status='applied' ORDER BY id");
+      const check = sqlite.prepare('SELECT id FROM strategy_profiles WHERE owner_id = ? AND id = ? AND is_active = 1');
+      for (const run of runs.all()) {
+        const receipt = JSON.parse(run.metrics_json || '{}').appliedResult;
+        if (!receipt) continue;
+        for (const target of receipt.rollbackTargets || []) {
+          if (check.get(target.ownerId, target.appliedId)) recordDeployment(target.ownerId, target.appliedId);
+        }
+        if (receipt.rollbackTargets) continue;
+        for (const target of receipt.appliedStrategies || []) {
+          if (check.get(target.userId, target.strategyId)) recordDeployment(target.userId, target.strategyId);
+        }
+        if (receipt.targetScope === 'all_users' && receipt.globalStrategy?.name?.startsWith(`定向决策 #${run.id} · `)) {
+          const match = sqlite.prepare('SELECT id FROM strategy_profiles WHERE owner_id=? AND is_active=1 AND name=? AND created_by=? AND id>?');
+          for (const uid of receipt.affectedUserIds || []) {
+            const row = match.get(uid, receipt.globalStrategy.name, receipt.globalStrategy.createdBy, receipt.globalStrategy.id);
+            if (row) recordDeployment(uid, row.id);
+          }
+        }
+      }
+      for (const row of sqlite.prepare("SELECT id, owner_id FROM strategy_profiles WHERE version=1 AND is_active=1 AND created_by='global-template'").all()) {
+        recordDeployment(row.owner_id, row.id);
+      }
+      sqlite.prepare('INSERT INTO system_settings(key,value_json,updated_by,updated_at) VALUES (?,?,?,?)')
+        .run('deployment_receipts_v1','true','system',nextTimestamp());
+    });
+  }
+
   const ensureOwnerBaselineStrategy = (ownerId = DEFAULT_OWNER) => {
     const owner = ownerId || DEFAULT_OWNER;
     if (owner === GLOBAL_STRATEGY_OWNER) {
@@ -1117,7 +1183,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       const inheritUpdatedGlobal = Boolean(globalTpl && globalTpl.version > 1);
       const baseConfig = globalTpl?.config || DEFAULT_STRATEGY_CONFIG;
       const now = nextTimestamp();
-      sqlite.prepare(`
+      const inserted = sqlite.prepare(`
         INSERT INTO strategy_profiles (
           owner_id, version, name, is_active, parent_version_id, config_json,
           change_summary, rationale, evidence_chart_ids_json, created_by, created_at, updated_at
@@ -1140,6 +1206,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
         now,
         now
       );
+      if (inheritUpdatedGlobal) recordDeployment(owner, inserted.lastInsertRowid);
     }
   };
 
@@ -1154,8 +1221,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     const now = nextTimestamp();
     const sameName = sqlite.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1').get(username);
     if (sameName) {
-      sqlite.prepare("UPDATE users SET role = 'admin', status = 'active', updated_at = ? WHERE id = ?").run(now, sameName.id);
-      return { created: false, promoted: true, admin: formatUserRow(sqlite.prepare('SELECT * FROM users WHERE id = ?').get(sameName.id), false) };
+      throw new Error('初始管理员用户名已由普通账号使用；请设置独立的 YIJING_ADMIN_USERNAME');
     }
     const id = `usr_${randomBytes(12).toString('hex')}`;
     const passwordHash = hashPassword(password);
@@ -1180,8 +1246,13 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
 
   ensureOwnerBaselineStrategy(DEFAULT_OWNER);
   ensureGlobalDefaultStrategy();
-  ensureDefaultAdmin();
-  ensureDefaultAuthPolicy();
+  try {
+    ensureDefaultAdmin();
+    ensureDefaultAuthPolicy();
+  } catch (err) {
+    sqlite.close();
+    throw err;
+  }
 
   const getActiveStrategy = (ownerId = DEFAULT_OWNER) => {
     const owner = ownerId || DEFAULT_OWNER;
@@ -1258,6 +1329,23 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     return getStrategyById(target.id, owner);
   });
 
+  const receiveStrategyDeployment = (owner, deployment) => runInTransaction(() => {
+    if (!deployment) return false;
+    const { revision, strategy } = deployment;
+    if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(strategy?.version) || !strategy.config) {
+      throw new Error('云端策略下发回执无效');
+    }
+    const prior = sqlite.prepare('SELECT revision FROM received_strategy_deployments WHERE owner_id = ?').get(owner);
+    if (prior && prior.revision >= revision) return false;
+    const row = sqlite.prepare('SELECT id FROM strategy_profiles WHERE owner_id = ? AND version = ?').get(owner, strategy.version);
+    if (!row) throw new Error('下发的策略版本尚未同步');
+    sqlite.prepare('UPDATE strategy_profiles SET name = ?, config_json = ?, rationale = ?, change_summary = ? WHERE id = ?')
+      .run(strategy.name, JSON.stringify(strategy.config), strategy.rationale || '', strategy.changeSummary || '', row.id);
+    activateStrategyVersion(row.id, owner);
+    sqlite.prepare('INSERT OR REPLACE INTO received_strategy_deployments(owner_id, revision) VALUES (?, ?)').run(owner, revision);
+    return true;
+  });
+
   const saveReading = (chart, strategyVersionId, ownerId = DEFAULT_OWNER) => {
     const owner = ownerId || DEFAULT_OWNER;
     const chartId = chart.chartId;
@@ -1317,6 +1405,8 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       sid
     );
 
+    // 显式保存/备份导入可以恢复同一 ID；后台同步不能。
+    sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ? AND chart_id = ?').run(owner, chartId);
     return {
       chartId,
       createdAt,
@@ -2762,6 +2852,9 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
   });
 
   const clearUserData = (userId, { includeStrategies = false } = {}) => runInTransaction(() => {
+    // 清空后只保留标识与删除时间，不保留问题、解读或验卦内容。
+    sqlite.prepare(`INSERT OR REPLACE INTO cleared_readings(owner_id, chart_id, cleared_at)
+      SELECT owner_id, chart_id, ? FROM readings WHERE owner_id = ?`).run(nextTimestamp(), userId);
     const interpretations = Number(sqlite.prepare('DELETE FROM ai_interpretations WHERE owner_id = ?').run(userId).changes);
     const verifications = Number(sqlite.prepare('DELETE FROM verifications WHERE owner_id = ?').run(userId).changes);
     const readings = Number(sqlite.prepare('DELETE FROM readings WHERE owner_id = ?').run(userId).changes);
@@ -2794,11 +2887,16 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     sqlite.prepare('DELETE FROM strategy_profiles WHERE owner_id = ?').run(userId);
     sqlite.prepare('DELETE FROM optimization_runs WHERE owner_id = ?').run(userId);
     sqlite.prepare('DELETE FROM ai_configs WHERE owner_id = ?').run(userId);
+    sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ?').run(userId);
     sqlite.prepare('DELETE FROM users WHERE id = ?').run(userId);
     return { deleted: true, userId, username: current.username };
   });
 
   const claimLocalDataToUser = (userId) => runInTransaction(() => {
+    const binding = sqlite.prepare('SELECT * FROM desktop_sync_owner WHERE id=1').get();
+    if (binding.remote_url || binding.legacy_unverified) {
+      throw new Error('本机数据库已绑定远程账号或旧数据归属不明，不能转入其他账号。原数据已保留。');
+    }
     const user = sqlite.prepare('SELECT id FROM users WHERE id = ?').get(userId);
     if (!user) {
       throw new Error(`未找到用户账号: ${userId}`);
@@ -2927,6 +3025,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
 
   const getSyncState = ({ includeToken = false } = {}) => {
     const row = sqlite.prepare('SELECT * FROM sync_state WHERE id = 1').get();
+    const binding = sqlite.prepare('SELECT * FROM desktop_sync_owner WHERE id=1').get();
     if (!row) {
       const empty = {
         connected: false,
@@ -2942,7 +3041,8 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     }
     const user = row.user_json ? JSON.parse(row.user_json) : null;
     const state = {
-      connected: Boolean(row.remote_url && row.auth_token && user),
+      connected: Boolean(!binding.legacy_unverified && row.auth_token && binding.remote_url
+        && binding.remote_url === row.remote_url && binding.user_id === user?.id),
       remoteUrl: row.remote_url || '',
       user,
       lastSyncedAt: row.last_synced_at || null,
@@ -2954,11 +3054,39 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     return state;
   };
 
-  const setSyncState = (patch = {}) => {
+  const checkDesktopSyncDestination = (remoteUrl, userId) => {
+    const binding = sqlite.prepare('SELECT * FROM desktop_sync_owner WHERE id=1').get();
+    if (binding.legacy_unverified) {
+      throw new Error('旧数据库无法确认是否含多个账号的数据，已停止同步。请保留原库，使用新的数据库连接远程账号。');
+    }
+    if (binding.remote_url && (binding.remote_url !== remoteUrl || (userId !== undefined && binding.user_id !== userId))) {
+      throw new Error('此数据库已绑定其他服务器或账号。请使用独立数据库连接新账号；原有数据和连接均已保留。');
+    }
+    return Boolean(binding.remote_url);
+  };
+
+  const setSyncState = (patch = {}) => runInTransaction(() => {
     const cur = getSyncState({ includeToken: true });
     const remoteUrl = patch.remoteUrl !== undefined ? String(patch.remoteUrl || '').trim() : cur.remoteUrl;
     const user = patch.user !== undefined ? patch.user : cur.user;
     const authToken = patch.authToken !== undefined ? String(patch.authToken || '').trim() : cur.authToken;
+    if (!remoteUrl || typeof user?.id !== 'string' || !user.id.trim() || !authToken) {
+      throw new Error('远程同步缺少有效的账号标识或会话');
+    }
+    if (!checkDesktopSyncDestination(remoteUrl, user.id)) {
+      if (patch.claimLocalData !== true && sqlite.prepare(`
+        SELECT 1 WHERE EXISTS(SELECT 1 FROM readings WHERE owner_id='local')
+          OR EXISTS(SELECT 1 FROM ai_configs WHERE owner_id='local')
+          OR EXISTS(SELECT 1 FROM ai_interpretations WHERE owner_id='local')
+          OR EXISTS(SELECT 1 FROM verifications WHERE owner_id='local')
+          OR EXISTS(SELECT 1 FROM optimization_runs WHERE owner_id='local')
+          OR EXISTS(SELECT 1 FROM strategy_profiles WHERE owner_id='local'
+            AND (version != 1 OR created_by != 'system' OR updated_at IS NOT created_at))
+      `).get()) {
+        throw new Error('本机已有离线数据，首次同步请明确勾选合并本机数据，或使用新的数据库。');
+      }
+      sqlite.prepare('UPDATE desktop_sync_owner SET remote_url=?, user_id=? WHERE id=1').run(remoteUrl, user.id);
+    }
     const lastSyncedAt = patch.lastSyncedAt !== undefined ? patch.lastSyncedAt : cur.lastSyncedAt;
     const autoSync = patch.autoSync !== undefined ? (patch.autoSync ? 1 : 0) : (cur.autoSync ? 1 : 0);
     const syncAiKeys = patch.syncAiKeys !== undefined ? (patch.syncAiKeys ? 1 : 0) : (cur.syncAiKeys ? 1 : 0);
@@ -2978,7 +3106,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     `).run(remoteUrl, user ? JSON.stringify(user) : null, authToken, lastSyncedAt, autoSync, syncAiKeys, now);
 
     return getSyncState({ includeToken: false });
-  };
+  });
 
   const clearSyncState = () => {
     sqlite.prepare('DELETE FROM sync_state WHERE id = 1').run();
@@ -3022,6 +3150,10 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       ruleSummary: r.rule_summary,
       strategyVersion: r.strategy_version === null || r.strategy_version === undefined ? null : Number(r.strategy_version)
     }));
+
+    for (const row of sqlite.prepare('SELECT chart_id, cleared_at FROM cleared_readings WHERE owner_id = ? AND cleared_at > ?').iterate(owner, sinceVal || '')) {
+      readings.push({ chartId: row.chart_id, updatedAt: row.cleared_at, deletedAt: row.cleared_at, cleared: true });
+    }
 
     const verificationRows = hasSince
       ? sqlite.prepare('SELECT * FROM verifications WHERE owner_id = ? AND COALESCE(updated_at, created_at) > ? ORDER BY updated_at ASC').all(owner, sinceVal)
@@ -3089,7 +3221,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     return { readings, verifications, interpretations, strategies, aiConfigs };
   };
 
-  const applySyncRecords = (ownerId = DEFAULT_OWNER, incoming = {}, { syncAiKeys = false } = {}) => runInTransaction(() => {
+  const applySyncRecords = (ownerId = DEFAULT_OWNER, incoming = {}, { syncAiKeys = false, acceptClearReceipts = false } = {}) => runInTransaction(() => {
     const owner = ownerId || DEFAULT_OWNER;
     ensureOwnerBaselineStrategy(owner);
     const now = nextTimestamp();
@@ -3117,6 +3249,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     let acceptedCount = 0;
 
     // 1. 合并策略版本历史（不破坏对方当前激活策略）
+    const deployed = getStrategyDeployment(owner);
     const versionToId = new Map();
     const refreshVersionMap = () => {
       versionToId.clear();
@@ -3157,7 +3290,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
         unchangedKeys.strategies.add(version);
       } else {
         const cmp = compareIsoTime(incomingUpdated, existing.updated_at || existing.created_at);
-        if (cmp > 0) {
+        if (cmp > 0 && deployed?.strategy.id !== existing.id) {
           sqlite.prepare(`
             UPDATE strategy_profiles
             SET name = ?, config_json = ?, change_summary = ?, rationale = ?,
@@ -3183,10 +3316,21 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     refreshVersionMap();
     const fallbackStrategyId = versionToId.get(1) ?? getActiveStrategy(owner)?.id ?? null;
 
+    const wasCleared = sqlite.prepare('SELECT cleared_at FROM cleared_readings WHERE owner_id = ? AND chart_id = ?');
     // 2. 合并卦录（基于 updated_at 的 Last-Write-Wins，含软删除墓碑传播）
     for (const item of Array.isArray(incoming.readings) ? incoming.readings : []) {
       const chartId = String(item?.chartId || item?.chart?.chartId || '').trim();
       if (!chartId) continue;
+      if (acceptClearReceipts && item.cleared === true && item.deletedAt) {
+        sqlite.prepare('DELETE FROM readings WHERE owner_id = ? AND chart_id = ?').run(owner, chartId);
+        continue;
+      }
+      const tombstone = wasCleared.get(owner, chartId);
+      if (tombstone) {
+        if (item.deletedAt === tombstone.cleared_at) unchangedKeys.readings.add(chartId);
+        else serverWins.readings.add(chartId);
+        continue;
+      }
       const incomingUpdated = item.updatedAt || item.deletedAt || item.createdAt || now;
       const incomingDeleted = item.deletedAt || null;
       const existing = sqlite.prepare('SELECT * FROM readings WHERE chart_id = ?').get(chartId);
@@ -3908,6 +4052,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     sqlite.prepare('DELETE FROM strategy_profiles WHERE owner_id = ?').run(userId);
     sqlite.prepare('DELETE FROM optimization_runs WHERE owner_id = ?').run(userId);
     sqlite.prepare('DELETE FROM ai_configs WHERE owner_id = ?').run(userId);
+    sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ?').run(userId);
     sqlite.prepare('DELETE FROM users WHERE id = ?').run(userId);
 
     return { deleted: true, userId, username: current.username };
@@ -4255,116 +4400,81 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       throw new Error(`无效的下发范围 targetScope: ${targetScope}`);
     }
     return runInTransaction(() => {
-      if (targetScope === 'global_default') {
-        const globalStrategy = createStrategyVersion({
-          name: name || `全局默认策略 · 定向更新`,
-          config,
-          changeSummary,
-          rationale,
-          evidenceChartIds,
-          createdBy,
-          activate: true,
-          ownerId: GLOBAL_STRATEGY_OWNER
-        });
-        const localStrategy = createStrategyVersion({
-          name: name || `全局默认策略 v${globalStrategy.version}`,
-          config,
-          changeSummary,
-          rationale,
-          evidenceChartIds,
-          createdBy,
-          activate: true,
-          ownerId: DEFAULT_OWNER
-        });
-        return {
-          targetScope,
-          affectedUserCount: 0,
-          affectedUserIds: [],
-          globalStrategy,
-          localStrategy
-        };
+      let targets = [];
+      if (targetScope === 'all_users') {
+        targets = sqlite.prepare('SELECT id FROM users ORDER BY created_at ASC').all().map(row => row.id);
+      } else if (targetScope === 'selected_users') {
+        const ids = normalizeIdList(userIds);
+        if (!ids.length) throw new Error('选择推送至指定用户时，请至少选定 1 位用户');
+        targets = sqlite.prepare(`SELECT id FROM users WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids).map(row => row.id);
+        if (!targets.length) throw new Error('未找到有效的目标用户');
       }
-
-      if (targetScope === 'selected_users') {
-        const requestedIds = normalizeIdList(userIds);
-        if (requestedIds.length === 0) {
-          throw new Error('选择推送至指定用户时，请至少选定 1 位用户');
-        }
-        const validUsers = sqlite.prepare(
-          `SELECT id FROM users WHERE id IN (${requestedIds.map(() => '?').join(',')})`
-        ).all(...requestedIds).map((r) => r.id);
-        if (validUsers.length === 0) {
-          throw new Error('未找到有效的目标用户');
-        }
-        const appliedStrategies = [];
-        for (const uid of validUsers) {
-          const created = createStrategyVersion({
-            name: name || `管理员定向策略更新`,
-            config,
-            changeSummary,
-            rationale,
-            evidenceChartIds,
-            createdBy,
-            activate: true,
-            ownerId: uid
-          });
-          appliedStrategies.push({
-            userId: uid,
-            strategyId: created.id,
-            version: created.version,
-            name: created.name
-          });
-        }
-        return {
-          targetScope,
-          affectedUserCount: validUsers.length,
-          affectedUserIds: validUsers,
-          appliedStrategies
-        };
-      }
-
-      // all_users：同步升级全局默认模板、本地默认空间与全站全部注册用户
-      const globalStrategy = createStrategyVersion({
-        name: name || `全站同步策略更新`,
-        config,
-        changeSummary,
-        rationale,
-        evidenceChartIds,
-        createdBy,
-        activate: true,
-        ownerId: GLOBAL_STRATEGY_OWNER
+      const owners = targetScope === 'selected_users' ? targets : [GLOBAL_STRATEGY_OWNER, DEFAULT_OWNER, ...targets];
+      // 先冻结每个目标自己的生效版本，避免新建用户基线误继承本次即将更新的全局模板。
+      const rollbackTargets = owners.map(ownerId => {
+        const previous = getActiveStrategy(ownerId);
+        return { ownerId, previousId: previous.id, previousHash: createHash('sha256').update(JSON.stringify(previous.config)).digest('hex') };
       });
-      createStrategyVersion({
-        name: name || `全站同步策略 v${globalStrategy.version}`,
-        config,
-        changeSummary,
-        rationale,
-        evidenceChartIds,
-        createdBy,
-        activate: true,
-        ownerId: DEFAULT_OWNER
-      });
-      const allUsers = sqlite.prepare('SELECT id FROM users ORDER BY created_at ASC').all().map((r) => r.id);
-      for (const uid of allUsers) {
-        createStrategyVersion({
-          name: name || `全站同步策略 v${globalStrategy.version}`,
-          config,
-          changeSummary,
-          rationale,
-          evidenceChartIds,
-          createdBy,
-          activate: true,
-          ownerId: uid
+      const result = { targetScope, affectedUserCount: targets.length, affectedUserIds: targets, appliedStrategies: [], rollbackTargets };
+      for (const entry of rollbackTargets) {
+        const strategy = createStrategyVersion({
+          ownerId: entry.ownerId, name: name || '管理员定向策略更新', config, changeSummary,
+          rationale, evidenceChartIds, createdBy, activate: true
         });
+        entry.appliedId = strategy.id;
+        recordDeployment(entry.ownerId, strategy.id);
+        if (entry.ownerId === GLOBAL_STRATEGY_OWNER) result.globalStrategy = strategy;
+        else if (entry.ownerId === DEFAULT_OWNER) result.localStrategy = strategy;
+        else result.appliedStrategies.push({ userId: entry.ownerId, strategyId: strategy.id, version: strategy.version, name: strategy.name });
       }
-      return {
-        targetScope,
-        affectedUserCount: allUsers.length,
-        affectedUserIds: allUsers,
-        globalStrategy
-      };
+      return result;
     });
   };
+
+  const rollbackAdminOptimization = (id) => runInTransaction(() => {
+    const run = getOptimizationRun(id);
+    if (!run || run.scopeType !== 'admin_cohort') throw new Error('未找到管理员定向决策提案');
+    if (run.status === 'rolled_back') return { run, changed: false };
+    if (run.status !== 'applied') throw new Error('仅已下发生效的提案可以回退');
+
+    const receipt = run.metrics.appliedResult;
+    const conflict = message => Object.assign(new Error(message), { statusCode: 409 });
+    if (!receipt) throw conflict('缺少原始下发记录，无法安全回退');
+    let targets = receipt.rollbackTargets;
+    if (!targets) {
+      // 兼容旧版：仅按当时的下发回执及其父版本恢复，不使用当前用户列表或版本号减一。
+      const ids = receipt.affectedUserIds;
+      if (!Array.isArray(ids) || ids.length !== receipt.affectedUserCount) throw conflict('历史回执不完整，无法安全回退');
+      const owners = run.targetScope === 'selected_users' ? ids : [GLOBAL_STRATEGY_OWNER, DEFAULT_OWNER, ...ids];
+      targets = owners.map(ownerId => {
+        let appliedId = ownerId === GLOBAL_STRATEGY_OWNER ? receipt.globalStrategy?.id
+          : ownerId === DEFAULT_OWNER ? receipt.localStrategy?.id
+          : receipt.appliedStrategies?.find(item => item.userId === ownerId)?.strategyId;
+        if (!appliedId && run.targetScope === 'all_users') {
+          const global = receipt.globalStrategy;
+          if (!global?.name.startsWith(`定向决策 #${run.id} · `)) throw conflict('无法识别历史全站下发记录');
+          const matches = sqlite.prepare('SELECT id FROM strategy_profiles WHERE owner_id = ? AND name = ? AND created_by = ? AND id > ?')
+            .all(ownerId, global.name, global.createdBy, global.id);
+          if (matches.length === 1) appliedId = matches[0].id;
+        }
+        const version = appliedId && getStrategyById(appliedId, ownerId);
+        if (!version?.parentVersionId) throw conflict('无法唯一确定历史下发版本或父版本，未修改任何策略');
+        return { ownerId, appliedId, previousId: version.parentVersionId };
+      });
+    }
+    if (!targets.length) throw conflict('缺少下发目标，无法安全回退');
+    for (const { ownerId, appliedId, previousId, previousHash } of targets) {
+      const applied = getStrategyById(appliedId, ownerId);
+      const previous = getStrategyById(previousId, ownerId);
+      if (!applied?.isActive || applied.parentVersionId !== previousId || !previous
+          || (previousHash && previousHash !== createHash('sha256').update(JSON.stringify(previous.config)).digest('hex'))) {
+        throw conflict('目标策略已切换或历史版本不可用，本次未回退任何目标');
+      }
+      activateStrategyVersion(previousId, ownerId);
+      recordDeployment(ownerId, previousId);
+    }
+    return { run: updateOptimizationRun(id, { status: 'rolled_back', resolvedAt: nextTimestamp() }), changed: true };
+  });
 
   // ==================== 安全审计日志、账号数据导出、全站备份与运维健康 ====================
 
@@ -4601,6 +4711,8 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     ensureDefaultAdmin,
     ensureOwnerBaselineStrategy,
     getGlobalDefaultStrategy,
+    getStrategyDeployment,
+    receiveStrategyDeployment,
     saveReading,
     listReadings,
     getReading,
@@ -4618,6 +4730,8 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     createOptimizationRun,
     listOptimizationRuns,
     listAdminOptimizationRuns,
+    rollbackAdminOptimization,
+    runInTransaction,
     getOptimizationRun,
     updateOptimizationRun,
     listAiConfigs,
@@ -4675,6 +4789,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     getCohortAnalytics,
     applyStrategyToTargetScope,
     getSyncState,
+    checkDesktopSyncDestination,
     setSyncState,
     clearSyncState,
     exportSyncSnapshot,

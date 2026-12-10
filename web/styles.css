@@ -6484,6 +6484,13 @@ html[data-theme="dark"] .confirm-modal {
     min-height: 40px;
   }
 
+  .strategy-subtabs .subtab-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 44px;
+    padding-inline: 4px;
+  }
+
   .meihua-flow,
   .meihua-tiyong-grid,
   .leixiang-grid,

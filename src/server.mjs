@@ -274,13 +274,20 @@ function buildAiStatus(db) {
  * @returns {import('node:http').Server} Node HTTP Server 实例（附带 server.db、server.runtimeMode 与 server.cloudServerUrl）
  */
 export function createAppServer(options = {}) {
-  const db = createDatabase(options.dbPath || getDefaultDbPath());
   const startedAtMs = Date.now();
   const rawEnvMode = String(process.env.YIJING_SERVER_MODE || '').trim();
   const envMode = rawEnvMode === 'cloud' || rawEnvMode === 'cloud-server'
     ? 'cloud-server'
     : (rawEnvMode === 'desktop' ? 'desktop' : (rawEnvMode === 'local-app' ? 'local-app' : 'web-server'));
   const runtimeMode = options.runtimeMode || envMode;
+  if (runtimeMode === 'cloud-server') {
+    if (!process.env.YIJING_MASTER_KEY?.trim()) throw new Error('云端服务要求配置 YIJING_MASTER_KEY');
+    if ((process.env.YIJING_ADMIN_PASSWORD || '').trim().length < 12) {
+      throw new Error('云端服务要求配置至少 12 位的 YIJING_ADMIN_PASSWORD；现有账号不会被重置');
+    }
+  }
+  const db = createDatabase(options.dbPath || getDefaultDbPath());
+  const supportsLocalHarnessInstall = runtimeMode === 'desktop' || runtimeMode === 'local-app';
   const cloudServerUrl = String(options.cloudServerUrl ?? process.env.YIJING_CLOUD_URL ?? '').trim().replace(/\/+$/, '');
   const maxBodyBytes = Number(options.maxBodyBytes) > 0 ? Number(options.maxBodyBytes) : DEFAULT_MAX_BODY_BYTES;
   const trustProxy = options.trustProxy ?? (process.env.YIJING_TRUST_PROXY === '1' || process.env.YIJING_TRUST_PROXY === 'true');
@@ -436,7 +443,6 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'GET' && pathname === '/api/meta') {
-        const supportsLocalHarnessInstall = runtimeMode !== 'cloud-server';
         const vaultEncrypted = Boolean(String(process.env.YIJING_MASTER_KEY || '').trim());
         replyJson(200, {
           ...getMeta(),
@@ -565,7 +571,7 @@ export function createAppServer(options = {}) {
           });
           return;
         }
-        const claimed = body.claimLocalData === true ? db.claimLocalDataToUser(user.id) : null;
+        const claimed = supportsLocalHarnessInstall && body.claimLocalData === true ? db.claimLocalDataToUser(user.id) : null;
         const { token, tokenHash } = generateSessionToken();
         const deviceLabel = body.deviceLabel || 'web';
         const session = db.createSession(user.id, { tokenHash, deviceLabel, ip: clientIp, userAgent });
@@ -578,7 +584,7 @@ export function createAppServer(options = {}) {
           detail: {
             sessionId: session.id,
             deviceLabel,
-            claimedLocalData: body.claimLocalData === true,
+            claimedLocalData: claimed !== null,
             inviteCode: user.inviteCode
           }
         });
@@ -642,7 +648,7 @@ export function createAppServer(options = {}) {
           return;
         }
         db.recordUserLogin(found.id);
-        const claimed = body.claimLocalData === true ? db.claimLocalDataToUser(found.id) : null;
+        const claimed = supportsLocalHarnessInstall && body.claimLocalData === true ? db.claimLocalDataToUser(found.id) : null;
         const { token, tokenHash } = generateSessionToken();
         const deviceLabel = body.deviceLabel || 'web';
         const session = db.createSession(found.id, { tokenHash, deviceLabel, ip: clientIp, userAgent });
@@ -653,7 +659,7 @@ export function createAppServer(options = {}) {
           actorUsername: user.username,
           targetType: 'session',
           targetId: session.id,
-          detail: { deviceLabel, claimedLocalData: body.claimLocalData === true }
+          detail: { deviceLabel, claimedLocalData: claimed !== null }
         });
         replyJson(200, { ok: true, user, token, sessionId: session.id, claimed }, { 'Set-Cookie': buildSessionCookie(token, SESSION_MAX_AGE_SEC) });
         return;
@@ -865,6 +871,7 @@ export function createAppServer(options = {}) {
                 Authorization: `Bearer ${curSync.authToken}`
               },
               body: JSON.stringify(body),
+              redirect: 'error',
               signal: AbortSignal.timeout(15000)
             });
             const remoteData = await remoteRes.json();
@@ -951,21 +958,25 @@ export function createAppServer(options = {}) {
         replyJson(200, { ok: true, runtimeMode, ...db.getSyncState() });
         return;
       }
-      if (method === 'POST' && pathname === '/api/sync/connect') {
-        if (runtimeMode === 'cloud-server') {
-          replyJson(400, { error: '云端服务模式不支持作为本地客户端连接远程同步服务器' });
+      if (method === 'POST' && ['/api/sync/connect', '/api/sync/run', '/api/sync/disconnect'].includes(pathname)) {
+        const address = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+        const host = String(req.headers.host || '').toLowerCase();
+        const origin = req.headers.origin;
+        if (!supportsLocalHarnessInstall || (address !== '127.0.0.1' && address !== '::1')
+            || !LOOPBACK_ORIGIN_RE.test(`http://${host}`)
+            || (origin && origin !== `http://${host}` && origin !== `https://${host}`)
+            || req.headers['sec-fetch-site'] === 'cross-site') {
+          replyJson(403, { error: '仅桌面或本地运行版的回环同源请求可管理本机数据库同步' });
           return;
         }
+      }
+      if (method === 'POST' && pathname === '/api/sync/connect') {
         const body = await parseJsonBody();
         const result = await connectRemoteAccount(db, body);
         replyJson(200, result);
         return;
       }
       if (method === 'POST' && pathname === '/api/sync/run') {
-        if (runtimeMode === 'cloud-server') {
-          replyJson(400, { error: '云端服务模式不支持本地数据库主动同步' });
-          return;
-        }
         const body = await parseJsonBody();
         const result = await syncLocalDbWithRemote(db, { syncAiKeys: body.syncAiKeys });
         replyJson(200, result);
@@ -974,21 +985,35 @@ export function createAppServer(options = {}) {
       if (method === 'POST' && pathname === '/api/sync/disconnect') {
         const body = await parseJsonBody();
         const cur = db.getSyncState({ includeToken: true });
+        const sync = db.clearSyncState();
         if (cur.connected && cur.remoteUrl && cur.authToken && body.logoutRemote !== false) {
           await fetch(`${cur.remoteUrl.replace(/\/+$/, '')}/api/auth/logout`, {
             method: 'POST',
             headers: { Authorization: `Bearer ${cur.authToken}` },
+            redirect: 'error',
             signal: AbortSignal.timeout(5000)
           }).catch(() => {});
         }
-        const sync = db.clearSyncState();
         replyJson(200, { ok: true, sync });
         return;
       }
 
+      // 文件操作仅允许从本机服务自身进入，不信任代理转发的来源。
+      if (supportsLocalHarnessInstall && pathname.startsWith('/api/skill/')) {
+        const address = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+        const host = String(req.headers.host || '').toLowerCase();
+        const origin = req.headers.origin;
+        if ((address !== '127.0.0.1' && address !== '::1') || !LOOPBACK_ORIGIN_RE.test(`http://${host}`)
+            || (origin && origin !== `http://${host}` && origin !== `https://${host}`)
+            || req.headers['sec-fetch-site'] === 'cross-site') {
+          replyJson(403, { error: '本机 Skill 操作仅接受回环地址的同源请求' });
+          return;
+        }
+      }
+
       // 4. 本机 AI Harness Skill 检测与一键安装/卸载 API
       if (method === 'GET' && pathname === '/api/skill/harnesses') {
-        if (runtimeMode === 'cloud-server') {
+        if (!supportsLocalHarnessInstall) {
           replyJson(200, {
             supported: false,
             reason: '仅桌面/本地运行版支持检测与安装本机 Harness Skill',
@@ -1000,7 +1025,7 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'POST' && pathname === '/api/skill/install') {
-        if (runtimeMode === 'cloud-server') {
+        if (!supportsLocalHarnessInstall) {
           replyJson(400, { supported: false, error: '仅桌面/本地运行版支持检测与安装本机 Harness Skill' });
           return;
         }
@@ -1022,7 +1047,7 @@ export function createAppServer(options = {}) {
         return;
       }
       if ((method === 'POST' || method === 'DELETE') && pathname === '/api/skill/uninstall') {
-        if (runtimeMode === 'cloud-server') {
+        if (!supportsLocalHarnessInstall) {
           replyJson(400, { supported: false, error: '仅桌面/本地运行版支持卸载本机 Harness Skill' });
           return;
         }
@@ -1811,6 +1836,20 @@ export function createAppServer(options = {}) {
             }
           });
           replyJson(200, { ok: true, ...result, globalStrategy: db.getGlobalDefaultStrategy() });
+          return;
+        }
+        const rollbackMatch = pathname.match(/^\/api\/admin\/strategy\/optimizations\/(\d+)\/rollback$/);
+        if (method === 'POST' && rollbackMatch) {
+          const runId = Number(rollbackMatch[1]);
+          const result = db.runInTransaction(() => {
+            const restored = db.rollbackAdminOptimization(runId);
+            if (restored.changed) writeAudit({
+              action: 'admin.strategy_rollback', targetType: 'optimization_run', targetId: String(runId),
+              detail: { targetScope: restored.run.targetScope, affectedUserCount: restored.run.metrics.appliedResult.affectedUserCount }
+            });
+            return restored;
+          });
+          replyJson(200, { ok: true, ...result });
           return;
         }
         const adminOptRejectMatch = pathname.match(/^\/api\/admin\/strategy\/optimizations\/(\d+)\/reject$/);

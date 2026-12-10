@@ -2,6 +2,7 @@ package com.yijing.divination
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.os.Bundle
 import android.view.ViewGroup
@@ -52,6 +53,8 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor(COLOR_PAPER_DAY))
         }
 
+        // WebView versions before 113 do not enable DevTools automatically for debug APKs.
+        WebView.setWebContentsDebuggingEnabled((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
         webView = WebView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -84,7 +87,8 @@ class MainActivity : AppCompatActivity() {
             builtInZoomControls = false
             displayZoomControls = false
             cacheMode = WebSettings.LOAD_DEFAULT
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            mixedContentMode = if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+                WebSettings.MIXED_CONTENT_ALWAYS_ALLOW else WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
 
         webView.addJavascriptInterface(YijingAndroidBridge(), "YijingAndroid")
@@ -105,7 +109,9 @@ class MainActivity : AppCompatActivity() {
             ): WebResourceResponse? {
                 val uri = request.url
                 if (uri.host != ASSET_HOST) return null
-                val response = assetLoader.shouldInterceptRequest(uri) ?: return null
+                // This origin contains only packaged assets. Never send missing paths (e.g. /api/meta) to DNS.
+                val response = assetLoader.shouldInterceptRequest(uri)
+                    ?: return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), null)
                 val path = uri.path.orEmpty().lowercase()
                 if (path.endsWith(".mjs") || path.endsWith(".js")) {
                     response.mimeType = "application/javascript"

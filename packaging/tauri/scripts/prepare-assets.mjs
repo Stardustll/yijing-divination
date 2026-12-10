@@ -9,6 +9,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cloudOrigin } from '../../scripts/release-policy.mjs';
 import { deflateSync } from 'node:zlib';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -284,9 +285,7 @@ export function prepareTauriAssets(options = {}) {
   const hasExplicitCloudUrl = options.cloudUrl !== undefined
     || cliCloudUrl !== undefined
     || (process.env.YIJING_CLOUD_URL !== undefined && process.env.YIJING_CLOUD_URL !== '');
-  const cloudUrl = String(options.cloudUrl ?? cliCloudUrl ?? process.env.YIJING_CLOUD_URL ?? '')
-    .trim()
-    .replace(/\/+$/, '');
+  const cloudUrl = cloudOrigin(options.cloudUrl ?? cliCloudUrl ?? process.env.YIJING_CLOUD_URL ?? '', { local: true });
 
   // 1. 生成全套多分辨率 PNG / ICO / ICNS 图标
   mkdirSync(ICONS_DIR, { recursive: true });
