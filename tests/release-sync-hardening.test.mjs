@@ -59,7 +59,7 @@ test('PWA 只删除自己作用域内的旧缓存，不处理业务 API 或其�
   const prefix = 'yijing-folio:' + scope + ':static:';
   vm.runInNewContext(readFileSync(new URL('../web/sw.js',import.meta.url),'utf8'), {
     URL, self:{registration:{scope}, location:new URL(scope),clients:{claim(){}},addEventListener:(k,v)=>{handlers[k]=v;}},
-    caches:{keys:async()=>[prefix+'v0',prefix+'v7','yijing-folio:https://site.invalid/other/:static:v0','unrelated'],delete:async k=>removed.push(k)}
+    caches:{keys:async()=>[prefix+'v0',prefix+'v8','yijing-folio:https://site.invalid/other/:static:v0','unrelated'],delete:async k=>removed.push(k)}
   });
   let done;
   handlers.activate({waitUntil:p=>{done=p;}});

@@ -149,6 +149,9 @@ node src/cli.mjs --lookup 水山蹇
 node src/cli.mjs --mode liuyao --method coins --category career -q "晋升答辩走势" --save --ai
 node src/cli.mjs --verify partial --chart-id YJ-20260512-A1B2C3 --score 4 --timing late --tags "用神准确,应期偏晚" --actual "延后一周落实"
 node src/cli.mjs --optimize --focus "校准近期应期偏晚与空破反馈"
+node src/cli.mjs --strategy-tune '{"liuyaoWeights":{"xunkongPenalty":1.6},"aiReadingStyle":{"directness":"decisive"}}' --name "直断策略" --summary "手动强化旬空"
+node src/cli.mjs --proposals --search "旬空" --source manual --format json
+node src/cli.mjs --proposal-rollback 1
 
 # 4. 企业运维：创建/提权管理员、签发邀请码、查看待审核队列、安全审计日志与导出脱敏备份
 node src/cli.mjs --create-admin ops_admin "StrongPass#2026" --display-name "运维管理员"
@@ -218,14 +221,14 @@ node src/cli.mjs --uninstall-skill claude-code
   - **用户审核**：5 档全站注册准入策略分段器（`开放注册` / `注册需审核` / `仅限邀请码` / `邀请直通·无码审核` / `暂停注册`）、4 项开关与个人邀请配额即时保存，以及单条/批量审批通过与附理由驳回队列。
   - **邀请码管理**：单/批量签发（支持自定义前缀、分配角色、免审直通、次数上限、有效期与绑定邮箱）、防并发超发原子核销、使用进度与核销明细追踪、一键复制邀请链接与吊销/恢复/删除。
   - **用户数据稽核**：按选定用户、流派、占问类别、验卦结果筛选全站卦录，支持人工复核验卦、批量删卦录、按选定范围导出 JSON 及精准圈定高价值样本 `chartId`。
-  - **选定样本决策更新**：严格隔离所选用户/卦录样本，生成带字段级 Diff 的策略优化提案，审阅后支持按三档范围下发：**全局新用户默认（`global_default`）**、**仅选定用户（`selected_users`）** 或 **全站全部用户（`all_users`）**，全链路留痕且支持随时回滚。
+  - **选定样本决策更新与手动策略微调**：支持在「基于验卦样本智能分析（AI/统计）」与「手动策略微调（免验卦样本）」之间切换，生成带字段级 Diff 的策略提案并按三档范围下发：**全局新用户默认（`global_default`）**、**仅选定用户（`selected_users`）** 或 **全站全部用户（`all_users`）**；提案列表支持按编号、摘要、目标用户、卦号、状态、范围与来源多维检索及「仅看可撤回」筛选，原子回退遇到目标版本漂移时返回 HTTP `409` 并列出具体冲突目标清单。
   - **安全审计日志与全站备份**：覆盖认证、待审、邀请码签发/核销/吊销、批量治理、会话强踢、单用户导出/清理与自注销等全套安全审计事件检索，并支持一键导出不含密码哈希与会话令牌的全站脱敏快照（`GET /api/admin/backup`）。
 
 **手机上为什么仍是 v1？** 「分析样本」不是接收人数。「更新全局默认策略」不会升级已有账号；要升级指定账号，选「推送至所选用户」。账号用新版 APK 同步时才消费管理员的部署回执并切换版本；尚未登录、未连接或仍在使用旧 APK 的设备不会因为后台写入成功就显示 v2。后台人数是服务器修改的账号数，不是设备签收数。
 
 **桌面换账号与升级：** 一个本地 SQLite 库绑定一个同步服务器和用户 ID。换账号或换站请先关闭应用，使用单独的 `YIJING_DB_PATH` 启动；断开连接不会解除数据归属。旧版数据库若无法确定历史归属，会保留原数据并停止自动上传。不要删除原库；可在核对归属后通过个人数据导出/导入显式迁移。
 
-**回退管理员决策：** 打开「管理后台 → 选定样本决策更新」，在原提案上点「回退本次下发」并确认。系统恢复下发时每个目标各自使用的版本，不删除卦录、策略历史，也不改动下发后才注册的账号。若某个目标已切换策略或历史版本缺失，整次回退会停止，不会只改一部分用户。已回退的提案保留在历史与审计日志中；再次下发请生成新提案。个人「演进」页中的「查看策略版本与回退」只管理个人版本，不会撤销管理员的整批下发。
+**回退管理员决策：** 打开「管理后台 → 选定样本决策更新」，可通过搜索框（按提案编号 `#id`、摘要、目标用户名/昵称、卦号或参数字段）与「仅看可撤回」快速定位原提案，点「撤回本次下发」并确认。系统恢复下发时每个目标各自使用的版本，不删除卦录、策略历史，也不改动下发后才注册的账号。若某个目标已切换策略或历史版本缺失，整次回退严格原子中止（不会只改一部分用户），并弹出具体版本漂移清单以便定位。个人「策略演进」页同样支持免验卦「手动微调」、多维提案检索与单条提案一键撤回。
 
 ### 2. 企业级安全基线（详见 [SECURITY.md](../SECURITY.md)）
 
@@ -280,11 +283,11 @@ node src/cli.mjs --uninstall-skill claude-code
 | **排盘与导出** | `POST /api/cast-step` · `POST /api/divine` · `POST /api/export-html` | CSPRNG 单爻起卦、三派同源排盘落库、宣纸卷宗离线 HTML 导出 |
 | **卦簿与验卦** | `GET /api/readings` · `GET\|DELETE /api/readings/:chartId` · `POST /api/readings/import` · `PUT /api/readings/:chartId/verify` · `GET /api/analytics` | 多维检索、旧数据导入、结构化验卦反馈与准确率分析 |
 | **AI 直解** | `GET /api/ai/presets` · `GET\|POST /api/ai/configs` · `POST /api/ai/configs/:id/activate` · `DELETE /api/ai/configs/:id` · `POST /api/ai/models` · `POST /api/ai/test` · `POST /api/ai/interpret` | 现代预设（上下文窗口/思考深度，无最大输出截断）、多租户隔离配置（掩码/静态加密）、在线拉取模型、连通测试与 SSE 流式直解追问 |
-| **个人策略演进** | `GET\|PUT /api/strategy/current` · `GET /api/strategy/versions` · `POST /api/strategy/versions/:id/activate` · `GET /api/strategy/optimizations` · `POST /api/strategy/optimize` · `POST /api/strategy/optimizations/:id/(apply\|reject)` | 有界策略微调、历史版本一键回滚、提案生成、审阅与采纳/驳回 |
+| **个人策略演进** | `GET\|PUT /api/strategy/current` · `POST /api/strategy/manual` · `GET /api/strategy/versions` · `POST /api/strategy/versions/:id/activate` · `GET /api/strategy/optimizations` · `POST /api/strategy/optimize` · `POST /api/strategy/optimizations/:id/(apply\|reject\|rollback)` | 免验卦有界手动微调、历史版本一键回滚、多维检索提案、审阅采纳/驳回与一键撤回 |
 | **账号、邀请与数据管理** | `GET /api/auth/policy` · `POST /api/auth/register` · `POST /api/auth/login` · `POST /api/auth/logout` · `GET /api/auth/me` · `PUT /api/auth/profile` · `GET /api/auth/sessions` · `POST /api/auth/sessions/revoke-others` · `DELETE /api/auth/sessions/:id` · `GET\|POST\|DELETE /api/account/invites` · `GET /api/account/export` · `POST /api/account/import` · `POST /api/account/clear-data` · `DELETE /api/account` | 5 档策略与邀请码预检、待审核流、改密踢他端与多设备会话管理、个人配额邀请、个人全量导出/导入合并、密码确认清数据与自注销 |
 | **无感多端云同步** | `POST /api/sync/merge` · `GET /api/sync/status` · `POST /api/sync/connect` · `POST /api/sync/run` · `POST /api/sync/disconnect` | `protocolVersion: 2` 无感 B/S 自动同步与跨端幂等增量合并（Last-Write-Wins + 软删除墓碑 + 远程待审核优雅回执） |
 | **本机 Skill 安装** | `GET /api/skill/harnesses` · `POST /api/skill/install` · `POST\|DELETE /api/skill/uninstall` | 9 大本机 AI Harness 探测、一键安装（含 `--selfcheck`）与安全卸载（仅 `desktop` 和 `local-app` 模式开放） |
-| **管理员治理（RBAC）** | `GET /api/admin/overview` · `GET\|PUT /api/admin/settings` · `GET /api/admin/reviews` · `GET\|POST /api/admin/users` · `POST /api/admin/users/batch-action` · `POST /api/admin/users/:id/(approve\|reject)` · `GET\|DELETE /api/admin/users/:id/data` · `DELETE /api/admin/users/:id/sessions` · `GET /api/admin/users/:id/export` · `PUT\|DELETE /api/admin/users/:id` · `GET\|POST\|PUT\|DELETE /api/admin/invites` · `GET /api/admin/readings` · `POST /api/admin/readings/(batch-delete\|export)` · `GET\|DELETE /api/admin/readings/:chartId` · `PUT /api/admin/readings/:chartId/verify` · `GET /api/admin/strategy/optimizations` · `POST /api/admin/strategy/optimize` · `POST /api/admin/strategy/optimizations/:id/(apply\|reject\|rollback)` · `GET /api/admin/audit-logs` · `GET /api/admin/backup` | 全站 KPI 总览、5 档注册策略配置、用户审核与批量治理、单用户强踢/导出/清数据、邀请码全生命周期管理、跨用户数据稽核与筛选导出、选定样本定向策略优化下发、全套安全审计日志及脱敏备份 |
+| **管理员治理（RBAC）** | `GET /api/admin/overview` · `GET\|PUT /api/admin/settings` · `GET /api/admin/reviews` · `GET\|POST /api/admin/users` · `POST /api/admin/users/batch-action` · `POST /api/admin/users/:id/(approve\|reject)` · `GET\|DELETE /api/admin/users/:id/data` · `DELETE /api/admin/users/:id/sessions` · `GET /api/admin/users/:id/export` · `PUT\|DELETE /api/admin/users/:id` · `GET\|POST\|PUT\|DELETE /api/admin/invites` · `GET /api/admin/readings` · `POST /api/admin/readings/(batch-delete\|export)` · `GET\|DELETE /api/admin/readings/:chartId` · `PUT /api/admin/readings/:chartId/verify` · `GET /api/admin/strategy/optimizations` · `POST /api/admin/strategy/optimize` · `POST /api/admin/strategy/manual` · `POST /api/admin/strategy/optimizations/:id/(apply\|reject\|rollback)` · `GET /api/admin/audit-logs` · `GET /api/admin/backup` | 全站 KPI 总览、5 档注册策略配置、用户审核与批量治理、单用户强踢/导出/清数据、邀请码全生命周期管理、跨用户数据稽核与筛选导出、选定样本与免验卦手动策略下发、多维检索与原子回退（含409冲突清单）、全套安全审计日志及脱敏备份 |
 
 </details>
 

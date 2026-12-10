@@ -614,6 +614,9 @@ export function applyOptimizationProposal(db, runId) {
   if (!run || run.scopeType !== 'self') {
     throw new Error(`未找到优化提案 ID: ${runId}`);
   }
+  if (run.status === 'rolled_back') {
+    throw new Error('该优化提案已撤回，请重新生成提案');
+  }
   if (run.status === 'applied' && run.appliedStrategyId) {
     return { run, appliedStrategy: db.getStrategyById(run.appliedStrategyId) };
   }
@@ -624,17 +627,24 @@ export function applyOptimizationProposal(db, runId) {
   const currentActive = db.getActiveStrategy();
   const validated = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, run.proposedConfig);
   const nextVersionNum = Math.max(...db.listStrategies().map((s) => s.version), 0) + 1;
+  const customName = String(run.metrics?.customName || '').trim();
+  const modeFallbackTag = run.analyzerMode === 'manual'
+    ? '手动策略微调'
+    : (run.analyzerMode === 'ai' ? 'AI验卦优化' : '统计验卦优化');
   const briefTag = run.metrics?.changeSummary
     ? run.metrics.changeSummary.slice(0, 28)
-    : `${run.analyzerMode === 'ai' ? 'AI' : '统计'}验卦优化`;
+    : modeFallbackTag;
+  const createdBy = run.analyzerMode === 'manual'
+    ? 'user-manual'
+    : (run.analyzerMode === 'ai' ? 'ai-optimizer' : 'stat-optimizer');
 
   const appliedStrategy = db.createStrategyVersion({
-    name: `策略 v${nextVersionNum} · ${briefTag}`,
+    name: customName || `策略 v${nextVersionNum} · ${briefTag}`,
     config: validated.config,
     changeSummary: run.metrics?.changeSummary || `采纳优化提案 #${run.id}（变更 ${run.diff.length} 项）`,
     rationale: run.rationale,
     evidenceChartIds: run.evidenceChartIds,
-    createdBy: run.analyzerMode === 'ai' ? 'ai-optimizer' : 'stat-optimizer',
+    createdBy,
     parentVersionId: currentActive?.id ?? null,
     activate: true
   });
@@ -660,8 +670,11 @@ export function rejectOptimizationProposal(db, runId) {
   if (!run || run.scopeType !== 'self') {
     throw new Error(`未找到优化提案 ID: ${runId}`);
   }
+  if (run.status === 'rolled_back') {
+    throw new Error('该优化提案已撤回，无法再驳回');
+  }
   if (run.status === 'applied') {
-    throw new Error('该优化提案已采纳生效，如需撤销请使用策略版本回滚');
+    throw new Error('该优化提案已采纳生效，如需撤销请点击撤回或使用策略版本回滚');
   }
 
   const updatedRun = db.updateOptimizationRun(run.id, {
@@ -669,6 +682,120 @@ export function rejectOptimizationProposal(db, runId) {
     resolvedAt: new Date().toISOString()
   });
   return { run: updatedRun };
+}
+
+/**
+ * 撤回已采纳生效的个人策略优化提案：原子恢复至采纳前的父策略版本并将提案标记为 rolled_back。
+ *
+ * @param {object} db createDatabase() 返回的数据库实例或租户句柄
+ * @param {number} runId optimization_runs 表主键 ID
+ * @returns {{ run: object, changed: boolean, activeStrategy: object, versions: Array<object> }} 撤回结果与当前策略清单
+ */
+export function rollbackOptimizationProposal(db, runId) {
+  const restored = db.rollbackOptimizationRun(runId);
+  return {
+    ...restored,
+    versions: db.listStrategies()
+  };
+}
+
+/**
+ * 个人手动策略微调（无需验卦结果）：基于当前激活策略校验裁剪手工补丁，生成可审阅/可撤回的手动提案或直接生效。
+ *
+ * @param {object} db createDatabase() 返回的数据库实例或租户句柄
+ * @param {object} [options] 手动微调选项
+ * @param {object} [options.patch] 待合并的策略补丁或完整配置对象
+ * @param {object} [options.config] patch 的同义字段
+ * @param {string} [options.name=''] 可选自定义策略版本名
+ * @param {string} [options.changeSummary=''] 可选变更摘要
+ * @param {string} [options.rationale=''] 可选手动调整理由
+ * @param {boolean} [options.apply=false] 是否立即采纳生效（false 表示先生成待审阅提案）
+ * @returns {object} 手动微调提案与生效结果
+ */
+export function createManualStrategyProposal(db, {
+  patch,
+  config,
+  name = '',
+  changeSummary = '',
+  rationale = '',
+  apply = false
+} = {}) {
+  const currentStrategy = db.getActiveStrategy();
+  const patchObj = patch || config || {};
+  const validated = validateAndClampStrategyPatch(currentStrategy.config, patchObj);
+  const diff = computeStrategyDiff(currentStrategy.config, validated.config);
+
+  if (diff.length === 0) {
+    return {
+      ok: false,
+      unchanged: true,
+      message: '所调整参数与当前生效策略一致，未产生实质变更。',
+      run: null,
+      appliedStrategy: null,
+      diff: [],
+      warnings: validated.warnings,
+      clampedFields: validated.clampedFields,
+      analyzerMode: 'manual'
+    };
+  }
+
+  const customName = String(name || '').trim().slice(0, 80);
+  const summaryText = String(changeSummary || '').trim() || `手动微调 ${diff.length} 项策略参数（${diff.slice(0, 2).map((d) => d.label).join('、')}）`;
+  const rationaleText = String(rationale || '').trim() || '用户自主手动微调排盘与解卦策略参数（无需等待验卦样本）。';
+  const diagnosisMarkdown = [
+    `## 个人手动策略微调提案（基线：v${currentStrategy.version}）`,
+    '',
+    `- **调整方式**：用户手动微调（独立于验卦结果，全程经古法铁律护栏校验）`,
+    `- **变更项数**：共 ${diff.length} 项参数`,
+    `- **调整说明**：${rationaleText}`,
+    ...(validated.warnings.length ? ['', '### 安全边界护栏提醒', ...validated.warnings.map((w) => `- ${w}`)] : [])
+  ].join('\n');
+
+  const createdRun = db.createOptimizationRun({
+    triggerType: 'manual_tune',
+    analyzerMode: 'manual',
+    scopeType: 'self',
+    sampleCount: 0,
+    metrics: {
+      changeSummary: summaryText,
+      customName: customName || null,
+      warnings: validated.warnings,
+      clampedFields: validated.clampedFields,
+      baseStrategyVersion: currentStrategy.version
+    },
+    diagnosisMarkdown,
+    proposedConfig: validated.config,
+    diff,
+    rationale: rationaleText,
+    evidenceChartIds: [],
+    appliedStrategyId: null,
+    status: 'proposed'
+  });
+
+  if (apply) {
+    const applied = applyOptimizationProposal(db, createdRun.id);
+    return {
+      ok: true,
+      unchanged: false,
+      run: applied.run,
+      appliedStrategy: applied.appliedStrategy,
+      diff,
+      warnings: validated.warnings,
+      clampedFields: validated.clampedFields,
+      analyzerMode: 'manual'
+    };
+  }
+
+  return {
+    ok: true,
+    unchanged: false,
+    run: createdRun,
+    appliedStrategy: null,
+    diff,
+    warnings: validated.warnings,
+    clampedFields: validated.clampedFields,
+    analyzerMode: 'manual'
+  };
 }
 
 /**
@@ -872,20 +999,25 @@ export function applyAdminOptimizationProposal(db, runId, { targetScope, userIds
   const finalUserIds = incomingUserIds.length > 0 ? incomingUserIds : fallbackUserIds;
 
   const validated = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, run.proposedConfig);
+  const customName = String(run.metrics?.customName || '').trim();
+  const isManual = run.analyzerMode === 'manual';
   const briefTag = run.metrics?.changeSummary
     ? run.metrics.changeSummary.slice(0, 28)
-    : `${run.analyzerMode === 'ai' ? 'AI' : '统计'}定向决策优化`;
+    : (isManual ? '手动定向策略微调' : `${run.analyzerMode === 'ai' ? 'AI' : '统计'}定向决策优化`);
+  const createdBy = isManual
+    ? 'admin-manual'
+    : (run.analyzerMode === 'ai' ? 'admin-ai-optimizer' : 'admin-stat-optimizer');
 
   return db.runInTransaction(() => {
     const appliedResult = db.applyStrategyToTargetScope({
       config: validated.config,
-      name: `定向决策 #${run.id} · ${briefTag}`,
+      name: customName || `定向决策 #${run.id} · ${briefTag}`,
       changeSummary: run.metrics?.changeSummary || `管理员定向策略优化 #${run.id}（变更 ${run.diff.length} 项）`,
       rationale: run.rationale,
       evidenceChartIds: run.evidenceChartIds,
       targetScope: finalScope,
       userIds: finalUserIds,
-      createdBy: run.analyzerMode === 'ai' ? 'admin-ai-optimizer' : 'admin-stat-optimizer'
+      createdBy
     });
 
     const primaryStrategyId = appliedResult.globalStrategy?.id
@@ -933,4 +1065,149 @@ export function rejectAdminOptimizationProposal(db, runId) {
     resolvedAt: new Date().toISOString()
   });
   return { run: updatedRun };
+}
+
+/**
+ * 管理员手动定向策略微调（无需验卦样本）：经安全边界护栏校验后生成可审阅、可检索、可原子回退的管理员定向提案，支持直接下发。
+ *
+ * @param {object} db createDatabase() 返回的根数据库实例
+ * @param {object} [options] 手动定向微调参数
+ * @param {string} [options.adminUserId] 发起操作的管理员用户 ID
+ * @param {string[]|string} [options.userIds=[]] 目标用户 ID 列表（targetScope 为 selected_users 时必填）
+ * @param {'global_default'|'selected_users'|'all_users'} [options.targetScope='global_default'] 下发范围
+ * @param {object} [options.patch] 待应用的策略参数补丁或完整配置对象
+ * @param {object} [options.config] patch 的同义字段
+ * @param {string} [options.name=''] 可选自定义策略名称
+ * @param {string} [options.changeSummary=''] 可选变更摘要
+ * @param {string} [options.rationale=''] 可选手动调参理由
+ * @param {boolean} [options.apply=false] 是否立即按目标范围下发生效
+ * @returns {object} 手动定向决策结果（含 ok、run、appliedResult、diff、warnings、clampedFields、analyzerMode）
+ */
+export function runAdminManualStrategyDecision(db, {
+  adminUserId,
+  userIds = [],
+  targetScope = 'global_default',
+  patch,
+  config,
+  name = '',
+  changeSummary = '',
+  rationale = '',
+  apply = false
+} = {}) {
+  const cleanScope = targetScope || 'global_default';
+  if (!VALID_ADMIN_TARGET_SCOPES.has(cleanScope)) {
+    throw new Error(`无效的下发范围 targetScope: ${cleanScope}`);
+  }
+  const cleanUserIds = normalizeIdArray(userIds);
+  if (cleanScope === 'selected_users' && cleanUserIds.length === 0) {
+    throw new Error('下发范围为「推送至所选用户」时，请至少选定 1 位目标用户');
+  }
+
+  const singleSelectedUser = cleanScope === 'selected_users' && cleanUserIds.length === 1 ? cleanUserIds[0] : null;
+  const baseStrategy = singleSelectedUser
+    ? db.getActiveStrategy(singleSelectedUser)
+    : db.getGlobalDefaultStrategy();
+  const patchObj = patch || config || {};
+  const validated = validateAndClampStrategyPatch(baseStrategy.config, patchObj);
+  const diff = computeStrategyDiff(baseStrategy.config, validated.config);
+
+  if (diff.length === 0) {
+    return {
+      ok: false,
+      unchanged: true,
+      message: '所调整策略参数与基线一致，未产生实质变更。',
+      run: null,
+      appliedResult: null,
+      diff: [],
+      warnings: validated.warnings,
+      clampedFields: validated.clampedFields,
+      analyzerMode: 'manual'
+    };
+  }
+
+  const customName = String(name || '').trim().slice(0, 80);
+  const summaryText = String(changeSummary || '').trim()
+    || `管理员手动微调 ${diff.length} 项策略参数（${diff.slice(0, 2).map((d) => d.label).join('、')}）`;
+  const rationaleText = String(rationale || '').trim()
+    || '管理员基于业务运维判断手动微调策略参数（免验卦样本，受古法铁律护栏约束）。';
+  const scopeLabelMap = {
+    global_default: '全局默认模板',
+    selected_users: `指定用户（${cleanUserIds.length} 位）`,
+    all_users: '全站用户'
+  };
+  const diagnosisMarkdown = [
+    `## 管理员手动定向策略微调（基线：v${baseStrategy?.version ?? 1} · ${baseStrategy?.name || '全局默认策略'}）`,
+    '',
+    `- **调整方式**：管理员手动参数微调（无需验卦反馈样本）`,
+    `- **目标下发范围**：${scopeLabelMap[cleanScope] || cleanScope}`,
+    `- **参数变更数**：共 ${diff.length} 项`,
+    `- **调参说明**：${rationaleText}`,
+    ...(validated.warnings.length ? ['', '### 安全边界护栏自动校验记录', ...validated.warnings.map((w) => `- ${w}`)] : [])
+  ].join('\n');
+
+  const createdRun = db.createOptimizationRun({
+    ownerId: adminUserId || 'local',
+    triggerType: 'admin_manual',
+    analyzerMode: 'manual',
+    scopeType: 'admin_cohort',
+    targetScope: cleanScope,
+    selectedUserIds: cleanUserIds,
+    selectedChartIds: [],
+    sampleCount: 0,
+    metrics: {
+      changeSummary: summaryText,
+      customName: customName || null,
+      warnings: validated.warnings,
+      clampedFields: validated.clampedFields,
+      cohortSummary: {
+        selectedUserIds: cleanUserIds,
+        selectedChartIds: [],
+        matchedUserIds: cleanUserIds,
+        matchedUserCount: cleanUserIds.length,
+        totalReadings: 0,
+        verifiedCount: 0,
+        sampleCount: 0,
+        accuracyRate: null,
+        averageScore: null,
+        baseStrategyVersion: baseStrategy?.version ?? 1,
+        baseStrategyName: baseStrategy?.name ?? '全局默认策略 v1',
+        targetScope: cleanScope
+      }
+    },
+    diagnosisMarkdown,
+    proposedConfig: validated.config,
+    diff,
+    rationale: rationaleText,
+    evidenceChartIds: [],
+    appliedStrategyId: null,
+    status: 'proposed'
+  });
+
+  if (apply) {
+    const applied = applyAdminOptimizationProposal(db, createdRun.id, {
+      targetScope: cleanScope,
+      userIds: cleanUserIds
+    });
+    return {
+      ok: true,
+      unchanged: false,
+      run: applied.run,
+      appliedResult: applied.appliedResult,
+      diff,
+      warnings: validated.warnings,
+      clampedFields: validated.clampedFields,
+      analyzerMode: 'manual'
+    };
+  }
+
+  return {
+    ok: true,
+    unchanged: false,
+    run: createdRun,
+    appliedResult: null,
+    diff,
+    warnings: validated.warnings,
+    clampedFields: validated.clampedFields,
+    analyzerMode: 'manual'
+  };
 }

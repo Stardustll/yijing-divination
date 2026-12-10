@@ -625,12 +625,12 @@
         </div>
       </section>
 
-      <!-- 视图五：策略演进中心（紧凑指标带 + 3 聚焦子页签） -->
+      <!-- 视图五：策略演进中心（紧凑指标带 + 聚焦子页签） -->
       <section id="view-strategy" class="view-panel" role="tabpanel" aria-label="策略演进">
         <div class="strategy-top-bar">
           <div>
-            <h2 class="box-title">策略演进与验卦自优化</h2>
-            <p class="box-hint">基于历史验卦样本追踪偏差，在古法铁律护栏内迭代策略版本。</p>
+            <h2 class="box-title">策略演进与自主微调中心</h2>
+            <p class="box-hint">支持无需验卦直接手动微调策略，也支持基于验卦样本智能优化；全部提案可搜索并一键撤回。</p>
           </div>
           <div class="strategy-top-actions">
             <button type="button" id="btn-refresh-analytics" class="btn-outline">刷新数据</button>
@@ -641,19 +641,20 @@
         <div id="analytics-kpi-grid" class="kpi-grid"></div>
 
         <div class="subtab-bar strategy-subtabs" role="tablist" aria-label="策略演进子页签">
-          <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-strategy-tab="optimize">验卦洞察</button>
+          <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-strategy-tab="optimize">验卦洞察与提案</button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-strategy-tab="tune">手动微调</button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-strategy-tab="versions">策略版本</button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-strategy-tab="models">AI 模型档案</button>
           <button type="button" class="subtab-btn is-hidden" role="tab" aria-selected="false" data-strategy-tab="skill">Skill 安装</button>
         </div>
 
-        <!-- 子页签 1：验卦洞察与 AI 策略优化 -->
+        <!-- 子页签 1：验卦洞察与个人提案（支持多维搜索与一键撤回） -->
         <div id="strategy-panel-optimize" class="strategy-tab-panel is-active" role="tabpanel">
           <section class="folio-box strategy-section">
             <div class="box-header compact-header">
               <div>
                 <h3 class="box-title">AI 策略诊断与优化提案</h3>
-                <p class="box-hint">分析本地已验卦例，输出可审阅字段级 Diff；安全护栏自动锁死古法底线。</p>
+                <p class="box-hint">分析本地已验卦例，输出可审阅字段级 Diff；安全护栏自动锁死古法底线。若暂无验卦样本，可直接切至「手动微调」。</p>
               </div>
             </div>
 
@@ -684,8 +685,33 @@
               <div id="opt-status-msg" class="opt-status-msg is-hidden" aria-live="polite"></div>
             </div>
 
-            <h4 class="sub-block-title">个人优化提案与审阅记录</h4>
-            <p id="strategy-delivery-hint" class="box-hint"></p>
+            <div class="proposal-section-head">
+              <div>
+                <h4 class="sub-block-title" style="margin:0;">个人优化提案与撤回管理</h4>
+                <p id="strategy-delivery-hint" class="box-hint" style="margin:3px 0 0;"></p>
+              </div>
+              <span id="strategy-opt-result-summary" class="lib-count">匹配 0 条</span>
+            </div>
+
+            <div class="proposal-filter-bar" role="search" aria-label="个人提案检索与筛选">
+              <input type="search" id="strategy-opt-search" class="text-input proposal-search-input" placeholder="搜索提案编号 #id、摘要、理由、卦号或参数字段…">
+              <select id="strategy-opt-status-filter" class="select-input proposal-compact-select" aria-label="按提案状态筛选">
+                <option value="">全部状态</option>
+                <option value="applied">已生效（可撤回）</option>
+                <option value="proposed">待审阅提案</option>
+                <option value="rolled_back">已撤回</option>
+                <option value="rejected">已驳回</option>
+              </select>
+              <select id="strategy-opt-source-filter" class="select-input proposal-compact-select" aria-label="按提案来源筛选">
+                <option value="">全部来源</option>
+                <option value="manual">手动微调</option>
+                <option value="ai">AI 智能诊断</option>
+                <option value="statistical">本地统计优化器</option>
+              </select>
+              <button type="button" id="btn-strategy-opt-only-rollbackable" class="filter-chip" aria-pressed="false">仅看可撤回 (0)</button>
+              <button type="button" id="btn-strategy-opt-filter-reset" class="btn-ghost btn-xs">重置</button>
+            </div>
+
             <div id="optimization-runs-list" class="optimization-runs-list"></div>
           </section>
 
@@ -698,7 +724,54 @@
           </section>
         </div>
 
-        <!-- 子页签 2：策略版本与古法铁律 -->
+        <!-- 子页签 2：手动策略微调（免验卦样本，实时字段级 Diff，保存即留痕可撤回） -->
+        <div id="strategy-panel-tune" class="strategy-tab-panel" role="tabpanel">
+          <section class="folio-box strategy-section">
+            <div class="box-header compact-header">
+              <div>
+                <h3 class="box-title">手动策略微调工作台（免验卦样本）</h3>
+                <p class="box-hint">无需等待历史验卦数据，直接微调起卦默认、三派权重、AI 风格与自定义经验准则；所有修改严格受古法铁律护栏保护，并自动生成可搜索、可撤回的变更提案。</p>
+              </div>
+              <span id="strategy-manual-diff-badge" class="verify-status-pill">与当前生效策略一致</span>
+            </div>
+
+            <div class="manual-tune-toolbar">
+              <div class="manual-tune-template-row">
+                <label class="field-label" for="strategy-tune-base-select" style="margin:0;white-space:nowrap;">载入参考模板</label>
+                <select id="strategy-tune-base-select" class="select-input manual-tune-select" aria-label="选择参考策略模板"></select>
+                <button type="button" id="btn-strategy-manual-reset-active" class="btn-outline btn-xs">还原未保存修改</button>
+                <button type="button" id="btn-strategy-manual-reset-default" class="btn-ghost btn-xs">恢复出厂默认</button>
+              </div>
+              <div class="manual-tune-meta-grid">
+                <div class="field-group compact-field">
+                  <label class="field-label" for="strategy-tune-name">自定义策略名称（可选）</label>
+                  <input type="text" id="strategy-tune-name" class="text-input" maxlength="80" placeholder="例：六爻重空破直断版">
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="strategy-tune-summary">变更摘要（可选，便于后续搜索）</label>
+                  <input type="text" id="strategy-tune-summary" class="text-input" maxlength="160" placeholder="例：提高旬空/月破权重并切换果决直断">
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="strategy-tune-rationale">微调理由（可选）</label>
+                  <input type="text" id="strategy-tune-rationale" class="text-input" maxlength="240" placeholder="例：个人习惯先看清晰吉凶与近应期">
+                </div>
+              </div>
+            </div>
+
+            <div id="strategy-manual-editor-mount"></div>
+
+            <div class="manual-tune-actions-bar">
+              <span class="box-hint">点击「保存并立即生效」会立即创建新策略版本并留存可一键撤回提案；点击「生成待审阅提案」仅归档方案不立即切换。</span>
+              <div class="opt-trigger-btns">
+                <button type="button" id="btn-strategy-manual-propose" class="btn-outline" disabled>生成待审阅提案</button>
+                <button type="button" id="btn-strategy-manual-apply" class="btn-primary" disabled>保存并立即生效</button>
+              </div>
+            </div>
+            <div id="strategy-manual-status-msg" class="opt-status-msg is-hidden" aria-live="polite"></div>
+          </section>
+        </div>
+
+        <!-- 子页签 3：策略版本与古法铁律 -->
         <div id="strategy-panel-versions" class="strategy-tab-panel" role="tabpanel">
           <div class="strategy-overview-grid">
             <section id="current-strategy-panel" class="folio-box strategy-current-card"></section>
@@ -1124,19 +1197,19 @@
           <div id="admin-readings-list" class="admin-readings-list"></div>
         </div>
 
-        <!-- 管理子页签 3：选定样本决策更新 -->
+        <!-- 管理子页签 5：选定样本决策更新与手动策略微调 -->
         <div id="admin-panel-decision" class="admin-tab-panel" role="tabpanel">
-          <!-- 样本范围总览卡 -->
+          <!-- 样本与目标用户范围总览卡 -->
           <section class="folio-box admin-cohort-card" id="admin-cohort-summary-box">
             <div class="box-header compact-header">
               <div>
-                <h3 class="box-title">定向决策样本范围总览</h3>
-                <p class="box-hint">精准限定本次策略优化所依赖的用户与举证卦录；留空则自动分析全站全部已验卦样本。</p>
+                <h3 class="box-title">定向决策目标与样本范围总览</h3>
+                <p class="box-hint">精准限定本次策略优化或手动下发的目标用户与举证卦录；手动策略微调无需依赖验卦样本。</p>
               </div>
               <div class="admin-selection-actions">
                 <button type="button" id="btn-admin-back-to-users" class="btn-outline btn-xs">去选用户</button>
                 <button type="button" id="btn-admin-back-to-data" class="btn-outline btn-xs">去挑卦录</button>
-                <button type="button" id="btn-admin-cohort-clear-all" class="btn-ghost btn-xs">改用全站全部已验样本</button>
+                <button type="button" id="btn-admin-cohort-clear-all" class="btn-ghost btn-xs">清空限定范围</button>
               </div>
             </div>
 
@@ -1152,59 +1225,133 @@
             </div>
           </section>
 
-          <!-- 下发目标范围分段器 + 定向指令触发卡 -->
+          <!-- 下发目标范围分段器 + 决策模式切换（验卦样本分析 / 手动策略微调） -->
           <section class="folio-box admin-decision-card">
-            <div class="field-group">
-              <span class="field-label">下发目标范围</span>
-              <div class="fl-segmented admin-scope-segmented" role="radiogroup" aria-label="策略下发目标范围">
-                <button type="button" class="fl-segment-btn is-active" data-admin-target-scope="global_default" aria-checked="true">更新全局默认策略</button>
-                <button type="button" class="fl-segment-btn" data-admin-target-scope="selected_users" aria-checked="false">推送至所选用户</button>
-                <button type="button" class="fl-segment-btn" data-admin-target-scope="all_users" aria-checked="false">全站用户同步升级</button>
+            <div class="admin-decision-mode-bar">
+              <div class="field-group compact-field admin-decision-mode-col">
+                <span class="field-label">策略更新方式</span>
+                <div class="fl-segmented" role="radiogroup" aria-label="管理员决策模式">
+                  <button type="button" class="fl-segment-btn is-active" data-admin-decision-mode="sample" aria-checked="true">基于验卦样本分析（AI/统计）</button>
+                  <button type="button" class="fl-segment-btn" data-admin-decision-mode="manual" aria-checked="false">手动策略微调（免验卦样本）</button>
+                </div>
               </div>
-              <p id="admin-target-scope-desc" class="param-helper-note">更新全局默认策略基线，新注册用户与本地默认排盘将自动继承最新优化版本。</p>
+              <div class="field-group compact-field admin-decision-scope-col">
+                <span class="field-label">下发目标范围</span>
+                <div class="fl-segmented admin-scope-segmented" role="radiogroup" aria-label="策略下发目标范围">
+                  <button type="button" class="fl-segment-btn is-active" data-admin-target-scope="global_default" aria-checked="true">更新全局默认策略</button>
+                  <button type="button" class="fl-segment-btn" data-admin-target-scope="selected_users" aria-checked="false">推送至所选用户</button>
+                  <button type="button" class="fl-segment-btn" data-admin-target-scope="all_users" aria-checked="false">全站用户同步升级</button>
+                </div>
+              </div>
+            </div>
+            <p id="admin-target-scope-desc" class="param-helper-note" style="margin-bottom:12px;">只更新新账号的初始模板和本地默认策略，不更改任何已有账号（包括管理员）。</p>
+
+            <!-- 模式 A：基于验卦样本分析 -->
+            <div id="admin-decision-sample-box">
+              <div class="field-group">
+                <label class="field-label" for="admin-opt-focus-note">管理员定向优化指令（可选）</label>
+                <input
+                  type="text"
+                  id="admin-opt-focus-note"
+                  class="text-input"
+                  maxlength="280"
+                  placeholder="例：重点校准所选高活跃用户反馈的应期偏晚与旬空月破提醒，保持古法铁律不变"
+                >
+              </div>
+
+              <div class="opt-trigger-row">
+                <label class="fl-switch-row" for="admin-opt-prefer-ai">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-opt-prefer-ai" class="fl-switch-input" checked>
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>优先由激活 AI 智能诊断（未配外部 AI 时自动走确定性统计优化器）</span>
+                </label>
+                <div class="opt-trigger-btns">
+                  <button type="button" id="btn-admin-opt-propose" class="btn-primary">生成 AI 决策优化提案（先审阅）</button>
+                  <button type="button" id="btn-admin-opt-apply" class="btn-secondary">一键分析并下发更新</button>
+                </div>
+              </div>
             </div>
 
-            <div class="field-group">
-              <label class="field-label" for="admin-opt-focus-note">管理员定向优化指令（可选）</label>
-              <input
-                type="text"
-                id="admin-opt-focus-note"
-                class="text-input"
-                maxlength="280"
-                placeholder="例：重点校准所选高活跃用户反馈的应期偏晚与旬空月破提醒，保持古法铁律不变"
-              >
-            </div>
+            <!-- 模式 B：管理员手动策略微调（免验卦样本） -->
+            <div id="admin-decision-manual-box" class="is-hidden">
+              <div class="manual-tune-toolbar">
+                <div class="manual-tune-template-row">
+                  <span id="admin-manual-diff-badge" class="verify-status-pill">与基线模板一致</span>
+                  <button type="button" id="btn-admin-manual-reset-global" class="btn-outline btn-xs">重置为全局默认模板</button>
+                  <button type="button" id="btn-admin-manual-reset-default" class="btn-ghost btn-xs">载入出厂默认参数</button>
+                </div>
+                <div class="manual-tune-meta-grid">
+                  <div class="field-group compact-field">
+                    <label class="field-label" for="admin-manual-name">自定义策略名称（可选）</label>
+                    <input type="text" id="admin-manual-name" class="text-input" maxlength="80" placeholder="例：全站统一真太阳时与空破强化版">
+                  </div>
+                  <div class="field-group compact-field">
+                    <label class="field-label" for="admin-manual-summary">变更摘要（可选，便于检索撤回）</label>
+                    <input type="text" id="admin-manual-summary" class="text-input" maxlength="160" placeholder="例：统一启用真太阳时并强化六爻旬空提示">
+                  </div>
+                  <div class="field-group compact-field">
+                    <label class="field-label" for="admin-manual-rationale">决策说明（可选）</label>
+                    <input type="text" id="admin-manual-rationale" class="text-input" maxlength="240" placeholder="例：按教研组统一规范微调默认排盘与断语风格">
+                  </div>
+                </div>
+              </div>
 
-            <div class="opt-trigger-row">
-              <label class="fl-switch-row" for="admin-opt-prefer-ai">
-                <span class="fl-switch">
-                  <input type="checkbox" id="admin-opt-prefer-ai" class="fl-switch-input" checked>
-                  <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
-                </span>
-                <span>优先由激活 AI 智能诊断（未配外部 AI 时自动走确定性统计优化器）</span>
-              </label>
-              <div class="opt-trigger-btns">
-                <button type="button" id="btn-admin-opt-propose" class="btn-primary">生成 AI 决策优化提案（先审阅）</button>
-                <button type="button" id="btn-admin-opt-apply" class="btn-secondary">一键分析并下发更新</button>
+              <div id="admin-manual-editor-mount"></div>
+
+              <div class="manual-tune-actions-bar">
+                <span class="box-hint">免验卦样本直接下发；下发后系统自动留存完整回执，支持在下方多维搜索并原子撤回。</span>
+                <div class="opt-trigger-btns">
+                  <button type="button" id="btn-admin-manual-propose" class="btn-outline" disabled>生成手动定向提案（先审阅）</button>
+                  <button type="button" id="btn-admin-manual-apply" class="btn-primary" disabled>立即按范围下发生效</button>
+                </div>
               </div>
             </div>
 
             <div id="admin-opt-status-msg" class="opt-status-msg is-hidden" aria-live="polite"></div>
           </section>
 
-          <!-- 提案审阅与管理员决策更新审计日志 -->
+          <!-- 提案审阅、多维检索与管理员决策更新审计日志 -->
           <section class="folio-box strategy-section">
             <div class="box-header compact-header">
               <div>
-                <h3 class="box-title">决策优化提案审阅与审计日志</h3>
-                <p class="box-hint">查看每次定向分析的样本摘要、AI 诊断、字段级 Diff 对照并决定采纳下发或驳回。</p>
+                <h3 class="box-title">决策优化提案检索、审阅与一键撤回</h3>
+                <p class="box-hint">支持按编号、摘要、目标用户、举证卦号与参数字段快速检索，精准定位并原子撤回指定下发提案。</p>
               </div>
+              <span id="admin-opt-result-summary" class="lib-count">匹配 0 条</span>
             </div>
+
+            <div class="proposal-filter-bar" role="search" aria-label="管理员决策提案搜索与筛选">
+              <input type="search" id="admin-opt-search" class="text-input proposal-search-input" placeholder="搜索 #id、摘要、目标用户名/昵称、卦号、参数字段或操作管理员…">
+              <select id="admin-opt-status-filter" class="select-input proposal-compact-select" aria-label="按提案状态筛选">
+                <option value="">全部状态</option>
+                <option value="applied">已下发（可撤回）</option>
+                <option value="proposed">待审阅提案</option>
+                <option value="rolled_back">已回退</option>
+                <option value="rejected">已驳回</option>
+              </select>
+              <select id="admin-opt-scope-filter" class="select-input proposal-compact-select" aria-label="按下发范围筛选">
+                <option value="">全部范围</option>
+                <option value="global_default">全局默认策略</option>
+                <option value="selected_users">推送至所选用户</option>
+                <option value="all_users">全站用户同步升级</option>
+              </select>
+              <select id="admin-opt-source-filter" class="select-input proposal-compact-select" aria-label="按决策来源筛选">
+                <option value="">全部来源</option>
+                <option value="manual">手动策略微调</option>
+                <option value="ai">AI 智能诊断</option>
+                <option value="statistical">确定性统计优化器</option>
+              </select>
+              <button type="button" id="btn-admin-opt-only-rollbackable" class="filter-chip" aria-pressed="false">仅看可撤回 (0)</button>
+              <button type="button" id="btn-admin-opt-filter-reset" class="btn-ghost btn-xs">重置</button>
+            </div>
+
             <div id="admin-optimizations-list" class="optimization-runs-list"></div>
           </section>
         </div>
 
-        <!-- 管理子页签 4：安全审计日志 -->
+        <!-- 管理子页签 6：安全审计日志 -->
         <div id="admin-panel-audit" class="admin-tab-panel" role="tabpanel">
           <section class="folio-box admin-toolbar-box">
             <div class="admin-data-filters">
@@ -1240,7 +1387,10 @@
                 <option value="admin.reading_delete">删除卦录</option>
                 <option value="admin.reading_batch_delete">批量删除卦录</option>
                 <option value="admin.readings_export">导出所选卦录</option>
+                <option value="strategy.manual_tune">个人手动策略微调</option>
+                <option value="strategy.proposal_rollback">个人撤回策略提案</option>
                 <option value="admin.strategy_optimize">生成定向优化提案</option>
+                <option value="admin.strategy_manual">管理员手动策略微调</option>
                 <option value="admin.strategy_rollback">回退定向策略</option>
                 <option value="admin.strategy_apply">下发定向策略</option>
                 <option value="admin.backup_export">导出全站脱敏备份</option>

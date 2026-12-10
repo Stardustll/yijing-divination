@@ -29,6 +29,8 @@ import {
   probeBrowserDirectAi,
   streamBrowserDirectAi
 } from './offline-engine.js';
+import { createStrategyController } from './strategy-view.js';
+import { createAdminController } from './admin-view.js';
 
 const LEGACY_LEDGER_STORAGE_KEY = 'yijing_divination_ledger_v1';
 const THEME_STORAGE_KEY = 'yijing_divination_theme_v1';
@@ -39,7 +41,7 @@ const VIEW_META = {
   workbench: { title: '排盘解卦', sub: '左盘右断 · 规则证据链 · AI 同盘追问' },
   library: { title: '六十四卦典籍', sub: '《周易》本经十翼 · 八宫世应 · 静态纳甲' },
   ledger: { title: '卦簿与验卦', sub: '历史卦录归档 · 结构化验卦复盘' },
-  strategy: { title: '策略演进', sub: '验卦洞察 · 古法铁律 · AI 策略自优化' },
+  strategy: { title: '策略演进', sub: '验卦洞察 · 手动微调 · 提案搜索撤回' },
   admin: { title: '管理后台', sub: '多用户治理 · 数据稽核 · 选定样本定向决策更新' }
 };
 
@@ -89,7 +91,10 @@ const AUDIT_ACTION_META = {
   'admin.reading_delete': { label: '删除卦录', tone: 'danger' },
   'admin.reading_batch_delete': { label: '批量删卦录', tone: 'danger' },
   'admin.readings_export': { label: '导出所选卦录', tone: 'sync' },
+  'strategy.manual_tune': { label: '个人手动微调', tone: 'strategy' },
+  'strategy.proposal_rollback': { label: '撤回策略提案', tone: 'strategy' },
   'admin.strategy_optimize': { label: '生成定向提案', tone: 'strategy' },
+  'admin.strategy_manual': { label: '管理员手动微调', tone: 'strategy' },
   'admin.strategy_rollback': { label: '回退定向策略', tone: 'strategy' },
   'admin.strategy_apply': { label: '下发定向策略', tone: 'strategy' },
   'admin.backup_export': { label: '全站脱敏备份', tone: 'strategy' },
@@ -205,6 +210,7 @@ const REASONING_LABELS = {
 };
 
 const ENUM_LABELS = {
+  all: '全流派通用',
   liuyao: '京房六爻',
   meihua: '梅花易数',
   zhouyi: '周易古筮',
@@ -297,11 +303,22 @@ const state = {
   activeStrategy: null,
   strategyVersions: [],
   optimizationRuns: [],
+  strategyProposalFilter: {
+    search: '',
+    status: '',
+    analyzerMode: '',
+    onlyRollbackable: false
+  },
+  strategyProposalMeta: {
+    total: 0,
+    statusCounts: {}
+  },
   aiConfigs: [],
   analytics: null,
   mode: 'liuyao',
   method: 'coins',
   category: 'wealth',
+  userTouchedSchool: false,
   userTouchedCalendar: false,
   stepLines: [],
   manualLines: [7, 8, 7, 8, 7, 8],
@@ -387,8 +404,19 @@ const state = {
     readings: [],
     readingsTotal: 0,
     optimizations: [],
+    optimizationsTotal: 0,
+    optimizationsStatusCounts: {},
+    globalStrategy: null,
+    decisionMode: 'sample',
     auditLogs: [],
     auditTotal: 0,
+    optFilter: {
+      search: '',
+      status: '',
+      targetScope: '',
+      analyzerMode: '',
+      onlyRollbackable: false
+    },
     userFilter: {
       search: '',
       role: '',
@@ -424,6 +452,60 @@ const state = {
     expandedVerifyChartKey: null
   }
 };
+
+const strategyCtrl = createStrategyController({
+  state,
+  SCHOOL_CONFIG,
+  TIMING_LABELS,
+  POSITIVE_FEEDBACK_TAGS,
+  ENUM_LABELS,
+  isBrowserStorageMode,
+  getStorageLabel,
+  getActiveUser,
+  escapeHtml,
+  renderSafeMarkdown,
+  formatStrategyParamVal,
+  apiJson,
+  showToast,
+  openConfirmDialog,
+  refreshHeaderStatus,
+  syncCastDefaultsFromStrategy,
+  renderAiConfigLists,
+  loadAiConfigs,
+  loadSkillHarnesses,
+  switchView,
+  switchStrategyTab,
+  scheduleAutoSync
+});
+
+const adminCtrl = createAdminController({
+  state,
+  ADMIN_SCOPE_META,
+  AUDIT_ACTION_META,
+  REGISTRATION_POLICY_META,
+  USER_STATUS_META,
+  INVITE_STATUS_META,
+  SCHOOL_CONFIG,
+  TIMING_LABELS,
+  OUTCOME_LABELS,
+  POSITIVE_FEEDBACK_TAGS,
+  isCurrentUserAdmin,
+  getActiveUser,
+  escapeHtml,
+  renderSafeMarkdown,
+  formatStrategyParamVal,
+  buildVerifyFormHtml,
+  buildInviteShareUrl,
+  copyTextToClipboard,
+  apiJson,
+  showToast,
+  openConfirmDialog,
+  showAppPrompt,
+  notifyRateLimit,
+  handleAuthExpiredSession,
+  refreshHeaderStatus,
+  syncCastDefaultsFromStrategy
+});
 
 /**
  * 根据运行环境与登录态全自动判定数据存储路由：
@@ -843,7 +925,7 @@ export function handleAuthExpiredSession() {
   state.accountInvitesData = null;
   state.accountSessions = [];
   state.aiConfigsLoaded = false;
-  resetAdminRuntimeState();
+  adminCtrl.resetAdminRuntimeState();
   refreshAccountStatus();
   showToast('登录凭证已失效，本机记录已妥善保留，请重新登录');
 }
@@ -1048,6 +1130,46 @@ export function updateCastStrategyHint() {
 }
 
 /**
+ * 将当前激活策略中的起卦倾向（默认流派、各流派默认起卦法、真太阳时与子时换日口径）同步到「诚心起卦」面板。
+ * @param {object} [options] - 同步选项。
+ * @param {boolean} [options.applyMode=false] - true 时若用户未手动切换过流派则一并应用默认流派与起卦法。
+ * @returns {void}
+ */
+export function syncCastDefaultsFromStrategy({ applyMode = false } = {}) {
+  const cs = state.activeStrategy?.config?.castingStrategy;
+  if (!cs) {
+    updateCastStrategyHint();
+    return;
+  }
+
+  if (!state.userTouchedCalendar) {
+    const tstEl = document.getElementById('cal-use-tst');
+    if (tstEl) tstEl.checked = Boolean(cs.defaultUseTrueSolarTime);
+    const targetRadio = document.querySelector(`input[name="dayBoundary"][value="${cs.defaultDayBoundary || 'zi_23'}"]`);
+    if (targetRadio) targetRadio.checked = true;
+    updateCalendarSummary();
+  }
+
+  if ((applyMode || !state.userTouchedSchool) && cs.defaultMode && SCHOOL_CONFIG[cs.defaultMode]) {
+    const nextMode = cs.defaultMode;
+    const preferredMethod = cs.defaultMethodByMode?.[nextMode];
+    if (preferredMethod && SCHOOL_CONFIG[nextMode].methods.some((m) => m.id === preferredMethod)) {
+      state.method = preferredMethod;
+    }
+    selectSchool(nextMode);
+  } else {
+    updateCastStrategyHint();
+  }
+
+  const qInput = document.getElementById('question-input');
+  if (qInput) {
+    qInput.placeholder = cs.requireQuestionClarification
+      ? '请具体写明所问一事、时间范围与关键背景（策略已开启占问清晰度提示）'
+      : '请简明写下所问一事（例：今年秋季跳槽换岗，事业发展与际遇如何？）';
+  }
+}
+
+/**
  * 判断当前登录用户是否为活跃系统管理员。
  * @returns {boolean} true 表示具备服务端管理后台访问权限。
  */
@@ -1097,7 +1219,6 @@ export function updateConnectionStatusUi() {
 
   const conn = state.connection;
   const activeUser = getActiveUser();
-  const isAdmin = isCurrentUserAdmin();
   const pending = Math.max(0, Number(state.storagePrefs.pendingSyncCount || 0));
   const rateRemSec = conn.rateLimitUntil > Date.now()
     ? Math.max(1, Math.ceil((conn.rateLimitUntil - Date.now()) / 1000))
@@ -1133,9 +1254,7 @@ export function updateConnectionStatusUi() {
       liveLabel = `待补传 ${pending} 条 · 联网自动同步`;
     } else if (activeUser || state.serverSyncState?.connected) {
       dotCls = 'status-dot is-online';
-      const prefix = state.serverSyncState?.connected
-        ? '云端自动同步中'
-        : (isAdmin ? '云端实时同步中' : '云端实时同步中');
+      const prefix = state.serverSyncState?.connected ? '云端自动同步中' : '云端实时同步中';
       label = `${prefix}${msText}`;
       liveLabel = `${prefix}${msText}`;
     } else {
@@ -1222,7 +1341,9 @@ export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = 
       state.activeStrategy = isDesktopRemote
         ? (await apiJson('/api/strategy/current')).strategy
         : await state.localClient.getActiveStrategy();
-      if (state.activeView === 'strategy') await loadStrategyCenter();
+      syncCastDefaultsFromStrategy({ applyMode: false });
+      refreshHeaderStatus();
+      if (state.activeView === 'strategy') await strategyCtrl.loadStrategyCenter();
     }
     if (toastOnSuccess && (stats.pushed > 0 || stats.pulled > 0 || reason === 'recover')) {
       showToast('网络恢复，离线暂存数据已自动同步至云端');
@@ -1376,7 +1497,7 @@ export function refreshAccountStatus() {
   }
 
   if (!isAdmin && state.activeView === 'admin') {
-    resetAdminRuntimeState();
+    adminCtrl.resetAdminRuntimeState();
     switchView('cast');
   }
 }
@@ -1556,10 +1677,10 @@ export function switchView(viewId, subTab) {
     document.getElementById('library-layout').classList.remove('is-mobile-detail-open');
   } else if (nextView === 'strategy') {
     if (subTab) switchStrategyTab(subTab);
-    loadStrategyCenter();
+    strategyCtrl.loadStrategyCenter();
   } else if (nextView === 'admin') {
-    if (subTab) switchAdminTab(subTab, false);
-    loadAdminDashboard();
+    if (subTab) adminCtrl.switchAdminTab(subTab, false);
+    adminCtrl.loadAdminDashboard();
   }
 }
 
@@ -1581,8 +1702,8 @@ export function switchWorkbenchTab(tabId) {
 }
 
 /**
- * 切换策略演进中心四大子页签（验卦洞察与优化 / 策略版本与铁律 / AI 模型档案 / Skill 安装）。
- * @param {'optimize'|'versions'|'models'|'skill'} tabId - 目标子页签标识。
+ * 切换策略演进中心五大子页签（验卦洞察与提案 / 手动微调 / 策略版本与铁律 / AI 模型档案 / Skill 安装）。
+ * @param {'optimize'|'tune'|'versions'|'models'|'skill'} tabId - 目标子页签标识。
  * @returns {void}
  */
 export function switchStrategyTab(tabId) {
@@ -1596,7 +1717,9 @@ export function switchStrategyTab(tabId) {
   document.querySelectorAll('.strategy-tab-panel').forEach((panel) => {
     panel.classList.toggle('is-active', panel.id === `strategy-panel-${tabId}`);
   });
-  if (tabId === 'skill') {
+  if (tabId === 'tune') {
+    strategyCtrl.syncManualEditorFromActive(false);
+  } else if (tabId === 'skill') {
     loadSkillHarnesses();
   }
 }
@@ -2549,7 +2672,7 @@ export async function handleAuthSubmit(evt) {
       if (state.activeView === 'ledger') {
         await loadLedgerReadings();
       } else if (state.activeView === 'strategy') {
-        await loadStrategyCenter();
+        await strategyCtrl.loadStrategyCenter();
       }
     }
   } catch (err) {
@@ -2641,7 +2764,7 @@ export async function handleImportAccountData(file) {
       showToast(`已导入至本机暂存：${res.imported ?? 0} 条`);
     }
     if (state.activeView === 'ledger') await loadLedgerReadings();
-    else if (state.activeView === 'strategy') await loadStrategyCenter();
+    else if (state.activeView === 'strategy') await strategyCtrl.loadStrategyCenter();
   } catch (err) {
     showToast(`导入恢复数据失败：${err.message}`);
   }
@@ -2683,7 +2806,7 @@ export async function handleClearAccountData() {
     renderAccountOverviewPanel();
     scheduleAutoSync('clear-data');
     if (state.activeView === 'ledger') await loadLedgerReadings();
-    else if (state.activeView === 'strategy') await loadStrategyCenter();
+    else if (state.activeView === 'strategy') await strategyCtrl.loadStrategyCenter();
   } catch (err) {
     showToast(`清空数据失败：${err.message}`);
   }
@@ -2726,7 +2849,7 @@ export async function handleSelfDeleteAccount() {
     state.accountInvitesData = null;
     state.accountSessions = [];
     state.aiConfigsLoaded = false;
-    resetAdminRuntimeState();
+    adminCtrl.resetAdminRuntimeState();
     refreshAccountStatus();
     await loadAiConfigs();
     showToast('账号已永久注销，感谢您的使用');
@@ -4139,7 +4262,7 @@ export async function submitVerificationForm(formBox, chartId) {
       );
       showToast('管理员已更新该条验卦记录');
       state.admin.expandedVerifyChartKey = null;
-      await Promise.all([loadAdminOverviewOnly(), loadAdminReadings(), loadAdminUsers()]);
+      await Promise.all([adminCtrl.loadAdminOverviewOnly(), adminCtrl.loadAdminReadings(), adminCtrl.loadAdminUsers()]);
       return;
     }
 
@@ -4877,386 +5000,7 @@ export async function openSavedReading(chartId) {
   }
 }
 
-/* ==========================================================================
-   视图五：策略演进中心（指标带 + 三大聚焦子页签）
-   ========================================================================== */
-
-/**
- * 并发拉取策略演进中心全部数据并刷新指标带与四大子页签（兼容后端 SQLite 与纯浏览器 IndexedDB）。
- * @returns {Promise<void>}
- */
-export async function loadStrategyCenter() {
-  try {
-    if (isBrowserStorageMode()) {
-      const [analyticsRes, activeStrat, versionsRes, optRes] = await Promise.all([
-        state.localClient.getAnalytics(),
-        state.localClient.getActiveStrategy(),
-        state.localClient.listStrategies(),
-        state.localClient.listOptimizations()
-      ]);
-      await loadAiConfigs();
-      state.analytics = analyticsRes;
-      state.activeStrategy = activeStrat;
-      state.strategyVersions = versionsRes;
-      state.optimizationRuns = optRes;
-    } else {
-      const [configsRes, analyticsRes, currentRes, versionsRes, optRes] = await Promise.all([
-        apiJson('/api/ai/configs'),
-        apiJson('/api/analytics'),
-        apiJson('/api/strategy/current'),
-        apiJson('/api/strategy/versions'),
-        apiJson('/api/strategy/optimizations')
-      ]);
-
-      state.aiConfigs = Array.isArray(configsRes.items) ? configsRes.items : [];
-      state.aiConfigsLoaded = true;
-      state.analytics = analyticsRes;
-      state.activeStrategy = currentRes.strategy || currentRes;
-      if (Array.isArray(currentRes.immutableLaws)) state.meta.immutableLaws = currentRes.immutableLaws;
-      state.strategyVersions = Array.isArray(versionsRes.items) ? versionsRes.items : [];
-      state.optimizationRuns = Array.isArray(optRes.items) ? optRes.items : [];
-      if (configsRes.aiStatus) state.aiStatus = configsRes.aiStatus;
-    }
-
-    renderAiConfigLists();
-    renderAnalyticsSection();
-    renderStrategyControlSection();
-    refreshHeaderStatus();
-    if (state.strategyTab === 'skill') {
-      await loadSkillHarnesses();
-    }
-  } catch (err) {
-    showToast(`加载策略演进中心失败：${err.message}`);
-  }
-}
-
-/**
- * 渲染策略演进顶部 KPI 指标带及验卦数据洞察拆解卡片。
- * @returns {void}
- */
-export function renderAnalyticsSection() {
-  const a = state.analytics || {};
-  const totalReadings = a.totalReadings ?? 0;
-  const verifiedCount = a.verifiedCount ?? 0;
-  const accRate = a.accuracyRate != null ? `${Math.round(a.accuracyRate * 100)}%` : '—';
-  const avgScore = a.averageScore != null ? `均分 ${Number(a.averageScore).toFixed(1)}★` : '尚无星级评分';
-  const curVer = state.activeStrategy ? `v${state.activeStrategy.version}` : 'v1';
-  const curName = state.activeStrategy?.name || '正统基线策略';
-
-  document.getElementById('analytics-kpi-grid').innerHTML =
-    `<div class="kpi-card"><div class="kpi-label">累计存录卦例</div><div class="kpi-value">${escapeHtml(totalReadings)}</div><div class="kpi-sub">${escapeHtml(getStorageLabel())}</div></div>`
-    + `<div class="kpi-card"><div class="kpi-label">已验卦复盘样本</div><div class="kpi-value">${escapeHtml(verifiedCount)}</div><div class="kpi-sub">待验 ${Math.max(0, totalReadings - verifiedCount)} 条</div></div>`
-    + `<div class="kpi-card is-accent"><div class="kpi-label">综合验卦准确率</div><div class="kpi-value">${escapeHtml(accRate)}</div><div class="kpi-sub">${escapeHtml(avgScore)}</div></div>`
-    + `<div class="kpi-card"><div class="kpi-label">当前激活策略</div><div class="kpi-value">${escapeHtml(curVer)}</div><div class="kpi-sub">${escapeHtml(curName)}</div></div>`;
-
-  const renderBars = (items, toneFn) => {
-    if (!items || !items.length) return '<p class="box-hint" style="margin:0;">暂无已验卦统计样本，请先在「卦簿与验卦」回填真实应验记录。</p>';
-    return `<div class="metric-bar-list">`
-      + items.map((it) => {
-        const pct = Math.max(0, Math.min(100, Math.round((it.rate ?? 0) * 100)));
-        const tone = toneFn ? toneFn(it, pct) : (pct >= 70 ? 'is-jade' : pct >= 45 ? 'is-ochre' : 'is-cinnabar');
-        return `<div class="metric-bar-row">`
-          + `<span class="metric-bar-name" title="${escapeHtml(it.label)}">${escapeHtml(it.label)}</span>`
-          + `<div class="metric-bar-track"><div class="metric-bar-fill ${tone}" style="width:${pct}%"></div></div>`
-          + `<span class="metric-bar-val">${pct}% (${it.count})</span>`
-          + `</div>`;
-      }).join('')
-      + `</div>`;
-  };
-
-  const modeList = Array.isArray(a.byMode)
-    ? a.byMode
-    : Object.entries(a.byMode || {}).map(([mode, stat]) => ({ mode, ...stat }));
-  const modeRows = modeList
-    .filter((stat) => (stat.verified ?? stat.total ?? 0) > 0)
-    .map((stat) => ({
-      label: SCHOOL_CONFIG[stat.mode]?.shortName || stat.mode,
-      rate: stat.accuracyRate ?? stat.rate ?? 0,
-      count: stat.verified ?? stat.total ?? 0
-    }));
-
-  const catNameMap = new Map(state.meta.categories.map((c) => [c.id, c.name]));
-  const catList = Array.isArray(a.byCategory)
-    ? a.byCategory
-    : Object.entries(a.byCategory || {}).map(([categoryId, stat]) => ({ categoryId, ...stat }));
-  const catRows = catList
-    .filter((stat) => (stat.verified ?? stat.total ?? 0) > 0)
-    .map((stat) => ({
-      label: stat.categoryName || stat.name || catNameMap.get(stat.categoryId) || stat.categoryId,
-      rate: stat.accuracyRate ?? stat.rate ?? 0,
-      count: stat.verified ?? stat.total ?? 0
-    }));
-
-  const timingDist = a.timingDistribution || {};
-  const timingTotal = ['exact', 'early', 'late', 'missed'].reduce((s, k) => s + Number(timingDist[k] || 0), 0);
-  const timingRows = ['exact', 'early', 'late', 'missed']
-    .filter((k) => Number(timingDist[k] || 0) > 0)
-    .map((k) => ({
-      key: k,
-      label: `应期${TIMING_LABELS[k]}`,
-      rate: timingTotal ? Number(timingDist[k]) / timingTotal : 0,
-      count: Number(timingDist[k])
-    }));
-
-  const tagEntries = Array.isArray(a.feedbackTagCounts)
-    ? a.feedbackTagCounts
-    : Object.entries(a.tagCountMap || {}).map(([tag, count]) => ({ tag, count })).sort((x, y) => y.count - x.count);
-
-  const tagCloudHtml = tagEntries.length
-    ? `<div class="tag-cloud">${tagEntries.map((t) => {
-      const cls = POSITIVE_FEEDBACK_TAGS.has(t.tag) ? 'is-good' : 'is-issue';
-      return `<span class="tag-cloud-item ${cls}"><span>${escapeHtml(t.tag)}</span><span class="tag-cloud-count">×${escapeHtml(t.count)}</span></span>`;
-    }).join('')}</div>`
-    : '<p class="box-hint" style="margin:0;">尚未标记用户反馈标签。</p>';
-
-  const byVersion = Array.isArray(a.byStrategyVersion)
-    ? a.byStrategyVersion
-    : Object.entries(a.byStrategyVersion || {}).map(([version, stat]) => ({ version, ...stat }));
-
-  const versionTableHtml = byVersion.length
-    ? `<div class="strategy-compare-table-wrap"><table class="strategy-compare-table">`
-      + `<thead><tr><th>策略版本</th><th>总卦数</th><th>已验数</th><th>综合准确率</th><th>平均星级</th></tr></thead>`
-      + `<tbody>${byVersion.map((row) => (
-        `<tr>`
-        + `<td><strong>v${escapeHtml(row.version ?? row.strategyVersionId ?? 1)}</strong> ${row.name ? escapeHtml(row.name) : ''}</td>`
-        + `<td>${escapeHtml(row.total ?? row.totalReadings ?? 0)}</td>`
-        + `<td>${escapeHtml(row.verified ?? row.verifiedCount ?? 0)}</td>`
-        + `<td>${row.accuracyRate != null ? `${Math.round(row.accuracyRate * 100)}%` : '—'}</td>`
-        + `<td>${row.averageScore != null ? `${Number(row.averageScore).toFixed(1)}★` : '—'}</td>`
-        + `</tr>`
-      )).join('')}</tbody></table></div>`
-    : '<p class="box-hint" style="margin:0;">暂无多版本对照样本。</p>';
-
-  document.getElementById('analytics-breakdown-grid').innerHTML =
-    `<div class="insight-card"><h4 class="sub-block-title">各流派验卦准确率</h4>${renderBars(modeRows)}</div>`
-    + `<div class="insight-card"><h4 class="sub-block-title">各占问分类准确率</h4>${renderBars(catRows)}</div>`
-    + `<div class="insight-card"><h4 class="sub-block-title">应期对照分布</h4>${renderBars(timingRows, (it) => (it.key === 'exact' ? 'is-jade' : it.key === 'missed' ? 'is-cinnabar' : 'is-ochre'))}</div>`
-    + `<div class="insight-card"><h4 class="sub-block-title">高频用户反馈标签云</h4>${tagCloudHtml}</div>`
-    + `<div class="insight-card is-full-span"><h4 class="sub-block-title">策略版本演进前后效果对比</h4>${versionTableHtml}</div>`;
-}
-
-/**
- * 渲染当前策略参数、古法铁律锁定区、AI 诊断提案 Diff 列表与版本演进时间线。
- * @returns {void}
- */
-export function renderStrategyControlSection() {
-  const strat = state.activeStrategy;
-  const cfg = strat?.config || {};
-  const cast = cfg.castingStrategy || {};
-  const ly = cfg.liuyaoWeights || {};
-  const mh = cfg.meihuaWeights || {};
-  const zy = cfg.zhouyiStrategy || {};
-  const aiStyle = cfg.aiReadingStyle || {};
-  const guidelines = Array.isArray(aiStyle.customGuidelines) ? aiStyle.customGuidelines : [];
-  const catPref = cast.categoryPreferredMode || {};
-  const catNameMap = new Map(state.meta.categories.map((c) => [c.id, c.name]));
-
-  const formatVal = (val) => {
-    if (val === null || val === undefined) return '无';
-    if (typeof val === 'boolean') return val ? '开启' : '关闭';
-    if (typeof val === 'string') return ENUM_LABELS[val] || val;
-    if (Array.isArray(val)) {
-      if (!val.length) return '空';
-      return val.map((item) => (typeof item === 'object' && item.rule ? `[${item.scope}] ${item.rule}` : String(item))).join('；');
-    }
-    return JSON.stringify(val);
-  };
-
-  const catPrefText = Object.keys(catPref).length
-    ? Object.entries(catPref).map(([k, m]) => `${catNameMap.get(k) || k}→${ENUM_LABELS[m] || m}`).join('、')
-    : '沿用用户自选';
-
-  document.getElementById('current-strategy-panel').innerHTML =
-    `<div class="version-head">`
-    + `<div>`
-    + `<span class="school-pill">当前生效 · v${escapeHtml(strat?.version || 1)}</span>`
-    + `<strong style="margin-left:8px;font-family:var(--font-serif);font-size:1rem;">${escapeHtml(strat?.name || '正统基线策略 v1')}</strong>`
-    + `</div>`
-    + `<span class="box-hint">${escapeHtml(strat?.createdBy || 'system')}</span>`
-    + `</div>`
-    + (strat?.changeSummary ? `<p class="box-hint" style="margin:4px 0 8px;">变更摘要：${escapeHtml(strat.changeSummary)}</p>` : '')
-    + `<div class="param-group-grid">`
-    + `<div class="param-group-box"><h4>起卦策略倾向</h4><ul class="param-kv-list">`
-    + `<li><span>默认流派</span><span class="param-kv-val">${escapeHtml(formatVal(cast.defaultMode || 'liuyao'))}</span></li>`
-    + `<li><span>子时换日</span><span class="param-kv-val">${escapeHtml(formatVal(cast.defaultDayBoundary || 'zi_23'))}</span></li>`
-    + `<li><span>真太阳时默认</span><span class="param-kv-val">${escapeHtml(formatVal(Boolean(cast.defaultUseTrueSolarTime)))}</span></li>`
-    + `<li><span>占类流派推荐</span><span class="param-kv-val">${escapeHtml(catPrefText)}</span></li>`
-    + `</ul></div>`
-    + `<div class="param-group-box"><h4>六爻解卦权重与口径</h4><ul class="param-kv-list">`
-    + `<li><span>月建 / 日辰 / 动爻</span><span class="param-kv-val">${escapeHtml(`${ly.monthWeight ?? 1} / ${ly.dayWeight ?? 1} / ${ly.movingLineWeight ?? 1.2}`)}</span></li>`
-    + `<li><span>旬空 / 月破 / 暗动</span><span class="param-kv-val">${escapeHtml(`${ly.xunkongPenalty ?? 1} / ${ly.yuepoPenalty ?? 1} / ${ly.andongBonus ?? 1}`)}</span></li>`
-    + `<li><span>世应权重 / 神煞展开</span><span class="param-kv-val">${escapeHtml(`${ly.shiYingWeight ?? 1} / ${formatVal(Boolean(ly.includeShenshaInPrompt))}`)}</span></li>`
-    + `<li><span>应期偏向 / 古籍优先</span><span class="param-kv-val">${escapeHtml(`${formatVal(ly.yingqiBias || 'balanced')} · ${formatVal(ly.strictClassicPriority || 'zengshan')}`)}</span></li>`
-    + `</ul></div>`
-    + `<div class="param-group-box"><h4>梅花与周易策略</h4><ul class="param-kv-list">`
-    + `<li><span>梅花 结局/互卦/卦气</span><span class="param-kv-val">${escapeHtml(`${mh.outcomeWeight ?? 1.6} / ${mh.processWeight ?? 1} / ${mh.seasonalQiWeight ?? 1.2}`)}</span></li>`
-    + `<li><span>外应互参 / 错综旁通</span><span class="param-kv-val">${escapeHtml(`${formatVal(mh.useExternalOmen !== false)} / ${formatVal(mh.includeCuoZong !== false)}`)}</span></li>`
-    + `<li><span>古筮 象传 / 高岛语境</span><span class="param-kv-val">${escapeHtml(`${formatVal(zy.emphasizeXiangzhuan !== false)} / ${formatVal(zy.gaodaoModernContext !== false)}`)}</span></li>`
-    + `</ul></div>`
-    + `<div class="param-group-box"><h4>AI 解卦风格配置</h4><ul class="param-kv-list">`
-    + `<li><span>断语直白度</span><span class="param-kv-val">${escapeHtml(formatVal(aiStyle.directness || 'balanced'))}</span></li>`
-    + `<li><span>古籍引证深度</span><span class="param-kv-val">${escapeHtml(formatVal(aiStyle.classicalCitationDepth || 'standard'))}</span></li>`
-    + `<li><span>重点强调模块</span><span class="param-kv-val">${escapeHtml(aiStyle.structureEmphasis?.length ? aiStyle.structureEmphasis.join('、') : '标准全项')}</span></li>`
-    + `</ul></div>`
-    + `</div>`
-    + `<div style="margin-top:11px;"><div class="field-label">已习得本地经验准则（${guidelines.length} 条）</div>`
-    + (guidelines.length
-      ? `<ul class="guideline-list">${guidelines.map((g) => (
-        `<li class="guideline-item">`
-        + `<span class="cat-pill" style="margin-right:6px;">${escapeHtml(ENUM_LABELS[g.scope] || g.scope || '通用')}</span>`
-        + `<span>${escapeHtml(g.rule)}</span>`
-        + (Array.isArray(g.evidenceChartIds) && g.evidenceChartIds.length
-          ? `<div class="evidence-id-list" style="margin-top:4px;"><span class="box-hint">依据卦例：</span>${g.evidenceChartIds.map((cid) => `<button type="button" class="link-btn btn-open-evidence" data-evidence-id="${escapeHtml(cid)}">${escapeHtml(cid)}</button>`).join('')}</div>`
-          : '')
-        + `</li>`
-      )).join('')}</ul>`
-      : '<p class="box-hint" style="margin:0;">当前为原生基线，提交验卦反馈并运行优化后将自动沉淀经验准则。</p>')
-    + `</div>`;
-
-  const laws = state.meta.immutableLaws || [];
-  document.getElementById('immutable-laws-box').innerHTML =
-    `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">`
-    + `<h3 class="sub-block-title" style="margin:0;color:var(--cinnabar);">不可篡改古法铁律锁定区</h3>`
-    + `<span class="mini-seal">古法<br>锁定</span>`
-    + `</div>`
-    + `<p class="box-hint" style="margin:6px 0 0;">以下易学根基受代码层安全护栏硬性锁死，AI 策略优化器绝不触碰古法红线：</p>`
-    + `<ol class="immutable-laws-list">${laws.map((law) => `<li>${escapeHtml(law)}</li>`).join('')}</ol>`;
-
-  const deliveryHint = document.getElementById('strategy-delivery-hint');
-  deliveryHint.textContent = getActiveUser()
-    ? '这里是个人提案。管理员下发不会新增个人提案，请到「策略版本」查看当前生效版本。'
-    : '当前显示本机数据。要查看管理员下发的策略，请先登录目标账号，再查看「策略版本」。';
-  const runsEl = document.getElementById('optimization-runs-list');
-  if (!state.optimizationRuns.length) {
-    runsEl.innerHTML = state.analytics?.verifiedCount > 0
-      ? '<div class="ai-empty-hint">已有验卦反馈。点击「生成 AI 诊断优化提案」，可先查看建议，不会自动应用。</div>'
-      : '<div class="ai-empty-hint">还没有可用于优化的验卦反馈。<button type="button" class="link-btn btn-open-feedback-ledger">去卦簿填写反馈</button></div>';
-  } else {
-    runsEl.innerHTML = state.optimizationRuns.map((run) => {
-      const statusText = run.status === 'applied' ? (run.appliedStrategyId === strat?.id ? '当前生效' : '已采纳 · 历史版本') : run.status === 'rejected' ? '已驳回' : '待审阅提案';
-      const statusCls = run.status === 'applied' ? 'is-accurate' : run.status === 'rejected' ? 'is-inaccurate' : 'is-partial';
-      const diffs = Array.isArray(run.diff) ? run.diff : [];
-      const evidenceIds = Array.isArray(run.evidenceChartIds) ? run.evidenceChartIds : [];
-      const warnings = Array.isArray(run.warnings) ? run.warnings : (Array.isArray(run.metrics?.warnings) ? run.metrics.warnings : []);
-      const modeLabel = run.analyzerMode === 'ai' ? 'AI 智能诊断' : '本地统计优化器';
-
-      const diffTableHtml = diffs.length
-        ? `<div class="opt-diff-table-wrap"><table class="opt-diff-table">`
-          + `<thead><tr><th>策略参数项</th><th>原值 → 建议值</th></tr></thead>`
-          + `<tbody>${diffs.map((d) => (
-            `<tr>`
-            + `<td><strong>${escapeHtml(d.label || d.path)}</strong><div class="box-hint mono-input" style="font-size:0.72rem;">${escapeHtml(d.path)}</div></td>`
-            + `<td><span class="diff-before">${escapeHtml(formatVal(d.before))}</span><span class="diff-arrow">→</span><span class="diff-after">${escapeHtml(formatVal(d.after))}</span></td>`
-            + `</tr>`
-          )).join('')}</tbody></table></div>`
-        : '<p class="box-hint">本次诊断未产生数值参数变更（当前策略已处于合理区间）。</p>';
-
-      return `<article class="opt-run-card is-${escapeHtml(run.status || 'proposed')}" data-run-id="${escapeHtml(run.id)}">`
-        + `<div class="opt-run-head">`
-        + `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">`
-        + `<strong>优化提案 #${escapeHtml(run.id)}</strong>`
-        + `<span class="verify-status-pill ${statusCls}">${statusText}</span>`
-        + `<span class="cat-pill">${escapeHtml(modeLabel)}</span>`
-        + `<span class="box-hint">分析样本：${escapeHtml(run.sampleCount ?? 0)} 例</span>`
-        + `</div>`
-        + `<span class="box-hint">${escapeHtml(String(run.createdAt || '').slice(0, 19).replace('T', ' '))}</span>`
-        + `</div>`
-        + (run.diagnosisMarkdown ? `<div class="md-body" style="margin-bottom:9px;">${renderSafeMarkdown(run.diagnosisMarkdown)}</div>` : '')
-        + (run.rationale ? `<p class="box-hint" style="margin:0 0 8px;">核心依据：${escapeHtml(run.rationale)}</p>` : '')
-        + diffTableHtml
-        + (warnings.length ? `<div class="opt-warnings-box"><strong>安全护栏裁剪提醒：</strong>${warnings.map(escapeHtml).join('；')}</div>` : '')
-        + `<div class="opt-actions-row">`
-        + `<div class="evidence-id-list">`
-        + `<span class="box-hint">引用验卦：</span>`
-        + (evidenceIds.length
-          ? evidenceIds.map((cid) => `<button type="button" class="link-btn btn-open-evidence" data-evidence-id="${escapeHtml(cid)}">${escapeHtml(cid)}</button>`).join('')
-          : '<span class="box-hint">无</span>')
-        + `</div>`
-        + (run.status === 'proposed'
-          ? `<div style="display:flex;gap:8px;">`
-            + `<button type="button" class="btn-primary-sm btn-apply-proposal">采纳生效</button>`
-            + `<button type="button" class="btn-ghost btn-reject-proposal">驳回提案</button>`
-            + `</div>`
-          : run.status === 'applied'
-            ? '<button type="button" class="btn-outline btn-review-versions">查看策略版本与回退</button>'
-            : '')
-        + `</div>`
-        + `</article>`;
-    }).join('');
-  }
-
-  document.getElementById('strategy-versions-list').innerHTML = state.strategyVersions.map((ver) => {
-    const evIds = Array.isArray(ver.evidenceChartIds) ? ver.evidenceChartIds : [];
-    return `<div class="version-timeline-item${ver.isActive ? ' is-active-version' : ''}" data-version-id="${escapeHtml(ver.id)}">`
-      + `<div class="version-head">`
-      + `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">`
-      + `<span class="strategy-mini-badge">v${escapeHtml(ver.version)}</span>`
-      + `<strong>${escapeHtml(ver.name)}</strong>`
-      + (ver.isActive ? '<span class="verify-status-pill is-accurate">当前生效</span>' : '')
-      + `<span class="box-hint">创建者：${escapeHtml(ver.createdBy || 'system')}</span>`
-      + `</div>`
-      + `<div style="display:flex;align-items:center;gap:10px;">`
-      + `<span class="box-hint">${escapeHtml(String(ver.createdAt || '').slice(0, 19).replace('T', ' '))}</span>`
-      + (!ver.isActive ? `<button type="button" class="btn-outline btn-xs btn-rollback-version">一键回滚激活</button>` : '')
-      + `</div>`
-      + `</div>`
-      + (ver.changeSummary ? `<div style="font-size:0.83rem;margin-bottom:3px;">${escapeHtml(ver.changeSummary)}</div>` : '')
-      + (ver.rationale ? `<div class="box-hint">${escapeHtml(ver.rationale)}${evIds.length ? `（依据 ${evIds.length} 例验卦）` : ''}</div>` : '')
-      + `</div>`;
-  }).join('');
-}
-
-/**
- * 触发后端 POST /api/strategy/optimize 生成 AI/统计诊断与优化提案，支持先审阅或一键应用。
- * @param {boolean} apply - true 表示诊断后立即创建新版本并生效，false 表示生成提案待审阅。
- * @returns {Promise<void>}
- */
-export async function runStrategyOptimize(apply) {
-  const statusEl = document.getElementById('opt-status-msg');
-  const btnPropose = document.getElementById('btn-opt-propose');
-  const btnApply = document.getElementById('btn-opt-apply');
-  const focusNote = document.getElementById('opt-focus-note').value.trim();
-  const preferAi = document.getElementById('opt-prefer-ai').checked;
-
-  btnPropose.disabled = true;
-  btnApply.disabled = true;
-  statusEl.classList.remove('is-hidden');
-  statusEl.textContent = apply ? '正在分析本地验卦样本并生成/应用新策略版本…' : '正在分析本地验卦样本并生成优化诊断提案…';
-
-  try {
-    const res = isBrowserStorageMode()
-      ? await state.localClient.runLocalOptimization({ apply, focusNote })
-      : await apiJson('/api/strategy/optimize', {
-          triggerType: 'manual',
-          apply,
-          preferAi,
-          focusNote: focusNote || undefined
-        });
-
-    if (res.needsFeedback || res.skipped || res.needsMoreData || res.ok === false) {
-      statusEl.textContent = res.message || '请先在「卦簿与验卦」完成至少 1 条验卦反馈后再运行策略优化。';
-      showToast(statusEl.textContent);
-      return;
-    }
-
-    const diffLen = Array.isArray(res.run?.diff) ? res.run.diff.length : 0;
-    if (apply && res.appliedStrategy) {
-      statusEl.textContent = `已生成并激活新策略 v${res.appliedStrategy.version}（${res.appliedStrategy.name}），共调整 ${diffLen} 项参数。`;
-      showToast(`策略已演进至 v${res.appliedStrategy.version}`);
-    } else {
-      statusEl.textContent = `优化提案 #${res.run?.id ?? ''} 已生成（${diffLen} 项参数建议变更），请在下方审阅 Diff 后决定采纳或驳回。`;
-      showToast('已生成策略优化提案，请审阅');
-    }
-    await loadStrategyCenter();
-    scheduleAutoSync('strategy-optimize');
-  } catch (err) {
-    statusEl.textContent = `策略优化提示：${err.message}`;
-    showToast(`策略优化失败：${err.message}`);
-  } finally {
-    btnPropose.disabled = false;
-    btnApply.disabled = false;
-  }
-}
+/* 视图五（策略演进中心）已模块化至 ./strategy-view.js 与 ./strategy-editor.js */
 
 /**
  * 响应 AI 配置档案卡片的操作按钮（激活、编辑、连通测试、删除），统一复用于侧滑抽屉与策略页档案列表。
@@ -5326,2015 +5070,7 @@ export async function handleAiConfigCardAction(evt) {
   }
 }
 
-/* ==========================================================================
-   视图六：Web 管理后台（多用户治理 / 数据稽核 / 选定样本定向决策更新）
-   ========================================================================== */
-
-/**
- * 清空管理后台内存缓存与勾选态（登出或切换非管理员账号时调用）。
- * @returns {void}
- */
-export function resetAdminRuntimeState() {
-  state.admin.overview = null;
-  state.admin.settings = null;
-  state.admin.users = [];
-  state.admin.reviews = [];
-  state.admin.reviewsPendingCount = 0;
-  state.admin.invites = [];
-  state.admin.invitesActiveCount = 0;
-  state.admin.invitesTotal = 0;
-  state.admin.recentlyCreatedInvites = [];
-  state.admin.readings = [];
-  state.admin.readingsTotal = 0;
-  state.admin.optimizations = [];
-  state.admin.auditLogs = [];
-  state.admin.auditTotal = 0;
-  state.admin.selectedUserIds = [];
-  state.admin.selectedReviewIds = [];
-  state.admin.selectedChartIds = [];
-  state.admin.selectedChartMeta = {};
-  state.admin.expandedDetailUserId = null;
-  state.admin.userDetailCache = {};
-  state.admin.expandedVerifyChartKey = null;
-}
-
-/**
- * 切换管理后台六大功能子页签（用户管理 / 用户审核 / 邀请码管理 / 用户数据稽核 / 选定样本决策更新 / 安全审计日志）。
- * @param {'users'|'reviews'|'invites'|'data'|'decision'|'audit'} tabId - 目标管理子页签标识。
- * @param {boolean} [autoLoad=true] - 切换后是否自动刷新该子页签数据。
- * @returns {void}
- */
-export function switchAdminTab(tabId, autoLoad = true) {
-  const nextTab = ['users', 'reviews', 'invites', 'data', 'decision', 'audit'].includes(tabId) ? tabId : 'users';
-  state.admin.tab = nextTab;
-  document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
-    const active = btn.dataset.adminTab === nextTab;
-    btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-selected', String(active));
-  });
-  document.querySelectorAll('.admin-tab-panel').forEach((panel) => {
-    panel.classList.toggle('is-active', panel.id === `admin-panel-${nextTab}`);
-  });
-
-  if (nextTab === 'decision') {
-    renderAdminCohortSummary();
-  }
-  if (!autoLoad || !isCurrentUserAdmin()) return;
-  if (nextTab === 'users') loadAdminUsers();
-  else if (nextTab === 'reviews') Promise.all([loadAdminSettings(), loadAdminReviews()]);
-  else if (nextTab === 'invites') loadAdminInvites();
-  else if (nextTab === 'data') loadAdminReadings();
-  else if (nextTab === 'decision') loadAdminOptimizations();
-  else if (nextTab === 'audit') loadAdminAuditLogs();
-}
-
-/**
- * 设置管理员定向决策更新的下发目标范围（全局默认 / 所选用户 / 全站用户）。
- * @param {'global_default'|'selected_users'|'all_users'} scope - 下发目标范围枚举。
- * @returns {void}
- */
-export function setAdminTargetScope(scope) {
-  const nextScope = ADMIN_SCOPE_META[scope] ? scope : 'global_default';
-  state.admin.targetScope = nextScope;
-  document.querySelectorAll('[data-admin-target-scope]').forEach((btn) => {
-    const active = btn.dataset.adminTargetScope === nextScope;
-    btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-checked', String(active));
-  });
-  document.getElementById('admin-target-scope-desc').textContent = ADMIN_SCOPE_META[nextScope].desc;
-}
-
-/**
- * 仅拉取管理后台顶部 4 格总览 KPI 指标数据并刷新视图与角标。
- * @returns {Promise<void>}
- */
-export async function loadAdminOverviewOnly() {
-  if (!isCurrentUserAdmin()) return;
-  const overview = await apiJson('/api/admin/overview');
-  state.admin.overview = overview;
-  if (overview.settings) {
-    state.admin.settings = overview.settings;
-    renderAdminSettings();
-  }
-  renderAdminOverview();
-}
-
-/**
- * 并发拉取管理后台全部核心数据（总览 KPI、用户、审核与注册策略、邀请码、数据稽核、定向决策、安全审计日志）。
- * @returns {Promise<void>}
- */
-export async function loadAdminDashboard() {
-  if (!isCurrentUserAdmin()) return;
-  try {
-    await Promise.all([
-      loadAdminOverviewOnly(),
-      loadAdminUsers(),
-      loadAdminSettings(),
-      loadAdminReviews(),
-      loadAdminInvites(),
-      loadAdminReadings(),
-      loadAdminOptimizations(),
-      loadAdminAuditLogs()
-    ]);
-    renderAdminCohortSummary();
-  } catch (err) {
-    showToast(`加载管理后台失败：${err.message}`);
-  }
-}
-
-/**
- * 拉取全站注册与邀请策略设置（对接 `GET /api/admin/settings`）并同步控件状态。
- * @returns {Promise<void>}
- */
-export async function loadAdminSettings() {
-  if (!isCurrentUserAdmin()) return;
-  try {
-    const res = await apiJson('/api/admin/settings');
-    state.admin.settings = res.settings || res.policy || res;
-    renderAdminSettings();
-  } catch (err) {
-    showToast(`读取注册策略失败：${err.message}`);
-  }
-}
-
-/**
- * 将 `state.admin.settings` 同步渲染到「用户审核 → 全站注册与邀请策略设置」Bento 卡片。
- * @returns {void}
- */
-export function renderAdminSettings() {
-  const s = state.admin.settings;
-  if (!s) return;
-  const mode = REGISTRATION_POLICY_META[s.registrationMode] ? s.registrationMode : 'open';
-  document.querySelectorAll('[data-admin-policy-mode]').forEach((btn) => {
-    const active = btn.dataset.adminPolicyMode === mode;
-    btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-checked', String(active));
-  });
-  document.getElementById('admin-policy-mode-desc').textContent = REGISTRATION_POLICY_META[mode].desc;
-  document.getElementById('admin-set-allow-user-invite').checked = Boolean(s.allowUserInvite);
-  document.getElementById('admin-set-user-invite-auto').checked = Boolean(s.userInviteAutoApprove);
-  document.getElementById('admin-set-require-email').checked = Boolean(s.requireEmailOnRegister);
-  document.getElementById('admin-set-require-reason').checked = Boolean(s.requireReasonOnApproval);
-  document.getElementById('admin-set-user-invite-quota').value = String(s.userInviteQuota ?? 5);
-}
-
-/**
- * 提交全站注册与邀请策略配置（对接 `PUT /api/admin/settings`）。
- * @returns {Promise<void>}
- */
-export async function handleAdminSaveSettings() {
-  const btn = document.getElementById('btn-admin-save-settings');
-  const msgEl = document.getElementById('admin-settings-msg');
-  const activeModeBtn = document.querySelector('[data-admin-policy-mode].is-active');
-  const payload = {
-    registrationMode: activeModeBtn ? activeModeBtn.dataset.adminPolicyMode : 'open',
-    allowUserInvite: document.getElementById('admin-set-allow-user-invite').checked,
-    userInviteAutoApprove: document.getElementById('admin-set-user-invite-auto').checked,
-    requireEmailOnRegister: document.getElementById('admin-set-require-email').checked,
-    requireReasonOnApproval: document.getElementById('admin-set-require-reason').checked,
-    userInviteQuota: Math.max(0, Math.min(100, Number.parseInt(document.getElementById('admin-set-user-invite-quota').value, 10) || 0))
-  };
-
-  btn.disabled = true;
-  btn.textContent = '保存中…';
-  try {
-    const res = await apiJson('/api/admin/settings', payload, 'PUT');
-    state.admin.settings = res.settings || res.policy || payload;
-    state.authPolicy = state.admin.settings;
-    renderAdminSettings();
-    msgEl.textContent = '策略已保存生效';
-    showToast(`全站注册策略已更新为「${REGISTRATION_POLICY_META[payload.registrationMode]?.label || payload.registrationMode}」`);
-    loadAdminAuditLogs();
-  } catch (err) {
-    msgEl.textContent = `保存失败：${err.message}`;
-    showToast(`保存策略失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '保存策略设置';
-  }
-}
-
-/**
- * 拉取管理后台「用户审核」队列数据（对接 `GET /api/admin/reviews`）。
- * @returns {Promise<void>}
- */
-export async function loadAdminReviews() {
-  if (!isCurrentUserAdmin()) return;
-  const { status, search } = state.admin.reviewFilter;
-  const params = new URLSearchParams();
-  if (status) params.set('status', status);
-  if (search.trim()) params.set('search', search.trim());
-  try {
-    const res = await apiJson(`/api/admin/reviews?${params.toString()}`);
-    state.admin.reviews = Array.isArray(res.items) ? res.items : [];
-    state.admin.reviewsPendingCount = Number(res.pendingCount ?? state.admin.reviews.filter((u) => u.status === 'pending').length);
-    const validIds = new Set(state.admin.reviews.map((u) => u.id));
-    state.admin.selectedReviewIds = state.admin.selectedReviewIds.filter((id) => validIds.has(id));
-    renderAdminReviews();
-  } catch (err) {
-    showToast(`读取审核队列失败：${err.message}`);
-  }
-}
-
-/**
- * 同步「用户审核」子页签中的待审核红金角标与批量已选计数条。
- * @returns {void}
- */
-export function syncAdminReviewSelectionUi() {
-  const pendingCount = state.admin.reviewsPendingCount;
-  const badgeEl = document.getElementById('admin-tab-reviews-badge');
-  badgeEl.textContent = String(pendingCount);
-  badgeEl.className = `subtab-badge${pendingCount > 0 ? ' is-alert-badge' : ''}`;
-  const selCount = state.admin.selectedReviewIds.length;
-  document.getElementById('admin-selected-reviews-text').textContent = selCount > 0
-    ? `已选 ${selCount} 条注册申请，可一键批量通过或驳回`
-    : '已选 0 条注册申请';
-}
-
-/**
- * 渲染管理后台「用户审核」注册申请卡片列表（含申请理由、邀请码与单条通过/驳回入口）。
- * @returns {void}
- */
-export function renderAdminReviews() {
-  syncAdminReviewSelectionUi();
-  const container = document.getElementById('admin-reviews-list');
-  const items = state.admin.reviews || [];
-  const selSet = new Set(state.admin.selectedReviewIds);
-
-  if (!items.length) {
-    container.innerHTML = '<div class="folio-box empty-stage" style="margin:0;"><p class="empty-symbol" aria-hidden="true">䷍</p><h3 class="empty-title">当前筛选下暂无注册申请</h3><p class="empty-desc">所有待审核注册申请处理完毕后将实时归档，可切换筛选查看历史已通过或已驳回记录。</p></div>';
-    return;
-  }
-
-  container.innerHTML = items.map((u) => {
-    const isSel = selSet.has(u.id);
-    const stMeta = USER_STATUS_META[u.status] || USER_STATUS_META.pending;
-    const initial = (u.displayName || u.username || '易').slice(0, 1).toUpperCase();
-    const createdStr = u.createdAt ? String(u.createdAt).slice(0, 19).replace('T', ' ') : '';
-    const reviewedStr = u.reviewedAt ? String(u.reviewedAt).slice(0, 19).replace('T', ' ') : '';
-    const isPending = u.status === 'pending';
-
-    return `<article class="admin-review-card${isSel ? ' is-selected' : ''}" data-review-user-id="${escapeHtml(u.id)}">`
-      + `<div class="admin-review-head">`
-      + `<label class="admin-user-check-label">`
-      + `<input type="checkbox" class="admin-checkbox admin-review-checkbox" value="${escapeHtml(u.id)}"${isSel ? ' checked' : ''} aria-label="选定申请 ${escapeHtml(u.username)}">`
-      + `<span class="admin-user-avatar" aria-hidden="true">${escapeHtml(initial)}</span>`
-      + `<div class="admin-user-ident">`
-      + `<div class="admin-user-title-row">`
-      + `<span class="admin-user-display">${escapeHtml(u.displayName || u.username)}</span>`
-      + `<span class="admin-status-badge ${stMeta.cls}">${stMeta.label}</span>`
-      + (u.inviteCode ? `<span class="rule-tag tone-info">邀请码：${escapeHtml(u.inviteCode)}</span>` : '')
-      + `</div>`
-      + `<div class="admin-user-sub">@${escapeHtml(u.username)}${u.email ? ` · ${escapeHtml(u.email)}` : ''} · 提交于 ${escapeHtml(createdStr)}</div>`
-      + `</div>`
-      + `</label>`
-      + `<div class="admin-review-actions">`
-      + (isPending || u.status === 'rejected'
-        ? `<button type="button" class="btn-primary-sm btn-xs btn-admin-review-approve">通过审核</button>`
-        : '')
-      + (isPending
-        ? `<button type="button" class="btn-danger-outline btn-xs btn-admin-review-reject">驳回申请</button>`
-        : '')
-      + `</div>`
-      + `</div>`
-      + (u.registerNote ? `<div class="admin-review-note-box"><strong>申请说明：</strong>${escapeHtml(u.registerNote)}</div>` : '')
-      + (u.reviewNote || reviewedStr
-        ? `<div class="admin-review-audit-line">审核记录：${reviewedStr ? escapeHtml(reviewedStr) : ''}${u.reviewNote ? ` · 意见：${escapeHtml(u.reviewNote)}` : ''}</div>`
-        : '')
-      + `</article>`;
-  }).join('');
-}
-
-/**
- * 拉取管理后台「邀请码管理」列表与核销追踪记录（对接 `GET /api/admin/invites`）。
- * @returns {Promise<void>}
- */
-export async function loadAdminInvites() {
-  if (!isCurrentUserAdmin()) return;
-  const { status, search } = state.admin.inviteFilter;
-  const params = new URLSearchParams();
-  if (status && status !== 'all') params.set('status', status);
-  if (search.trim()) params.set('search', search.trim());
-  try {
-    const res = await apiJson(`/api/admin/invites?${params.toString()}`);
-    state.admin.invites = Array.isArray(res.items) ? res.items : [];
-    state.admin.invitesTotal = Number(res.total ?? state.admin.invites.length);
-    state.admin.invitesActiveCount = Number(res.activeCount ?? state.admin.invites.filter((i) => (i.effectiveStatus || i.status) === 'active').length);
-    renderAdminInvites();
-  } catch (err) {
-    showToast(`读取邀请码列表失败：${err.message}`);
-  }
-}
-
-/**
- * 渲染管理后台「邀请码管理」列表卡片（含使用进度条、核销受邀用户芯片、一键复制与吊销/启用/删除操作）。
- * @returns {void}
- */
-export function renderAdminInvites() {
-  document.getElementById('admin-tab-invites-badge').textContent = String(state.admin.invitesActiveCount);
-  const container = document.getElementById('admin-invites-list');
-  const items = state.admin.invites || [];
-
-  if (!items.length) {
-    container.innerHTML = '<div class="folio-box empty-stage" style="grid-column:1/-1;margin:0;"><p class="empty-symbol" aria-hidden="true">䷪</p><h3 class="empty-title">暂无匹配的邀请码</h3><p class="empty-desc">可在上方「生成邀请码」面板批量签发新邀请码，并一键复制分享注册链接。</p></div>';
-    return;
-  }
-
-  container.innerHTML = items.map((inv) => {
-    const eff = inv.effectiveStatus || inv.status || 'active';
-    const stMeta = INVITE_STATUS_META[eff] || INVITE_STATUS_META.active;
-    const maxUses = Number(inv.maxUses ?? 1);
-    const usedCount = Number(inv.usedCount ?? 0);
-    const maxLabel = maxUses === 0 ? '不限' : String(maxUses);
-    const pct = maxUses > 0 ? Math.min(100, Math.round((usedCount / maxUses) * 100)) : (usedCount > 0 ? 100 : 0);
-    const expStr = inv.expiresAt ? String(inv.expiresAt).slice(0, 16).replace('T', ' ') : '永久有效';
-    const creator = inv.createdByName || inv.creatorUsername || inv.createdBy || '系统';
-    const usages = Array.isArray(inv.usages) ? inv.usages : [];
-
-    return `<article class="admin-invite-card${eff !== 'active' ? ' is-inactive-invite' : ''}" data-admin-invite-id="${escapeHtml(inv.id)}" data-admin-invite-code="${escapeHtml(inv.code)}">`
-      + `<div class="admin-invite-card-head">`
-      + `<div class="admin-invite-code-group">`
-      + `<code class="invite-code-mono is-lg">${escapeHtml(inv.code)}</code>`
-      + `<span class="admin-status-badge ${stMeta.cls}">${stMeta.label}</span>`
-      + `<span class="admin-role-badge${inv.role === 'admin' ? '' : ' is-user'}">${inv.role === 'admin' ? '管理员' : '普通用户'}</span>`
-      + `<span class="rule-tag ${inv.autoApprove ? 'tone-good' : 'tone-warn'}">${inv.autoApprove ? '免审直通' : '需审核'}</span>`
-      + `</div>`
-      + `<div class="admin-invite-copy-btns">`
-      + `<button type="button" class="btn-outline btn-xs btn-admin-inv-copy-code">复制代码</button>`
-      + `<button type="button" class="btn-secondary btn-xs btn-admin-inv-copy-link">复制邀请链接</button>`
-      + `</div>`
-      + `</div>`
-      + `<div class="admin-invite-progress-row">`
-      + `<span class="box-hint">使用进度：<strong>${usedCount} / ${maxLabel}</strong></span>`
-      + `<div class="invite-progress-bar"><span class="invite-progress-fill" style="width:${pct}%"></span></div>`
-      + `<span class="box-hint">有效期：${escapeHtml(expStr)}</span>`
-      + `</div>`
-      + `<div class="admin-invite-meta-row">`
-      + `<span>创建者：<strong>${escapeHtml(creator)}</strong></span>`
-      + (inv.boundEmail ? `<span>限定邮箱：<code>${escapeHtml(inv.boundEmail)}</code></span>` : '')
-      + (inv.note ? `<span>备注：${escapeHtml(inv.note)}</span>` : '')
-      + `</div>`
-      + (usages.length
-        ? `<div class="admin-invite-usages"><span class="box-hint">受邀注册：</span>${usages.map((u) => `<span class="admin-cohort-chip">@${escapeHtml(u.username)}</span>`).join('')}</div>`
-        : '')
-      + `<div class="admin-user-actions">`
-      + (eff === 'active'
-        ? `<button type="button" class="btn-danger-outline btn-xs btn-admin-inv-revoke">吊销</button>`
-        : (inv.status === 'revoked' ? `<button type="button" class="btn-outline btn-xs btn-admin-inv-enable">重新启用</button>` : ''))
-      + `<button type="button" class="btn-ghost btn-xs btn-admin-inv-delete">删除</button>`
-      + `</div>`
-      + `</article>`;
-  }).join('');
-}
-
-/**
- * 处理管理员批量生成邀请码提交并高亮展示新生成的邀请码及一键复制入口（对接 `POST /api/admin/invites`）。
- * @param {Event} evt - 表单提交事件。
- * @returns {Promise<void>}
- */
-export async function handleAdminCreateInvites(evt) {
-  evt.preventDefault();
-  const btn = document.getElementById('btn-admin-create-invites');
-  const count = Math.max(1, Math.min(20, Number.parseInt(document.getElementById('admin-inv-count').value, 10) || 1));
-  const prefix = document.getElementById('admin-inv-prefix').value.trim() || 'YJ';
-  const role = document.getElementById('admin-inv-role').value;
-  const maxUses = Number.parseInt(document.getElementById('admin-inv-max-uses').value, 10);
-  const expiresInDays = Number.parseInt(document.getElementById('admin-inv-expires').value, 10);
-  const boundEmail = document.getElementById('admin-inv-bound-email').value.trim();
-  const note = document.getElementById('admin-inv-note').value.trim();
-  const autoApprove = document.getElementById('admin-inv-auto-approve').checked;
-
-  btn.disabled = true;
-  btn.textContent = '生成中…';
-  try {
-    const res = await apiJson('/api/admin/invites', {
-      count,
-      prefix,
-      role,
-      autoApprove,
-      maxUses: Number.isFinite(maxUses) ? maxUses : 1,
-      expiresInDays: Number.isFinite(expiresInDays) && expiresInDays > 0 ? expiresInDays : undefined,
-      boundEmail: boundEmail || undefined,
-      note: note || undefined
-    });
-    const created = Array.isArray(res.items) ? res.items : (res.invite ? [res.invite] : []);
-    state.admin.recentlyCreatedInvites = created;
-    const box = document.getElementById('admin-inv-created-box');
-    const listEl = document.getElementById('admin-inv-created-list');
-    listEl.innerHTML = created.map((inv) => (
-      `<div class="admin-inv-created-chip">`
-      + `<code class="invite-code-mono">${escapeHtml(inv.code)}</code>`
-      + `<button type="button" class="link-btn btn-copy-created-link" data-code="${escapeHtml(inv.code)}">复制链接</button>`
-      + `</div>`
-    )).join('');
-    box.classList.remove('is-hidden');
-    document.getElementById('admin-inv-bound-email').value = '';
-    document.getElementById('admin-inv-note').value = '';
-    showToast(`已成功签发 ${created.length} 枚邀请码`);
-    await Promise.all([loadAdminOverviewOnly(), loadAdminInvites(), loadAdminAuditLogs()]);
-  } catch (err) {
-    showToast(`生成邀请码失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '立即生成邀请码';
-  }
-}
-
-/**
- * 加载单用户深度详情与治理面板数据（对接 `GET /api/admin/users/:id/data`：活跃会话、邀请链与名下邀请码）。
- * @param {string} userId - 目标用户 ID。
- * @returns {Promise<void>}
- */
-export async function loadAdminUserDetail(userId) {
-  if (!isCurrentUserAdmin() || !userId) return;
-  try {
-    const res = await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/data`);
-    state.admin.userDetailCache[userId] = res;
-    renderAdminUsers();
-  } catch (err) {
-    showToast(`加载用户详情失败：${err.message}`);
-  }
-}
-
-/**
- * 执行管理员对用户的批量治理动作（批量通过 / 驳回 / 启用 / 禁用 / 调整角色，对接 `POST /api/admin/users/batch-action`）。
- * @param {string[]} userIds - 目标用户 ID 数组。
- * @param {'approve'|'reject'|'enable'|'disable'|'set_role'} action - 批量治理动作。
- * @param {object} [extra={}] - 附加字段（如 `role` 或 `reviewNote`）。
- * @returns {Promise<boolean>} 是否成功提交执行。
- */
-export async function runAdminBatchUserAction(userIds, action, extra = {}) {
-  if (!userIds.length) {
-    showToast('请先勾选至少一位目标用户');
-    return false;
-  }
-  try {
-    const res = await apiJson('/api/admin/users/batch-action', {
-      userIds,
-      action,
-      ...extra
-    });
-    const skippedNote = res.skippedIds?.length ? `，保护跳过 ${res.skippedIds.length} 项` : '';
-    showToast(`批量操作完成：生效 ${res.affectedCount ?? 0} 位用户${skippedNote}`);
-    await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReviews(), loadAdminAuditLogs()]);
-    return true;
-  } catch (err) {
-    showToast(`批量操作失败：${err.message}`);
-    return false;
-  }
-}
-
-/**
- * 管理员导出单个用户完整脱敏数据 JSON（对接 `GET /api/admin/users/:id/export`）。
- * @param {string} userId - 目标用户 ID。
- * @param {string} username - 用户名（用于导出文件名）。
- * @returns {Promise<void>}
- */
-export async function handleAdminExportSingleUser(userId, username) {
-  try {
-    const headers = { Accept: 'application/json' };
-    if (state.storagePrefs.token && !state.serverSyncState?.connected && (!state.storagePrefs.accountServer || state.storagePrefs.accountServer === window.location.origin)) {
-      headers.Authorization = `Bearer ${state.storagePrefs.token}`;
-    }
-    const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/export`, {
-      method: 'GET',
-      headers,
-      credentials: 'same-origin'
-    });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || `HTTP ${res.status}`);
-    }
-    const jsonText = await res.text();
-    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `易道卷宗-用户数据-${username || userId}-${new Date().toISOString().slice(0, 10)}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-    showToast(`已导出用户「${username || userId}」的脱敏数据 JSON`);
-    loadAdminAuditLogs();
-  } catch (err) {
-    showToast(`导出单用户数据失败：${err.message}`);
-  }
-}
-
-/**
- * 管理员导出「用户数据稽核」中已勾选的卦录数据集 JSON（对接 `POST /api/admin/readings/export`）。
- * @returns {Promise<void>}
- */
-export async function handleAdminExportSelectedReadings() {
-  const chartIds = [...state.admin.selectedChartIds];
-  const userIds = chartIds.length ? undefined : (state.admin.selectedUserIds.length ? [...state.admin.selectedUserIds] : undefined);
-  if (!chartIds.length && !userIds) {
-    showToast('请先勾选需要导出的卦录记录');
-    return;
-  }
-  try {
-    const res = await apiJson('/api/admin/readings/export', {
-      chartIds: chartIds.length ? chartIds : undefined,
-      userIds
-    });
-    const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `易道卷宗-所选卦录数据-${new Date().toISOString().slice(0, 10)}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-    showToast(`已导出 ${res.total ?? chartIds.length} 条所选卦录数据 JSON`);
-    loadAdminAuditLogs();
-  } catch (err) {
-    showToast(`导出所选数据失败：${err.message}`);
-  }
-}
-
-/**
- * 管理员批量删除「用户数据稽核」中已勾选的卦录记录（对接 `POST /api/admin/readings/batch-delete`）。
- * @returns {Promise<void>}
- */
-export async function handleAdminBatchDeleteReadings() {
-  const chartIds = [...state.admin.selectedChartIds];
-  if (!chartIds.length) {
-    showToast('请先勾选需要删除的卦录记录');
-    return;
-  }
-  const confirmed = await openConfirmDialog({
-    title: '批量删除所选卦录',
-    message: `确定要永久删除已勾选的 ${chartIds.length} 条用户卦录吗？`,
-    detail: '关联的验卦反馈与 AI 解卦对话记录将同步清除，操作不可撤销。',
-    confirmText: '确认批量删除',
-    danger: true
-  });
-  if (!confirmed) return;
-
-  try {
-    const items = chartIds.map((chartId) => ({
-      chartId,
-      ownerId: state.admin.selectedChartMeta[chartId]?.ownerId || undefined
-    }));
-    const res = await apiJson('/api/admin/readings/batch-delete', { items, chartIds });
-    state.admin.selectedChartIds = [];
-    state.admin.selectedChartMeta = {};
-    showToast(`已批量删除 ${res.deletedCount ?? chartIds.length} 条卦录记录`);
-    await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings(), loadAdminAuditLogs()]);
-  } catch (err) {
-    showToast(`批量删除失败：${err.message}`);
-  }
-}
-
-/**
- * 按筛选条件拉取全站用户列表与统计指标。
- * @returns {Promise<void>}
- */
-export async function loadAdminUsers() {
-  if (!isCurrentUserAdmin()) return;
-  const params = new URLSearchParams();
-  const { search, role, status } = state.admin.userFilter;
-  if (search.trim()) params.set('search', search.trim());
-  if (role) params.set('role', role);
-  if (status) params.set('status', status);
-  const query = params.toString();
-  const res = await apiJson(`/api/admin/users${query ? `?${query}` : ''}`);
-  state.admin.users = Array.isArray(res) ? res : (Array.isArray(res.items) ? res.items : (Array.isArray(res.users) ? res.users : []));
-  renderAdminUsers();
-  renderAdminCohortSummary();
-}
-
-/**
- * 按选定用户范围、流派、验卦状态与关键词拉取跨用户卦录稽核列表。
- * @returns {Promise<void>}
- */
-export async function loadAdminReadings() {
-  if (!isCurrentUserAdmin()) return;
-  const f = state.admin.dataFilter;
-  const params = new URLSearchParams();
-  if (f.userScope === 'selected' && state.admin.selectedUserIds.length) {
-    params.set('userIds', state.admin.selectedUserIds.join(','));
-  } else if (f.userScope.startsWith('user:')) {
-    params.set('userIds', f.userScope.slice(5));
-  }
-  if (f.mode) params.set('mode', f.mode);
-  if (f.outcome) params.set('outcome', f.outcome);
-  if (f.onlyVerified) params.set('onlyVerified', 'true');
-  if (f.search.trim()) params.set('search', f.search.trim());
-  params.set('limit', '120');
-
-  const res = await apiJson(`/api/admin/readings?${params.toString()}`);
-  state.admin.readings = Array.isArray(res.items) ? res.items : (Array.isArray(res) ? res : []);
-  state.admin.readingsTotal = Number.isFinite(res.total) ? res.total : state.admin.readings.length;
-  renderAdminReadings();
-}
-
-/**
- * 拉取管理员定向决策优化提案与历史审计日志。
- * @returns {Promise<void>}
- */
-export async function loadAdminOptimizations() {
-  if (!isCurrentUserAdmin()) return;
-  const res = await apiJson('/api/admin/strategy/optimizations');
-  state.admin.optimizations = Array.isArray(res.items) ? res.items : (Array.isArray(res) ? res : []);
-  renderAdminOptimizations();
-}
-
-/**
- * 按操作类型、执行状态与关键词拉取全站安全审计日志（对接 `GET /api/admin/audit-logs`）。
- * @returns {Promise<void>}
- */
-export async function loadAdminAuditLogs() {
-  if (!isCurrentUserAdmin()) return;
-  const f = state.admin.auditFilter;
-  const params = new URLSearchParams();
-  if (f.action) params.set('action', f.action);
-  if (f.status) params.set('status', f.status);
-  if (f.search.trim()) params.set('search', f.search.trim());
-  params.set('limit', '100');
-
-  try {
-    const res = await apiJson(`/api/admin/audit-logs?${params.toString()}`);
-    state.admin.auditLogs = Array.isArray(res.items) ? res.items : (Array.isArray(res) ? res : []);
-    state.admin.auditTotal = Number.isFinite(res.total) ? res.total : state.admin.auditLogs.length;
-    renderAdminAuditLogs();
-  } catch (err) {
-    state.admin.auditLogs = [];
-    state.admin.auditTotal = 0;
-    renderAdminAuditLogs(err.message);
-  }
-}
-
-/**
- * 渲染管理后台第 4 子页签「安全审计日志」紧凑表格与语义动作徽章。
- * @param {string} [errorMsg=''] - 可选拉取异常文案。
- * @returns {void}
- */
-export function renderAdminAuditLogs(errorMsg = '') {
-  const logs = state.admin.auditLogs || [];
-  const total = state.admin.auditTotal || logs.length;
-  const badgeEl = document.getElementById('admin-tab-audit-badge');
-  const summaryEl = document.getElementById('admin-audit-summary');
-  const tbodyEl = document.getElementById('admin-audit-table-body');
-  const emptyEl = document.getElementById('admin-audit-empty');
-  const wrapEl = tbodyEl?.closest('.admin-audit-table-wrap');
-  if (!tbodyEl || !emptyEl) return;
-
-  badgeEl.textContent = String(total);
-  summaryEl.textContent = errorMsg ? `加载提示：${errorMsg}` : `共 ${total} 条审计记录`;
-
-  if (!logs.length) {
-    tbodyEl.innerHTML = '';
-    if (wrapEl) wrapEl.classList.add('is-hidden');
-    emptyEl.classList.remove('is-hidden');
-    return;
-  }
-
-  if (wrapEl) wrapEl.classList.remove('is-hidden');
-  emptyEl.classList.add('is-hidden');
-
-  tbodyEl.innerHTML = logs.map((row) => {
-    const timeText = (row.createdAt || row.created_at || '').slice(0, 19).replace('T', ' ');
-    const actor = row.actorUsername || row.actor_username || row.actorId || row.actor_id || '系统';
-    const actionKey = row.action || '';
-    const actionMeta = AUDIT_ACTION_META[actionKey] || { label: actionKey || '未知动作', tone: '' };
-    const statusRaw = String(row.status || 'ok').toLowerCase();
-    const isOk = statusRaw === 'ok' || statusRaw === 'success';
-    const targetType = row.targetType || row.target_type || '';
-    const targetId = row.targetId || row.target_id || '';
-    const targetText = targetType || targetId ? `${targetType}${targetType && targetId ? ':' : ''}${targetId}` : '—';
-    const ipText = row.ip || '—';
-    const reqId = row.requestId || row.request_id || '';
-    const shortReqId = reqId ? reqId.slice(0, 8) : '';
-    const rawDetail = row.detail !== undefined
-      ? row.detail
-      : (row.detail_json ? row.detail_json : '');
-    let detailSummary = '—';
-    if (rawDetail && typeof rawDetail === 'object') {
-      const pairs = Object.entries(rawDetail)
-        .filter(([, v]) => v !== undefined && v !== null && v !== '')
-        .slice(0, 5)
-        .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
-      detailSummary = pairs.length ? pairs.join(' · ') : '—';
-    } else if (typeof rawDetail === 'string' && rawDetail.trim()) {
-      detailSummary = rawDetail.trim();
-    }
-
-    return `<tr>`
-      + `<td class="audit-time-cell">${escapeHtml(timeText || '—')}</td>`
-      + `<td class="audit-actor-cell">${escapeHtml(actor)}</td>`
-      + `<td><span class="audit-action-badge${actionMeta.tone ? ` tone-${actionMeta.tone}` : ''}" title="${escapeHtml(actionKey)}">${escapeHtml(actionMeta.label)}</span></td>`
-      + `<td><span class="audit-status-pill ${isOk ? 'is-ok' : 'is-failed'}">${isOk ? '成功' : '失败'}</span></td>`
-      + `<td class="audit-target-cell">${escapeHtml(targetText)}</td>`
-      + `<td class="audit-trace-cell" title="${escapeHtml(reqId ? `Request-ID: ${reqId}` : ipText)}">${escapeHtml(ipText)}${shortReqId ? ` · #${escapeHtml(shortReqId)}` : ''}</td>`
-      + `<td class="audit-detail-cell">${escapeHtml(detailSummary)}</td>`
-      + `</tr>`;
-  }).join('');
-}
-
-/**
- * 调用 `GET /api/admin/backup` 导出全站脱敏备份 JSON 快照（不含密码哈希与会话令牌）。
- * @returns {Promise<void>}
- */
-export async function handleAdminExportBackup() {
-  if (!isCurrentUserAdmin()) return;
-  const btn = document.getElementById('btn-admin-backup-export');
-  btn.disabled = true;
-  btn.textContent = '正在导出备份…';
-  try {
-    const headers = { Accept: 'application/json' };
-    if (state.storagePrefs.token && !state.serverSyncState?.connected && (!state.storagePrefs.accountServer || state.storagePrefs.accountServer === window.location.origin)) {
-      headers.Authorization = `Bearer ${state.storagePrefs.token}`;
-    }
-    const res = await fetch('/api/admin/backup', {
-      method: 'GET',
-      headers,
-      credentials: 'same-origin'
-    });
-    if (res.status === 401) {
-      handleAuthExpiredSession();
-      return;
-    }
-    if (res.status === 429) {
-      const waitSec = Number.parseInt(res.headers.get('retry-after') || '', 10) || 10;
-      showToast(notifyRateLimit(waitSec));
-      return;
-    }
-    if (!res.ok) {
-      const ct = res.headers.get('content-type') || '';
-      const errData = ct.includes('application/json') ? await res.json() : {};
-      throw new Error(errData.error || `备份导出失败（HTTP ${res.status}）`);
-    }
-    const jsonText = await res.text();
-    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `易道卷宗-全站脱敏备份-${new Date().toISOString().slice(0, 10)}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-    showToast('已导出全站脱敏备份 JSON（不含密码哈希与会话令牌）');
-    loadAdminAuditLogs();
-  } catch (err) {
-    showToast(`导出全站备份失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '导出全站脱敏备份';
-  }
-}
-
-/**
- * 渲染管理后台顶部 4 格 Bento KPI 卡片（含可点击朱砂高亮「待审核申请数」卡及有效邀请码统计）。
- * @returns {void}
- */
-export function renderAdminOverview() {
-  const ov = state.admin.overview || {};
-  const totalUsers = ov.totalUsers ?? 0;
-  const activeUsers = ov.activeUsersCount ?? ov.activeUsers ?? 0;
-  const disabledUsers = ov.disabledUsersCount ?? ov.disabledUsers ?? 0;
-  const rejectedUsers = ov.rejectedUsersCount ?? 0;
-  const pendingUsers = ov.pendingUsersCount ?? state.admin.reviewsPendingCount ?? 0;
-  const totalReadings = ov.totalReadings ?? 0;
-  const verifiedReadings = ov.verifiedReadings ?? 0;
-  const accText = ov.globalAccuracyRate != null ? `${Math.round(ov.globalAccuracyRate * 100)}%` : '—';
-  const avgText = ov.averageScore != null ? `均分 ${Number(ov.averageScore).toFixed(1)}★` : '尚无评分';
-  const verifyCoverage = totalReadings > 0 ? `${Math.round((verifiedReadings / totalReadings) * 100)}%` : '0%';
-  const activeInvites = ov.activeInvitesCount ?? state.admin.invitesActiveCount ?? 0;
-
-  state.admin.reviewsPendingCount = Number(pendingUsers);
-  const revBadge = document.getElementById('admin-tab-reviews-badge');
-  if (revBadge) {
-    revBadge.textContent = String(pendingUsers);
-    revBadge.className = `subtab-badge${pendingUsers > 0 ? ' is-alert-badge' : ''}`;
-  }
-  const invBadge = document.getElementById('admin-tab-invites-badge');
-  if (invBadge) invBadge.textContent = String(activeInvites);
-
-  document.getElementById('admin-kpi-grid').innerHTML =
-    `<div class="kpi-card"><div class="kpi-label">注册用户总数</div><div class="kpi-value">${escapeHtml(totalUsers)}</div><div class="kpi-sub">活跃 ${escapeHtml(activeUsers)} · 禁用 ${escapeHtml(disabledUsers)}${rejectedUsers ? ` · 驳回 ${escapeHtml(rejectedUsers)}` : ''}</div></div>`
-    + `<button type="button" class="kpi-card kpi-card-btn${pendingUsers > 0 ? ' is-pending-alert' : ''}" data-admin-kpi-jump="reviews"><div class="kpi-label">待审核申请数</div><div class="kpi-value">${escapeHtml(pendingUsers)}</div><div class="kpi-sub">${pendingUsers > 0 ? '点击前往「用户审核」立即处理 →' : '当前无积压注册申请'}</div></button>`
-    + `<div class="kpi-card"><div class="kpi-label">全站累计卦例</div><div class="kpi-value">${escapeHtml(totalReadings)}</div><div class="kpi-sub">已验 ${escapeHtml(verifiedReadings)} 条 · 验卦率 ${escapeHtml(verifyCoverage)}</div></div>`
-    + `<div class="kpi-card is-accent"><div class="kpi-label">全站综合准确率</div><div class="kpi-value">${escapeHtml(accText)}</div><div class="kpi-sub">${escapeHtml(avgText)} · 有效邀请码 ${escapeHtml(activeInvites)} 枚</div></div>`;
-}
-
-/**
- * 同步用户管理子页签中的已选状态栏、页签计数以及数据稽核页的用户下拉选项。
- * @returns {void}
- */
-export function syncAdminUserSelectionUi() {
-  const selCount = state.admin.selectedUserIds.length;
-  document.getElementById('admin-tab-users-badge').textContent = String(state.admin.users.length);
-  document.getElementById('admin-selected-users-text').textContent = selCount > 0
-    ? `已选 ${selCount} 位用户（可批量启禁/调整角色、稽核数据或定向决策更新）`
-    : '已选 0 位用户（勾选用户即可批量治理、筛选数据或定向推送策略）';
-
-  const selectEl = document.getElementById('admin-data-user-filter');
-  const prevVal = state.admin.dataFilter.userScope || 'all';
-  const options = [
-    `<option value="all"${prevVal === 'all' ? ' selected' : ''}>全部用户</option>`,
-    selCount > 0
-      ? `<option value="selected"${prevVal === 'selected' ? ' selected' : ''}>当前已选用户（${selCount} 位）</option>`
-      : ''
-  ];
-  state.admin.users.forEach((u) => {
-    const val = `user:${u.id}`;
-    options.push(`<option value="${escapeHtml(val)}"${prevVal === val ? ' selected' : ''}>${escapeHtml(u.displayName || u.username)} (@${escapeHtml(u.username)})</option>`);
-  });
-  selectEl.innerHTML = options.join('');
-  if (prevVal === 'selected' && selCount === 0) {
-    state.admin.dataFilter.userScope = 'all';
-    selectEl.value = 'all';
-  }
-}
-
-/**
- * 渲染管理后台「用户管理」多选卡片列表及内联「用户详情与数据管理」展开面板。
- * @returns {void}
- */
-export function renderAdminUsers() {
-  syncAdminUserSelectionUi();
-  const container = document.getElementById('admin-users-list');
-  const me = getActiveUser();
-  const selSet = new Set(state.admin.selectedUserIds);
-
-  if (!state.admin.users.length) {
-    container.innerHTML = '<div class="folio-box empty-stage" style="grid-column:1/-1;margin:0;"><p class="empty-symbol" aria-hidden="true">䷌</p><h3 class="empty-title">暂无匹配用户</h3><p class="empty-desc">调整上方关键词、角色或状态筛选条件，或点击「+ 新建用户账号」创建新成员。</p><button type="button" class="btn-outline btn-xs btn-admin-reset-user-filters">重置筛选条件</button></div>';
-    return;
-  }
-
-  container.innerHTML = state.admin.users.map((u) => {
-    const isSel = selSet.has(u.id);
-    const isAdminUser = u.role === 'admin';
-    const isDisabled = u.status === 'disabled';
-    const isPending = u.status === 'pending';
-    const stMeta = USER_STATUS_META[u.status] || USER_STATUS_META.active;
-    const isSelf = me && me.id === u.id;
-    const accStr = u.accuracyRate != null ? `${Math.round(u.accuracyRate * 100)}%` : '—';
-    const stratVer = u.activeStrategyVersion ?? 1;
-    const initial = (u.displayName || u.username || '易').slice(0, 1).toUpperCase();
-    const detailOpen = state.admin.expandedDetailUserId === u.id;
-    const detailData = detailOpen ? state.admin.userDetailCache[u.id] : null;
-    const lastLoginStr = u.lastLoginAt ? String(u.lastLoginAt).slice(0, 16).replace('T', ' ') : '尚未登录';
-    const inviteSource = u.inviterName
-      ? `由 ${u.inviterName} 邀请`
-      : (u.inviteCode ? `邀请码 ${u.inviteCode}` : '自主注册');
-
-    let detailHtml = '';
-    if (detailOpen) {
-      if (!detailData) {
-        detailHtml = '<div class="admin-user-detail-panel"><span class="box-hint">正在加载该用户的会话与邀请链详情…</span></div>';
-      } else {
-        const sessions = Array.isArray(detailData.sessions) ? detailData.sessions : [];
-        const invitedUsers = Array.isArray(detailData.invitedUsers) ? detailData.invitedUsers : [];
-        const inviter = detailData.inviter;
-        const userInvites = Array.isArray(detailData.invitations) ? detailData.invitations : [];
-        detailHtml = `<div class="admin-user-detail-panel">`
-          + `<div class="admin-user-detail-grid">`
-          + `<div><strong>邀请链：</strong>${inviter ? `上游邀请人 @${escapeHtml(inviter.username)}` : escapeHtml(inviteSource)} · 下游受邀 ${invitedUsers.length} 人 · 创建邀请码 ${userInvites.length} 枚</div>`
-          + (u.bio ? `<div><strong>个人简介：</strong>${escapeHtml(u.bio)}</div>` : '')
-          + (u.registerNote ? `<div><strong>注册说明：</strong>${escapeHtml(u.registerNote)}</div>` : '')
-          + (u.reviewNote ? `<div><strong>审核意见：</strong>${escapeHtml(u.reviewNote)}</div>` : '')
-          + `</div>`
-          + `<div class="admin-detail-sessions-box">`
-          + `<div class="admin-detail-subhead"><span>活跃设备会话（${sessions.length} 台）</span>`
-          + `<button type="button" class="btn-danger-outline btn-xs btn-admin-user-kick-sessions"${!sessions.length ? ' disabled' : ''}>强踢全部会话</button></div>`
-          + (sessions.length
-            ? `<div class="admin-detail-sessions-list">${sessions.map((s) => (
-              `<div class="admin-detail-session-row"><span>${escapeHtml(s.deviceLabel || '终端设备')}</span><span class="mono-text">${escapeHtml(s.ip || '本地')} · ${escapeHtml(String(s.lastSeenAt || s.createdAt || '').slice(0, 16).replace('T', ' '))}</span></div>`
-            )).join('')}</div>`
-            : '<div class="box-hint">当前无活跃登录会话</div>')
-          + `</div>`
-          + `<div class="admin-detail-gov-actions">`
-          + `<button type="button" class="btn-outline btn-xs btn-admin-user-export">导出该用户数据 JSON</button>`
-          + `<button type="button" class="btn-danger-outline btn-xs btn-admin-user-clear-data">清理该用户业务数据</button>`
-          + `</div>`
-          + `</div>`;
-      }
-    }
-
-    return `<article class="admin-user-card${isSel ? ' is-selected' : ''}${isDisabled ? ' is-disabled-card' : ''}${detailOpen ? ' is-expanded' : ''}" data-admin-user-id="${escapeHtml(u.id)}">`
-      + `<div class="admin-user-card-head">`
-      + `<label class="admin-user-check-label">`
-      + `<input type="checkbox" class="admin-checkbox admin-user-checkbox" value="${escapeHtml(u.id)}"${isSel ? ' checked' : ''} aria-label="选定用户 ${escapeHtml(u.username)}">`
-      + `<span class="admin-user-avatar${isAdminUser ? ' is-admin' : ''}" aria-hidden="true">${escapeHtml(initial)}</span>`
-      + `<div class="admin-user-ident">`
-      + `<div class="admin-user-title-row">`
-      + `<span class="admin-user-display">${escapeHtml(u.displayName || u.username)}</span>`
-      + `<span class="admin-role-badge${isAdminUser ? '' : ' is-user'}">${isAdminUser ? '管理员' : '普通用户'}</span>`
-      + `<span class="admin-status-badge ${stMeta.cls}">${stMeta.label}</span>`
-      + (isSelf ? '<span class="cat-pill">当前登录</span>' : '')
-      + `</div>`
-      + `<div class="admin-user-sub">@${escapeHtml(u.username)}${u.email ? ` · ${escapeHtml(u.email)}` : ''}</div>`
-      + `<div class="admin-user-extra-meta"><span>来源：${escapeHtml(inviteSource)}</span><span>最近登录：${escapeHtml(lastLoginStr)}${u.loginCount ? ` (${u.loginCount}次)` : ''}</span></div>`
-      + `</div>`
-      + `</label>`
-      + `</div>`
-      + `<div class="admin-user-metrics">`
-      + `<div class="admin-metric-cell"><span class="admin-metric-k">卦录总数</span><span class="admin-metric-v">${escapeHtml(u.readingsCount ?? 0)}</span></div>`
-      + `<div class="admin-metric-cell"><span class="admin-metric-k">已验样本</span><span class="admin-metric-v">${escapeHtml(u.verifiedCount ?? 0)}</span></div>`
-      + `<div class="admin-metric-cell"><span class="admin-metric-k">准确率</span><span class="admin-metric-v">${escapeHtml(accStr)}</span></div>`
-      + `<div class="admin-metric-cell"><span class="admin-metric-k">当前策略</span><span class="admin-metric-v">v${escapeHtml(stratVer)}</span></div>`
-      + `</div>`
-      + `<div class="admin-user-actions">`
-      + `<button type="button" class="btn-outline btn-xs btn-admin-user-detail">${detailOpen ? '收起详情' : '详情与治理'}</button>`
-      + `<button type="button" class="btn-outline btn-xs btn-admin-user-data">查看卦录</button>`
-      + (isPending
-        ? `<button type="button" class="btn-primary-sm btn-xs btn-admin-user-approve">通过</button>`
-          + `<button type="button" class="btn-danger-outline btn-xs btn-admin-user-reject">驳回</button>`
-        : `<button type="button" class="btn-outline btn-xs btn-admin-user-role"${isSelf ? ' disabled title="不可降权自身"' : ''}>${isAdminUser ? '降为普通' : '升为管理员'}</button>`
-          + `<button type="button" class="btn-outline btn-xs btn-admin-user-status"${isSelf ? ' disabled title="不可禁用自身"' : ''}>${isDisabled ? '启用账号' : '禁用账号'}</button>`)
-      + `<button type="button" class="btn-outline btn-xs btn-admin-user-reset-pwd">重置密码</button>`
-      + (!isSelf ? `<button type="button" class="btn-ghost btn-xs btn-admin-user-delete">删除</button>` : '')
-      + `</div>`
-      + detailHtml
-      + `</article>`;
-  }).join('');
-}
-
-/**
- * 同步用户数据稽核子页签的已勾选举证计数条与徽章。
- * @returns {void}
- */
-export function syncAdminChartSelectionUi() {
-  const count = state.admin.selectedChartIds.length;
-  document.getElementById('admin-tab-data-badge').textContent = String(state.admin.readingsTotal);
-  const ownerSet = new Set(
-    state.admin.selectedChartIds
-      .map((cid) => state.admin.selectedChartMeta[cid]?.ownerId)
-      .filter(Boolean)
-  );
-  document.getElementById('admin-selected-charts-text').textContent = count > 0
-    ? `已选 ${count} 条举证记录${ownerSet.size ? `（涉及 ${ownerSet.size} 位用户）` : ''} → 可直接生成定向决策更新`
-    : '已选 0 条举证记录（勾选特定卦录以精准驱动定向决策更新）';
-}
-
-/**
- * 渲染管理后台「用户数据稽核」跨用户卦录列表、勾选举证复选框与内联验卦编辑器。
- * @returns {void}
- */
-export function renderAdminReadings() {
-  syncAdminChartSelectionUi();
-  const container = document.getElementById('admin-readings-list');
-  const selCharts = new Set(state.admin.selectedChartIds);
-
-  if (!state.admin.readings.length) {
-    container.innerHTML = '<div class="folio-box empty-stage" style="margin:0;"><p class="empty-symbol" aria-hidden="true">䷿</p><h3 class="empty-title">暂无匹配的跨用户卦录</h3><p class="empty-desc">调整上方用户、流派或验卦状态筛选条件，或让用户完成起卦验卦后刷新查看。</p><button type="button" class="btn-outline btn-xs btn-admin-reset-data-filters">重置筛选条件</button></div>';
-    return;
-  }
-
-  container.innerHTML = state.admin.readings.map((item) => {
-    const cid = item.chartId;
-    const ownerId = item.ownerId || '';
-    const rowKey = `${ownerId}|${cid}`;
-    const isSel = selCharts.has(cid);
-    const schoolName = SCHOOL_CONFIG[item.mode]?.shortName || item.mode || '易学';
-    const hexDesc = item.bianName && item.bianName !== item.benName
-      ? `${item.benName} 之 ${item.bianName}`
-      : `${item.benName || '卦盘'}（静卦）`;
-    const v = item.verification || null;
-    const outcome = v?.outcome || 'pending';
-    const scoreText = v?.accuracyScore ? ` · ${v.accuracyScore}★` : '';
-    const timingText = v?.timingMatch && v.timingMatch !== 'na' ? `应期：${TIMING_LABELS[v.timingMatch] || v.timingMatch}` : '';
-    const tags = Array.isArray(v?.feedbackTags) ? v.feedbackTags : [];
-    const aiCount = Number(item.interpretationsCount ?? item.aiCount ?? 0);
-    const stratVer = item.strategyVersion ?? item.strategyVersionId ?? 1;
-    const createdText = item.createdAt ? String(item.createdAt).slice(0, 16).replace('T', ' ') : '';
-    const ownerLabel = item.ownerDisplayName || item.ownerUsername || ownerId || '本地';
-    const verifyOpen = state.admin.expandedVerifyChartKey === rowKey;
-
-    return `<article class="admin-reading-card${isSel ? ' is-selected' : ''}" data-admin-chart-id="${escapeHtml(cid)}" data-admin-owner-id="${escapeHtml(ownerId)}">`
-      + `<div class="admin-reading-main">`
-      + `<input type="checkbox" class="admin-checkbox admin-reading-checkbox" value="${escapeHtml(cid)}"${isSel ? ' checked' : ''} aria-label="勾选卦录 ${escapeHtml(cid)}">`
-      + `<div class="admin-reading-body">`
-      + `<div class="admin-reading-head">`
-      + `<div class="admin-reading-tags">`
-      + `<span class="admin-owner-chip">${escapeHtml(ownerLabel)}${item.ownerUsername ? ` (@${escapeHtml(item.ownerUsername)})` : ''}</span>`
-      + `<span class="school-pill">${escapeHtml(schoolName)}</span>`
-      + `<span class="cat-pill">${escapeHtml(item.categoryName || item.categoryId || '综合')}</span>`
-      + `<span class="strategy-mini-badge">v${escapeHtml(stratVer)}</span>`
-      + `<span class="verify-status-pill is-${escapeHtml(outcome)}">${escapeHtml(OUTCOME_LABELS[outcome] || outcome)}${escapeHtml(scoreText)}</span>`
-      + (aiCount > 0 ? `<span class="rule-tag tone-good">AI · ${aiCount}</span>` : '')
-      + `</div>`
-      + `<div class="admin-reading-actions">`
-      + `<button type="button" class="btn-outline btn-xs btn-admin-reading-verify">${verifyOpen ? '收起验卦编辑' : '查看/编辑验卦'}</button>`
-      + `<button type="button" class="btn-ghost btn-xs btn-admin-reading-delete">删除记录</button>`
-      + `</div>`
-      + `</div>`
-      + `<h4 class="admin-reading-title">${escapeHtml(hexDesc)} — ${escapeHtml(item.question || '未填写占问')}</h4>`
-      + `<div class="admin-reading-meta">`
-      + `<span class="chart-id-code">#${escapeHtml(cid)}</span>`
-      + `<span>${escapeHtml(createdText)}</span>`
-      + (timingText ? `<span>${escapeHtml(timingText)}</span>` : '')
-      + (tags.length ? tags.map((t) => `<span class="rule-tag${POSITIVE_FEEDBACK_TAGS.has(t) ? ' tone-good' : ' tone-warn'}">${escapeHtml(t)}</span>`).join('') : '')
-      + `</div>`
-      + `</div>`
-      + `</div>`
-      + (verifyOpen
-        ? `<div class="admin-verify-editor">${buildVerifyFormHtml(cid, v, ownerId || 'local')}</div>`
-        : '')
-      + `</article>`;
-  }).join('');
-}
-
-/**
- * 渲染管理后台「选定样本决策更新」顶部的样本范围芯片总览与下发目标状态。
- * @returns {void}
- */
-export function renderAdminCohortSummary() {
-  const userMap = new Map(state.admin.users.map((u) => [u.id, u]));
-  const usersEl = document.getElementById('admin-cohort-users-chips');
-  const chartsEl = document.getElementById('admin-cohort-charts-chips');
-
-  if (!state.admin.selectedUserIds.length) {
-    usersEl.innerHTML = '<span class="box-hint">未指定特定用户（默认纳入全站所有用户，或点击右上角去选用户）</span>';
-  } else {
-    usersEl.innerHTML = state.admin.selectedUserIds.map((uid) => {
-      const u = userMap.get(uid);
-      const label = u ? `${u.displayName || u.username} (@${u.username})` : uid;
-      return `<span class="admin-cohort-chip">${escapeHtml(label)}<button type="button" class="admin-chip-remove" data-remove-cohort-user="${escapeHtml(uid)}" aria-label="移除用户 ${escapeHtml(label)}">×</button></span>`;
-    }).join('');
-  }
-
-  if (!state.admin.selectedChartIds.length) {
-    chartsEl.innerHTML = '<span class="box-hint">未勾选单条卦录（将自动采用所选用户或全站的全部已验卦记录）</span>';
-  } else {
-    chartsEl.innerHTML = state.admin.selectedChartIds.map((cid) => {
-      const meta = state.admin.selectedChartMeta[cid];
-      const title = meta?.benName ? `${cid} · ${meta.benName}` : cid;
-      return `<span class="admin-cohort-chip is-chart" title="${escapeHtml(title)}">${escapeHtml(cid)}<button type="button" class="admin-chip-remove" data-remove-cohort-chart="${escapeHtml(cid)}" aria-label="移除卦录 ${escapeHtml(cid)}">×</button></span>`;
-    }).join('');
-  }
-
-  setAdminTargetScope(state.admin.targetScope);
-}
-
-/**
- * 渲染管理后台「选定样本决策更新」的提案审阅卡片与历史审计日志。
- * @returns {void}
- */
-export function renderAdminOptimizations() {
-  const runs = state.admin.optimizations || [];
-  const pendingCount = runs.filter((r) => r.status === 'proposed').length;
-  const badgeEl = document.getElementById('admin-tab-decision-badge');
-  badgeEl.textContent = String(pendingCount > 0 ? pendingCount : runs.length);
-  badgeEl.className = `subtab-badge${pendingCount > 0 ? ' is-partial' : ''}`;
-
-  const listEl = document.getElementById('admin-optimizations-list');
-  if (!runs.length) {
-    listEl.innerHTML = '<div class="ai-empty-hint">尚无管理员定向决策优化记录。勾选目标用户或验卦记录后，点击上方「生成 AI 决策优化提案（先审阅）」即可生成带字段级 Diff 的优化方案。</div>';
-    return;
-  }
-
-  const userMap = new Map(state.admin.users.map((u) => [u.id, u]));
-
-  listEl.innerHTML = runs.map((run) => {
-    const statusText = run.status === 'rolled_back' ? '已回退' : run.status === 'applied' ? (run.targetScope === 'global_default' ? '默认模板已更新' : '服务端已下发') : run.status === 'rejected' ? '已驳回' : '待审阅提案';
-    const statusCls = run.status === 'rolled_back' ? '' : run.status === 'applied' ? 'is-accurate' : run.status === 'rejected' ? 'is-inaccurate' : 'is-partial';
-    const diffs = Array.isArray(run.diff) ? run.diff : [];
-    const evidenceIds = Array.isArray(run.evidenceChartIds)
-      ? run.evidenceChartIds
-      : (Array.isArray(run.selectedChartIds) ? run.selectedChartIds : []);
-    const selectedUserIds = Array.isArray(run.selectedUserIds) ? run.selectedUserIds : [];
-    const warnings = Array.isArray(run.warnings) ? run.warnings : (Array.isArray(run.metrics?.warnings) ? run.metrics.warnings : []);
-    const modeLabel = run.analyzerMode === 'ai' ? 'AI 智能诊断' : '确定性统计优化器';
-    const scopeKey = run.targetScope || 'global_default';
-    const scopeLabel = ADMIN_SCOPE_META[scopeKey]?.label || scopeKey;
-    const cohortSummary = run.metrics?.cohortSummary || run.cohortSummary || null;
-    const sampleCount = run.sampleCount ?? cohortSummary?.verifiedCount ?? evidenceIds.length;
-    const accText = cohortSummary?.accuracyRate != null ? ` · 样本准确率 ${Math.round(cohortSummary.accuracyRate * 100)}%` : '';
-    const avgScoreVal = cohortSummary?.averageScore ?? run.metrics?.averageScore;
-    const avgScoreText = avgScoreVal != null ? ` · 均分 ${Number(avgScoreVal).toFixed(1)}★` : '';
-    const operatorText = run.operatorDisplayName || run.operatorUsername || '';
-    const appliedAffected = run.metrics?.appliedResult?.affectedUserCount;
-
-    const diffTableHtml = diffs.length
-      ? `<div class="opt-diff-table-wrap"><table class="opt-diff-table">`
-        + `<thead><tr><th>策略参数项</th><th>原值 → 建议值</th></tr></thead>`
-        + `<tbody>${diffs.map((d) => (
-          `<tr>`
-          + `<td><strong>${escapeHtml(d.label || d.path)}</strong><div class="box-hint mono-input" style="font-size:0.72rem;">${escapeHtml(d.path)}</div></td>`
-          + `<td><span class="diff-before">${escapeHtml(formatStrategyParamVal(d.before))}</span><span class="diff-arrow">→</span><span class="diff-after">${escapeHtml(formatStrategyParamVal(d.after))}</span></td>`
-          + `</tr>`
-        )).join('')}</tbody></table></div>`
-      : '<p class="box-hint">本次定向分析未触发数值参数调整（当前参数已匹配选定样本表现）。</p>';
-
-    const userNames = selectedUserIds.map((uid) => {
-      const u = userMap.get(uid);
-      return u ? (u.displayName || u.username) : uid;
-    });
-
-    return `<article class="opt-run-card is-${escapeHtml(run.status || 'proposed')}" data-admin-run-id="${escapeHtml(run.id)}">`
-      + `<div class="opt-run-head">`
-      + `<div style="display:flex;align-items:center;flex-wrap:wrap;gap:7px;">`
-      + `<strong>定向决策提案 #${escapeHtml(run.id)}</strong>`
-      + `<span class="verify-status-pill ${statusCls}">${statusText}</span>`
-      + `<span class="school-pill">${escapeHtml(scopeLabel)}</span>`
-      + `<span class="cat-pill">${escapeHtml(modeLabel)}</span>`
-      + `</div>`
-      + `<span class="box-hint">${escapeHtml(String(run.createdAt || '').slice(0, 19).replace('T', ' '))}</span>`
-      + `</div>`
-      + `<div class="admin-opt-meta-strip">`
-      + `<span><strong>分析样本：</strong>${escapeHtml(sampleCount)} 条已验卦${escapeHtml(accText)}${escapeHtml(avgScoreText)}</span>`
-      + `<span><strong>提案所选用户：</strong>${userNames.length ? escapeHtml(userNames.join('、')) : '未按用户勾选'}</span>`
-      + (operatorText ? `<span><strong>操作管理员：</strong>${escapeHtml(operatorText)}</span>` : '')
-      + (Number.isInteger(appliedAffected) ? `<span><strong>下发时更改的已有账号：</strong>${appliedAffected} 位${scopeKey === 'global_default' ? '（仅更新默认模板）' : '（非设备签收数）'}</span>` : '')
-      + `</div>`
-      + (run.diagnosisMarkdown ? `<div class="md-body" style="margin-bottom:9px;">${renderSafeMarkdown(run.diagnosisMarkdown)}</div>` : '')
-      + (run.rationale ? `<p class="box-hint" style="margin:0 0 8px;">核心诊断依据：${escapeHtml(run.rationale)}</p>` : '')
-      + diffTableHtml
-      + (warnings.length ? `<div class="opt-warnings-box"><strong>安全护栏裁剪提醒：</strong>${warnings.map(escapeHtml).join('；')}</div>` : '')
-      + `<div class="opt-actions-row">`
-      + `<div class="evidence-id-list">`
-      + `<span class="box-hint">举证样本：</span>`
-      + (evidenceIds.length
-        ? evidenceIds.map((cid) => `<span class="admin-cohort-chip is-chart">${escapeHtml(cid)}</span>`).join('')
-        : '<span class="box-hint">无</span>')
-      + `</div>`
-      + (run.status === 'proposed'
-        ? `<div style="display:flex;flex-wrap:wrap;gap:8px;">`
-          + `<button type="button" class="btn-primary-sm btn-admin-apply-proposal">采纳并下发生效</button>`
-          + `<button type="button" class="btn-ghost btn-admin-reject-proposal">驳回提案</button>`
-          + `</div>`
-        : run.status === 'applied'
-          ? '<button type="button" class="btn-outline btn-admin-rollback-proposal">回退本次下发</button>'
-          : '')
-      + `</div>`
-      + `</article>`;
-  }).join('');
-}
-
-/**
- * 处理管理员在「用户管理」中提交新建用户表单。
- * @param {Event} evt - 表单提交事件。
- * @returns {Promise<void>}
- */
-export async function handleAdminCreateUser(evt) {
-  evt.preventDefault();
-  const btn = document.getElementById('btn-admin-create-user');
-  const msgEl = document.getElementById('admin-create-user-msg');
-  const username = document.getElementById('admin-new-username').value.trim();
-  const displayName = document.getElementById('admin-new-display-name').value.trim();
-  const email = document.getElementById('admin-new-email').value.trim();
-  const password = document.getElementById('admin-new-password').value;
-  const role = document.getElementById('admin-new-role').value;
-
-  if (!username || password.length < 6) {
-    msgEl.textContent = '请填写用户名与至少 6 位初始密码';
-    return;
-  }
-
-  btn.disabled = true;
-  msgEl.textContent = '正在创建用户…';
-  try {
-    await apiJson('/api/admin/users', {
-      username,
-      displayName: displayName || username,
-      email: email || undefined,
-      password,
-      role
-    });
-    document.getElementById('admin-create-user-form').reset();
-    document.getElementById('admin-create-user-details').open = false;
-    msgEl.textContent = '';
-    showToast(`已成功创建用户「${displayName || username}」`);
-    await Promise.all([loadAdminOverviewOnly(), loadAdminUsers()]);
-  } catch (err) {
-    msgEl.textContent = `创建失败：${err.message}`;
-    showToast(`新建用户失败：${err.message}`);
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-/**
- * 触发 POST /api/admin/strategy/optimize 对选定用户与举证记录执行定向决策优化，支持先审阅或一键下发。
- * @param {boolean} apply - true 表示分析后直接下发生效，false 表示生成提案待管理员审阅。
- * @returns {Promise<void>}
- */
-export async function runAdminDecisionOptimize(apply) {
-  const statusEl = document.getElementById('admin-opt-status-msg');
-  const btnPropose = document.getElementById('btn-admin-opt-propose');
-  const btnApply = document.getElementById('btn-admin-opt-apply');
-  const focusNote = document.getElementById('admin-opt-focus-note').value.trim();
-  const preferAi = document.getElementById('admin-opt-prefer-ai').checked;
-  const targetScope = state.admin.targetScope || 'global_default';
-  const userIds = [...state.admin.selectedUserIds];
-  const chartIds = [...state.admin.selectedChartIds];
-
-  if (targetScope === 'selected_users' && !userIds.length && !chartIds.length) {
-    statusEl.classList.remove('is-hidden');
-    statusEl.textContent = '下发目标为「推送至所选用户」时，请先在「用户管理」勾选目标用户或勾选其卦录记录。';
-    showToast('请先勾选至少一位目标用户');
-    return;
-  }
-
-  btnPropose.disabled = true;
-  btnApply.disabled = true;
-  statusEl.classList.remove('is-hidden');
-  statusEl.textContent = apply
-    ? '正在基于选定样本分析偏差并直接下发最新决策策略…'
-    : '正在基于选定样本分析偏差并生成字段级 Diff 优化提案…';
-
-  try {
-    const res = await apiJson('/api/admin/strategy/optimize', {
-      userIds: userIds.length ? userIds : undefined,
-      chartIds: chartIds.length ? chartIds : undefined,
-      targetScope,
-      apply,
-      preferAi,
-      focusNote: focusNote || undefined
-    });
-
-    if (res.ok === false || res.needsFeedback) {
-      statusEl.textContent = res.message || '所选范围内暂无已验卦反馈样本，请先筛选含验卦记录的用户或补充验卦反馈。';
-      showToast(statusEl.textContent);
-      return;
-    }
-
-    const diffLen = Array.isArray(res.run?.diff) ? res.run.diff.length : 0;
-    const sampleCount = res.run?.sampleCount ?? res.cohortSummary?.verifiedCount ?? 0;
-    if (apply && res.appliedResult) {
-      const affected = res.appliedResult.affectedUserCount ?? 0;
-      const scopeLabel = ADMIN_SCOPE_META[res.appliedResult.targetScope || targetScope]?.label || targetScope;
-      statusEl.textContent = `已完成定向分析（样本 ${sampleCount} 例，调整 ${diffLen} 项参数）并按「${scopeLabel}」下发生效（已有账号 ${affected} 位变更）。`;
-      showToast('定向决策优化已下发生效');
-    } else {
-      statusEl.textContent = `定向决策提案 #${res.run?.id ?? ''} 已生成（分析 ${sampleCount} 条已验样本，提出 ${diffLen} 项参数调整），请在下方审阅 Diff 后采纳下发或驳回。`;
-      showToast('已生成定向决策优化提案，请审阅');
-    }
-
-    await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminOptimizations()]);
-    if (apply) {
-      const currentRes = await apiJson('/api/strategy/current');
-      state.activeStrategy = currentRes.strategy || currentRes;
-      refreshHeaderStatus();
-    }
-  } catch (err) {
-    statusEl.textContent = `定向决策优化失败：${err.message}`;
-    showToast(`定向决策优化失败：${err.message}`);
-  } finally {
-    btnPropose.disabled = false;
-    btnApply.disabled = false;
-  }
-}
-
-/**
- * 绑定管理后台全部交互事件（子页签、用户筛选/新建/多选/操作、数据稽核筛选/勾选/删除、样本芯片与定向决策下发）。
- * @returns {void}
- */
-export function bindAdminEvents() {
-  document.getElementById('btn-admin-refresh').addEventListener('click', () => loadAdminDashboard());
-  document.getElementById('btn-admin-backup-export').addEventListener('click', handleAdminExportBackup);
-  document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => switchAdminTab(btn.dataset.adminTab));
-  });
-  document.getElementById('admin-kpi-grid').addEventListener('click', (evt) => {
-    const jumpCard = evt.target.closest('[data-admin-kpi-jump]');
-    if (jumpCard) switchAdminTab(jumpCard.dataset.adminKpiJump);
-  });
-
-  // 子页签 1：用户管理筛选、批量治理与新建
-  let userSearchTimer = null;
-  document.getElementById('admin-user-search').addEventListener('input', (evt) => {
-    state.admin.userFilter.search = evt.target.value;
-    window.clearTimeout(userSearchTimer);
-    userSearchTimer = window.setTimeout(() => loadAdminUsers(), 200);
-  });
-  document.getElementById('admin-user-role-filter').addEventListener('change', (evt) => {
-    state.admin.userFilter.role = evt.target.value;
-    loadAdminUsers();
-  });
-  document.getElementById('admin-user-status-filter').addEventListener('change', (evt) => {
-    state.admin.userFilter.status = evt.target.value;
-    loadAdminUsers();
-  });
-  document.getElementById('admin-create-user-form').addEventListener('submit', handleAdminCreateUser);
-
-  document.getElementById('btn-admin-select-all-users').addEventListener('click', () => {
-    state.admin.selectedUserIds = state.admin.users.map((u) => u.id);
-    renderAdminUsers();
-    renderAdminCohortSummary();
-  });
-  document.getElementById('btn-admin-invert-users').addEventListener('click', () => {
-    const selSet = new Set(state.admin.selectedUserIds);
-    state.admin.users.forEach((u) => {
-      if (selSet.has(u.id)) selSet.delete(u.id);
-      else selSet.add(u.id);
-    });
-    state.admin.selectedUserIds = [...selSet];
-    renderAdminUsers();
-    renderAdminCohortSummary();
-  });
-  document.getElementById('btn-admin-clear-users').addEventListener('click', () => {
-    state.admin.selectedUserIds = [];
-    renderAdminUsers();
-    renderAdminCohortSummary();
-  });
-  document.getElementById('btn-admin-batch-enable').addEventListener('click', () => {
-    runAdminBatchUserAction([...state.admin.selectedUserIds], 'enable');
-  });
-  document.getElementById('btn-admin-batch-disable').addEventListener('click', async () => {
-    if (!state.admin.selectedUserIds.length) {
-      showToast('请先勾选至少一位目标用户');
-      return;
-    }
-    const ok = await openConfirmDialog({
-      title: '批量禁用所选用户',
-      message: `确定要禁用已选的 ${state.admin.selectedUserIds.length} 位用户吗？`,
-      detail: '当前操作管理员与最后一个活跃管理员将受安全护栏保护自动跳过。',
-      confirmText: '确认批量禁用',
-      danger: true
-    });
-    if (ok) runAdminBatchUserAction([...state.admin.selectedUserIds], 'disable');
-  });
-  document.getElementById('btn-admin-batch-role-user').addEventListener('click', () => {
-    runAdminBatchUserAction([...state.admin.selectedUserIds], 'set_role', { role: 'user' });
-  });
-  document.getElementById('btn-admin-batch-role-admin').addEventListener('click', () => {
-    runAdminBatchUserAction([...state.admin.selectedUserIds], 'set_role', { role: 'admin' });
-  });
-  document.getElementById('btn-admin-view-selected-data').addEventListener('click', () => {
-    state.admin.dataFilter.userScope = state.admin.selectedUserIds.length ? 'selected' : 'all';
-    syncAdminUserSelectionUi();
-    switchAdminTab('data');
-  });
-  document.getElementById('btn-admin-goto-decision-from-users').addEventListener('click', () => {
-    if (state.admin.selectedUserIds.length && state.admin.targetScope === 'global_default') {
-      state.admin.targetScope = 'selected_users';
-    }
-    switchAdminTab('decision');
-  });
-
-  // 用户列表复选框与行内详情/治理委托
-  document.getElementById('admin-users-list').addEventListener('change', (evt) => {
-    const cb = evt.target.closest('.admin-user-checkbox');
-    if (!cb) return;
-    const uid = cb.value;
-    const set = new Set(state.admin.selectedUserIds);
-    if (cb.checked) set.add(uid);
-    else set.delete(uid);
-    state.admin.selectedUserIds = [...set];
-    cb.closest('.admin-user-card')?.classList.toggle('is-selected', cb.checked);
-    syncAdminUserSelectionUi();
-    renderAdminCohortSummary();
-  });
-
-  document.getElementById('admin-users-list').addEventListener('click', async (evt) => {
-    if (evt.target.closest('.btn-admin-reset-user-filters')) {
-      state.admin.userFilter = { search: '', role: '', status: '' };
-      document.getElementById('admin-user-search').value = '';
-      document.getElementById('admin-user-role-filter').value = '';
-      document.getElementById('admin-user-status-filter').value = '';
-      loadAdminUsers();
-      return;
-    }
-
-    const card = evt.target.closest('[data-admin-user-id]');
-    if (!card) return;
-    const userId = card.dataset.adminUserId;
-    const user = state.admin.users.find((u) => u.id === userId);
-    if (!user) return;
-
-    if (evt.target.closest('.btn-admin-user-detail')) {
-      state.admin.expandedDetailUserId = state.admin.expandedDetailUserId === userId ? null : userId;
-      renderAdminUsers();
-      if (state.admin.expandedDetailUserId === userId) {
-        loadAdminUserDetail(userId);
-      }
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-data')) {
-      state.admin.dataFilter.userScope = `user:${userId}`;
-      syncAdminUserSelectionUi();
-      switchAdminTab('data');
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-approve')) {
-      const pr = await showAppPrompt({
-        title: '通过用户注册审核',
-        message: `确认批准用户「${user.displayName || user.username}」(@${user.username}) 的注册申请？`,
-        confirmText: '批准通过',
-        input: { label: '审核意见（可选）', placeholder: '例如：资料核验通过', required: false }
-      });
-      if (!pr.confirmed) return;
-      try {
-        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/approve`, { reviewNote: pr.value || undefined });
-        showToast(`已通过「${user.displayName || user.username}」的注册审核`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReviews(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`审核通过失败：${err.message}`);
-      }
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-reject')) {
-      const pr = await showAppPrompt({
-        title: '驳回用户注册申请',
-        message: `确定驳回「${user.displayName || user.username}」(@${user.username}) 的注册申请？`,
-        confirmText: '确认驳回',
-        danger: true,
-        input: { label: '驳回理由（将展示给申请人）', placeholder: '例：邀请信息不符或暂不符合准入要求', required: false }
-      });
-      if (!pr.confirmed) return;
-      try {
-        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/reject`, { reviewNote: pr.value || undefined });
-        showToast(`已驳回「${user.displayName || user.username}」的注册申请`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReviews(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`驳回申请失败：${err.message}`);
-      }
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-role')) {
-      const nextRole = user.role === 'admin' ? 'user' : 'admin';
-      try {
-        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { role: nextRole }, 'PUT');
-        showToast(`已将「${user.displayName || user.username}」角色更新为${nextRole === 'admin' ? '管理员' : '普通用户'}`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`调整角色失败：${err.message}`);
-      }
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-status')) {
-      const nextStatus = user.status === 'disabled' ? 'active' : 'disabled';
-      try {
-        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { status: nextStatus }, 'PUT');
-        showToast(`已${nextStatus === 'disabled' ? '禁用' : '启用'}用户「${user.displayName || user.username}」`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`更新状态失败：${err.message}`);
-      }
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-reset-pwd')) {
-      const pr = await showAppPrompt({
-        title: '重置用户登录密码',
-        message: `正在为「${user.displayName || user.username}」(@${user.username}) 重置登录密码。`,
-        detail: '重置后请通过安全渠道告知新密码，并建议提醒用户尽快修改。',
-        confirmText: '保存新密码',
-        input: { label: '新密码（至少 6 位）', placeholder: '请输入至少 6 位新密码', type: 'password', required: true, minLength: 6 }
-      });
-      if (!pr.confirmed) return;
-      try {
-        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { resetPassword: pr.value }, 'PUT');
-        showToast(`已重置「${user.displayName || user.username}」的登录密码`);
-        loadAdminAuditLogs();
-      } catch (err) {
-        showToast(`重置密码失败：${err.message}`);
-      }
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-kick-sessions')) {
-      const ok = await openConfirmDialog({
-        title: '强制踢出该用户全部会话',
-        message: `确定立即吊销「${user.displayName || user.username}」(@${user.username}) 的全部活跃设备会话吗？`,
-        detail: '该用户在所有终端上将立即失去登录态，需重新输入密码认证。',
-        confirmText: '确认强踢下线',
-        danger: true
-      });
-      if (!ok) return;
-      try {
-        const res = await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/sessions`, undefined, 'DELETE');
-        showToast(`已强踢该用户 ${res.revokedCount ?? 0} 个活跃会话`);
-        await Promise.all([loadAdminUserDetail(userId), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`强踢会话失败：${err.message}`);
-      }
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-export')) {
-      handleAdminExportSingleUser(userId, user.username);
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-clear-data')) {
-      const ok = await openConfirmDialog({
-        title: '清理单用户业务数据',
-        message: `确定清空「${user.displayName || user.username}」(@${user.username}) 名下的全部卦录、验卦与 AI 解卦记录吗？`,
-        detail: '账号本身将保留，仅清空其业务数据；此操作不可恢复。',
-        confirmText: '确认清理数据',
-        danger: true
-      });
-      if (!ok) return;
-      try {
-        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/data`, undefined, 'DELETE');
-        showToast(`已清理「${user.displayName || user.username}」名下业务数据`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminUserDetail(userId), loadAdminReadings(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`清理用户数据失败：${err.message}`);
-      }
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-user-delete')) {
-      const confirmed = await openConfirmDialog({
-        title: '永久删除用户账号',
-        message: `确定要删除用户「${user.displayName || user.username}」(@${user.username}) 吗？`,
-        detail: `将同步清除该用户名下 ${user.readingsCount ?? 0} 条卦录、验卦复盘与全部登录会话，此操作不可恢复。`,
-        confirmText: '确认删除用户',
-        danger: true
-      });
-      if (!confirmed) return;
-      try {
-        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, undefined, 'DELETE');
-        state.admin.selectedUserIds = state.admin.selectedUserIds.filter((id) => id !== userId);
-        if (state.admin.expandedDetailUserId === userId) state.admin.expandedDetailUserId = null;
-        delete state.admin.userDetailCache[userId];
-        showToast(`已删除用户「${user.displayName || user.username}」及其名下数据`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`删除用户失败：${err.message}`);
-      }
-    }
-  });
-
-  // 子页签 2：用户审核与全站注册策略设置
-  document.querySelectorAll('[data-admin-policy-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const mode = btn.dataset.adminPolicyMode;
-      document.querySelectorAll('[data-admin-policy-mode]').forEach((el) => {
-        const active = el === btn;
-        el.classList.toggle('is-active', active);
-        el.setAttribute('aria-checked', String(active));
-      });
-      document.getElementById('admin-policy-mode-desc').textContent = REGISTRATION_POLICY_META[mode]?.desc || '';
-    });
-  });
-  document.getElementById('btn-admin-save-settings').addEventListener('click', handleAdminSaveSettings);
-
-  document.getElementById('admin-review-status-filter').addEventListener('change', (evt) => {
-    state.admin.reviewFilter.status = evt.target.value;
-    loadAdminReviews();
-  });
-  let reviewSearchTimer = null;
-  document.getElementById('admin-review-search').addEventListener('input', (evt) => {
-    state.admin.reviewFilter.search = evt.target.value;
-    window.clearTimeout(reviewSearchTimer);
-    reviewSearchTimer = window.setTimeout(() => loadAdminReviews(), 200);
-  });
-  document.getElementById('btn-admin-reviews-refresh').addEventListener('click', () => loadAdminReviews());
-
-  document.getElementById('btn-admin-select-all-reviews').addEventListener('click', () => {
-    state.admin.selectedReviewIds = state.admin.reviews.map((u) => u.id);
-    renderAdminReviews();
-  });
-  document.getElementById('btn-admin-clear-reviews').addEventListener('click', () => {
-    state.admin.selectedReviewIds = [];
-    renderAdminReviews();
-  });
-  document.getElementById('btn-admin-batch-approve').addEventListener('click', async () => {
-    if (!state.admin.selectedReviewIds.length) {
-      showToast('请先勾选至少一条注册申请');
-      return;
-    }
-    const ok = await runAdminBatchUserAction([...state.admin.selectedReviewIds], 'approve');
-    if (ok) state.admin.selectedReviewIds = [];
-  });
-  document.getElementById('btn-admin-batch-reject').addEventListener('click', async () => {
-    if (!state.admin.selectedReviewIds.length) {
-      showToast('请先勾选至少一条注册申请');
-      return;
-    }
-    const pr = await showAppPrompt({
-      title: '批量驳回注册申请',
-      message: `确定要批量驳回已选的 ${state.admin.selectedReviewIds.length} 条注册申请吗？`,
-      confirmText: '确认批量驳回',
-      danger: true,
-      input: { label: '统一驳回理由（可选）', placeholder: '将统一写入审核意见供申请人查看', required: false }
-    });
-    if (!pr.confirmed) return;
-    const ok = await runAdminBatchUserAction([...state.admin.selectedReviewIds], 'reject', { reviewNote: pr.value || undefined });
-    if (ok) state.admin.selectedReviewIds = [];
-  });
-
-  document.getElementById('admin-reviews-list').addEventListener('change', (evt) => {
-    const cb = evt.target.closest('.admin-review-checkbox');
-    if (!cb) return;
-    const set = new Set(state.admin.selectedReviewIds);
-    if (cb.checked) set.add(cb.value);
-    else set.delete(cb.value);
-    state.admin.selectedReviewIds = [...set];
-    cb.closest('.admin-review-card')?.classList.toggle('is-selected', cb.checked);
-    syncAdminReviewSelectionUi();
-  });
-
-  document.getElementById('admin-reviews-list').addEventListener('click', async (evt) => {
-    const card = evt.target.closest('[data-review-user-id]');
-    if (!card) return;
-    const uid = card.dataset.reviewUserId;
-    const u = state.admin.reviews.find((item) => item.id === uid);
-    if (!u) return;
-
-    if (evt.target.closest('.btn-admin-review-approve')) {
-      const pr = await showAppPrompt({
-        title: '通过注册审核',
-        message: `批准「${u.displayName || u.username}」(@${u.username}) 成为活跃用户？`,
-        confirmText: '确认通过',
-        input: { label: '审核意见（可选）', placeholder: '留空则直接批准开通', required: false }
-      });
-      if (!pr.confirmed) return;
-      try {
-        await apiJson(`/api/admin/users/${encodeURIComponent(uid)}/approve`, { reviewNote: pr.value || undefined });
-        showToast(`已审核通过「${u.displayName || u.username}」`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminReviews(), loadAdminUsers(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`通过审核失败：${err.message}`);
-      }
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-review-reject')) {
-      const pr = await showAppPrompt({
-        title: '驳回注册申请',
-        message: `确定驳回「${u.displayName || u.username}」(@${u.username}) 的注册申请？`,
-        confirmText: '确认驳回',
-        danger: true,
-        input: { label: '拒绝理由（可选）', placeholder: '输入拒绝原因，用户登录时可见', required: false }
-      });
-      if (!pr.confirmed) return;
-      try {
-        await apiJson(`/api/admin/users/${encodeURIComponent(uid)}/reject`, { reviewNote: pr.value || undefined });
-        showToast(`已驳回「${u.displayName || u.username}」的申请`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminReviews(), loadAdminUsers(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`驳回申请失败：${err.message}`);
-      }
-    }
-  });
-
-  // 子页签 3：邀请码管理
-  document.getElementById('admin-invite-create-form').addEventListener('submit', handleAdminCreateInvites);
-  document.getElementById('btn-admin-copy-new-invites').addEventListener('click', () => {
-    const links = state.admin.recentlyCreatedInvites.map((inv) => `${inv.code}  ${buildInviteShareUrl(inv.code)}`);
-    if (links.length) copyTextToClipboard(links.join('\n'), `已复制全部 ${links.length} 条邀请链接`);
-  });
-  document.getElementById('btn-admin-close-new-invites').addEventListener('click', () => {
-    document.getElementById('admin-inv-created-box').classList.add('is-hidden');
-  });
-  document.getElementById('admin-inv-created-list').addEventListener('click', (evt) => {
-    const btn = evt.target.closest('.btn-copy-created-link');
-    if (btn) copyTextToClipboard(buildInviteShareUrl(btn.dataset.code), `已复制邀请链接（${btn.dataset.code}）`);
-  });
-  document.getElementById('admin-invite-status-filter').addEventListener('change', (evt) => {
-    state.admin.inviteFilter.status = evt.target.value;
-    loadAdminInvites();
-  });
-  let invSearchTimer = null;
-  document.getElementById('admin-invite-search').addEventListener('input', (evt) => {
-    state.admin.inviteFilter.search = evt.target.value;
-    window.clearTimeout(invSearchTimer);
-    invSearchTimer = window.setTimeout(() => loadAdminInvites(), 200);
-  });
-  document.getElementById('btn-admin-invites-refresh').addEventListener('click', () => loadAdminInvites());
-
-  document.getElementById('admin-invites-list').addEventListener('click', async (evt) => {
-    const card = evt.target.closest('[data-admin-invite-id]');
-    if (!card) return;
-    const invId = card.dataset.adminInviteId;
-    const code = card.dataset.adminInviteCode;
-
-    if (evt.target.closest('.btn-admin-inv-copy-code')) {
-      copyTextToClipboard(code, `已复制邀请码：${code}`);
-      return;
-    }
-    if (evt.target.closest('.btn-admin-inv-copy-link')) {
-      copyTextToClipboard(buildInviteShareUrl(code), `已复制完整邀请链接（${code}）`);
-      return;
-    }
-    if (evt.target.closest('.btn-admin-inv-revoke')) {
-      try {
-        await apiJson(`/api/admin/invites/${encodeURIComponent(invId)}`, { status: 'revoked' }, 'PUT');
-        showToast(`已吊销邀请码 ${code}`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminInvites(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`吊销失败：${err.message}`);
-      }
-      return;
-    }
-    if (evt.target.closest('.btn-admin-inv-enable')) {
-      try {
-        await apiJson(`/api/admin/invites/${encodeURIComponent(invId)}`, { status: 'active' }, 'PUT');
-        showToast(`已重新启用邀请码 ${code}`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminInvites(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`启用失败：${err.message}`);
-      }
-      return;
-    }
-    if (evt.target.closest('.btn-admin-inv-delete')) {
-      const ok = await openConfirmDialog({
-        title: '删除邀请码记录',
-        message: `确定永久删除邀请码「${code}」吗？`,
-        detail: '删除后该邀请码将不可再核销，已注册用户账号不受影响。',
-        confirmText: '确认删除',
-        danger: true
-      });
-      if (!ok) return;
-      try {
-        await apiJson(`/api/admin/invites/${encodeURIComponent(invId)}`, undefined, 'DELETE');
-        showToast(`已删除邀请码 ${code}`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminInvites(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`删除邀请码失败：${err.message}`);
-      }
-    }
-  });
-
-  // 子页签 4：用户数据稽核筛选、勾选、导出与批量删除
-  document.getElementById('admin-data-user-filter').addEventListener('change', (evt) => {
-    state.admin.dataFilter.userScope = evt.target.value;
-    loadAdminReadings();
-  });
-  document.getElementById('admin-data-mode-filter').addEventListener('change', (evt) => {
-    state.admin.dataFilter.mode = evt.target.value;
-    loadAdminReadings();
-  });
-  document.getElementById('admin-data-outcome-filter').addEventListener('change', (evt) => {
-    state.admin.dataFilter.outcome = evt.target.value;
-    loadAdminReadings();
-  });
-  document.getElementById('admin-data-only-verified').addEventListener('change', (evt) => {
-    state.admin.dataFilter.onlyVerified = evt.target.checked;
-    loadAdminReadings();
-  });
-  let dataSearchTimer = null;
-  document.getElementById('admin-data-search').addEventListener('input', (evt) => {
-    state.admin.dataFilter.search = evt.target.value;
-    window.clearTimeout(dataSearchTimer);
-    dataSearchTimer = window.setTimeout(() => loadAdminReadings(), 200);
-  });
-  document.getElementById('btn-admin-data-refresh').addEventListener('click', () => loadAdminReadings());
-
-  document.getElementById('btn-admin-select-all-charts').addEventListener('click', () => {
-    const set = new Set(state.admin.selectedChartIds);
-    state.admin.readings.forEach((item) => {
-      set.add(item.chartId);
-      state.admin.selectedChartMeta[item.chartId] = {
-        ownerId: item.ownerId,
-        ownerUsername: item.ownerUsername,
-        ownerDisplayName: item.ownerDisplayName,
-        benName: item.benName
-      };
-    });
-    state.admin.selectedChartIds = [...set];
-    renderAdminReadings();
-    renderAdminCohortSummary();
-  });
-  document.getElementById('btn-admin-invert-charts').addEventListener('click', () => {
-    const set = new Set(state.admin.selectedChartIds);
-    state.admin.readings.forEach((item) => {
-      if (set.has(item.chartId)) {
-        set.delete(item.chartId);
-        delete state.admin.selectedChartMeta[item.chartId];
-      } else {
-        set.add(item.chartId);
-        state.admin.selectedChartMeta[item.chartId] = {
-          ownerId: item.ownerId,
-          ownerUsername: item.ownerUsername,
-          ownerDisplayName: item.ownerDisplayName,
-          benName: item.benName
-        };
-      }
-    });
-    state.admin.selectedChartIds = [...set];
-    renderAdminReadings();
-    renderAdminCohortSummary();
-  });
-  document.getElementById('btn-admin-select-verified-charts').addEventListener('click', () => {
-    const set = new Set(state.admin.selectedChartIds);
-    state.admin.readings.forEach((item) => {
-      if (item.verification && item.verification.outcome && item.verification.outcome !== 'pending') {
-        set.add(item.chartId);
-        state.admin.selectedChartMeta[item.chartId] = {
-          ownerId: item.ownerId,
-          ownerUsername: item.ownerUsername,
-          ownerDisplayName: item.ownerDisplayName,
-          benName: item.benName
-        };
-      }
-    });
-    state.admin.selectedChartIds = [...set];
-    renderAdminReadings();
-    renderAdminCohortSummary();
-  });
-  document.getElementById('btn-admin-clear-charts').addEventListener('click', () => {
-    state.admin.selectedChartIds = [];
-    state.admin.selectedChartMeta = {};
-    renderAdminReadings();
-    renderAdminCohortSummary();
-  });
-  document.getElementById('btn-admin-export-selected-charts').addEventListener('click', handleAdminExportSelectedReadings);
-  document.getElementById('btn-admin-delete-selected-charts').addEventListener('click', handleAdminBatchDeleteReadings);
-  document.getElementById('btn-admin-goto-decision-from-data').addEventListener('click', () => {
-    switchAdminTab('decision');
-  });
-
-  document.getElementById('admin-readings-list').addEventListener('change', (evt) => {
-    const cb = evt.target.closest('.admin-reading-checkbox');
-    if (!cb) return;
-    const cid = cb.value;
-    const item = state.admin.readings.find((r) => r.chartId === cid);
-    const set = new Set(state.admin.selectedChartIds);
-    if (cb.checked) {
-      set.add(cid);
-      if (item) {
-        state.admin.selectedChartMeta[cid] = {
-          ownerId: item.ownerId,
-          ownerUsername: item.ownerUsername,
-          ownerDisplayName: item.ownerDisplayName,
-          benName: item.benName
-        };
-      }
-    } else {
-      set.delete(cid);
-      delete state.admin.selectedChartMeta[cid];
-    }
-    state.admin.selectedChartIds = [...set];
-    cb.closest('.admin-reading-card')?.classList.toggle('is-selected', cb.checked);
-    syncAdminChartSelectionUi();
-    renderAdminCohortSummary();
-  });
-
-  document.getElementById('admin-readings-list').addEventListener('click', async (evt) => {
-    if (evt.target.closest('.btn-admin-reset-data-filters')) {
-      state.admin.dataFilter = { userScope: 'all', mode: '', outcome: '', onlyVerified: false, search: '' };
-      document.getElementById('admin-data-user-filter').value = 'all';
-      document.getElementById('admin-data-mode-filter').value = '';
-      document.getElementById('admin-data-outcome-filter').value = '';
-      document.getElementById('admin-data-only-verified').checked = false;
-      document.getElementById('admin-data-search').value = '';
-      loadAdminReadings();
-      return;
-    }
-
-    const card = evt.target.closest('[data-admin-chart-id]');
-    if (!card) return;
-    const cid = card.dataset.adminChartId;
-    const ownerId = card.dataset.adminOwnerId || '';
-    const rowKey = `${ownerId}|${cid}`;
-
-    if (evt.target.closest('.btn-admin-reading-verify')) {
-      state.admin.expandedVerifyChartKey = state.admin.expandedVerifyChartKey === rowKey ? null : rowKey;
-      renderAdminReadings();
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-reading-delete')) {
-      const targetItem = state.admin.readings.find((r) => r.chartId === cid && (r.ownerId || '') === ownerId);
-      const confirmed = await openConfirmDialog({
-        title: '删除用户卦录记录',
-        message: `确定要删除卦录「${targetItem?.benName || cid}」吗？`,
-        detail: `编号：#${cid}${targetItem?.question ? ` · 占问：${targetItem.question}` : ''}。删除后将同时移除其关联验卦与 AI 对话。`,
-        confirmText: '确认删除记录',
-        danger: true
-      });
-      if (!confirmed) return;
-      try {
-        const qs = ownerId ? `?ownerId=${encodeURIComponent(ownerId)}` : '';
-        await apiJson(`/api/admin/readings/${encodeURIComponent(cid)}${qs}`, undefined, 'DELETE');
-        state.admin.selectedChartIds = state.admin.selectedChartIds.filter((id) => id !== cid);
-        delete state.admin.selectedChartMeta[cid];
-        showToast(`已删除卦录 #${cid}`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminReadings(), loadAdminAuditLogs()]);
-      } catch (err) {
-        showToast(`删除记录失败：${err.message}`);
-      }
-    }
-  });
-
-  // 子页签 3：选定样本芯片移除、范围分段器、提案生成与采纳/驳回
-  document.getElementById('admin-cohort-summary-box').addEventListener('click', (evt) => {
-    const rmUser = evt.target.closest('[data-remove-cohort-user]');
-    if (rmUser) {
-      const uid = rmUser.dataset.removeCohortUser;
-      state.admin.selectedUserIds = state.admin.selectedUserIds.filter((id) => id !== uid);
-      renderAdminUsers();
-      renderAdminCohortSummary();
-      return;
-    }
-    const rmChart = evt.target.closest('[data-remove-cohort-chart]');
-    if (rmChart) {
-      const cid = rmChart.dataset.removeCohortChart;
-      state.admin.selectedChartIds = state.admin.selectedChartIds.filter((id) => id !== cid);
-      delete state.admin.selectedChartMeta[cid];
-      renderAdminReadings();
-      renderAdminCohortSummary();
-    }
-  });
-
-  document.getElementById('btn-admin-back-to-users').addEventListener('click', () => switchAdminTab('users'));
-  document.getElementById('btn-admin-back-to-data').addEventListener('click', () => switchAdminTab('data'));
-  document.getElementById('btn-admin-cohort-clear-all').addEventListener('click', () => {
-    state.admin.selectedUserIds = [];
-    state.admin.selectedChartIds = [];
-    state.admin.selectedChartMeta = {};
-    renderAdminUsers();
-    renderAdminReadings();
-    renderAdminCohortSummary();
-    showToast('已清空样本限定，将分析全站全部已验卦样本');
-  });
-
-  document.querySelectorAll('[data-admin-target-scope]').forEach((btn) => {
-    btn.addEventListener('click', () => setAdminTargetScope(btn.dataset.adminTargetScope));
-  });
-  document.getElementById('btn-admin-opt-propose').addEventListener('click', () => runAdminDecisionOptimize(false));
-  document.getElementById('btn-admin-opt-apply').addEventListener('click', () => runAdminDecisionOptimize(true));
-
-  document.getElementById('admin-optimizations-list').addEventListener('click', async (evt) => {
-    const card = evt.target.closest('[data-admin-run-id]');
-    if (!card) return;
-    const runId = Number(card.dataset.adminRunId);
-    const run = state.admin.optimizations.find((r) => Number(r.id) === runId);
-
-    const rollbackBtn = evt.target.closest('.btn-admin-rollback-proposal');
-    if (rollbackBtn) {
-      const scope = ADMIN_SCOPE_META[run?.targetScope]?.label || '原下发范围';
-      if (!await openConfirmDialog({
-        title: `回退定向决策 #${runId}？`,
-        message: `将「${scope}」恢复到本次下发前各自的策略版本。`,
-        detail: '不会删除卦录或历史策略。若任一目标已切换版本，本次操作不会修改任何目标。',
-        confirmText: '确认回退', danger: true
-      })) return;
-      rollbackBtn.disabled = true;
-      try {
-        await apiJson(`/api/admin/strategy/optimizations/${runId}/rollback`, {});
-      } catch (err) {
-        showToast(`回退失败：${err.message}`);
-        rollbackBtn.disabled = false;
-        return;
-      }
-      try {
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminOptimizations()]);
-        const current = await apiJson('/api/strategy/current');
-        state.activeStrategy = current.strategy || current;
-        refreshHeaderStatus();
-        showToast(`定向决策 #${runId} 已回退`);
-      } catch {
-        showToast('回退已完成，刷新页面即可查看最新状态');
-      }
-      return;
-    }
-
-    if (evt.target.closest('.btn-admin-apply-proposal')) {
-      const btn = evt.target.closest('.btn-admin-apply-proposal');
-      btn.disabled = true;
-      btn.textContent = '下发中…';
-      try {
-        const targetScope = run.targetScope;
-        const res = await apiJson(`/api/admin/strategy/optimizations/${runId}/apply`, {});
-        const affected = res.appliedResult?.affectedUserCount ?? res.affectedUserCount ?? 0;
-        const scopeLabel = ADMIN_SCOPE_META[targetScope]?.label || targetScope;
-        showToast(`提案 #${runId} 已按「${scopeLabel}」下发生效（已有账号 ${affected} 位变更）`);
-        await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminOptimizations()]);
-        const currentRes = await apiJson('/api/strategy/current');
-        state.activeStrategy = currentRes.strategy || currentRes;
-        refreshHeaderStatus();
-      } catch (err) {
-        showToast(`采纳下发失败：${err.message}`);
-        btn.disabled = false;
-        btn.textContent = '采纳并下发生效';
-      }
-    } else if (evt.target.closest('.btn-admin-reject-proposal')) {
-      try {
-        await apiJson(`/api/admin/strategy/optimizations/${runId}/reject`, {});
-        showToast(`已驳回定向决策提案 #${runId}`);
-        await loadAdminOptimizations();
-      } catch (err) {
-        showToast(`驳回提案失败：${err.message}`);
-      }
-    }
-  });
-
-  // 子页签 4：安全审计日志筛选与刷新
-  document.getElementById('admin-audit-action-filter').addEventListener('change', (evt) => {
-    state.admin.auditFilter.action = evt.target.value;
-    loadAdminAuditLogs();
-  });
-  document.getElementById('admin-audit-status-filter').addEventListener('change', (evt) => {
-    state.admin.auditFilter.status = evt.target.value;
-    loadAdminAuditLogs();
-  });
-  let auditSearchTimer = null;
-  document.getElementById('admin-audit-search').addEventListener('input', (evt) => {
-    state.admin.auditFilter.search = evt.target.value;
-    window.clearTimeout(auditSearchTimer);
-    auditSearchTimer = window.setTimeout(() => loadAdminAuditLogs(), 200);
-  });
-  document.getElementById('btn-admin-audit-refresh').addEventListener('click', () => loadAdminAuditLogs());
-  document.getElementById('btn-admin-audit-reset').addEventListener('click', () => {
-    state.admin.auditFilter = { action: '', status: '', search: '' };
-    document.getElementById('admin-audit-action-filter').value = '';
-    document.getElementById('admin-audit-status-filter').value = '';
-    document.getElementById('admin-audit-search').value = '';
-    loadAdminAuditLogs();
-  });
-}
+/* 视图六（Web 管理后台）已模块化至 ./admin-view.js */
 
 /**
  * 启动前端应用：恢复主题与侧栏折叠态、初始化 Tauri 无边框窗口控制、绑定全部六视图与抽屉交互并拉取 /api/meta。
@@ -7368,7 +5104,7 @@ export async function initApp() {
     switchView('admin', 'users');
   });
   initDesktopWindowControls();
-  bindAdminEvents();
+  adminCtrl.bindAdminEvents();
   document.getElementById('btn-account-status').addEventListener('click', () => openAccountDrawer());
   document.getElementById('btn-account-drawer-close').addEventListener('click', closeAccountDrawer);
   document.getElementById('account-drawer-backdrop').addEventListener('click', closeAccountDrawer);
@@ -7559,7 +5295,10 @@ export async function initApp() {
 
   // 2. 起卦页：流派、场景示例芯片、占类、策略建议与起卦方式
   document.querySelectorAll('.school-btn').forEach((btn) => {
-    btn.addEventListener('click', () => selectSchool(btn.dataset.mode));
+    btn.addEventListener('click', () => {
+      state.userTouchedSchool = true;
+      selectSchool(btn.dataset.mode);
+    });
   });
   document.getElementById('example-scenarios').addEventListener('click', (evt) => {
     const chip = evt.target.closest('[data-scenario-q]');
@@ -8161,10 +5900,8 @@ export async function initApp() {
   document.getElementById('ai-drawer-configs-list').addEventListener('click', handleAiConfigCardAction);
   document.getElementById('strategy-ai-configs-list').addEventListener('click', handleAiConfigCardAction);
 
-  // 9. 策略演进中心优化提案、版本回滚与本机 Harness Skill 一键安装事件
-  document.getElementById('btn-refresh-analytics').addEventListener('click', () => loadStrategyCenter());
-  document.getElementById('btn-opt-propose').addEventListener('click', () => runStrategyOptimize(false));
-  document.getElementById('btn-opt-apply').addEventListener('click', () => runStrategyOptimize(true));
+  // 9. 策略演进中心（优化/手动微调/提案撤回/版本时间线）与本机 Harness Skill 一键安装事件
+  strategyCtrl.bindStrategyEvents();
 
   document.getElementById('btn-skill-scan').addEventListener('click', () => loadSkillHarnesses());
   document.getElementById('btn-skill-install-detected').addEventListener('click', () => {
@@ -8208,69 +5945,6 @@ export async function initApp() {
   document.getElementById('skill-platform-notice').addEventListener('click', (evt) => {
     const btn = evt.target.closest('[data-copy-cli]');
     if (btn) copyTextToClipboard(btn.dataset.copyCli, '已复制一键安装 CLI 命令');
-  });
-
-  document.getElementById('optimization-runs-list').addEventListener('click', async (evt) => {
-    if (evt.target.closest('.btn-open-feedback-ledger')) {
-      switchView('ledger');
-      return;
-    }
-    if (evt.target.closest('.btn-review-versions')) {
-      switchStrategyTab('versions');
-      document.querySelector('[data-strategy-tab="versions"]').focus();
-      return;
-    }
-    const card = evt.target.closest('[data-run-id]');
-    if (!card) return;
-    const runId = Number(card.dataset.runId);
-    if (evt.target.closest('.btn-apply-proposal')) {
-      try {
-        const res = isBrowserStorageMode()
-          ? await state.localClient.applyLocalOptimization(runId)
-          : await apiJson(`/api/strategy/optimizations/${runId}/apply`, {});
-        const verNum = res.appliedStrategy?.version || res.strategy?.version || '';
-        showToast(`提案 #${runId} 已采纳并激活为 v${verNum}`);
-        await loadStrategyCenter();
-        scheduleAutoSync('strategy-apply');
-      } catch (err) {
-        showToast(`采纳提案失败：${err.message}`);
-      }
-    } else if (evt.target.closest('.btn-reject-proposal')) {
-      try {
-        if (isBrowserStorageMode()) await state.localClient.rejectLocalOptimization(runId);
-        else await apiJson(`/api/strategy/optimizations/${runId}/reject`, {});
-        showToast(`已驳回提案 #${runId}`);
-        await loadStrategyCenter();
-        scheduleAutoSync('strategy-reject');
-      } catch (err) {
-        showToast(`驳回提案失败：${err.message}`);
-      }
-    }
-  });
-
-  document.getElementById('strategy-versions-list').addEventListener('click', async (evt) => {
-    const item = evt.target.closest('[data-version-id]');
-    if (!item || !evt.target.closest('.btn-rollback-version')) return;
-    const verId = Number(item.dataset.versionId);
-    const verObj = state.strategyVersions.find((v) => Number(v.id) === verId);
-    const confirmed = await openConfirmDialog({
-      title: '确认回滚并激活策略版本',
-      message: `确定要将当前生效策略切换为「v${verObj?.version || verId} · ${verObj?.name || '历史策略'}」吗？`,
-      detail: verObj?.changeSummary ? `版本摘要：${verObj.changeSummary}。历史卦录快照不受影响。` : '所有历史卦录将永久保留各自排盘时的策略快照。',
-      confirmText: '确认回滚激活',
-      danger: false
-    });
-    if (!confirmed) return;
-    try {
-      const res = isBrowserStorageMode()
-        ? { strategy: await state.localClient.activateStrategyVersion(verId) }
-        : await apiJson(`/api/strategy/versions/${verId}/activate`, {});
-      showToast(`已回滚并激活策略 v${res.strategy?.version || verId}`);
-      await loadStrategyCenter();
-      scheduleAutoSync('strategy-rollback');
-    } catch (err) {
-      showToast(`回滚失败：${err.message}`);
-    }
   });
 
   // 10. 初始化视觉状态、PWA Service Worker 注册与元数据加载（服务端不可达时自动无感切入离线 IndexedDB 模式）
@@ -8354,13 +6028,7 @@ export async function initApp() {
     }
 
     if (state.activeStrategy) {
-      const cs = state.activeStrategy.config?.castingStrategy;
-      if (cs && !state.userTouchedCalendar) {
-        document.getElementById('cal-use-tst').checked = Boolean(cs.defaultUseTrueSolarTime);
-        const targetRadio = document.querySelector(`input[name="dayBoundary"][value="${cs.defaultDayBoundary || 'zi_23'}"]`);
-        if (targetRadio) targetRadio.checked = true;
-        updateCalendarSummary();
-      }
+      syncCastDefaultsFromStrategy({ applyMode: true });
     }
 
     const categories = state.meta.categories || [];

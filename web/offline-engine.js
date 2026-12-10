@@ -89,7 +89,7 @@ export const OFFLINE_PROVIDER_PRESETS = [
   { id: 'custom', name: '自定义兼容', provider: 'custom', protocol: 'openai', baseUrl: 'http://127.0.0.1:8000/v1', defaultModel: 'custom-model', recommendedModels: [], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto', requiresApiKey: false }
 ];
 
-const STRATEGY_BOUNDS = {
+export const STRATEGY_BOUNDS = {
   castingStrategy: {
     defaultMode: { type: 'enum', enum: ['liuyao', 'meihua', 'zhouyi'], label: '默认起卦流派' },
     defaultMethodByMode: {
@@ -108,21 +108,21 @@ const STRATEGY_BOUNDS = {
     requireQuestionClarification: { type: 'boolean', label: '起卦前强化一事一问澄清' }
   },
   liuyaoWeights: {
-    monthWeight: { type: 'number', min: 0.5, max: 2.0, label: '月建旺衰权重' },
-    dayWeight: { type: 'number', min: 0.5, max: 2.0, label: '日辰生克权重' },
-    movingLineWeight: { type: 'number', min: 0.6, max: 2.2, label: '动爻与动变权重' },
-    xunkongPenalty: { type: 'number', min: 0.5, max: 2.0, label: '旬空警示权重' },
-    yuepoPenalty: { type: 'number', min: 0.5, max: 2.0, label: '月破折损权重' },
-    andongBonus: { type: 'number', min: 0.5, max: 2.0, label: '暗动增权系数' },
-    shiYingWeight: { type: 'number', min: 0.5, max: 2.0, label: '世应关系权重' },
+    monthWeight: { type: 'number', min: 0.5, max: 2.0, step: 0.05, label: '月建旺衰权重' },
+    dayWeight: { type: 'number', min: 0.5, max: 2.0, step: 0.05, label: '日辰生克权重' },
+    movingLineWeight: { type: 'number', min: 0.6, max: 2.2, step: 0.05, label: '动爻与动变权重' },
+    xunkongPenalty: { type: 'number', min: 0.5, max: 2.0, step: 0.05, label: '旬空警示权重' },
+    yuepoPenalty: { type: 'number', min: 0.5, max: 2.0, step: 0.05, label: '月破折损权重' },
+    andongBonus: { type: 'number', min: 0.5, max: 2.0, step: 0.05, label: '暗动增权系数' },
+    shiYingWeight: { type: 'number', min: 0.5, max: 2.0, step: 0.05, label: '世应关系权重' },
     includeShenshaInPrompt: { type: 'boolean', label: '解卦提示词展开神煞辅参' },
     strictClassicPriority: { type: 'enum', enum: ['zengshan', 'bushi', 'balanced'], label: '六爻古籍优先口径' },
     yingqiBias: { type: 'enum', enum: ['near_term', 'balanced', 'conservative'], label: '六爻应期窗口偏好' }
   },
   meihuaWeights: {
-    outcomeWeight: { type: 'number', min: 1.0, max: 2.5, label: '梅花变卦结局权重' },
-    processWeight: { type: 'number', min: 0.5, max: 2.0, label: '梅花互卦过程权重' },
-    seasonalQiWeight: { type: 'number', min: 0.5, max: 2.0, label: '梅花四季卦气权重' },
+    outcomeWeight: { type: 'number', min: 1.0, max: 2.5, step: 0.05, label: '梅花变卦结局权重' },
+    processWeight: { type: 'number', min: 0.5, max: 2.0, step: 0.05, label: '梅花互卦过程权重' },
+    seasonalQiWeight: { type: 'number', min: 0.5, max: 2.0, step: 0.05, label: '梅花四季卦气权重' },
     useExternalOmen: { type: 'boolean', label: '梅花纳入外应互参' },
     includeCuoZong: { type: 'boolean', label: '梅花展开错综卦旁通' }
   },
@@ -139,7 +139,7 @@ const STRATEGY_BOUNDS = {
   }
 };
 
-const CATEGORY_LABELS = {
+export const CATEGORY_LABELS = {
   wealth: '求财', career: '事业/仕途', marriage_male: '感情/婚姻（男占）', marriage_female: '感情/婚姻（女占）',
   exam: '学业/考试', health: '健康/疾病', travel: '出行/远行', missing: '寻人/失物',
   lawsuit: '官司/诉讼', house: '房产/家宅', general: '综合占问'
@@ -1519,6 +1519,7 @@ export async function getOfflineMeta() {
     modes: MODES_META,
     feedbackTags: FEEDBACK_TAGS,
     immutableLaws: IMMUTABLE_LAWS,
+    strategyBounds: STRATEGY_BOUNDS,
     providerPresets: OFFLINE_PROVIDER_PRESETS,
     aiPresets: OFFLINE_AI_PRESETS
   };
@@ -1646,16 +1647,38 @@ export function validateAndClampStrategyPatch(baseConfig, patch) {
   if (!patch || typeof patch !== 'object') return { config, warnings, clampedFields };
 
   const applyScalar = (sec, field, spec, val) => {
+    const path = `${sec}.${field}`;
     if (spec.type === 'number') {
       const n = Number(val);
-      if (!Number.isFinite(n)) return;
+      if (!Number.isFinite(n)) {
+        const reason = `${spec.label}（${path}）数值非法，已保持原值 ${config[sec][field]}`;
+        warnings.push(reason);
+        clampedFields.push({ path, attempted: val, applied: config[sec][field], reason });
+        return;
+      }
       const clamped = Math.round(Math.min(spec.max, Math.max(spec.min, n)) * 100) / 100;
-      if (clamped !== n) warnings.push(`${spec.label} 超出安全范围已裁剪为 ${clamped}`);
+      if (clamped !== n) {
+        const reason = `${spec.label}（${path}）超出安全范围 [${spec.min}, ${spec.max}]，已由 ${n} 裁剪为 ${clamped}`;
+        warnings.push(reason);
+        clampedFields.push({ path, attempted: n, applied: clamped, reason });
+      }
       config[sec][field] = clamped;
-    } else if (spec.type === 'enum' && spec.enum.includes(val)) {
-      config[sec][field] = val;
-    } else if (spec.type === 'boolean' && typeof val === 'boolean') {
-      config[sec][field] = val;
+    } else if (spec.type === 'enum') {
+      if (spec.enum.includes(val)) {
+        config[sec][field] = val;
+      } else {
+        const reason = `${spec.label}（${path}）枚举值「${val}」不在白名单内，已拒收`;
+        warnings.push(reason);
+        clampedFields.push({ path, attempted: val, applied: config[sec][field], reason });
+      }
+    } else if (spec.type === 'boolean') {
+      if (typeof val === 'boolean') {
+        config[sec][field] = val;
+      } else {
+        const reason = `${spec.label}（${path}）须为布尔值，已拒收`;
+        warnings.push(reason);
+        clampedFields.push({ path, attempted: val, applied: config[sec][field], reason });
+      }
     }
   };
 
@@ -1667,10 +1690,25 @@ export function validateAndClampStrategyPatch(baseConfig, patch) {
     }
   }
   if (patch.castingStrategy && typeof patch.castingStrategy === 'object') {
+    const allowedCats = new Set(STRATEGY_BOUNDS.castingStrategy.categoryPreferredMode.allowedCategories);
     for (const [k, v] of Object.entries(patch.castingStrategy)) {
-      if (k === 'categoryPreferredMode' && v && typeof v === 'object') {
+      if (k === 'defaultMethodByMode' && v && typeof v === 'object') {
+        for (const [mKey, mVal] of Object.entries(v)) {
+          const mSpec = STRATEGY_BOUNDS.castingStrategy.defaultMethodByMode[mKey];
+          if (mSpec && mSpec.enum.includes(mVal)) {
+            config.castingStrategy.defaultMethodByMode[mKey] = mVal;
+          } else {
+            const reason = `流派 ${mKey} 的起卦法「${mVal}」不合法，已拒收`;
+            warnings.push(reason);
+            clampedFields.push({ path: `castingStrategy.defaultMethodByMode.${mKey}`, attempted: mVal, applied: config.castingStrategy.defaultMethodByMode[mKey], reason });
+          }
+        }
+      } else if (k === 'categoryPreferredMode' && v && typeof v === 'object') {
         for (const [catId, m] of Object.entries(v)) {
-          if (STRATEGY_BOUNDS.castingStrategy.categoryPreferredMode.enum.includes(m)) {
+          if (!allowedCats.has(catId)) continue;
+          if (m === null || m === '') {
+            delete config.castingStrategy.categoryPreferredMode[catId];
+          } else if (STRATEGY_BOUNDS.castingStrategy.categoryPreferredMode.enum.includes(m)) {
             config.castingStrategy.categoryPreferredMode[catId] = m;
           }
         }
@@ -1681,15 +1719,36 @@ export function validateAndClampStrategyPatch(baseConfig, patch) {
   }
   if (patch.aiReadingStyle && typeof patch.aiReadingStyle === 'object') {
     const src = patch.aiReadingStyle;
+    const gSpec = STRATEGY_BOUNDS.aiReadingStyle.customGuidelines;
     if (src.directness) applyScalar('aiReadingStyle', 'directness', STRATEGY_BOUNDS.aiReadingStyle.directness, src.directness);
     if (src.classicalCitationDepth) applyScalar('aiReadingStyle', 'classicalCitationDepth', STRATEGY_BOUNDS.aiReadingStyle.classicalCitationDepth, src.classicalCitationDepth);
     if (Array.isArray(src.structureEmphasis)) {
       config.aiReadingStyle.structureEmphasis = [...new Set(src.structureEmphasis.map((s) => String(s || '').trim().slice(0, 40)).filter(Boolean))].slice(0, 8);
     }
     if (Array.isArray(src.customGuidelines)) {
-      config.aiReadingStyle.customGuidelines = src.customGuidelines
-        .filter((g) => g && g.rule && !FORBIDDEN_GUIDELINE_RE.test(String(g.rule)))
-        .slice(-12);
+      const sanitized = [];
+      const seenRules = new Set();
+      src.customGuidelines.forEach((entry, idx) => {
+        if (!entry || typeof entry !== 'object') return;
+        const rawRule = String(entry.rule ?? '').trim();
+        if (!rawRule) return;
+        if (FORBIDDEN_GUIDELINE_RE.test(rawRule)) {
+          const reason = `准则条目触碰不可篡改古法铁律，已拦截：${rawRule.slice(0, 40)}`;
+          warnings.push(reason);
+          clampedFields.push({ path: `aiReadingStyle.customGuidelines[${idx}]`, attempted: rawRule, applied: null, reason });
+          return;
+        }
+        const rule = rawRule.slice(0, gSpec.maxRuleLength);
+        if (seenRules.has(rule)) return;
+        seenRules.add(rule);
+        const scope = gSpec.scopes.includes(String(entry.scope || 'all').trim()) ? String(entry.scope || 'all').trim() : 'all';
+        const id = String(entry.id || `guide-${sanitized.length + 1}`).trim().slice(0, 48);
+        const evidenceChartIds = Array.isArray(entry.evidenceChartIds)
+          ? [...new Set(entry.evidenceChartIds.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 10)
+          : [];
+        sanitized.push({ id, scope, rule, evidenceChartIds });
+      });
+      config.aiReadingStyle.customGuidelines = sanitized.slice(-gSpec.maxItems);
     }
   }
   return { config, warnings, clampedFields };
@@ -1711,9 +1770,17 @@ export function computeStrategyDiff(oldConfig, newConfig) {
   for (const f of ['defaultMode', 'defaultDayBoundary', 'defaultUseTrueSolarTime', 'requireQuestionClarification']) {
     check(`castingStrategy.${f}`, STRATEGY_BOUNDS.castingStrategy[f].label, prev.castingStrategy[f], next.castingStrategy[f]);
   }
+  for (const mode of ['liuyao', 'meihua', 'zhouyi']) {
+    check(
+      `castingStrategy.defaultMethodByMode.${mode}`,
+      STRATEGY_BOUNDS.castingStrategy.defaultMethodByMode[mode].label,
+      prev.castingStrategy.defaultMethodByMode[mode],
+      next.castingStrategy.defaultMethodByMode[mode]
+    );
+  }
   const catKeys = new Set([...Object.keys(prev.castingStrategy.categoryPreferredMode), ...Object.keys(next.castingStrategy.categoryPreferredMode)]);
   for (const catId of catKeys) {
-    check(`castingStrategy.categoryPreferredMode.${catId}`, `占类「${CATEGORY_LABELS[catId] || catId}」推荐流派`, prev.castingStrategy.categoryPreferredMode[catId] ?? null, next.castingStrategy.categoryPreferredMode[catId] ?? null);
+    check(`castingStrategy.categoryPreferredMode.${catId}`, `占类「${CATEGORY_LABELS[catId] || catId}」经验推荐流派`, prev.castingStrategy.categoryPreferredMode[catId] ?? null, next.castingStrategy.categoryPreferredMode[catId] ?? null);
   }
   for (const sec of ['liuyaoWeights', 'meihuaWeights', 'zhouyiStrategy']) {
     for (const [f, spec] of Object.entries(STRATEGY_BOUNDS[sec])) check(`${sec}.${f}`, spec.label, prev[sec][f], next[sec][f]);

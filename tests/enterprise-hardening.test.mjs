@@ -103,7 +103,7 @@ test('门禁1A：AES-256-GCM 静态密钥加密（YIJING_MASTER_KEY）、篡改�
     if (prevMasterKey === undefined) delete process.env.YIJING_MASTER_KEY;
     else process.env.YIJING_MASTER_KEY = prevMasterKey;
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   });
 
   const masterKey = 'enterprise-vault-master-key-2026-x9k2p7m4q1';
@@ -190,7 +190,7 @@ test('门禁1B：限流 429+Retry-After、413 体积防护、400 畸形 JSON、C
   t.after(async () => {
     await app.close();
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   });
 
   // 1. 校验全套安全响应头与 X-Request-Id（透传合法 ID、重置非法注入 ID）
@@ -282,7 +282,7 @@ test('门禁1C：生产探针、审计日志全链路记录与筛选、权限隔
     if (prevMasterKey === undefined) delete process.env.YIJING_MASTER_KEY;
     else process.env.YIJING_MASTER_KEY = prevMasterKey;
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   });
 
   // 1. /api/health、/api/ready 与 /api/meta 能力协商
@@ -457,7 +457,7 @@ test('门禁1D：多设备会话精准吊销、防跨用户越权吊销、个人
     if (prevMasterKey === undefined) delete process.env.YIJING_MASTER_KEY;
     else process.env.YIJING_MASTER_KEY = prevMasterKey;
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   });
 
   // 1. 注册账号 A（设备 1）并二次登录（设备 2），另注册账号 B 用于防越权测试

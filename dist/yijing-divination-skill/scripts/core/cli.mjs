@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { divine, exportChartHtml, getHexagramDetail, runSelfCheck } from './core/divine.mjs';
 import { createDatabase, getDefaultDbPath } from './db/database.mjs';
 import { interpretReading } from './ai/interpreter.mjs';
-import { runStrategyOptimization } from './ai/optimizer.mjs';
+import {
+  createManualStrategyProposal,
+  rollbackOptimizationProposal,
+  runStrategyOptimization
+} from './ai/optimizer.mjs';
 import { syncLocalDbWithRemote } from './sync/sync-engine.mjs';
 import {
   detectHarnesses,
@@ -24,6 +28,8 @@ const BOOL_FLAGS = new Set([
   'prefer-ai',
   'no-ai',
   'strategy-list',
+  'propose-only',
+  'proposals',
   'detect-harnesses',
   'sync-status',
   'sync-run',
@@ -131,6 +137,9 @@ SQLite 卦簿、直连 AI 解卦与策略优化选项:
   --no-ai                               搭配 --optimize 强制使用离线统计优化器
   --strategy-list                       列出 SQLite 中全部策略版本
   --strategy-rollback <id>              一键回滚/激活指定策略版本 ID
+  --strategy-tune <JSON|@文件路径>       无需验卦手动微调策略（支持 --name / --summary / --rationale / --propose-only）
+  --proposals                           列出与搜索策略优化提案（支持 --search / --status / --source / --limit / --format json）
+  --proposal-rollback <id>              按提案 ID 原子撤回已生效提案并恢复原策略版本
 
 本机 Harness Skill 安装与云端双向同步选项:
   --detect-harnesses                    探测本机常用 AI Harness 目录与 Skill 安装状态
@@ -256,6 +265,9 @@ export async function main(argv = process.argv.slice(2)) {
     || args.optimize
     || args['strategy-list']
     || args['strategy-rollback']
+    || args['strategy-tune']
+    || args.proposals
+    || args['proposal-rollback']
     || args['sync-status']
     || args['sync-run']
     || args['create-admin']
@@ -458,6 +470,80 @@ export async function main(argv = process.argv.slice(2)) {
         return;
       }
       console.log(`已回滚并激活策略：ID=${activated.id} · v${activated.version} · ${activated.name}`);
+      return;
+    }
+
+    if (args['strategy-tune']) {
+      const rawSpec = String(args['strategy-tune']).trim();
+      const jsonText = rawSpec.startsWith('@') ? readFileSync(rawSpec.slice(1), 'utf8') : rawSpec;
+      let patch;
+      try {
+        patch = JSON.parse(jsonText);
+      } catch (err) {
+        throw new Error(`--strategy-tune JSON 解析失败：${err.message}`);
+      }
+      const apply = !args['propose-only'];
+      const result = createManualStrategyProposal(db, {
+        patch,
+        name: args.name || '',
+        changeSummary: args.summary || '',
+        rationale: args.rationale || '',
+        apply
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
+      if (!result.ok) {
+        console.log(result.message);
+        return;
+      }
+      console.log(`手动策略微调提案 ID=${result.run.id} | 状态=${result.run.status} | 调整 ${result.diff.length} 项参数`);
+      for (const d of result.diff) {
+        console.log(`  - ${d.label} (${d.path}): ${JSON.stringify(d.before)} -> ${JSON.stringify(d.after)}`);
+      }
+      if (result.warnings.length) {
+        console.log(`安全护栏提醒：${result.warnings.join('；')}`);
+      }
+      if (result.appliedStrategy) {
+        console.log(`已立即生效：ID=${result.appliedStrategy.id} · v${result.appliedStrategy.version} · ${result.appliedStrategy.name}`);
+      } else {
+        console.log('已保存为待审阅提案，可在 Web 端采纳或撤回。');
+      }
+      return;
+    }
+
+    if (args.proposals) {
+      const result = db.queryOptimizationRuns({
+        search: args.search || '',
+        status: args.status || '',
+        analyzerMode: args.source || '',
+        limit: args.limit ? Number(args.limit) : 50
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, dbPath: db.dbPath, ...result }, null, 2));
+        return;
+      }
+      console.log(`策略提案列表（匹配 ${result.total} 条 | SQLite: ${db.dbPath}）：`);
+      if (!result.items.length) {
+        console.log('  （暂无匹配提案）');
+        return;
+      }
+      for (const r of result.items) {
+        const diffCount = Array.isArray(r.diff) ? r.diff.length : 0;
+        console.log(`  #${r.id} [${r.status}] [${r.analyzerMode}] 变更=${diffCount}项 | ${r.createdAt} | ${r.rationale || r.metrics?.changeSummary || '-'}`);
+      }
+      return;
+    }
+
+    if (args['proposal-rollback']) {
+      const runId = Number(args['proposal-rollback']);
+      const result = rollbackOptimizationProposal(db, runId);
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+        return;
+      }
+      console.log(`已撤回提案 #${runId}，当前激活策略恢复为 v${result.activeStrategy?.version}（${result.activeStrategy?.name}）`);
       return;
     }
 

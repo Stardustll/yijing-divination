@@ -4,6 +4,23 @@
 
 ---
 
+## [Unreleased] - 决策提案检索撤回、免验卦手动策略微调与全栈模块化重构
+
+### Added — 决策提案多维搜索与一键撤回
+- **个人与管理员双端提案检索**：`GET /api/strategy/optimizations`、`GET /api/admin/strategy/optimizations` 与离线 IndexedDB 均支持按关键词（提案 `#id`、摘要、理由、Diff 字段、举证卦号及管理员视角目标用户名/昵称）、状态（`applied`/`proposed`/`rolled_back`/`rejected`）、来源（`manual`/`ai`/`statistical`）与下发范围（`global_default`/`selected_users`/`all_users`）多维筛选，并提供「仅看可撤回」快捷切换与实时分状态计数。
+- **个人提案一键撤回与管理员原子回退冲突明细**：新增 `POST /api/strategy/optimizations/:id/rollback` 及离线等价方法，支持已生效提案直接撤回恢复至父策略版本；管理员回退严格保持全有或全无原子校验，若任一目标版本已漂移则拒绝部分写入，并在 HTTP `409` 中返回结构化 `conflicts` 漂移清单（逐条标明目标账号、下发版本与当前版本）以弹窗呈现。
+
+### Added — 免验卦样本可视化手动策略微调（个人 / 管理后台 / 离线 / CLI）
+- **可复用可视化策略编辑器（`web/strategy-editor.js`）**：覆盖全部 `STRATEGY_BOUNDS` 参数（起卦默认流派/起卦法/真太阳时/子时换日/占类推荐、六爻 7 项权重与古籍口径、梅花 3 项权重与开关、周易古筮策略、AI 风格、重点模块标签与自定义经验准则增删），实时计算字段级 Diff 并前置拦截触碰古法铁律的条目。
+- **个人与管理后台双端落地**：策略演进中心新增「手动微调」子页签（支持载入历史版本/出厂默认作为参考模板，无需任何验卦记录即可「保存并立即生效」或「生成待审阅提案」，并留存可搜索可撤回提案）；管理后台「选定样本决策更新」新增「基于验卦样本分析 / 手动策略微调（免验卦样本）」双模式切换，新增 `POST /api/strategy/manual`、`POST /api/admin/strategy/manual` 及 `PUT /api/strategy/current` `recordProposal` 支持。
+- **CLI 增强（`src/cli.mjs`）**：新增 `--strategy-tune <JSON|@文件>`、`--proposals`（支持 `--search`/`--status`/`--source`/`--limit`）与 `--proposal-rollback <id>`。
+
+### Changed & Fixed — 深层模块化重构与系统隐患修复
+- **数据层与前端模块化拆分**：将 `src/db/database.mjs` 拆分为 `src/db/schema.mjs`、`src/db/strategy-repo.mjs`、`src/db/sync-repo.mjs` 与精简聚合层；将 `web/app.js` 拆分为 `web/strategy-editor.js`、`web/strategy-view.js` 与 `web/admin-view.js`（减少约 2,400 行单文件体量），并同步更新 PWA Service Worker 缓存清单至 `v8`。
+- **系统缺陷修复**：修复 SQLite `LIKE` 查询未转义 `%`/`_`/`\` 通配符的问题；修复离线引擎 `web/offline-engine.js` 策略校验与后端 `defaultMethodByMode` / 清除占类推荐 / `customGuidelines` 护栏差异；新增起卦页策略参数自动联动同步（`syncCastDefaultsFromStrategy`），手动微调或撤回后立即刷新默认真太阳时、换日口径与推荐提示；补齐 `strategy.manual_tune`、`strategy.proposal_rollback`、`admin.strategy_manual` 审计动作元数据与移动端 0 横向溢出适配。
+
+---
+
 ## [1.0.0] - 企业级全栈交付版
 
 ### Added — 企业级服务端安全加固、运维探针与生产部署

@@ -7,7 +7,9 @@ import { encodeSyncBatches } from './sync-batches.mjs';
 
 import {
   computeOfflineStatisticalProposal,
-  DEFAULT_STRATEGY_CONFIG
+  computeStrategyDiff,
+  DEFAULT_STRATEGY_CONFIG,
+  validateAndClampStrategyPatch
 } from './offline-engine.js';
 
 export const IDB_NAME = 'yijing_divination_local_v1';
@@ -637,16 +639,173 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     return { deleted: true };
   };
 
-  const listOptimizations = async () => {
-    const rows = await getAll('optimizations');
-    return rows.sort((a, b) => Number(b.id) - Number(a.id));
+  const queryOptimizations = async ({ search = '', status = '', analyzerMode = '' } = {}) => {
+    const all = (await getAll('optimizations')).sort((a, b) => Number(b.id) - Number(a.id));
+    const statusCounts = { all: all.length, proposed: 0, applied: 0, rolled_back: 0, rejected: 0 };
+    for (const r of all) {
+      if (r.status in statusCounts) statusCounts[r.status] += 1;
+    }
+    const cleanStatus = String(status || '').trim();
+    const cleanMode = String(analyzerMode || '').trim();
+    const rawSearch = String(search || '').trim();
+    const kw = rawSearch.toLowerCase();
+    const idMatch = rawSearch.match(/^#?(\d+)$/);
+
+    const items = all.filter((run) => {
+      if (cleanStatus && run.status !== cleanStatus) return false;
+      if (cleanMode && run.analyzerMode !== cleanMode) return false;
+      if (kw) {
+        if (idMatch && Number(run.id) === Number(idMatch[1])) return true;
+        const hay = `${run.id} ${run.diagnosisMarkdown || ''} ${run.rationale || ''} ${run.metrics?.changeSummary || ''} ${JSON.stringify(run.diff || [])} ${(run.evidenceChartIds || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+    return { items, total: items.length, statusCounts };
+  };
+
+  const listOptimizations = async (filters) => {
+    const res = await queryOptimizations(filters);
+    return res.items;
+  };
+
+  const updateCurrentStrategy = async ({
+    patch,
+    config,
+    name = '',
+    changeSummary = '',
+    rationale = '',
+    recordProposal = false
+  } = {}) => {
+    const current = await getActiveStrategy();
+    const validated = validateAndClampStrategyPatch(current?.config || DEFAULT_STRATEGY_CONFIG, patch || config || {});
+    const diff = computeStrategyDiff(current?.config || DEFAULT_STRATEGY_CONFIG, validated.config);
+    if (!diff.length) {
+      return {
+        strategy: current,
+        run: null,
+        diff,
+        warnings: validated.warnings,
+        clampedFields: validated.clampedFields,
+        unchanged: true,
+        versions: await listStrategies()
+      };
+    }
+    const versionsBefore = await listStrategies();
+    const nextVer = versionsBefore.reduce((m, s) => Math.max(m, Number(s.version || 0)), 0) + 1;
+    const summaryText = String(changeSummary || '').trim() || `手动微调 ${diff.length} 项策略参数`;
+    const rationaleText = String(rationale || '').trim() || '用户自主手动微调策略参数（离线本地生效）。';
+    const created = await createStrategyVersion({
+      name: String(name || '').trim() || `手工微调策略 v${nextVer}`,
+      config: validated.config,
+      changeSummary: summaryText,
+      rationale: rationaleText,
+      evidenceChartIds: [],
+      createdBy: 'user-manual',
+      parentVersionId: current?.id ?? null,
+      activate: true
+    });
+    let run = null;
+    if (recordProposal) {
+      const now = new Date().toISOString();
+      const runId = await addRecord('optimizations', {
+        triggerType: 'manual_tune',
+        analyzerMode: 'manual',
+        sampleCount: 0,
+        metrics: { changeSummary: summaryText, customName: created.name, warnings: validated.warnings },
+        diagnosisMarkdown: `## 个人手动策略微调（v${current?.version || 1} → v${created.version}）\n\n- **变更项数**：${diff.length} 项\n- **调整说明**：${rationaleText}`,
+        proposedConfig: validated.config,
+        diff,
+        rationale: rationaleText,
+        evidenceChartIds: [],
+        appliedStrategyId: created.id,
+        status: 'applied',
+        createdAt: now,
+        resolvedAt: now
+      });
+      run = await getByKey('optimizations', runId);
+    }
+    return {
+      strategy: created,
+      run,
+      diff,
+      warnings: validated.warnings,
+      clampedFields: validated.clampedFields,
+      unchanged: false,
+      versions: await listStrategies()
+    };
+  };
+
+  const createManualLocalProposal = async ({
+    patch,
+    config,
+    name = '',
+    changeSummary = '',
+    rationale = '',
+    apply = false
+  } = {}) => {
+    const current = await getActiveStrategy();
+    const validated = validateAndClampStrategyPatch(current?.config || DEFAULT_STRATEGY_CONFIG, patch || config || {});
+    const diff = computeStrategyDiff(current?.config || DEFAULT_STRATEGY_CONFIG, validated.config);
+    if (!diff.length) {
+      return {
+        ok: false,
+        unchanged: true,
+        message: '所调整参数与当前生效策略一致，未产生实质变更。',
+        run: null,
+        appliedStrategy: null,
+        diff: [],
+        warnings: validated.warnings,
+        clampedFields: validated.clampedFields
+      };
+    }
+    const now = new Date().toISOString();
+    const customName = String(name || '').trim().slice(0, 80);
+    const summaryText = String(changeSummary || '').trim() || `手动微调 ${diff.length} 项策略参数`;
+    const rationaleText = String(rationale || '').trim() || '用户自主手动微调策略参数（无需验卦结果）。';
+    const runId = await addRecord('optimizations', {
+      triggerType: 'manual_tune',
+      analyzerMode: 'manual',
+      sampleCount: 0,
+      metrics: { changeSummary: summaryText, customName: customName || null, warnings: validated.warnings },
+      diagnosisMarkdown: `## 个人手动策略微调提案（基线：v${current?.version || 1}）\n\n- **调整方式**：用户手动微调（独立于验卦结果）\n- **变更项数**：${diff.length} 项\n- **调整说明**：${rationaleText}`,
+      proposedConfig: validated.config,
+      diff,
+      rationale: rationaleText,
+      evidenceChartIds: [],
+      appliedStrategyId: null,
+      status: 'proposed',
+      createdAt: now,
+      resolvedAt: null
+    });
+    if (apply) {
+      const applied = await applyLocalOptimization(runId);
+      return {
+        ok: true,
+        unchanged: false,
+        run: applied.run,
+        appliedStrategy: applied.appliedStrategy,
+        diff,
+        warnings: validated.warnings,
+        clampedFields: validated.clampedFields
+      };
+    }
+    return {
+      ok: true,
+      unchanged: false,
+      run: await getByKey('optimizations', runId),
+      appliedStrategy: null,
+      diff,
+      warnings: validated.warnings,
+      clampedFields: validated.clampedFields
+    };
   };
 
   const runLocalOptimization = async ({ apply = false, focusNote = '' } = {}) => {
     const [currentStrategy, analytics] = await Promise.all([getActiveStrategy(), getAnalytics()]);
     const cases = analytics.recentVerifiedCases || [];
     if (!cases.length) {
-      return { ok: false, needsFeedback: true, message: '尚无已验卦记录，请先在「卦簿与验卦」记录至少 1 条验卦反馈。' };
+      return { ok: false, needsFeedback: true, message: '尚无已验卦记录，请先在「卦簿与验卦」记录至少 1 条验卦反馈，或直接切换至「手动微调」自主调参。' };
     }
     const proposal = computeOfflineStatisticalProposal(currentStrategy, analytics, cases);
     const now = new Date().toISOString();
@@ -659,6 +818,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
         rationale: focusNote ? `${proposal.rationale}（关注：${focusNote}）` : proposal.rationale,
         evidenceChartIds: proposal.evidenceChartIds,
         createdBy: 'statistical-offline',
+        parentVersionId: currentStrategy?.id ?? null,
         activate: true
       });
     }
@@ -666,7 +826,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
       triggerType: 'manual',
       analyzerMode: 'statistical',
       sampleCount: cases.length,
-      metrics: { warnings: proposal.warnings },
+      metrics: { warnings: proposal.warnings, changeSummary: proposal.changeSummary },
       diagnosisMarkdown: proposal.diagnosisMarkdown,
       proposedConfig: proposal.proposedConfig,
       diff: proposal.diff,
@@ -684,23 +844,57 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
   const applyLocalOptimization = async (runId) => {
     const run = await getByKey('optimizations', Number(runId));
     if (!run) throw new Error(`未找到优化提案 #${runId}`);
+    if (run.status === 'rolled_back') throw new Error('该提案已撤回，请重新生成提案');
+    if (run.status === 'rejected') throw new Error('该提案已驳回，无法采纳');
+    if (run.status === 'applied' && run.appliedStrategyId) {
+      return { ok: true, run, appliedStrategy: await getByKey('strategies', Number(run.appliedStrategyId)) };
+    }
     const current = await getActiveStrategy();
+    const isManual = run.analyzerMode === 'manual';
+    const customName = String(run.metrics?.customName || '').trim();
     const strat = await createStrategyVersion({
-      name: `离线采纳策略 v${(current?.version || 1) + 1}`,
+      name: customName || `${isManual ? '手动微调策略' : '离线采纳策略'} v${(current?.version || 1) + 1}`,
       config: run.proposedConfig,
-      changeSummary: `采纳离线优化提案 #${run.id}`,
+      changeSummary: run.metrics?.changeSummary || `采纳优化提案 #${run.id}`,
       rationale: run.rationale,
       evidenceChartIds: run.evidenceChartIds,
-      createdBy: 'statistical-offline',
+      createdBy: isManual ? 'user-manual' : 'statistical-offline',
+      parentVersionId: current?.id ?? null,
       activate: true
     });
-    await putRecord('optimizations', { ...run, status: 'applied', appliedStrategyId: strat.id, resolvedAt: new Date().toISOString() });
-    return { ok: true, appliedStrategy: strat, strategy: strat };
+    const updatedRun = { ...run, status: 'applied', appliedStrategyId: strat.id, resolvedAt: new Date().toISOString() };
+    await putRecord('optimizations', updatedRun);
+    return { ok: true, run: updatedRun, appliedStrategy: strat, strategy: strat };
+  };
+
+  const rollbackLocalOptimization = async (runId) => {
+    const run = await getByKey('optimizations', Number(runId));
+    if (!run) throw new Error(`未找到优化提案 #${runId}`);
+    if (run.status === 'rolled_back') {
+      return { ok: true, run, changed: false, activeStrategy: await getActiveStrategy(), versions: await listStrategies() };
+    }
+    if (run.status !== 'applied') {
+      throw new Error('仅已采纳生效的提案可以撤回');
+    }
+    const active = await getActiveStrategy();
+    const applied = run.appliedStrategyId ? await getByKey('strategies', Number(run.appliedStrategyId)) : null;
+    const previous = applied?.parentVersionId ? await getByKey('strategies', Number(applied.parentVersionId)) : null;
+    if (!applied || !previous || Number(active?.id) !== Number(applied.id)) {
+      const err = new Error(`当前已切换为策略 v${active?.version ?? '?'}，不再是提案 #${run.id} 生效的 v${applied?.version ?? '?'}；请前往「策略版本」确认或手动回滚`);
+      err.status = 409;
+      throw err;
+    }
+    const restored = await activateStrategyVersion(previous.id);
+    const updatedRun = { ...run, status: 'rolled_back', resolvedAt: new Date().toISOString() };
+    await putRecord('optimizations', updatedRun);
+    return { ok: true, run: updatedRun, changed: true, activeStrategy: restored, restoredStrategy: restored, versions: await listStrategies() };
   };
 
   const rejectLocalOptimization = async (runId) => {
     const run = await getByKey('optimizations', Number(runId));
     if (!run) throw new Error(`未找到优化提案 #${runId}`);
+    if (run.status === 'rolled_back') throw new Error('该提案已撤回，无法驳回');
+    if (run.status === 'applied') throw new Error('该提案已采纳生效，请使用撤回功能');
     await putRecord('optimizations', { ...run, status: 'rejected', resolvedAt: new Date().toISOString() });
     return { ok: true };
   };
@@ -988,9 +1182,13 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     getActiveStrategy,
     createStrategyVersion,
     activateStrategyVersion,
+    updateCurrentStrategy,
+    queryOptimizations,
     listOptimizations,
+    createManualLocalProposal,
     runLocalOptimization,
     applyLocalOptimization,
+    rollbackLocalOptimization,
     rejectLocalOptimization,
     exportAllForSync,
     applyRemoteSyncChanges,

@@ -46,8 +46,11 @@ import { interpretReading } from './ai/interpreter.mjs';
 import {
   applyAdminOptimizationProposal,
   applyOptimizationProposal,
+  createManualStrategyProposal,
   rejectAdminOptimizationProposal,
   rejectOptimizationProposal,
+  rollbackOptimizationProposal,
+  runAdminManualStrategyDecision,
   runAdminTargetedOptimization,
   runStrategyOptimization
 } from './ai/optimizer.mjs';
@@ -1351,12 +1354,46 @@ export function createAppServer(options = {}) {
           parentVersionId: current.id,
           activate: true
         });
+        let proposalRun = null;
+        if (body.recordProposal === true) {
+          proposalRun = scopedDb.createOptimizationRun({
+            triggerType: 'manual_tune',
+            analyzerMode: 'manual',
+            scopeType: 'self',
+            sampleCount: 0,
+            metrics: {
+              changeSummary: created.changeSummary,
+              customName: created.name,
+              warnings: validated.warnings,
+              clampedFields: validated.clampedFields,
+              baseStrategyVersion: current.version
+            },
+            diagnosisMarkdown: `## 个人手动策略微调（v${current.version} → v${created.version}）\n\n- **变更项数**：${diff.length} 项\n- **调整说明**：${created.rationale}`,
+            proposedConfig: validated.config,
+            diff,
+            rationale: created.rationale,
+            evidenceChartIds: created.evidenceChartIds,
+            appliedStrategyId: created.id,
+            status: 'applied',
+            resolvedAt: new Date().toISOString()
+          });
+        }
+        if (authUser) {
+          writeAudit({
+            action: 'strategy.manual_tune',
+            targetType: 'strategy',
+            targetId: String(created.id),
+            detail: { version: created.version, diffCount: diff.length, proposalId: proposalRun?.id ?? null }
+          });
+        }
         replyJson(200, {
           strategy: created,
+          run: proposalRun,
           diff,
           warnings: validated.warnings,
           clampedFields: validated.clampedFields,
-          unchanged: false
+          unchanged: false,
+          versions: scopedDb.listStrategies()
         });
         return;
       }
@@ -1373,9 +1410,35 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'GET' && pathname === '/api/strategy/optimizations') {
-        const limit = url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 30;
-        const items = scopedDb.listOptimizationRuns(limit);
-        replyJson(200, { items, runs: items });
+        const result = scopedDb.queryOptimizationRuns({
+          search: url.searchParams.get('search') || '',
+          status: url.searchParams.get('status') || '',
+          analyzerMode: url.searchParams.get('analyzerMode') || '',
+          limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 50,
+          offset: url.searchParams.get('offset') ? Number(url.searchParams.get('offset')) : 0
+        });
+        replyJson(200, { items: result.items, runs: result.items, total: result.total, statusCounts: result.statusCounts });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/strategy/manual') {
+        const body = await parseJsonBody();
+        const result = createManualStrategyProposal(scopedDb, {
+          patch: body.patch,
+          config: body.config,
+          name: body.name || '',
+          changeSummary: body.changeSummary || '',
+          rationale: body.rationale || '',
+          apply: Boolean(body.apply)
+        });
+        if (authUser && result.ok) {
+          writeAudit({
+            action: 'strategy.manual_tune',
+            targetType: 'optimization_run',
+            targetId: result.run ? String(result.run.id) : null,
+            detail: { apply: Boolean(body.apply), diffCount: result.diff.length }
+          });
+        }
+        replyJson(200, { ...result, versions: scopedDb.listStrategies() });
         return;
       }
       if (method === 'POST' && pathname === '/api/strategy/optimize') {
@@ -1394,6 +1457,21 @@ export function createAppServer(options = {}) {
       if (method === 'POST' && optApplyMatch) {
         const result = applyOptimizationProposal(scopedDb, Number(optApplyMatch[1]));
         replyJson(200, { ...result, versions: scopedDb.listStrategies() });
+        return;
+      }
+      const optRollbackMatch = pathname.match(/^\/api\/strategy\/optimizations\/(\d+)\/rollback$/);
+      if (method === 'POST' && optRollbackMatch) {
+        const runId = Number(optRollbackMatch[1]);
+        const result = rollbackOptimizationProposal(scopedDb, runId);
+        if (authUser && result.changed) {
+          writeAudit({
+            action: 'strategy.proposal_rollback',
+            targetType: 'optimization_run',
+            targetId: String(runId),
+            detail: { restoredVersion: result.activeStrategy?.version ?? null }
+          });
+        }
+        replyJson(200, { ok: true, ...result });
         return;
       }
       const optRejectMatch = pathname.match(/^\/api\/strategy\/optimizations\/(\d+)\/reject$/);
@@ -1776,9 +1854,61 @@ export function createAppServer(options = {}) {
           }
         }
         if (method === 'GET' && pathname === '/api/admin/strategy/optimizations') {
-          const limit = url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 50;
-          const items = db.listAdminOptimizationRuns(limit);
-          replyJson(200, { items, runs: items, globalStrategy: db.getGlobalDefaultStrategy() });
+          const result = db.queryAdminOptimizationRuns({
+            search: url.searchParams.get('search') || '',
+            status: url.searchParams.get('status') || '',
+            targetScope: url.searchParams.get('targetScope') || '',
+            analyzerMode: url.searchParams.get('analyzerMode') || '',
+            limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 50,
+            offset: url.searchParams.get('offset') ? Number(url.searchParams.get('offset')) : 0
+          });
+          replyJson(200, {
+            items: result.items,
+            runs: result.items,
+            total: result.total,
+            statusCounts: result.statusCounts,
+            globalStrategy: db.getGlobalDefaultStrategy()
+          });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/admin/strategy/manual') {
+          const body = await parseJsonBody();
+          const result = runAdminManualStrategyDecision(db, {
+            adminUserId: authUser.id,
+            userIds: body.userIds,
+            targetScope: body.targetScope || 'global_default',
+            patch: body.patch,
+            config: body.config,
+            name: body.name || '',
+            changeSummary: body.changeSummary || '',
+            rationale: body.rationale || '',
+            apply: Boolean(body.apply)
+          });
+          if (result.ok) {
+            writeAudit({
+              action: 'admin.strategy_manual',
+              targetType: 'optimization_run',
+              targetId: result.run ? String(result.run.id) : null,
+              detail: {
+                targetScope: body.targetScope || 'global_default',
+                apply: Boolean(body.apply),
+                diffCount: result.diff.length
+              }
+            });
+            if (body.apply && result.appliedResult) {
+              writeAudit({
+                action: 'admin.strategy_apply',
+                targetType: 'optimization_run',
+                targetId: result.run ? String(result.run.id) : null,
+                detail: {
+                  targetScope: result.appliedResult.targetScope,
+                  affectedUserCount: result.appliedResult.affectedUserCount,
+                  source: 'manual'
+                }
+              });
+            }
+          }
+          replyJson(200, { ...result, globalStrategy: db.getGlobalDefaultStrategy() });
           return;
         }
         if (method === 'POST' && pathname === '/api/admin/strategy/optimize') {
@@ -1936,7 +2066,11 @@ export function createAppServer(options = {}) {
               : (msg.includes('请先登录') || msg.includes('会话已过期') ? 401 : 400))));
       if (!res.headersSent) {
         const extra = status === 413 ? { Connection: 'close' } : {};
-        const errPayload = err.code ? { error: msg, code: err.code } : { error: msg };
+        const errPayload = {
+          error: msg,
+          ...(err.code ? { code: err.code } : {}),
+          ...(Array.isArray(err.conflicts) && err.conflicts.length ? { conflicts: err.conflicts } : {})
+        };
         replyJson(status, errPayload, extra);
       } else if (!res.writableEnded) {
         res.end();
