@@ -378,7 +378,10 @@ test('门禁3A：CI/CD 流水线、根脚本、.gitignore 与前端原生菜单�
     '--node-dir',
     'build-android:',
     'build-skill:',
-    'SHA256SUMS.txt'
+    'SHA256SUMS.txt',
+    'releases/generate-notes',
+    'generated_notes',
+    '本次更新'
   ]) {
     assert.ok(releaseYml.includes(token), `release.yml 缺少必需发行配置：${token}`);
   }
