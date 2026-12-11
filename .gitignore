@@ -45,3 +45,4 @@ task-*/
 Thumbs.db
 *.log
 node_modules/
+CLAUDE.md

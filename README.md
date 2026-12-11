@@ -91,11 +91,8 @@
 </picture>
 </div>
 
-c c c
-- **管理后台**：RBAC、用户审核、邀请码、封禁与强踢会话；操作审计带来源 IP 和 `X-Request-Id`；全站备份自动脱敏。
+- **管理后台**：用户审核、邀请码、封禁与强踢会话；操作审计带来源 IP 和 `X-Request-Id`；全站备份自动脱敏。
 - **工程**：主程序没有 npm 依赖；镜像非 root 并带健康探针，Compose 额外启用只读根文件系统、`cap_drop: ALL`；CI 覆盖 Linux / Windows / macOS / Android。
-
-规则出处和公式推导见 [研究文档](research/classical-books-and-rules.md)。
 
 <details>
 <summary><strong>展开看每项能力的具体实现</strong></summary>
@@ -115,13 +112,6 @@ c c c
 
 </details>
 
-<div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cards/stats-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/cards/stats-light.svg" />
-  <img alt="项目概览：零 npm 依赖、15 项自检、384 爻内置、6 个古例回归；技术栈 Node 24、SQLite、Tauri 2、Docker、Android、node:test" src="docs/assets/cards/stats-light.svg" width="100%" />
-</picture>
-</div>
 
 规则出处和公式推导见 [研究文档](research/classical-books-and-rules.md)。
 
@@ -137,7 +127,7 @@ c c c
     <td width="50%" valign="top">
       <h3>本地运行</h3>
       <p><code>npm start</code></p>
-      <p>打开 <code>http://127.0.0.1:3864</code>。主程序不需要 <code>npm install</code>，数据写入 <code>data/yijing.db</code>。</p>
+      <p>打开 <code>http://127.0.0.1:3864</code>，数据写入 <code>data/yijing.db</code>。</p>
     </td>
     <td width="50%" valign="top">
       <h3>Docker</h3>
@@ -159,14 +149,14 @@ c c c
   </tr>
 </table>
 
-手写克隆命令：
+源码运行：
 
 ```sh
 git clone https://github.com/Stardustll/yijing-divination.git
 cd yijing-divination && npm start
 ```
 
-Compose 默认把端口发布到 `127.0.0.1`，只有本机能访问。需要局域网访问时，在 `.env` 里把 `HOST` 改成 `0.0.0.0` 再重建容器。
+Compose 默认把端口发布到 `127.0.0.1`，只有本机能访问。按需求在 `.env` 里把 `HOST` 改成 `0.0.0.0` 再重建容器。
 
 ### 环境变量
 
@@ -182,9 +172,9 @@ Docker 部署常用这几个，其余都有默认值：
 
 限流、CORS、运行模式等变量见 [docs/usage.md](docs/usage.md#env)。
 
-> 自动生成的主密钥保存在数据库同目录（Docker 为 `/data/.yijing-keyring.key`），备份时要和数据库一起保留。丢了它，已加密的 AI Key 就解不开了。
+> 自动生成的主密钥保存在数据库同目录（Docker 为 `/data/.yijing-keyring.key`），备份时要和数据库一起保留。弄丢了的话，已加密的 AI Key 就解不开了。
 
-> 跨端同步会把 AI 配置和 API Key 一起发到你的服务器，公网部署请务必走 HTTPS。
+> 跨端同步会把 AI 配置和 API Key 一起发到服务器，公网部署请务必走 HTTPS。
 
 ---
 
