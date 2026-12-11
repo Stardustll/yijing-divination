@@ -96,10 +96,10 @@ jobs:
         working-directory: yijing-divination
         run: npm run selfcheck
 
-      - name: Bundle standalone portable Skill
+      - name: Check committed Skill bundle
         if: runner.os == 'Linux'
         working-directory: yijing-divination
-        run: npm run bundle-skill
+        run: npm run check:skill-bundle
 
       - name: Verify isolated Skill copy selfcheck
         if: runner.os == 'Linux'

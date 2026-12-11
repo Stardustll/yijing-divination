@@ -13,6 +13,7 @@
     "test:platform": "node --test --test-timeout=120000 tests/desktop-tauri.test.mjs tests/http-api.test.mjs tests/desktop-sync-owner.test.mjs tests/client-server-settings.test.mjs tests/meihua-zhouyi-cli.test.mjs tests/release-policy.test.mjs",
     "selfcheck": "node src/cli.mjs --selfcheck",
     "bundle-skill": "node skill/scripts/bundle-skill.mjs",
+    "check:skill-bundle": "node packaging/scripts/check-skill-bundle.mjs",
     "build:skill": "node skill/scripts/bundle-skill.mjs",
     "desktop": "node packaging/desktop/launcher.mjs",
     "desktop:tauri:install": "npm --prefix packaging/tauri install",

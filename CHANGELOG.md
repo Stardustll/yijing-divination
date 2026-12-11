@@ -18,6 +18,8 @@
 - 两端 `updatedAt` 相同的配置也会按明文比对补齐 Key，AI 配置改为全量导出，升级后已有配置能自动同步。
 - `/api/sync/merge` 只接受 Bearer 令牌并返回 `Cache-Control: no-store`；公网同步强制 HTTPS，本机与内网地址可用 HTTP。
 - `--sync-ai-keys` 与 `syncAiKeys` 字段保留兼容，但不再控制是否传输。
+- 新增 `npm run check:skill-bundle`：重新打包便携 Skill 后校验 `dist` 与 `src` 一致，CI 用它防止旧包进入发行。
+- 补充同步仓储的 Key 合并测试与浏览器同步契约测试（Bearer、`persistApiKeys`、公网 HTTP 拒绝）。
 
 ### 修复与重构
 

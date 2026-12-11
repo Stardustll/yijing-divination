@@ -53,9 +53,11 @@
 npm test
 npm run selfcheck
 
-npm run bundle-skill
+npm run check:skill-bundle
 node dist/yijing-divination-skill/scripts/divine.mjs --selfcheck
 ```
+
+`check:skill-bundle` 会重新打包并检查 `dist` 是否有未提交差异；有差异就按提示提交，别把旧包带进发行。
 
 改了 Tauri 桌面壳再加：
 
