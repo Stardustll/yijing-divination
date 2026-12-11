@@ -11,6 +11,7 @@ import {
 } from './hexagram-svg.js';
 import {
   createLocalDataClient,
+  fetchRemoteSyncSnapshot,
   loadStoragePrefs,
   normalizeServerUrl,
   probeServerHealth,
@@ -18,6 +19,7 @@ import {
   STORAGE_PREFS_KEY,
   syncWithAccountServer
 } from './local-store.js';
+import { bumpAllSyncRecords, bumpSyncSnapshot, filterSyncSnapshot, findSyncConflicts, mergeSyncConflicts, pickSyncSnapshot } from './sync-batches.mjs';
 import {
   buildOfflineLocalInterpretation,
   castOfflineSingleStep,
@@ -2563,6 +2565,28 @@ export function setAuthFormMode(mode) {
 }
 
 /**
+ * 登录合并前让用户在云端版本与本机版本之间做一次性选择。
+ *
+ * @param {{ total: number, byEntity: Record<string, number> }} conflicts 冲突统计
+ * @returns {Promise<'local'|'cloud'>} local 表示保留本机，cloud 表示保留云端
+ */
+async function promptSyncConflicts(conflicts) {
+  const labels = { readings: '卦录', verifications: '验卦', aiConfigs: 'AI 配置' };
+  const parts = Object.entries(conflicts.byEntity || {})
+    .filter(([, count]) => count > 0)
+    .map(([entity, count]) => `${labels[entity] || entity} ${count} 条`);
+  const keepLocal = await showAppConfirm({
+    title: '检测到本机与云端数据冲突',
+    message: `共 ${conflicts.total} 条记录两边内容不同：${parts.join('、')}。`,
+    detail: '选择「保留本机」会把本机版本上传并覆盖云端；选择「保留云端」会以云端版本覆盖本机。未冲突的记录会正常合并。',
+    confirmText: '保留本机',
+    cancelText: '保留云端',
+    danger: true
+  });
+  return keepLocal ? 'local' : 'cloud';
+}
+
+/**
  * 处理账号登录或动态策略注册提交（支持邀请码、注册备注、待审核回执与账户审核/禁用状态精确提示）。
  * @param {Event} evt - 表单提交事件。
  * @returns {Promise<void>}
@@ -2574,7 +2598,6 @@ export async function handleAuthSubmit(evt) {
   const msgEl = document.getElementById('auth-form-msg');
   const password = document.getElementById('auth-password').value;
   const passwordConfirm = document.getElementById('auth-password-confirm').value;
-  const claimLocalData = document.getElementById('auth-claim-local').checked;
   const isReg = state.authMode === 'register';
 
   const account = document.getElementById('auth-account').value.trim();
@@ -2641,7 +2664,8 @@ export async function handleAuthSubmit(evt) {
     if (isDesktop && cloudUrl) {
       const res = await apiJson('/api/sync/connect', {
         remoteUrl: cloudUrl,
-        claimLocalData,
+        claimLocalData: true,
+        preview: true,
         mode: state.authMode,
         account: isReg ? undefined : account,
         username: isReg ? username : undefined,
@@ -2655,11 +2679,27 @@ export async function handleAuthSubmit(evt) {
       if (res.pendingApproval) {
         pendingResult = res;
       } else {
-        if (!res.sync?.connected || !res.sync.user?.id || !res.sync.remoteUrl || !res.serverTime) {
+        if (!res.sync?.connected || !res.sync.user?.id || !res.sync.remoteUrl) {
           throw new Error('桌面同步未返回有效的账号绑定回执');
         }
-        const syncedAt = res.serverTime;
-        state.serverSyncState = res.sync;
+        let conflictPolicy = null;
+        let conflictKeys = null;
+        try {
+          const preview = await apiJson('/api/sync/preview', {}, 'POST');
+          if (preview?.conflicts?.total > 0) {
+            conflictPolicy = await promptSyncConflicts(preview.conflicts);
+            conflictKeys = preview.conflicts.keys;
+          }
+        } catch {
+          // 预览不可用时按常规增量同步
+        }
+        const runRes = await apiJson('/api/sync/run', {
+          conflictPolicy: conflictPolicy || undefined,
+          conflictKeys: conflictKeys || undefined
+        }, 'POST');
+        if (!runRes?.ok || !runRes.serverTime) throw new Error('首次同步未完成，请稍后重试');
+        const syncedAt = runRes.serverTime;
+        state.serverSyncState = runRes.sync || res.sync;
         const accountServer = res.sync.remoteUrl;
         const user = res.sync.user;
         state.localClient = createLocalDataClient(accountServer, user.id);
@@ -2670,7 +2710,7 @@ export async function handleAuthSubmit(evt) {
           lastSyncedAt: syncedAt,
           pendingSyncCount: 0
         });
-        showToast('已登录并开启云端无感自动同步');
+        showToast(conflictPolicy ? '已登录并按你的选择合并云端与本机数据' : '已登录并开启云端无感自动同步');
       }
     } else {
       const base = state.backendAvailable ? '' : cloudUrl;
@@ -2683,9 +2723,8 @@ export async function handleAuthSubmit(evt) {
             password,
             inviteCode: inviteCode || undefined,
             registerNote: registerNote || undefined,
-            claimLocalData: isDesktop ? claimLocalData : false
           }
-        : { account, password, claimLocalData: isDesktop ? claimLocalData : false };
+        : { account, password };
       const res = await apiJson(endpoint, body, 'POST', { token: '' });
 
       if (res.pendingApproval) {
@@ -2696,21 +2735,66 @@ export async function handleAuthSubmit(evt) {
         if (!token || !user?.id) throw new Error('登录服务未返回有效会话');
         const accountServer = base || window.location.origin;
         state.localClient = createLocalDataClient(accountServer, user.id);
-        state.storagePrefs = saveStoragePrefs({ token, user, accountServer, pendingSyncCount: 0, lastSyncedAt: '', keyBackfillDone: false, aiConfigsSyncedAt: '' });
+        const prevPrefs = loadStoragePrefs();
+        const sameAccount = prevPrefs.user?.id === user.id
+          && normalizeServerUrl(prevPrefs.accountServer) === normalizeServerUrl(accountServer);
+        state.storagePrefs = saveStoragePrefs({
+          token,
+          user,
+          accountServer,
+          pendingSyncCount: 0,
+          lastSyncedAt: sameAccount ? prevPrefs.lastSyncedAt : '',
+          keyBackfillDone: sameAccount ? prevPrefs.keyBackfillDone : false,
+          aiConfigsSyncedAt: sameAccount ? prevPrefs.aiConfigsSyncedAt : ''
+        });
 
         let syncNote = '';
         if (!isDesktop) {
-          if (claimLocalData) {
-            const guest = await createLocalDataClient().exportAllForSync();
-            await state.localClient.applyRemoteSyncChanges(guest);
+          const guest = await createLocalDataClient().exportAllForSync({ fullAiConfigs: true });
+          const accountSnapshot = await state.localClient.exportAllForSync({ fullAiConfigs: true });
+          const hasLocalData = [guest, accountSnapshot]
+            .some((snapshot) => Object.values(snapshot).some((items) => Array.isArray(items) && items.length > 0));
+          let syncConflictPolicy = null;
+          let syncConflictKeys = null;
+          if (hasLocalData) {
+            let guestMerge = guest;
+            let bumpGuestRecords = false;
+            try {
+              const remote = await fetchRemoteSyncSnapshot({ serverUrl: base, token });
+              bumpGuestRecords = true;
+              const ignoreMissingLocalApiKey = !isBrowserStorageMode();
+              const guestConflicts = findSyncConflicts(guest, remote, { ignoreMissingLocalApiKey });
+              const accountConflicts = findSyncConflicts(accountSnapshot, remote, { ignoreMissingLocalApiKey });
+              const conflicts = mergeSyncConflicts(guestConflicts, accountConflicts);
+              if (conflicts.total > 0) {
+                syncConflictPolicy = await promptSyncConflicts(conflicts);
+                syncConflictKeys = conflicts.keys;
+                if (syncConflictPolicy === 'cloud') {
+                  guestMerge = filterSyncSnapshot(guest, guestConflicts);
+                } else {
+                  guestMerge = bumpSyncSnapshot(guest, guestConflicts);
+                  const accountPick = pickSyncSnapshot(accountSnapshot, accountConflicts);
+                  if (Object.values(accountPick).some((items) => Array.isArray(items) && items.length > 0)) {
+                    await state.localClient.applyRemoteSyncChanges(bumpSyncSnapshot(accountPick, accountConflicts));
+                  }
+                }
+              }
+            } catch {
+              // 云端快照不可用时按常规 LWW 合并
+            }
+            await state.localClient.applyRemoteSyncChanges(bumpGuestRecords ? bumpAllSyncRecords(guestMerge) : guestMerge);
           }
           const synced = await syncWithAccountServer({
             localClient: state.localClient,
             serverUrl: base,
             token,
+            since: state.storagePrefs.lastSyncedAt,
+            pullSince: state.storagePrefs.lastSyncedAt,
             persistApiKeys: isBrowserStorageMode(),
             keyBackfill: !state.storagePrefs.keyBackfillDone,
-            aiConfigsSince: state.storagePrefs.aiConfigsSyncedAt
+            aiConfigsSince: state.storagePrefs.aiConfigsSyncedAt,
+            conflictPolicy: syncConflictPolicy,
+            conflictKeys: syncConflictKeys
           });
           if (state.storagePrefs.token === token) {
             state.storagePrefs.lastSyncedAt = synced.serverTime;

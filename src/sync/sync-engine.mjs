@@ -1,4 +1,4 @@
-import { encodeSyncBatches } from '../../web/sync-batches.mjs';
+import { encodeSyncBatches, filterSyncSnapshot, findSyncConflicts } from '../../web/sync-batches.mjs';
 
 export const SYNC_PROTOCOL_VERSION = 2;
 
@@ -27,6 +27,8 @@ function isPrivateSyncHost(hostname) {
  * @param {number} [payload.protocolVersion=1] 客户端声明的同步协议版本
  * @param {string|null} [payload.since] 上次同步服务端时间戳（为空则全量下发）
  * @param {boolean} [payload.keyBackfill=false] 客户端是否要求全量补全 AI 配置的 Key
+ * @param {'local'|'cloud'} [payload.conflictPolicy] 登录合并冲突时的保留方向
+ * @param {{readings?: string[], verifications?: string[], aiConfigs?: string[]}} [payload.conflictKeys] 冲突主键
  * @param {object} [payload.items] 客户端推送的各类增量记录
  * @returns {{ ok: boolean, protocolVersion: number, clientProtocolVersion: number, serverTime: string, stats: { pushed: number, pulled: number, merged: number }, report: object, changes: object }} 合并结果、批量幂等报告与下发增量
  */
@@ -41,7 +43,10 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
   const incoming = payload.items && typeof payload.items === 'object' ? payload.items : {};
 
   const keyBackfill = payload.keyBackfill === true;
-  const applyResult = db.applySyncRecords(ownerId, incoming);
+  const conflictPolicy = payload.conflictPolicy === 'local' || payload.conflictPolicy === 'cloud' ? payload.conflictPolicy : null;
+  const conflictKeys = payload.conflictKeys && typeof payload.conflictKeys === 'object' ? payload.conflictKeys : null;
+  const incomingForApply = conflictPolicy === 'cloud' && conflictKeys ? filterSyncSnapshot(incoming, conflictKeys) : incoming;
+  const applyResult = db.applySyncRecords(ownerId, incomingForApply, { forceKeys: conflictPolicy === 'local' ? conflictKeys : null });
   const serverTime = db.nextTimestamp();
   const snapshot = db.exportSyncSnapshot(ownerId, since, { fullAiConfigs: keyBackfill });
 
@@ -77,6 +82,25 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
     strategies: snapshot.strategies.filter((s) => !applyResult.acceptedKeys.strategies.has(s.version) && !applyResult.unchangedKeys.strategies.has(s.version)),
     aiConfigs: snapshot.aiConfigs.filter((c) => !applyResult.acceptedKeys.aiConfigs.has(c.name) && !applyResult.unchangedKeys.aiConfigs.has(c.name))
   };
+
+  if (conflictPolicy === 'cloud' && conflictKeys) {
+    const full = db.exportSyncSnapshot(ownerId, null);
+    const appendConflict = (entity, keyFn) => {
+      const keySet = new Set((conflictKeys[entity] || []).map(String));
+      if (!keySet.size) return;
+      const present = new Set(changes[entity].map((record) => String(keyFn(record))));
+      for (const record of full[entity] || []) {
+        const key = String(keyFn(record));
+        if (keySet.has(key) && !present.has(key)) {
+          changes[entity].push(record);
+          present.add(key);
+        }
+      }
+    };
+    appendConflict('readings', (r) => r.chartId);
+    appendConflict('verifications', (v) => v.chartId);
+    appendConflict('aiConfigs', (c) => c.name);
+  }
 
   const pushed = applyResult.acceptedCount;
   const pulled = changes.readings.length
@@ -146,16 +170,55 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
 }
 
 /**
+ * 读取远程账号的完整同步快照，不写入本地数据。
+ *
+ * @param {{remoteUrl: string, authToken: string}} state 已连接的同步状态
+ * @returns {Promise<object>} 云端下发的各类记录
+ */
+async function fetchRemoteSyncSnapshot(state) {
+  const remoteUrl = state.remoteUrl.replace(/\/+$/, '');
+  const res = await fetch(`${remoteUrl}/api/sync/snapshot`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${state.authToken}` },
+    redirect: 'error',
+    signal: AbortSignal.timeout(30000)
+  });
+  const text = await res.text();
+  const data = text.trim().startsWith('{') ? JSON.parse(text) : {};
+  if (!res.ok) throw new Error(data.error || `读取云端快照失败 (HTTP ${res.status})`);
+  if (data.ok !== true || !data.changes) throw new Error('云端未返回有效的同步快照');
+  return data.changes;
+}
+
+/**
+ * 登录前预检本机与云端的冲突，不写入任何数据。
+ *
+ * @param {object} localDb 本地 SQLite 数据库实例
+ * @returns {Promise<{ total: number, byEntity: Record<string, number>, keys: Record<string, string[]> }>} 冲突统计与主键
+ */
+export async function previewRemoteSync(localDb) {
+  const state = localDb.getSyncState({ includeToken: true });
+  if (!state.connected || !state.remoteUrl || !state.authToken) {
+    throw new Error('尚未连接远程账号服务器');
+  }
+  const remoteChanges = await fetchRemoteSyncSnapshot(state);
+  const localSnapshot = localDb.exportSyncSnapshot('local', null, { fullAiConfigs: true });
+  return findSyncConflicts(localSnapshot, remoteChanges);
+}
+
+/**
  * 执行本地运行版 SQLite（owner_id='local'）与已连接远程账号服务器之间的一次完整双向增量同步（协议 v2 + 指数退避重试）。
  * 首次或升级后的同步会全量补全 AI 配置 Key，完成后改回增量；针对瞬时网络抖动、HTTP 429 与 5xx 执行指数退避重试。
  *
  * @param {object} localDb 本地桌面/运行版 SQLite 数据库实例
  * @param {object} [options] 同步选项
+ * @param {'local'|'cloud'} [options.conflictPolicy] 首次登录冲突时保留本机或云端
+ * @param {{readings?: string[], verifications?: string[], aiConfigs?: string[]}} [options.conflictKeys] 冲突主键
  * @param {number} [options.maxRetries=3] 瞬时错误最大重试次数
  * @param {number} [options.baseDelayMs=300] 指数退避基础间隔毫秒数
  * @returns {Promise<{ ok: boolean, protocolVersion: number, attempts: number, remoteUrl: string, user: object, syncedAt: string, serverTime: string, stats: { pushed: number, pulled: number, merged: number }, serverStats: object, report: object|null, sync: object }>} 同步报告
  */
-export async function syncLocalDbWithRemote(localDb, { maxRetries = 3, baseDelayMs = 300 } = {}) {
+export async function syncLocalDbWithRemote(localDb, { conflictPolicy, conflictKeys, maxRetries = 3, baseDelayMs = 300 } = {}) {
   const state = localDb.getSyncState({ includeToken: true });
   if (!state.connected || !state.remoteUrl || !state.authToken) {
     throw new Error('尚未连接远程账号服务器，请先登录或注册远程同步账号');
@@ -168,11 +231,18 @@ export async function syncLocalDbWithRemote(localDb, { maxRetries = 3, baseDelay
   if (!remoteParsed || (remoteParsed.protocol !== 'https:' && !(remoteParsed.protocol === 'http:' && remotePrivate))) {
     throw new Error('同步载荷包含 API Key，公网服务器必须使用 HTTPS；本机与内网地址可用 HTTP');
   }
-  const localSnapshot = localDb.exportSyncSnapshot('local', state.lastSyncedAt, { fullAiConfigs: keyBackfill, aiConfigsSince: state.aiConfigsSyncedAt });
+  if (conflictPolicy === 'local' && conflictKeys && typeof localDb.touchSyncRecords === 'function') {
+    localDb.touchSyncRecords(conflictKeys);
+  }
+  let localSnapshot = localDb.exportSyncSnapshot('local', state.lastSyncedAt, { fullAiConfigs: keyBackfill, aiConfigsSince: state.aiConfigsSyncedAt });
+  if (conflictPolicy === 'cloud' && conflictKeys) {
+    localSnapshot = filterSyncSnapshot(localSnapshot, conflictKeys);
+  }
   const batches = encodeSyncBatches({
     protocolVersion: SYNC_PROTOCOL_VERSION,
     since: state.lastSyncedAt,
     keyBackfill,
+    ...(conflictPolicy ? { conflictPolicy, conflictKeys } : {}),
     items: localSnapshot
   });
 
@@ -245,7 +315,10 @@ export async function syncLocalDbWithRemote(localDb, { maxRetries = 3, baseDelay
     }
     const localApply = localDb.runInTransaction(() => {
       const incoming = data.strategyDeployment ? { ...data.changes, strategies: [...data.changes.strategies, data.strategyDeployment.strategy] } : data.changes;
-      const applied = localDb.applySyncRecords('local', incoming, { acceptClearReceipts: true });
+      const applied = localDb.applySyncRecords('local', incoming, {
+        acceptClearReceipts: true,
+        forceKeys: conflictPolicy === 'cloud' ? conflictKeys : null
+      });
       if (localDb.receiveStrategyDeployment('local', data.strategyDeployment)) applied.acceptedCount++;
       return applied;
     });
@@ -289,6 +362,7 @@ export async function syncLocalDbWithRemote(localDb, { maxRetries = 3, baseDelay
  * @param {string} [options.displayName] 注册昵称（可选）
  * @param {string} [options.inviteCode] 注册邀请码（可选）
  * @param {string} [options.registerNote] 注册审核申请说明（可选）
+ * @param {boolean} [options.preview=false] 只完成登录并保存连接状态，不立即同步
  * @param {boolean} [options.autoSync=true] 是否开启自动同步标记
  * @param {string} [options.deviceLabel='desktop-local-app'] 设备标识
  * @returns {Promise<object>} 连接与首次同步结果（或待审核回执）
@@ -303,6 +377,7 @@ export async function connectRemoteAccount(localDb, {
   displayName,
   inviteCode,
   registerNote,
+  preview = false,
   claimLocalData = false,
   autoSync = true,
   deviceLabel = 'desktop-local-app'
@@ -368,17 +443,31 @@ export async function connectRemoteAccount(localDb, {
     throw new Error(authData.error || `连接远程账号失败 (HTTP ${res.status})`);
   }
 
+  const previous = localDb.getSyncState({ includeToken: false });
+  const sameAccount = Boolean(previous.connected && previous.remoteUrl === cleanUrl && previous.user?.id === authData.user.id);
   localDb.setSyncState({
     remoteUrl: cleanUrl,
     user: authData.user,
     claimLocalData: claimLocalData === true,
     authToken: authData.token,
-    lastSyncedAt: null,
+    lastSyncedAt: sameAccount ? previous.lastSyncedAt : null,
     autoSync: autoSync !== false,
     syncAiKeys: true,
-    keyBackfillDone: false,
-    aiConfigsSyncedAt: ''
+    keyBackfillDone: sameAccount ? previous.keyBackfillDone : false,
+    aiConfigsSyncedAt: sameAccount ? previous.aiConfigsSyncedAt : ''
   });
+
+  if (preview) {
+    return {
+      ok: true,
+      connected: true,
+      preview: true,
+      protocolVersion: SYNC_PROTOCOL_VERSION,
+      remoteUrl: cleanUrl,
+      user: authData.user,
+      sync: localDb.getSyncState()
+    };
+  }
 
   const syncResult = await syncLocalDbWithRemote(localDb);
   return {

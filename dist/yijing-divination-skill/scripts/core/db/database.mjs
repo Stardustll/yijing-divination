@@ -1774,7 +1774,8 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     setSyncState,
     clearSyncState,
     exportSyncSnapshot,
-    applySyncRecords
+    applySyncRecords,
+    touchSyncRecords
   } = createSyncRepo({
     sqlite,
     runInTransaction,
@@ -2841,6 +2842,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     clearSyncState,
     exportSyncSnapshot,
     applySyncRecords,
+    touchSyncRecords,
     recordAuditLog,
     listAuditLogs,
     exportAccountBundle,

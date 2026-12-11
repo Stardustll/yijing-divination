@@ -43,7 +43,7 @@
    & $adb -s $device shell am start -W -n com.yijing.divination.debug/com.yijing.divination.MainActivity
    ```
 
-5. 撤销转发（`adb -s SERIAL reverse --remove tcp:3864`），创建一条有唯一标题的访客卦录，关掉应用再打开，确认能读回。恢复转发，注册测试账号、登录并明确勾选认领；同账号的桌面浏览器应能读到该标题，另一个测试账号不得读到。结束后仅移除本次转发。安装记录、截图和服务端读回结果均不应含令牌或密码。
+5. 撤销转发（`adb -s SERIAL reverse --remove tcp:3864`），创建一条有唯一标题的访客卦录，关掉应用再打开，确认能读回。恢复转发，注册测试账号并登录（自动合并本机访客记录）；同账号的桌面浏览器应能读到该标题，另一个测试账号不得读到。结束后仅移除本次转发。安装记录、截图和服务端读回结果均不应含令牌或密码。
 
 ## Windows 验收边界
 

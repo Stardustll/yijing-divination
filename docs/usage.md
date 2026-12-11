@@ -247,13 +247,13 @@ node src/cli.mjs --uninstall-skill claude-code
 | AI | `GET /api/ai/presets`、`GET\|POST /api/ai/configs`、`POST /api/ai/configs/:id/activate`、`DELETE /api/ai/configs/:id`、`POST /api/ai/models`、`POST /api/ai/test`、`POST /api/ai/interpret` |
 | 策略 | `GET\|PUT /api/strategy/current`、`POST /api/strategy/manual`、`GET /api/strategy/versions`、`POST /api/strategy/versions/:id/activate`、`GET /api/strategy/optimizations`、`POST /api/strategy/optimize`、`POST /api/strategy/optimizations/:id/(apply\|reject\|rollback)` |
 | 账号 | `GET /api/auth/policy`、`POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/me`、`PUT /api/auth/profile`、`GET /api/auth/sessions`、`POST /api/auth/sessions/revoke-others`、`DELETE /api/auth/sessions/:id`、`GET\|POST /api/account/invites`、`DELETE /api/account/invites/:id`、`GET /api/account/export`、`POST /api/account/import`、`POST /api/account/clear-data`、`DELETE /api/account` |
-| 同步 | `POST /api/sync/merge`、`GET /api/sync/status`、`POST /api/sync/connect`、`POST /api/sync/run`、`POST /api/sync/disconnect` |
+| 同步 | `POST /api/sync/merge`、`GET /api/sync/snapshot`、`GET /api/sync/status`、`POST /api/sync/connect`、`POST /api/sync/preview`、`POST /api/sync/run`、`POST /api/sync/disconnect` |
 | Skill | `GET /api/skill/harnesses`、`POST /api/skill/install`、`POST\|DELETE /api/skill/uninstall` |
 | 管理员 | `GET /api/admin/overview`、`GET\|PUT /api/admin/settings`、`GET /api/admin/reviews`、`GET\|POST /api/admin/users`、`POST /api/admin/users/batch-action`、`POST /api/admin/users/:id/(approve\|reject)`、`GET\|DELETE /api/admin/users/:id/data`、`DELETE /api/admin/users/:id/sessions`、`GET /api/admin/users/:id/export`、`PUT\|DELETE /api/admin/users/:id`、`GET\|POST /api/admin/invites`、`PUT\|DELETE /api/admin/invites/:id`、`GET /api/admin/readings`、`POST /api/admin/readings/(batch-delete\|export)`、`GET\|DELETE /api/admin/readings/:chartId`、`PUT /api/admin/readings/:chartId/verify`、`GET /api/admin/strategy/optimizations`、`POST /api/admin/strategy/optimize`、`POST /api/admin/strategy/manual`、`POST /api/admin/strategy/optimizations/:id/(apply\|reject\|rollback)`、`GET /api/admin/audit-logs`、`GET /api/admin/backup` |
 
 </details>
 
-跨端同步首次会全量带上 AI 配置和 API Key，之后只传变更；服务端收到后按主密钥加密存储。公网部署请使用 HTTPS。
+跨端同步首次会全量带上 AI 配置和 API Key，之后只传变更；服务端收到后按主密钥加密存储。登录时若本机与云端存在同名但内容不同的记录，会弹一次选择：保留云端或保留本机；之后按时间戳增量同步。公网部署请使用 HTTPS。
 
 ---
 

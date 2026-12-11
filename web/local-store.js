@@ -963,7 +963,8 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     };
   };
 
-  const applyRemoteSyncChanges = async (changes = {}, { strategyDeployment = null, persistApiKeys = true } = {}) => {
+  const applyRemoteSyncChanges = async (changes = {}, { strategyDeployment = null, persistApiKeys = true, forceKeys = null } = {}) => {
+    const forced = (entity, key) => Array.isArray(forceKeys?.[entity]) && forceKeys[entity].map(String).includes(String(key));
     let pulled = 0;
 
     // 先合并策略以便按版本号映射本地 strategyVersionId
@@ -1045,7 +1046,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
       const local = await getByKey('readings', chartId);
       const rUpd = r.updatedAt || r.updated_at || r.createdAt || r.created_at || '';
       const lUpd = local?.updatedAt || local?.createdAt || '';
-      if (!local || String(rUpd) >= String(lUpd)) {
+      if (!local || forced('readings', chartId) || String(rUpd) >= String(lUpd)) {
         const chartObj = r.chart || (r.chart_json ? JSON.parse(r.chart_json) : local?.chart);
         const mappedStratId = (r.strategyVersion && stratByVer.get(Number(r.strategyVersion))?.id)
           ?? r.strategyVersionId ?? r.strategy_version_id ?? local?.strategyVersionId ?? 1;
@@ -1076,7 +1077,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
       const local = await getByKey('verifications', chartId);
       const rUpd = v.updatedAt || v.updated_at || '';
       const lUpd = local?.updatedAt || '';
-      if (!local || String(rUpd) >= String(lUpd)) {
+      if (!local || forced('verifications', chartId) || String(rUpd) >= String(lUpd)) {
         await putRecord('verifications', {
           chartId,
           outcome: v.outcome || 'pending',
@@ -1123,7 +1124,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
       const local = cfgByName.get(c.name);
       const rUpd = c.updatedAt || c.updated_at || '';
       const lUpd = local?.updatedAt || '';
-      if (!local || String(rUpd) >= String(lUpd)) {
+      if (!local || forced('aiConfigs', c.name) || String(rUpd) >= String(lUpd)) {
         // 服务端直连模式不落明文 Key；离线直连模式带 Key 就更新，空值或掩码保留本机已有值
         const incomingKey = typeof c.apiKey === 'string' ? c.apiKey.trim() : '';
         const key = persistApiKeys && incomingKey && !incomingKey.includes('****')
@@ -1256,6 +1257,28 @@ function isPrivateSyncHost(hostname) {
 }
 
 /**
+ * 校验同步目标地址并返回规范化基址。
+ * @param {string} serverUrl 服务器根地址（空串表示当前同源）
+ * @returns {string} 规范化后的基址
+ */
+function resolveSyncBase(serverUrl) {
+  const base = normalizeServerUrl(serverUrl);
+  const effectiveBase = base || (typeof location !== 'undefined' ? location.origin : '');
+  if (effectiveBase) {
+    let parsed = null;
+    try {
+      parsed = new URL(effectiveBase);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isPrivateSyncHost(parsed.hostname)))) {
+      throw new Error('同步载荷包含 API Key，公网服务器必须使用 HTTPS；本机与内网地址可用 HTTP');
+    }
+  }
+  return base;
+}
+
+/**
  * 执行纯浏览器 IndexedDB ↔ 远程或当前账号服务器的双向增量合并同步（支持指数退避重试与 401/429 状态透传）。
  * @param {object} options - 同步参数。
  * @param {object} options.localClient - `createLocalDataClient()` 返回的本地客户端。
@@ -1278,25 +1301,21 @@ export async function syncWithAccountServer({
   persistApiKeys = true,
   keyBackfill = false,
   aiConfigsSince = '',
+  conflictPolicy = null,
+  conflictKeys = null,
   maxRetries = 3
 }) {
-  const base = normalizeServerUrl(serverUrl);
-  const effectiveBase = base || (typeof location !== 'undefined' ? location.origin : '');
-  if (effectiveBase) {
-    let parsed = null;
-    try {
-      parsed = new URL(effectiveBase);
-    } catch {
-      parsed = null;
-    }
-    if (!parsed || (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isPrivateSyncHost(parsed.hostname)))) {
-      throw new Error('同步载荷包含 API Key，公网服务器必须使用 HTTPS；本机与内网地址可用 HTTP');
-    }
-  }
+  const base = resolveSyncBase(serverUrl);
   const items = await localClient.exportAllForSync({ since, aiConfigsSince, fullAiConfigs: keyBackfill });
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const batches = encodeSyncBatches({ protocolVersion: 2, since: pullSince || undefined, items, keyBackfill });
+  const batches = encodeSyncBatches({
+    protocolVersion: 2,
+    since: pullSince || undefined,
+    items,
+    keyBackfill,
+    ...(conflictPolicy ? { conflictPolicy, conflictKeys } : {})
+  });
 
   let attempts = 0, data;
   const stats = { pushed: 0, pulled: 0, merged: 0 };
@@ -1351,7 +1370,11 @@ export async function syncWithAccountServer({
         || !['readings', 'verifications', 'interpretations', 'strategies', 'aiConfigs'].every(key => Array.isArray(data.changes?.[key]))) {
       throw new Error('同步服务器未返回有效的合并回执，请检查 API 地址与反向代理配置');
     }
-    await localClient.applyRemoteSyncChanges(data.changes, { strategyDeployment: data.strategyDeployment, persistApiKeys });
+    await localClient.applyRemoteSyncChanges(data.changes, {
+      strategyDeployment: data.strategyDeployment,
+      persistApiKeys,
+      forceKeys: conflictPolicy === 'cloud' ? conflictKeys : null
+    });
     for (const key of Object.keys(stats)) stats[key] += data.stats[key];
   }
   const serverTime = data.serverTime;
@@ -1369,4 +1392,26 @@ export async function syncWithAccountServer({
   }
 
   return { ok: true, serverTime, stats, attempts, aiConfigsSyncedAt: configMarker };
+}
+
+/**
+ * 读取云端账号的完整同步快照，不写入本地数据。
+ * @param {{ serverUrl?: string, token?: string }} [options] 服务器基址与 Bearer Token
+ * @returns {Promise<object>} 云端各类记录
+ */
+export async function fetchRemoteSyncSnapshot({ serverUrl = '', token = '' } = {}) {
+  const base = resolveSyncBase(serverUrl);
+  const res = await fetch(`${base}/api/sync/snapshot`, {
+    method: 'GET',
+    headers: token ? { Authorization: `Bearer ${token}`, Accept: 'application/json' } : { Accept: 'application/json' },
+    credentials: base ? 'omit' : 'same-origin',
+    redirect: 'error'
+  });
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await res.json() : {};
+  if (!res.ok) {
+    throw Object.assign(new Error(data.error || `读取云端快照失败（HTTP ${res.status}）`), { status: res.status });
+  }
+  if (data?.ok !== true || !data.changes) throw new Error('云端未返回有效的同步快照');
+  return data.changes;
 }
