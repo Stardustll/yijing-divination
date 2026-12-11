@@ -1,7 +1,7 @@
 {
   "name": "yijing-divination",
   "version": "0.0.4",
-  "description": "正统易学排盘与解卦引擎（京房纳甲六爻、梅花易数、周易古筮与天文历法）",
+  "description": "易学排盘与解卦引擎（京房纳甲六爻、梅花易数、周易古筮与天文历法）",
   "type": "module",
   "engines": {
     "node": ">=24.0.0"
