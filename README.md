@@ -92,6 +92,7 @@
 </div>
 
 c c c
+- **设置页**：主题切换、AI 配置入口、账号资料/设备/邀请/数据管理、同步状态和版本信息集中在一个页面。
 - **管理后台**：RBAC、用户审核、邀请码、封禁与强踢会话；操作审计带来源 IP 和 `X-Request-Id`；全站备份自动脱敏。
 - **工程**：主程序没有 npm 依赖；镜像非 root 并带健康探针，Compose 额外启用只读根文件系统、`cap_drop: ALL`；CI 覆盖 Linux / Windows / macOS / Android。
 
