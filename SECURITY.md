@@ -29,7 +29,7 @@
 - `ai_configs.api_key` 用 `scrypt(masterKey, ...)` 派生 256 位密钥，配合每条记录独立的 12 字节 IV 做 AES-256-GCM 加密，格式为 `enc:v1:<ivHex>:<tagHex>:<cipherHex>`。
 - 只有服务端真正发起 AI 请求时才解密。列表接口、个人导出、管理员全站备份一律返回掩码。
 - 历史明文记录在密钥环就绪后自动迁移成密文。库里有 `enc:v1:` 数据但没有可用密钥时，拒绝生成新密钥，防止静默丢数据。
-- 跨端同步会带上 AI 配置和 API Key，服务端收到后用主密钥加密入库；列表、导出和备份接口仍只返回掩码。公网服务器强制 HTTPS（本机与内网可用 HTTP），`/api/sync/merge` 只接受 Bearer 令牌并返回 `Cache-Control: no-store`。
+- 跨端同步首次会全量带上 AI 配置和 API Key，之后只传变更；服务端收到后用主密钥加密入库。列表、导出和备份接口仍只返回掩码。公网服务器强制 HTTPS（本机与内网可用 HTTP），`/api/sync/merge` 只接受 Bearer 令牌并返回 `Cache-Control: no-store`。
 
 ## 3. 多租户与 RBAC（`src/db/database.mjs`、`src/server.mjs`）
 

@@ -46,6 +46,8 @@ export function createSyncRepo({
         lastSyncedAt: null,
         autoSync: true,
         syncAiKeys: true,
+        keyBackfillDone: false,
+        aiConfigsSyncedAt: '',
         updatedAt: null
       };
       if (includeToken) empty.authToken = '';
@@ -61,6 +63,8 @@ export function createSyncRepo({
       autoSync: Boolean(row.auto_sync),
       // 字段保留兼容，传输行为已固定为包含 Key
       syncAiKeys: true,
+      keyBackfillDone: Boolean(row.key_backfill_done),
+      aiConfigsSyncedAt: row.ai_configs_synced_at || '',
       updatedAt: row.updated_at || null
     };
     if (includeToken) state.authToken = row.auth_token || '';
@@ -103,11 +107,13 @@ export function createSyncRepo({
     const lastSyncedAt = patch.lastSyncedAt !== undefined ? patch.lastSyncedAt : cur.lastSyncedAt;
     const autoSync = patch.autoSync !== undefined ? (patch.autoSync ? 1 : 0) : (cur.autoSync ? 1 : 0);
     const syncAiKeys = patch.syncAiKeys !== undefined ? (patch.syncAiKeys ? 1 : 0) : (cur.syncAiKeys ? 1 : 0);
+    const keyBackfillDone = patch.keyBackfillDone !== undefined ? (patch.keyBackfillDone ? 1 : 0) : (cur.keyBackfillDone ? 1 : 0);
+    const aiConfigsSyncedAt = patch.aiConfigsSyncedAt !== undefined ? String(patch.aiConfigsSyncedAt || '').trim() : (cur.aiConfigsSyncedAt || '');
     const now = nextTimestamp();
 
     sqlite.prepare(`
-      INSERT INTO sync_state (id, remote_url, user_json, auth_token, last_synced_at, auto_sync, sync_ai_keys, updated_at)
-      VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO sync_state (id, remote_url, user_json, auth_token, last_synced_at, auto_sync, sync_ai_keys, key_backfill_done, ai_configs_synced_at, updated_at)
+      VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         remote_url = excluded.remote_url,
         user_json = excluded.user_json,
@@ -115,8 +121,10 @@ export function createSyncRepo({
         last_synced_at = excluded.last_synced_at,
         auto_sync = excluded.auto_sync,
         sync_ai_keys = excluded.sync_ai_keys,
+        key_backfill_done = excluded.key_backfill_done,
+        ai_configs_synced_at = excluded.ai_configs_synced_at,
         updated_at = excluded.updated_at
-    `).run(remoteUrl, user ? JSON.stringify(user) : null, authToken, lastSyncedAt, autoSync, syncAiKeys, now);
+    `).run(remoteUrl, user ? JSON.stringify(user) : null, authToken, lastSyncedAt, autoSync, syncAiKeys, keyBackfillDone, aiConfigsSyncedAt || null, now);
 
     return getSyncState({ includeToken: false });
   });
@@ -126,7 +134,7 @@ export function createSyncRepo({
     return getSyncState({ includeToken: false });
   };
 
-  const exportSyncSnapshot = (ownerId = DEFAULT_OWNER, since = null) => {
+  const exportSyncSnapshot = (ownerId = DEFAULT_OWNER, since = null, { fullAiConfigs = false, aiConfigsSince = null } = {}) => {
     const owner = ownerId || DEFAULT_OWNER;
     const hasSince = Boolean(since && String(since).trim());
     const sinceVal = hasSince ? String(since).trim() : null;
@@ -208,8 +216,15 @@ export function createSyncRepo({
       : sqlite.prepare('SELECT * FROM strategy_profiles WHERE owner_id = ? ORDER BY version ASC').all(owner);
     const strategies = strategyRows.map(formatStrategyRow);
 
-    // AI 配置量很小，始终全量导出，保证升级后已有配置的 Key 能补到其他设备
-    const configRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? ORDER BY id ASC').all(owner);
+    // 首次/升级后的补全阶段全量导出；之后按客户端已上传游标增量导出，减少 Key 反复过网
+    const configCutoff = fullAiConfigs
+      ? null
+      : (aiConfigsSince !== null && aiConfigsSince !== undefined
+        ? String(aiConfigsSince).trim()
+        : (hasSince ? sinceVal : null));
+    const configRows = configCutoff
+      ? sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND COALESCE(updated_at, created_at) > ? ORDER BY id ASC').all(owner, configCutoff)
+      : sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? ORDER BY id ASC').all(owner);
     const aiConfigs = configRows.map((row) => {
       const base = {
         name: row.name,

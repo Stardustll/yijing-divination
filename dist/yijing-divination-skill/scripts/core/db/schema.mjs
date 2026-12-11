@@ -764,6 +764,14 @@ function migrateLegacySchema(sqlite, runInTransaction) {
     }
   }
 
+  const syncStateCols = getCols('sync_state');
+  if (syncStateCols.size > 0 && !syncStateCols.has('key_backfill_done')) {
+    sqlite.exec('ALTER TABLE sync_state ADD COLUMN key_backfill_done INTEGER NOT NULL DEFAULT 0');
+  }
+  if (syncStateCols.size > 0 && !syncStateCols.has('ai_configs_synced_at')) {
+    sqlite.exec('ALTER TABLE sync_state ADD COLUMN ai_configs_synced_at TEXT');
+  }
+
   const sessionCols = getCols('sessions');
   if (!sessionCols.has('id')) sqlite.exec('ALTER TABLE sessions ADD COLUMN id TEXT');
   if (!sessionCols.has('last_seen_at')) sqlite.exec('ALTER TABLE sessions ADD COLUMN last_seen_at TEXT');
@@ -894,6 +902,8 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
       last_synced_at TEXT,
       auto_sync INTEGER NOT NULL DEFAULT 1,
       sync_ai_keys INTEGER NOT NULL DEFAULT 0,
+      key_backfill_done INTEGER NOT NULL DEFAULT 0,
+      ai_configs_synced_at TEXT,
       updated_at TEXT
     );
 

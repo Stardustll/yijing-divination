@@ -36,6 +36,17 @@ test('同步仓储：API Key 加密落库、同时间戳补齐与空值保护', 
   const exported = scoped.exportSyncSnapshot(null).aiConfigs.find((c) => c.name === 'key-merge');
   assert.equal(exported.apiKey, 'sk-first-key', '同步导出应带明文 Key');
 
+  assert.equal(
+    scoped.exportSyncSnapshot(exported.updatedAt).aiConfigs.some((c) => c.name === 'key-merge'),
+    false,
+    '增量导出不应重复包含未变化的配置'
+  );
+  assert.equal(
+    scoped.exportSyncSnapshot(exported.updatedAt, { fullAiConfigs: true }).aiConfigs.some((c) => c.name === 'key-merge'),
+    true,
+    '补全阶段应全量导出配置'
+  );
+
   const raw = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const row = raw.prepare('SELECT api_key FROM ai_configs WHERE owner_id = ? AND name = ?').get('local', 'key-merge');

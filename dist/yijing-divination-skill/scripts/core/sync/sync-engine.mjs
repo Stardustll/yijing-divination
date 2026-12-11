@@ -26,6 +26,7 @@ function isPrivateSyncHost(hostname) {
  * @param {object} [payload] 客户端同步载荷
  * @param {number} [payload.protocolVersion=1] 客户端声明的同步协议版本
  * @param {string|null} [payload.since] 上次同步服务端时间戳（为空则全量下发）
+ * @param {boolean} [payload.keyBackfill=false] 客户端是否要求全量补全 AI 配置的 Key
  * @param {object} [payload.items] 客户端推送的各类增量记录
  * @returns {{ ok: boolean, protocolVersion: number, clientProtocolVersion: number, serverTime: string, stats: { pushed: number, pulled: number, merged: number }, report: object, changes: object }} 合并结果、批量幂等报告与下发增量
  */
@@ -39,9 +40,10 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
   const since = payload.since && String(payload.since).trim() ? String(payload.since).trim() : null;
   const incoming = payload.items && typeof payload.items === 'object' ? payload.items : {};
 
+  const keyBackfill = payload.keyBackfill === true;
   const applyResult = db.applySyncRecords(ownerId, incoming);
   const serverTime = db.nextTimestamp();
-  const snapshot = db.exportSyncSnapshot(ownerId, since);
+  const snapshot = db.exportSyncSnapshot(ownerId, since, { fullAiConfigs: keyBackfill });
 
   // 若携带 since 且存在服务端版本胜出的冲突记录，补拉全量对应条目回传客户端完成收敛
   const hasServerWins = applyResult.serverWins.readings.size > 0
@@ -145,7 +147,7 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
 
 /**
  * 执行本地运行版 SQLite（owner_id='local'）与已连接远程账号服务器之间的一次完整双向增量同步（协议 v2 + 指数退避重试）。
- * 针对瞬时网络抖动、HTTP 429（遵循 Retry-After）与 5xx 服务端错误执行指数退避重试；401/4xx 客户端错误立即返回不重试。
+ * 首次或升级后的同步会全量补全 AI 配置 Key，完成后改回增量；针对瞬时网络抖动、HTTP 429 与 5xx 执行指数退避重试。
  *
  * @param {object} localDb 本地桌面/运行版 SQLite 数据库实例
  * @param {object} [options] 同步选项
@@ -159,16 +161,18 @@ export async function syncLocalDbWithRemote(localDb, { maxRetries = 3, baseDelay
     throw new Error('尚未连接远程账号服务器，请先登录或注册远程同步账号');
   }
 
+  const keyBackfill = !state.keyBackfillDone;
   const remoteUrl = state.remoteUrl.replace(/\/+$/, '');
   const remoteParsed = URL.canParse(remoteUrl) ? new URL(remoteUrl) : null;
   const remotePrivate = remoteParsed && isPrivateSyncHost(remoteParsed.hostname);
   if (!remoteParsed || (remoteParsed.protocol !== 'https:' && !(remoteParsed.protocol === 'http:' && remotePrivate))) {
     throw new Error('同步载荷包含 API Key，公网服务器必须使用 HTTPS；本机与内网地址可用 HTTP');
   }
-  const localSnapshot = localDb.exportSyncSnapshot('local', null);
+  const localSnapshot = localDb.exportSyncSnapshot('local', state.lastSyncedAt, { fullAiConfigs: keyBackfill, aiConfigsSince: state.aiConfigsSyncedAt });
   const batches = encodeSyncBatches({
     protocolVersion: SYNC_PROTOCOL_VERSION,
     since: state.lastSyncedAt,
+    keyBackfill,
     items: localSnapshot
   });
 
@@ -249,7 +253,11 @@ export async function syncLocalDbWithRemote(localDb, { maxRetries = 3, baseDelay
     pushed += data.stats.pushed;
   }
   const syncedAt = data.serverTime;
-  const sync = localDb.setSyncState({ lastSyncedAt: syncedAt, syncAiKeys: true });
+  const configMarker = (localSnapshot.aiConfigs || []).reduce((max, cfg) => {
+    const ts = cfg.updatedAt || cfg.createdAt || '';
+    return ts > max ? ts : max;
+  }, state.aiConfigsSyncedAt || '');
+  const sync = localDb.setSyncState({ lastSyncedAt: syncedAt, syncAiKeys: true, keyBackfillDone: true, aiConfigsSyncedAt: configMarker });
 
   return {
     ok: true,
@@ -367,7 +375,9 @@ export async function connectRemoteAccount(localDb, {
     authToken: authData.token,
     lastSyncedAt: null,
     autoSync: autoSync !== false,
-    syncAiKeys: true
+    syncAiKeys: true,
+    keyBackfillDone: false,
+    aiConfigsSyncedAt: ''
   });
 
   const syncResult = await syncLocalDbWithRemote(localDb);

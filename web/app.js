@@ -1346,12 +1346,16 @@ export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = 
         since: '',
         pullSince: state.storagePrefs.lastSyncedAt,
         persistApiKeys: isBrowserStorageMode(),
+        keyBackfill: !state.storagePrefs.keyBackfillDone,
+        aiConfigsSince: state.storagePrefs.aiConfigsSyncedAt,
         maxRetries: 3
       });
       stats = res.stats || stats;
       if (state.storagePrefs.token === token) {
         state.storagePrefs.lastSyncedAt = res.serverTime;
         state.storagePrefs.pendingSyncCount = 0;
+        state.storagePrefs.keyBackfillDone = true;
+        state.storagePrefs.aiConfigsSyncedAt = res.aiConfigsSyncedAt || state.storagePrefs.aiConfigsSyncedAt;
       }
     }
 
@@ -2442,7 +2446,7 @@ export async function handleClientServerSettings(event, action) {
     window.clearTimeout(state.connection.autoSyncTimer);
     window.clearInterval(state.connection.autoSyncPollTimer);
     window.clearInterval(state.connection.healthTimer);
-    state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0, syncAiKeys: true });
+    state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0, syncAiKeys: true, keyBackfillDone: false, aiConfigsSyncedAt: '' });
     state.serverSyncState = null;
     window.location.reload();
   } catch (err) {
@@ -2707,7 +2711,7 @@ export async function handleAuthSubmit(evt) {
         if (!token || !user?.id) throw new Error('登录服务未返回有效会话');
         const accountServer = base || window.location.origin;
         state.localClient = createLocalDataClient(accountServer, user.id);
-        state.storagePrefs = saveStoragePrefs({ token, user, accountServer, pendingSyncCount: 0, lastSyncedAt: '' });
+        state.storagePrefs = saveStoragePrefs({ token, user, accountServer, pendingSyncCount: 0, lastSyncedAt: '', keyBackfillDone: false, aiConfigsSyncedAt: '' });
 
         let syncNote = '';
         if (!isDesktop) {
@@ -2719,9 +2723,15 @@ export async function handleAuthSubmit(evt) {
             localClient: state.localClient,
             serverUrl: base,
             token,
-            persistApiKeys: isBrowserStorageMode()
+            persistApiKeys: isBrowserStorageMode(),
+            keyBackfill: !state.storagePrefs.keyBackfillDone,
+            aiConfigsSince: state.storagePrefs.aiConfigsSyncedAt
           });
-          if (state.storagePrefs.token === token) state.storagePrefs.lastSyncedAt = synced.serverTime;
+          if (state.storagePrefs.token === token) {
+            state.storagePrefs.lastSyncedAt = synced.serverTime;
+            state.storagePrefs.keyBackfillDone = true;
+            state.storagePrefs.aiConfigsSyncedAt = synced.aiConfigsSyncedAt || state.storagePrefs.aiConfigsSyncedAt;
+          }
           syncNote = synced.stats.pushed > 0 ? `，已合并 ${synced.stats.pushed} 条本机记录` : '';
         }
         showToast(`欢迎，${user?.displayName || user?.username || '易友'}${syncNote}`);

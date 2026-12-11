@@ -2886,7 +2886,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       upsertAiConfig: (data) => upsertAiConfig(data, owner),
       activateAiConfig: (id) => activateAiConfig(id, owner),
       deleteAiConfig: (id, opts) => deleteAiConfig(id, owner, opts),
-      exportSyncSnapshot: (since) => exportSyncSnapshot(owner, since),
+      exportSyncSnapshot: (since, options) => exportSyncSnapshot(owner, since, options),
       applySyncRecords: (incoming, opts) => applySyncRecords(owner, incoming, opts),
       exportAccountBundle: () => exportAccountBundle(owner)
     };

@@ -64,9 +64,12 @@ test('同步契约：Bearer 鉴权、Key 开关透传与公网 HTTP 拒绝', asy
     persistApiKeys: false
   });
   assert.equal(synced.ok, true);
-  assert.deepEqual(exportArgs, { since: '' });
+  assert.deepEqual(exportArgs, { since: '', aiConfigsSince: '', fullAiConfigs: false });
   assert.equal(applyArgs.options.persistApiKeys, false, 'persistApiKeys 应透传给本地合并');
   assert.ok(Array.isArray(applyArgs.changes.aiConfigs));
+
+  await syncWithAccountServer({ localClient, serverUrl: base, token, keyBackfill: true });
+  assert.deepEqual(exportArgs, { since: '', aiConfigsSince: '', fullAiConfigs: true }, 'keyBackfill 应触发全量配置导出');
 
   const login = await fetch(`${base}/api/auth/login`, {
     method: 'POST',

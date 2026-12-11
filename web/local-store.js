@@ -23,6 +23,8 @@ const DEFAULT_PREFS = {
   accountServer: '',
   lastSyncedAt: '',
   syncAiKeys: true,
+  keyBackfillDone: false,
+  aiConfigsSyncedAt: '',
   pendingSyncCount: 0
 };
 
@@ -40,7 +42,7 @@ export function maskLocalApiKey(key) {
 
 /**
  * 读取浏览器 localStorage 中保存的账号会话与同步偏好。
- * @returns {{token: string, user: object|null, lastSyncedAt: string, syncAiKeys: boolean, pendingSyncCount: number}} 偏好对象。
+ * @returns {{token: string, user: object|null, lastSyncedAt: string, syncAiKeys: boolean, keyBackfillDone: boolean, aiConfigsSyncedAt: string, pendingSyncCount: number}} 偏好对象。
  */
 export function loadStoragePrefs() {
   const raw = localStorage.getItem(STORAGE_PREFS_KEY);
@@ -52,6 +54,8 @@ export function loadStoragePrefs() {
     accountServer: String(parsed.accountServer || ''),
     lastSyncedAt: String(parsed.lastSyncedAt || ''),
     syncAiKeys: Boolean(parsed.syncAiKeys),
+    keyBackfillDone: Boolean(parsed.keyBackfillDone),
+    aiConfigsSyncedAt: String(parsed.aiConfigsSyncedAt || ''),
     pendingSyncCount: Math.max(0, Number(parsed.pendingSyncCount || 0))
   };
 }
@@ -59,7 +63,7 @@ export function loadStoragePrefs() {
 /**
  * 局部更新并持久化账号会话与同步偏好至 localStorage。
  * @param {object} patch - 待合并的字段补丁。
- * @returns {{token: string, user: object|null, lastSyncedAt: string, syncAiKeys: boolean, pendingSyncCount: number}} 更新后的完整偏好对象。
+ * @returns {{token: string, user: object|null, lastSyncedAt: string, syncAiKeys: boolean, keyBackfillDone: boolean, aiConfigsSyncedAt: string, pendingSyncCount: number}} 更新后的完整偏好对象。
  */
 export function saveStoragePrefs(patch) {
   const next = { ...loadStoragePrefs(), ...patch };
@@ -899,7 +903,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     return { ok: true };
   };
 
-  const exportAllForSync = async ({ since = '' } = {}) => {
+  const exportAllForSync = async ({ since = '', aiConfigsSince = since, fullAiConfigs = false } = {}) => {
     const [readings, verifications, interpretations, strategies, aiConfigs] = await Promise.all([
       getAll('readings'),
       getAll('verifications'),
@@ -909,6 +913,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     ]);
     const stratVerById = new Map(strategies.map((s) => [Number(s.id), Number(s.version || 1)]));
     const isAfter = (ts) => !since || !ts || String(ts) > String(since);
+    const isAfterConfig = (ts) => !aiConfigsSince || !ts || String(ts) > String(aiConfigsSince);
     return {
       readings: readings.filter((r) => isAfter(r.updatedAt || r.createdAt)).map((r) => ({
         chartId: r.chartId,
@@ -938,8 +943,8 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
         createdAt: it.createdAt
       })),
       strategies: strategies.filter((s) => Number(s.version) > 1 && isAfter(s.updatedAt || s.createdAt)),
-      // AI 配置始终全量导出，保证换设备或升级后 Key 能补齐
-      aiConfigs: aiConfigs.map((c) => {
+      // 首次/升级补全时全量导出 Key；之后按增量导出
+      aiConfigs: (fullAiConfigs || !aiConfigsSince ? aiConfigs : aiConfigs.filter((c) => isAfterConfig(c.updatedAt || c.createdAt))).map((c) => {
         const entry = {
           name: c.name,
           provider: c.provider,
@@ -1259,6 +1264,8 @@ function isPrivateSyncHost(hostname) {
  * @param {string} [options.since=''] - 可选本地上传过滤起点。
  * @param {string} [options.pullSince] - 服务端已确认的拉取游标，不用于筛选设备本地写入。
  * @param {boolean} [options.persistApiKeys=true] - 是否把服务端下发的 API Key 写入本地 IndexedDB。
+ * @param {boolean} [options.keyBackfill=false] - 是否执行一次全量 Key 补全。
+ * @param {string} [options.aiConfigsSince=''] - 上次已上传 AI 配置的本地时间戳游标。
  * @param {number} [options.maxRetries=3] - 网络波动或 5xx/429 时的最大指数退避重试次数。
  * @returns {Promise<{ok: boolean, serverTime: string, stats: {pushed: number, pulled: number, merged: number}, attempts: number}>} 同步结果报告。
  */
@@ -1269,6 +1276,8 @@ export async function syncWithAccountServer({
   since = '',
   pullSince = since,
   persistApiKeys = true,
+  keyBackfill = false,
+  aiConfigsSince = '',
   maxRetries = 3
 }) {
   const base = normalizeServerUrl(serverUrl);
@@ -1284,10 +1293,10 @@ export async function syncWithAccountServer({
       throw new Error('同步载荷包含 API Key，公网服务器必须使用 HTTPS；本机与内网地址可用 HTTP');
     }
   }
-  const items = await localClient.exportAllForSync({ since });
+  const items = await localClient.exportAllForSync({ since, aiConfigsSince, fullAiConfigs: keyBackfill });
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const batches = encodeSyncBatches({ protocolVersion: 2, since: pullSince || undefined, items });
+  const batches = encodeSyncBatches({ protocolVersion: 2, since: pullSince || undefined, items, keyBackfill });
 
   let attempts = 0, data;
   const stats = { pushed: 0, pulled: 0, merged: 0 };
@@ -1346,7 +1355,18 @@ export async function syncWithAccountServer({
     for (const key of Object.keys(stats)) stats[key] += data.stats[key];
   }
   const serverTime = data.serverTime;
-  if (loadStoragePrefs().token === token) saveStoragePrefs({ lastSyncedAt: serverTime, pendingSyncCount: 0 });
+  const configMarker = (items.aiConfigs || []).reduce((max, cfg) => {
+    const ts = cfg.updatedAt || cfg.createdAt || '';
+    return ts > max ? ts : max;
+  }, aiConfigsSince || '');
+  if (loadStoragePrefs().token === token) {
+    saveStoragePrefs({
+      lastSyncedAt: serverTime,
+      pendingSyncCount: 0,
+      aiConfigsSyncedAt: configMarker,
+      ...(keyBackfill ? { keyBackfillDone: true } : {})
+    });
+  }
 
-  return { ok: true, serverTime, stats, attempts };
+  return { ok: true, serverTime, stats, attempts, aiConfigsSyncedAt: configMarker };
 }
