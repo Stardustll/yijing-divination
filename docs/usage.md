@@ -223,7 +223,7 @@ node src/cli.mjs --uninstall-skill claude-code
 
 自动生成的主密钥用 AES-256-GCM 加密后写入 `system_settings`，解开它需要数据库同目录的宿主密钥：
 
-- 备份时必须同时保留数据库和 `.yijing-keyring.key`；
+- Docker、本地 Web 与桌面新库首次启动都会生成宿主密钥；备份时必须同时保留数据库和 `.yijing-keyring.key`；
 - 两者不一致时服务拒绝启动，不会静默换钥；
 - 迁移时可以用 `YIJING_MASTER_KEY` 显式覆盖，启动一次后会写回密钥环。
 

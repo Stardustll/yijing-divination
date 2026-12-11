@@ -182,7 +182,7 @@ Docker 部署常用这几个，其余都有默认值：
 
 限流、CORS、运行模式等变量见 [docs/usage.md](docs/usage.md#env)。
 
-> 自动生成的主密钥保存在数据库同目录（Docker 为 `/data/.yijing-keyring.key`），备份时要和数据库一起保留。丢了它，已加密的 AI Key 就解不开了。
+> 自动生成的主密钥保存在数据库同目录（Docker 为 `/data/.yijing-keyring.key`）；本地和桌面版同样会生成 `.yijing-keyring.key`。备份时要和数据库一起保留，丢了它，已加密的 AI Key 就解不开了。
 
 > 跨端同步会把 AI 配置和 API Key 一起发到你的服务器，公网部署请务必走 HTTPS。
 

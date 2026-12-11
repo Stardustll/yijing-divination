@@ -20,6 +20,7 @@
 - `--sync-ai-keys` 与 `syncAiKeys` 字段保留兼容，但不再控制是否传输。
 - 新增同步状态 `keyBackfillDone`：首次/升级后全量传 Key，完成后 AI 配置改回增量导出，减少 Key 反复过网。
 - 数据库初始化写入 `PRAGMA user_version`：旧库自动迁移到当前 schema 版本，检测到高于程序的版本时拒绝启动。
+- 密钥环改为所有运行模式默认启用：本地与桌面新库也会自动生成主密钥和宿主密钥文件；显式传 `keyring: false` 可关闭。
 - 会话 Cookie 在 HTTPS（含可信代理 `X-Forwarded-Proto: https`）下附加 `Secure`；直连 HTTP 与局域网部署行为不变。
 - 密码策略统一为至少 8 位且同时包含字母和数字，覆盖注册、改密、管理员建号、重置密码与 CLI 建管理员。
 - 新增 `npm run check:skill-bundle`：重新打包便携 Skill 后校验 `dist` 与 `src` 一致，CI 用它防止旧包进入发行。

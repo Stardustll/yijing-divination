@@ -325,7 +325,7 @@ export function createAppServer(options = {}) {
   const databases = new Map();
   const initialDbPath = supportsLocalHarnessInstall ? getClientServerDatabasePath(baseDbPath, baseServerUrl, cloudServerUrl) : baseDbPath;
   const initialDbKey = baseDbPath === ':memory:' ? cloudServerUrl : resolve(initialDbPath);
-  let activeDb = createDatabase(initialDbPath, { keyring: runtimeMode === 'cloud-server' ? true : undefined });
+  let activeDb = createDatabase(initialDbPath);
   databases.set(initialDbKey, activeDb);
   if (settingsPath && savedSettings.baseServerUrl === null) {
     saveClientServerSettings(settingsPath, { serverUrl: customServerUrl, baseServerUrl });
