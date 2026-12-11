@@ -951,7 +951,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
           updatedAt: c.updatedAt || c.createdAt,
           deletedAt: c.deletedAt || null
         };
-        if (syncAiKeys === true && c.apiKey) entry.apiKey = c.apiKey;
+        // API Key 不随同步载荷导出，避免明文离开本机
         return entry;
       })
     };
@@ -1118,7 +1118,8 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
       const rUpd = c.updatedAt || c.updated_at || '';
       const lUpd = local?.updatedAt || '';
       if (!local || String(rUpd) >= String(lUpd)) {
-        const incomingKey = syncAiKeys && c.apiKey && !String(c.apiKey).includes('****') ? c.apiKey : (local?.apiKey || '');
+        // 同步不接收远端 API Key，保留本机已有值
+        const incomingKey = local?.apiKey || '';
         const rec = {
           ...(local ? { id: local.id } : {}),
           name: c.name,

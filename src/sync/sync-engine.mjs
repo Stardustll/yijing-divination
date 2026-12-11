@@ -5,7 +5,7 @@ export const SYNC_PROTOCOL_VERSION = 2;
 /**
  * 服务器端多端双向增量同步合并核心（协议版本 v2）：
  * 基于 updated_at 执行 Last-Write-Wins（含软删除墓碑传播）、对话记录按 client_uid 幂等去重、
- * 合并策略版本历史且不破坏对方激活策略，并严守 syncAiKeys !== true 不向外下发或入库明文 API 密钥的安全红线。
+ * 合并策略版本历史且不破坏对方激活策略；AI 配置仅同步元数据，API Key 不离开服务端。
  *
  * @param {object} db createDatabase() 返回的数据库实例
  * @param {string} ownerId 当前已认证用户 ID
@@ -13,7 +13,6 @@ export const SYNC_PROTOCOL_VERSION = 2;
  * @param {number} [payload.protocolVersion=1] 客户端声明的同步协议版本
  * @param {string|null} [payload.since] 上次同步服务端时间戳（为空则全量下发）
  * @param {object} [payload.items] 客户端推送的各类增量记录
- * @param {boolean} [payload.syncAiKeys=false] 是否显式允许同步明文 AI API 密钥
  * @returns {{ ok: boolean, protocolVersion: number, clientProtocolVersion: number, serverTime: string, stats: { pushed: number, pulled: number, merged: number }, report: object, changes: object }} 合并结果、批量幂等报告与下发增量
  */
 export function mergeSyncPayload(db, ownerId, payload = {}) {
@@ -23,13 +22,12 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
   const clientProtocolVersion = Number.isInteger(Number(payload.protocolVersion)) && Number(payload.protocolVersion) >= 1
     ? Number(payload.protocolVersion)
     : 1;
-  const syncAiKeys = payload.syncAiKeys === true;
   const since = payload.since && String(payload.since).trim() ? String(payload.since).trim() : null;
   const incoming = payload.items && typeof payload.items === 'object' ? payload.items : {};
 
-  const applyResult = db.applySyncRecords(ownerId, incoming, { syncAiKeys });
+  const applyResult = db.applySyncRecords(ownerId, incoming);
   const serverTime = db.nextTimestamp();
-  const snapshot = db.exportSyncSnapshot(ownerId, since, { syncAiKeys });
+  const snapshot = db.exportSyncSnapshot(ownerId, since);
 
   // 若携带 since 且存在服务端版本胜出的冲突记录，补拉全量对应条目回传客户端完成收敛
   const hasServerWins = applyResult.serverWins.readings.size > 0
@@ -38,7 +36,7 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
     || applyResult.serverWins.aiConfigs.size > 0;
 
   if (since && hasServerWins) {
-    const full = db.exportSyncSnapshot(ownerId, null, { syncAiKeys });
+    const full = db.exportSyncSnapshot(ownerId, null);
     const appendMissing = (targetList, fullList, winSet, keyFn) => {
       if (winSet.size === 0) return;
       const present = new Set(targetList.map(keyFn));
@@ -137,7 +135,7 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
  *
  * @param {object} localDb 本地桌面/运行版 SQLite 数据库实例
  * @param {object} [options] 同步选项
- * @param {boolean} [options.syncAiKeys] 可选覆盖是否同步 AI API 密钥（默认沿用 sync_state 配置）
+ * @param {boolean} [options.syncAiKeys] 兼容字段；API Key 不再随同步传输
  * @param {number} [options.maxRetries=3] 瞬时错误最大重试次数
  * @param {number} [options.baseDelayMs=300] 指数退避基础间隔毫秒数
  * @returns {Promise<{ ok: boolean, protocolVersion: number, attempts: number, remoteUrl: string, user: object, syncedAt: string, serverTime: string, stats: { pushed: number, pulled: number, merged: number }, serverStats: object, report: object|null, sync: object }>} 同步报告
@@ -150,12 +148,11 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 
 
   const effectiveSyncAiKeys = syncAiKeys !== undefined ? Boolean(syncAiKeys) : Boolean(state.syncAiKeys);
   const remoteUrl = state.remoteUrl.replace(/\/+$/, '');
-  const localSnapshot = localDb.exportSyncSnapshot('local', null, { syncAiKeys: effectiveSyncAiKeys });
+  const localSnapshot = localDb.exportSyncSnapshot('local', null);
   const batches = encodeSyncBatches({
     protocolVersion: SYNC_PROTOCOL_VERSION,
     since: state.lastSyncedAt,
-    items: localSnapshot,
-    syncAiKeys: effectiveSyncAiKeys
+    items: localSnapshot
   });
 
   const retryLimit = Math.max(0, Math.min(5, Math.floor(Number(maxRetries) || 0)));
@@ -227,7 +224,7 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 
     }
     const localApply = localDb.runInTransaction(() => {
       const incoming = data.strategyDeployment ? { ...data.changes, strategies: [...data.changes.strategies, data.strategyDeployment.strategy] } : data.changes;
-      const applied = localDb.applySyncRecords('local', incoming, { acceptClearReceipts: true, syncAiKeys: effectiveSyncAiKeys });
+      const applied = localDb.applySyncRecords('local', incoming, { acceptClearReceipts: true });
       if (localDb.receiveStrategyDeployment('local', data.strategyDeployment)) applied.acceptedCount++;
       return applied;
     });
@@ -267,7 +264,7 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 
  * @param {string} [options.displayName] 注册昵称（可选）
  * @param {string} [options.inviteCode] 注册邀请码（可选）
  * @param {string} [options.registerNote] 注册审核申请说明（可选）
- * @param {boolean} [options.syncAiKeys=false] 是否同步明文 AI API 密钥
+ * @param {boolean} [options.syncAiKeys=false] 兼容字段；API Key 不再随同步传输
  * @param {boolean} [options.autoSync=true] 是否开启自动同步标记
  * @param {string} [options.deviceLabel='desktop-local-app'] 设备标识
  * @returns {Promise<object>} 连接与首次同步结果（或待审核回执）

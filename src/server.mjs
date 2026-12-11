@@ -29,6 +29,8 @@ import {
   syncLocalDbWithRemote
 } from './sync/sync-engine.mjs';
 import { createRateLimiter } from './server/rate-limiter.mjs';
+import { hasVaultKey } from './server/crypto-vault.mjs';
+import { getKeyringStatus } from './server/keyring.mjs';
 import {
   detectHarnesses,
   installSkillToHarnesses,
@@ -292,7 +294,6 @@ export function createAppServer(options = {}) {
     : (rawEnvMode === 'desktop' ? 'desktop' : (rawEnvMode === 'local-app' ? 'local-app' : 'web-server'));
   const runtimeMode = options.runtimeMode || envMode;
   if (runtimeMode === 'cloud-server') {
-    if (!process.env.YIJING_MASTER_KEY?.trim()) throw new Error('云端服务要求配置 YIJING_MASTER_KEY');
     if ((process.env.YIJING_ADMIN_PASSWORD || '').trim().length < 12) {
       throw new Error('云端服务要求配置至少 12 位的 YIJING_ADMIN_PASSWORD；现有账号不会被重置');
     }
@@ -309,7 +310,7 @@ export function createAppServer(options = {}) {
   const databases = new Map();
   const initialDbPath = supportsLocalHarnessInstall ? getClientServerDatabasePath(baseDbPath, baseServerUrl, cloudServerUrl) : baseDbPath;
   const initialDbKey = baseDbPath === ':memory:' ? cloudServerUrl : resolve(initialDbPath);
-  let activeDb = createDatabase(initialDbPath);
+  let activeDb = createDatabase(initialDbPath, { keyring: runtimeMode === 'cloud-server' ? true : undefined });
   databases.set(initialDbKey, activeDb);
   if (settingsPath && savedSettings.baseServerUrl === null) {
     saveClientServerSettings(settingsPath, { serverUrl: customServerUrl, baseServerUrl });
@@ -465,7 +466,8 @@ export function createAppServer(options = {}) {
       if (method === 'GET' && pathname === '/api/health') {
         const dbOk = db.ping();
         const activeStrategy = dbOk ? scopedDb.getActiveStrategy() : null;
-        const encryptedVault = Boolean(String(process.env.YIJING_MASTER_KEY || '').trim());
+        const encryptedVault = hasVaultKey();
+        const keyring = getKeyringStatus();
         replyJson(dbOk ? 200 : 503, {
           ok: dbOk,
           status: dbOk ? 'healthy' : 'degraded',
@@ -476,6 +478,7 @@ export function createAppServer(options = {}) {
           uptimeSec: Math.floor((Date.now() - startedAtMs) / 1000),
           serverTime: new Date().toISOString(),
           db: { ok: dbOk, encryptedVault },
+          vault: { active: keyring.active, source: keyring.source },
           activeStrategyVersion: activeStrategy?.version ?? 1
         });
         return;
@@ -531,7 +534,7 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'GET' && pathname === '/api/meta') {
-        const vaultEncrypted = Boolean(String(process.env.YIJING_MASTER_KEY || '').trim());
+        const vaultEncrypted = hasVaultKey();
         const requestOrigin = URL.canParse(req.headers.origin) ? new URL(req.headers.origin) : null;
         const forwardedProto = trustProxy ? String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() : '';
         const protocol = req.socket.encrypted || forwardedProto === 'https' ? 'https:' : 'http:';
@@ -1076,7 +1079,7 @@ export function createAppServer(options = {}) {
       }
       if (method === 'POST' && pathname === '/api/sync/run') {
         const body = await parseJsonBody();
-        const result = await syncLocalDbWithRemote(db, { syncAiKeys: body.syncAiKeys });
+        const result = await syncLocalDbWithRemote(db, { syncAiKeys: false });
         replyJson(200, result);
         return;
       }
@@ -1282,6 +1285,7 @@ export function createAppServer(options = {}) {
       }
       if (method === 'POST' && pathname === '/api/ai/configs') {
         const body = await parseJsonBody();
+        delete body.ownerId;
         const config = scopedDb.upsertAiConfig(body);
         const items = scopedDb.listAiConfigs();
         replyJson(200, { config, items, aiStatus: buildAiStatus(scopedDb) });
@@ -1608,6 +1612,44 @@ export function createAppServer(options = {}) {
           replyJson(200, { ok: true, settings, policy: settings });
           return;
         }
+
+        if (pathname === '/api/admin/ai/configs' || pathname.startsWith('/api/admin/ai/configs/')) {
+          const adminAiMatch = pathname.match(/^\/api\/admin\/ai\/configs\/(\d+)(?:\/(activate))?$/);
+          if (method === 'GET' && pathname === '/api/admin/ai/configs') {
+            replyJson(200, { items: db.listGlobalAiConfigs(), configs: db.listGlobalAiConfigs() });
+            return;
+          }
+          if (method === 'POST' && pathname === '/api/admin/ai/configs') {
+            const body = await parseJsonBody();
+            delete body.ownerId;
+            const config = db.upsertGlobalAiConfig(body);
+            writeAudit({ action: 'admin.ai_config_upsert', targetType: 'ai_config', targetId: String(config.id), detail: { scope: 'global', provider: config.provider, model: config.model } });
+            replyJson(200, { ok: true, config, items: db.listGlobalAiConfigs() });
+            return;
+          }
+          if (adminAiMatch && method === 'PUT' && !adminAiMatch[2]) {
+            const body = await parseJsonBody();
+            delete body.ownerId;
+            const config = db.upsertGlobalAiConfig({ ...body, id: Number(adminAiMatch[1]) });
+            writeAudit({ action: 'admin.ai_config_update', targetType: 'ai_config', targetId: String(config.id), detail: { scope: 'global', provider: config.provider, model: config.model } });
+            replyJson(200, { ok: true, config, items: db.listGlobalAiConfigs() });
+            return;
+          }
+          if (adminAiMatch && method === 'POST' && adminAiMatch[2] === 'activate') {
+            const config = db.activateGlobalAiConfig(Number(adminAiMatch[1]));
+            writeAudit({ action: 'admin.ai_config_activate', targetType: 'ai_config', targetId: String(config.id), detail: { scope: 'global' } });
+            replyJson(200, { ok: true, config, items: db.listGlobalAiConfigs() });
+            return;
+          }
+          if (adminAiMatch && method === 'DELETE' && !adminAiMatch[2]) {
+            const result = db.deleteGlobalAiConfig(Number(adminAiMatch[1]));
+            writeAudit({ action: 'admin.ai_config_delete', targetType: 'ai_config', targetId: String(adminAiMatch[1]), detail: { scope: 'global', deleted: result.deleted } });
+            replyJson(200, { ok: true, ...result, items: db.listGlobalAiConfigs() });
+            return;
+          }
+          replyJson(404, { error: 'Not Found', path: pathname });
+          return;
+        }
         if (method === 'GET' && pathname === '/api/admin/reviews') {
           const result = db.listReviewsAdmin({
             status: url.searchParams.get('status') || 'pending',
@@ -1745,6 +1787,8 @@ export function createAppServer(options = {}) {
             return;
           }
           const bundle = db.exportAccountBundle(userId);
+          // 管理员导出不包含用户私有 AI 配置（名称、地址、模型与密钥片段均属私密）
+          delete bundle.aiConfigs;
           const safeName = String(targetUser.username || userId).replace(/[^a-zA-Z0-9._-]/g, '_');
           const dateStamp = new Date().toISOString().slice(0, 10);
           writeAudit({
@@ -2285,7 +2329,9 @@ export function startServer(options = {}) {
   process.once('SIGINT', () => handleShutdown('SIGINT'));
 
   server.listen(port, host, () => {
-    console.log(`yijing-divination v${SERVER_VERSION} 服务已启动：http://${host}:${port}（模式: ${runtimeMode}，SQLite: ${dbPath}）`);
+    const keyring = getKeyringStatus();
+    const vaultLabel = keyring.active ? keyring.source : (hasVaultKey() ? 'env' : '未启用');
+    console.log(`yijing-divination v${SERVER_VERSION} 服务已启动：http://${host}:${port}（模式: ${runtimeMode}，SQLite: ${dbPath}，密钥环: ${vaultLabel}）`);
   });
   return server;
 }

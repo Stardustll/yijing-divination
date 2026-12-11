@@ -1494,7 +1494,6 @@ export function refreshAccountStatus() {
     document.getElementById('account-avatar').textContent = displayName.slice(0, 1).toUpperCase();
     document.getElementById('account-user-name').textContent = displayName;
     document.getElementById('account-user-meta').textContent = `@${activeUser.username || ''}${activeUser.email ? ` · ${activeUser.email}` : ''}`;
-    document.getElementById('account-sync-ai-keys').checked = Boolean(prefs.syncAiKeys);
     document.getElementById('profile-display-name').value = displayName;
     document.getElementById('profile-email').value = activeUser.email || '';
     document.getElementById('profile-bio').value = activeUser.bio || '';
@@ -1960,9 +1959,9 @@ export function renderAiConfigLists() {
       + `<div class="drawer-cfg-sub">${escapeHtml(cfg.provider)} · ${escapeHtml(cfg.model)} · ${ctxShort} · 思考:${reasonLbl}</div>`
       + `</div>`
       + `<div class="drawer-cfg-btns">`
-      + (!cfg.isActive ? `<button type="button" class="btn-primary-sm btn-xs btn-cfg-activate">激活</button>` : '')
-      + `<button type="button" class="btn-outline btn-xs btn-cfg-edit">编辑</button>`
-      + `<button type="button" class="btn-ghost btn-xs btn-cfg-delete">删</button>`
+      + (!cfg.isGlobal && !cfg.isActive ? `<button type="button" class="btn-primary-sm btn-xs btn-cfg-activate">激活</button>` : '')
+      + (!cfg.isGlobal ? `<button type="button" class="btn-outline btn-xs btn-cfg-edit">编辑</button>` : '<span class="cat-pill">管理员统一配置</span>')
+      + (!cfg.isGlobal ? `<button type="button" class="btn-ghost btn-xs btn-cfg-delete">删</button>` : '')
       + `</div>`
       + `</div>`;
   }).join('');
@@ -1986,10 +1985,10 @@ export function renderAiConfigLists() {
       + `<div>密钥：${escapeHtml(cfg.apiKey || (cfg.hasApiKey ? '已安全存录' : '未配置密钥'))}</div>`
       + `</div>`
       + `<div class="ai-cfg-actions">`
-      + `<button type="button" class="btn-outline btn-cfg-edit">在抽屉编辑</button>`
+      + (cfg.isGlobal ? '<span class="cat-pill">管理员统一配置</span>' : `<button type="button" class="btn-outline btn-cfg-edit">在抽屉编辑</button>`)
       + `<button type="button" class="btn-outline btn-cfg-test-one">测试连通</button>`
-      + (!cfg.isActive ? `<button type="button" class="btn-primary-sm btn-cfg-activate">设为激活</button>` : '')
-      + `<button type="button" class="btn-ghost btn-cfg-delete">删除</button>`
+      + (!cfg.isGlobal && !cfg.isActive ? `<button type="button" class="btn-primary-sm btn-cfg-activate">设为激活</button>` : '')
+      + (!cfg.isGlobal ? `<button type="button" class="btn-ghost btn-cfg-delete">删除</button>` : '')
       + `</div>`
       + `</div>`;
   }).join('');
@@ -5314,10 +5313,6 @@ export async function initApp() {
       revokeBtn.disabled = false;
       revokeBtn.textContent = '下线该设备';
     }
-  });
-  document.getElementById('account-sync-ai-keys').addEventListener('change', (evt) => {
-    state.storagePrefs = saveStoragePrefs({ syncAiKeys: evt.target.checked });
-    scheduleAutoSync('sync-pref');
   });
   document.getElementById('profile-update-form').addEventListener('submit', handleProfileUpdate);
   document.getElementById('btn-auth-logout').addEventListener('click', handleAuthLogout);

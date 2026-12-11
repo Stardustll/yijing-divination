@@ -4,10 +4,12 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { PROVIDER_PRESETS } from '../ai/provider.mjs';
 import { hashPassword, hashToken } from '../auth/auth.mjs';
-import { encryptSecret } from '../server/crypto-vault.mjs';
+import { encryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-vault.mjs';
+import { hasKeyringRecord, initializeKeyring, resetKeyringStatus } from '../server/keyring.mjs';
 import {
   aggregateVerificationRows,
   DEFAULT_OWNER,
+  GLOBAL_AI_OWNER,
   escapeSqlLike,
   formatAiConfigRow,
   formatAuditLogRow,
@@ -42,11 +44,14 @@ export { getDefaultDbPath, maskApiKey };
 /**
  * 创建并初始化基于 Node 24 原生 node:sqlite 的多租户易学占卜与云同步数据库实例。
  * 自动启用 WAL 日志与外键级联约束，建齐账号/会话/同步与 6 张业务表，平滑无损迁移旧库并初始化 v1 正统基线策略。
+ * 云端模式可启用自动密钥环：首次启动生成主密钥，用宿主密钥包装后存入数据库，避免主密钥只存在于 .env。
  *
  * @param {string} [dbPath] 数据库路径（默认 getDefaultDbPath()，支持 ':memory:'）
+ * @param {object} [options] 初始化选项
+ * @param {boolean} [options.keyring] 是否启用密钥环；未指定时若库中已有密钥环记录则自动启用
  * @returns {object} 数据库操作句柄
  */
-export function createDatabase(dbPath = getDefaultDbPath()) {
+export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
   const targetPath = dbPath || getDefaultDbPath();
   if (targetPath !== ':memory:') {
     mkdirSync(dirname(resolve(targetPath)), { recursive: true });
@@ -80,6 +85,29 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
   };
 
   const { legacyTempNotNull } = initDatabaseSchema(sqlite, runInTransaction);
+  const keyringEnabled = options.keyring === false
+    ? false
+    : (options.keyring === true || hasKeyringRecord(sqlite));
+  try {
+    if (keyringEnabled) {
+      initializeKeyring({ sqlite, runInTransaction, nextTimestamp, dbPath: targetPath });
+    } else {
+      resetKeyringStatus();
+    }
+    // 把历史明文 Key 收敛为密文；未配置主密钥时保持原样
+    const legacyAiKeys = hasVaultKey()
+      ? sqlite.prepare("SELECT id, api_key FROM ai_configs WHERE api_key <> '' AND api_key NOT LIKE 'enc:v1:%'").all()
+      : [];
+    if (legacyAiKeys.length > 0) {
+      const updateAiKey = sqlite.prepare('UPDATE ai_configs SET api_key = ? WHERE id = ?');
+      runInTransaction(() => {
+        for (const row of legacyAiKeys) updateAiKey.run(encryptSecret(row.api_key), row.id);
+      });
+    }
+  } catch (err) {
+    sqlite.close();
+    throw err;
+  }
   const {
     ensureGlobalDefaultStrategy,
     getGlobalDefaultStrategy,
@@ -543,21 +571,47 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     return rows.map((r) => formatAiConfigRow(r, false));
   };
 
+  const listAiConfigsForUser = (ownerId = DEFAULT_OWNER) => [
+    ...listAiConfigs(ownerId),
+    // 全局配置对普通用户只读展示，不返回任何密钥片段
+    ...listGlobalAiConfigs().map((config) => ({ ...config, apiKey: '' }))
+  ];
+
   const getActiveAiConfig = ({ includeSecret = false, ownerId = DEFAULT_OWNER } = {}) => {
     const owner = ownerId || DEFAULT_OWNER;
     const row = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1 ORDER BY id DESC LIMIT 1').get(owner);
-    return formatAiConfigRow(row, includeSecret);
+    if (row) return formatAiConfigRow(row, includeSecret);
+    if (owner !== GLOBAL_AI_OWNER) {
+      const globalRow = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1 ORDER BY id DESC LIMIT 1').get(GLOBAL_AI_OWNER);
+      return formatAiConfigRow(globalRow, includeSecret);
+    }
+    return null;
   };
 
+  const listGlobalAiConfigs = () => listAiConfigs(GLOBAL_AI_OWNER).map((config) => ({
+    ...config,
+    isGlobal: true,
+    readOnly: true
+  }));
+
+  const getGlobalAiConfigById = (id, { includeSecret = false } = {}) => getAiConfigById(id, { includeSecret, ownerId: GLOBAL_AI_OWNER });
+
+  const upsertGlobalAiConfig = (data) => upsertAiConfig(data, GLOBAL_AI_OWNER);
+  const activateGlobalAiConfig = (id) => activateAiConfig(id, GLOBAL_AI_OWNER);
+  const deleteGlobalAiConfig = (id, opts) => deleteAiConfig(id, GLOBAL_AI_OWNER, opts);
+
   const getAiConfigById = (id, { includeSecret = false, ownerId = null } = {}) => {
-    const row = ownerId
+    let row = ownerId
       ? sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), ownerId)
       : sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND deleted_at IS NULL').get(Number(id));
+    if (!row && ownerId && ownerId !== GLOBAL_AI_OWNER) {
+      row = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), GLOBAL_AI_OWNER);
+    }
     return formatAiConfigRow(row, includeSecret);
   };
 
   const upsertAiConfig = (data, ownerId = DEFAULT_OWNER) => runInTransaction(() => {
-    const owner = data.ownerId || ownerId || DEFAULT_OWNER;
+    const owner = ownerId || DEFAULT_OWNER;
     const name = String(data.name || '').trim();
     const provider = String(data.provider || '').trim();
     if (!name || !provider) {
@@ -1689,7 +1743,7 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
         cfg.name,
         cfg.provider,
         cfg.base_url,
-        cfg.api_key,
+        isEncryptedSecret(cfg.api_key || '') ? cfg.api_key : encryptSecret(cfg.api_key || ''),
         cfg.model,
         cfg.temperature,
         cfg.max_tokens,
@@ -2640,9 +2694,9 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       .all()
       .map(formatOptimizationRow);
 
-    const aiConfigs = sqlite.prepare('SELECT * FROM ai_configs WHERE deleted_at IS NULL ORDER BY owner_id ASC, id ASC')
-      .all()
-      .map((row) => ({ ownerId: row.owner_id, ...formatAiConfigRow(row, false) }));
+    const aiConfigs = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY id ASC')
+      .all(GLOBAL_AI_OWNER)
+      .map((row) => ({ ...formatAiConfigRow(row, false), isGlobal: true }));
 
     return {
       exportedAt: new Date().toISOString(),
@@ -2719,11 +2773,17 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
     getOptimizationRun,
     updateOptimizationRun,
     listAiConfigs,
+    listAiConfigsForUser,
+    listGlobalAiConfigs,
     getActiveAiConfig,
     getAiConfigById,
+    getGlobalAiConfigById,
     upsertAiConfig,
+    upsertGlobalAiConfig,
     activateAiConfig,
+    activateGlobalAiConfig,
     deleteAiConfig,
+    deleteGlobalAiConfig,
     getAuthPolicy,
     updateAuthPolicy,
     inspectInvitation,
@@ -2816,13 +2876,14 @@ export function createDatabase(dbPath = getDefaultDbPath()) {
       rollbackOptimizationRun: (id) => rollbackOptimizationRun(id, owner),
       getOptimizationRun: (id) => getOptimizationRun(id, owner),
       updateOptimizationRun: (id, patch) => updateOptimizationRun(id, patch, owner),
-      listAiConfigs: () => listAiConfigs(owner),
+      listAiConfigs: () => listAiConfigsForUser(owner),
+      listPrivateAiConfigs: () => listAiConfigs(owner),
       getActiveAiConfig: (opts = {}) => getActiveAiConfig({ ...opts, ownerId: owner }),
       getAiConfigById: (id, opts = {}) => getAiConfigById(id, { ...opts, ownerId: owner }),
       upsertAiConfig: (data) => upsertAiConfig(data, owner),
       activateAiConfig: (id) => activateAiConfig(id, owner),
       deleteAiConfig: (id, opts) => deleteAiConfig(id, owner, opts),
-      exportSyncSnapshot: (since, opts) => exportSyncSnapshot(owner, since, opts),
+      exportSyncSnapshot: (since) => exportSyncSnapshot(owner, since),
       applySyncRecords: (incoming, opts) => applySyncRecords(owner, incoming, opts),
       exportAccountBundle: () => exportAccountBundle(owner)
     };

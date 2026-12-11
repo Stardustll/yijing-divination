@@ -1,5 +1,4 @@
 import { PROVIDER_PRESETS } from '../ai/provider.mjs';
-import { decryptSecret, encryptSecret } from '../server/crypto-vault.mjs';
 import {
   compareIsoTime,
   DEFAULT_OWNER,
@@ -123,7 +122,7 @@ export function createSyncRepo({
     return getSyncState({ includeToken: false });
   };
 
-  const exportSyncSnapshot = (ownerId = DEFAULT_OWNER, since = null, { syncAiKeys = false } = {}) => {
+  const exportSyncSnapshot = (ownerId = DEFAULT_OWNER, since = null) => {
     const owner = ownerId || DEFAULT_OWNER;
     const hasSince = Boolean(since && String(since).trim());
     const sinceVal = hasSince ? String(since).trim() : null;
@@ -222,16 +221,13 @@ export function createSyncRepo({
         updatedAt: row.updated_at,
         deletedAt: row.deleted_at ?? null
       };
-      if (syncAiKeys === true && row.api_key) {
-        base.apiKey = decryptSecret(row.api_key);
-      }
       return base;
     });
 
     return { readings, verifications, interpretations, strategies, aiConfigs };
   };
 
-  const applySyncRecords = (ownerId = DEFAULT_OWNER, incoming = {}, { syncAiKeys = false, acceptClearReceipts = false } = {}) => runInTransaction(() => {
+  const applySyncRecords = (ownerId = DEFAULT_OWNER, incoming = {}, { acceptClearReceipts = false } = {}) => runInTransaction(() => {
     const owner = ownerId || DEFAULT_OWNER;
     ensureOwnerBaselineStrategy(owner);
     const now = nextTimestamp();
@@ -539,10 +535,11 @@ export function createSyncRepo({
       acceptedCount++;
     }
 
-    // 5. 合并 AI 服务配置（严守密钥安全红线：syncAiKeys !== true 时绝不写入明文 apiKey 且保留本地原密钥）
+    // 5. 合并 AI 服务配置元数据（不接收 API Key，保留服务端已有密钥；全局配置不参与同步）
     let activeConfigCount = Number(sqlite.prepare('SELECT COUNT(*) AS cnt FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1').get(owner).cnt);
 
     for (const cfg of Array.isArray(incoming.aiConfigs) ? incoming.aiConfigs : []) {
+      if (cfg?.isGlobal === true) continue;
       const name = String(cfg?.name || '').trim();
       const provider = String(cfg?.provider || '').trim();
       if (!name || !provider) continue;
@@ -550,9 +547,8 @@ export function createSyncRepo({
       const incomingDeleted = cfg.deletedAt || null;
       const existing = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND name = ?').get(owner, name);
 
-      const rawKey = syncAiKeys === true && cfg.apiKey ? String(cfg.apiKey).trim() : '';
-      const isValidIncomingKey = Boolean(rawKey && !rawKey.includes('****') && !/^\*+$/.test(rawKey));
-      const finalApiKey = isValidIncomingKey ? encryptSecret(rawKey) : (existing ? existing.api_key : '');
+      // 同步不接收任何 API Key；保留服务端已有密钥
+      const finalApiKey = existing ? existing.api_key : '';
 
       const preset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.custom;
       const contextWindow = Number.isFinite(Number(cfg.contextWindow)) && Number(cfg.contextWindow) > 0

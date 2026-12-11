@@ -589,14 +589,15 @@ test('门禁1D：多设备会话精准吊销、防跨用户越权吊销、个人
   assert.ok(!backupRes.text.includes('scrypt$'), '管理员全站备份严禁包含密码哈希');
   assert.ok(!backupRes.text.includes(tokenDev1) && !backupRes.text.includes(adminToken), '管理员备份严禁包含会话令牌');
   assert.ok(!backupRes.text.includes('token_hash') && !backupRes.text.includes('passwordHash'), '管理员备份严禁包含敏感哈希字段');
+  assert.equal(backupRes.data.aiConfigs.every((cfg) => cfg.isGlobal === true), true, '管理员备份不得包含用户私有 AI 配置');
 });
 
 test('门禁1E：企业级部署配置文件与开源合规文档完备性校验', () => {
   const requiredFiles = [
-    { rel: 'Dockerfile', mustInclude: ['FROM node:24-alpine', 'USER yijing', 'HEALTHCHECK', '/api/health', 'node src/cli.mjs --selfcheck'] },
-    { rel: 'docker-compose.yml', mustInclude: ['yijing-divination', 'YIJING_MASTER_KEY', 'read_only: true', 'cap_drop:', 'no-new-privileges:true', '/data/yijing.db'] },
+    { rel: 'Dockerfile', mustInclude: ['FROM node:24.19.0-alpine', 'USER yijing', 'HEALTHCHECK', '/api/health', 'node src/cli.mjs --selfcheck', '/data/yijing.db'] },
+    { rel: 'docker-compose.yml', mustInclude: ['yijing-divination', '${HOST:-127.0.0.1}', '${PORT:-3864}', 'YIJING_MASTER_KEY', 'read_only: true', 'cap_drop:', 'no-new-privileges:true'] },
     { rel: '.dockerignore', mustInclude: ['node_modules', '.git', 'temp'] },
-    { rel: '.env.example', mustInclude: ['YIJING_SERVER_MODE', 'YIJING_MASTER_KEY', 'YIJING_CORS_ORIGINS', 'YIJING_RATE_LIMIT_AUTH_MAX', 'YIJING_TRUST_PROXY'] },
+    { rel: '.env.example', mustInclude: ['HOST=', 'PORT=', 'YIJING_MASTER_KEY', 'YIJING_ADMIN_PASSWORD', 'YIJING_TRUST_PROXY'] },
     { rel: 'deploy/nginx.conf.example', mustInclude: ['proxy_buffering', 'off;', '/api/ai/interpret', 'Strict-Transport-Security', 'client_max_body_size 2m'] },
     { rel: 'LICENSE', mustInclude: ['MIT License', 'Permission is hereby granted, free of charge'] },
     { rel: 'SECURITY.md', mustInclude: ['AES-256-GCM', 'YIJING_MASTER_KEY', 'scrypt', 'audit_logs', '429'] },
@@ -618,4 +619,19 @@ test('门禁1E：企业级部署配置文件与开源合规文档完备性校验
       assert.equal(badRe.test(content), false, `${spec.rel} 存在未清理占位符：${badRe}`);
     }
   }
+
+  const compose = readFileSync(join(PROJECT_ROOT, 'docker-compose.yml'), 'utf8');
+  assert.doesNotMatch(compose, /env_file:/, 'Compose 不应整包注入 .env');
+  assert.match(compose, /- "\$\{HOST:-127\.0\.0\.1\}:\$\{PORT:-3864\}:3864"/);
+  assert.match(compose, /YIJING_MASTER_KEY:\s*"\$\{YIJING_MASTER_KEY:-\}"/);
+  assert.match(compose, /YIJING_ADMIN_PASSWORD:\s*"\$\{YIJING_ADMIN_PASSWORD:\?/);
+  assert.doesNotMatch(compose, /NODE_ENV:|YIJING_DB_PATH:|HOST:\s+"|PORT:\s+"/, 'Compose 不应重复 Dockerfile 已定义的运行时变量');
+  assert.doesNotMatch(compose, /YIJING_SERVER_MODE:|YIJING_CORS_ORIGINS:/, 'Docker 镜像固定为 cloud-server，且同源部署无需 CORS 白名单');
+
+  const envExample = readFileSync(join(PROJECT_ROOT, '.env.example'), 'utf8');
+  assert.match(envExample, /^HOST=127\.0\.0\.1$/m);
+  assert.match(envExample, /^PORT=3864$/m);
+  assert.match(envExample, /# YIJING_MASTER_KEY=/);
+  assert.match(envExample, /^YIJING_ADMIN_PASSWORD=$/m);
+  assert.doesNotMatch(envExample, /^YIJING_DB_PATH=|^YIJING_RATE_LIMIT_|^YIJING_AI_|^YIJING_SERVER_MODE=|^YIJING_CORS_ORIGINS=/m, '.env 不应保留有默认值的冗余变量');
 });

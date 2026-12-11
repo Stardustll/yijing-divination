@@ -220,9 +220,17 @@ export function resolveActiveAiConfig(db, overrideConfig) {
       const useStoredKey = (!incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey)) && storedWithSecret;
 
       if (overrideConfig.provider || overrideConfig.baseUrl || overrideConfig.model) {
+        // 复用库中密钥时禁止覆盖 address/provider/protocol，否则调用方可把存储密钥引到任意端点
+        let overrides = overrideConfig;
+        if (useStoredKey) {
+          overrides = {};
+          for (const field of ['model', 'name', 'contextWindow', 'reasoningEffort']) {
+            if (overrideConfig[field] !== undefined) overrides[field] = overrideConfig[field];
+          }
+        }
         return normalizeRuntimeConfig({
           ...(storedWithSecret || {}),
-          ...overrideConfig,
+          ...overrides,
           id: refId ?? storedWithSecret?.id ?? null,
           apiKey: useStoredKey ? storedWithSecret.apiKey : incomingKey
         });

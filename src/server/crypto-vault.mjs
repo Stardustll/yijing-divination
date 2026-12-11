@@ -7,15 +7,38 @@ const IV_BYTES = 12;
 
 let cachedMasterKeyInput = '';
 let cachedDerivedKey = null;
+let runtimeMasterKey = null;
+
+/**
+ * 设置进程级运行时主密钥（由密钥环在启动时解析并注入）；传 null 清除。
+ *
+ * @param {string|null|undefined} key 解析后的主密钥
+ */
+export function setRuntimeMasterKey(key) {
+  runtimeMasterKey = key === null || key === undefined ? null : String(key).trim();
+  cachedMasterKeyInput = '';
+  cachedDerivedKey = null;
+}
+
+/**
+ * 判断当前进程是否具备可用的主密钥（运行时密钥环优先，其次环境变量）。
+ *
+ * @returns {boolean} 是否存在可用主密钥
+ */
+export function hasVaultKey() {
+  return Boolean(runtimeMasterKey || String(process.env.YIJING_MASTER_KEY || '').trim());
+}
 
 /**
  * 校验并派生 AES-256-GCM 静态加密使用的 32 字节密钥（带单槽缓存以避免高频加解密重复执行 scrypt）。
  *
- * @param {string|undefined} masterKey 可选显式主密钥（为空时回退读取 process.env.YIJING_MASTER_KEY）
+ * @param {string|undefined} masterKey 可选显式主密钥（为空时回退运行时密钥或 process.env.YIJING_MASTER_KEY）
  * @returns {Buffer|null} 派生后的 32 字节密钥缓冲区；未配置主密钥时返回 null
  */
 function resolveDerivedKey(masterKey) {
-  const raw = masterKey !== undefined ? String(masterKey || '').trim() : String(process.env.YIJING_MASTER_KEY || '').trim();
+  const raw = masterKey !== undefined
+    ? String(masterKey || '').trim()
+    : (runtimeMasterKey || String(process.env.YIJING_MASTER_KEY || '').trim());
   if (!raw) return null;
   if (cachedDerivedKey && cachedMasterKeyInput === raw) {
     return cachedDerivedKey;

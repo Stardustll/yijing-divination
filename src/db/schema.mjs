@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decryptSecret, isEncryptedSecret } from '../server/crypto-vault.mjs';
+import { decryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-vault.mjs';
 
 export const DEFAULT_OWNER = 'local';
 export const GLOBAL_STRATEGY_OWNER = '__global_default__';
+export const GLOBAL_AI_OWNER = '__global_ai__';
 export const VALID_ROLES = new Set(['user', 'admin']);
 export const VALID_USER_STATUSES = new Set(['active', 'pending', 'rejected', 'disabled']);
 export const VALID_REGISTRATION_MODES = new Set(['open', 'approval', 'invite_only', 'invite_or_approval', 'closed']);
@@ -544,7 +545,7 @@ export function formatAiConfigRow(row, includeSecret = false) {
     apiKeyValue = decryptSecret(storedKey);
   } else if (storedKey) {
     if (encrypted) {
-      if (String(process.env.YIJING_MASTER_KEY || '').trim()) {
+      if (hasVaultKey()) {
         try {
           apiKeyValue = maskApiKey(decryptSecret(storedKey));
         } catch {
