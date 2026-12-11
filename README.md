@@ -42,32 +42,41 @@
 <a id="screenshots"></a>
 ## 界面预览
 
+截图用的是默认的宣纸主题；曜墨主题放在最后，点开可看。
+
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <a href="docs/assets/preview-cast-light.png"><img src="docs/assets/preview-cast-light.png" alt="宣纸主题的起卦与排盘页面" width="100%" /></a>
+      <a href="docs/assets/preview-cast-light.webp"><img src="docs/assets/preview-cast-light.webp" alt="宣纸主题的起卦与排盘页面" width="100%" /></a>
       <br />
       <sub><strong>起卦与排盘</strong><br />手动录爻、三种排盘方式、真太阳时</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <a href="docs/assets/preview-workbench-dark.png"><img src="docs/assets/preview-workbench-dark.png" alt="曜墨主题的排盘与解卦工作台" width="100%" /></a>
-      <br />
-      <sub><strong>解卦工作台</strong><br />卦盘、经文和 AI 解读并排看</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="middle">
-      <a href="docs/assets/preview-admin-dashboard.png"><img src="docs/assets/preview-admin-dashboard.png" alt="管理后台的用户与策略管理页面" width="100%" /></a>
+      <a href="docs/assets/preview-admin-dashboard.webp"><img src="docs/assets/preview-admin-dashboard.webp" alt="管理后台的用户与策略管理页面" width="100%" /></a>
       <br />
       <sub><strong>管理后台</strong><br />用户、策略与操作审计</sub>
     </td>
-    <td width="50%" align="center" valign="middle">
-      <a href="docs/assets/preview-mobile-showcase.png"><img src="docs/assets/preview-mobile-showcase.png" alt="Android 与移动浏览器界面" width="34%" /></a>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="middle">
+      <a href="docs/assets/preview-mobile-showcase.webp"><img src="docs/assets/preview-mobile-showcase.webp" alt="Android 与移动浏览器界面" width="34%" /></a>
       <br />
       <sub><strong>移动端</strong><br />手机上的排盘与卦录</sub>
     </td>
   </tr>
 </table>
+
+<details>
+<summary><strong>看看曜墨主题下的解卦工作台</strong></summary>
+
+<br />
+
+<p align="center">
+  <a href="docs/assets/preview-workbench-dark.webp"><img src="docs/assets/preview-workbench-dark.webp" alt="曜墨主题的排盘与解卦工作台" width="100%" /></a>
+</p>
+<p align="center"><sub>卦盘、经文和 AI 解读并排看；主题可在「宣纸 / 曜墨」之间切换。</sub></p>
+
+</details>
 
 ---
 
