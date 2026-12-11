@@ -149,7 +149,7 @@ SQLite 卦簿、直连 AI 解卦与策略优化选项:
   --uninstall-skill [targetId]          从指定 Harness（或搭配 --custom-dir）卸载 Skill
   --sync-status                         查看本地 SQLite 与远程账号服务器连接和同步状态
   --sync-run                            立即执行一次本地 SQLite ↔ 远程账号服务器双向同步
-  --sync-ai-keys                        搭配 --sync-run 显式允许同步明文 AI API 密钥
+  --sync-ai-keys                        兼容旧参数；AI Key 现在默认随同步传输
   --create-admin <username> <password>  在 SQLite 中创建新的管理员账号（可搭配 --email / --display-name）
   --promote-admin <username>            将已有用户提升为活跃管理员账号
   --create-invite [count]               生成邀请码（支持 --prefix / --role / --max-uses / --expires-days / --bound-email / --note / --no-auto-approve）
@@ -429,14 +429,12 @@ export async function main(argv = process.argv.slice(2)) {
       }
       console.log(`云端同步状态：已连接 ${status.remoteUrl}`);
       console.log(`绑定账号：${status.user?.displayName || status.user?.username} (@${status.user?.username})`);
-      console.log(`上次同步：${status.lastSyncedAt || '尚未同步'} | 同步 AI 密钥：${status.syncAiKeys ? '开启' : '关闭'}`);
+      console.log(`上次同步：${status.lastSyncedAt || '尚未同步'}`);
       return;
     }
 
     if (args['sync-run']) {
-      const result = await syncLocalDbWithRemote(db, {
-        syncAiKeys: args['sync-ai-keys'] ? true : undefined
-      });
+      const result = await syncLocalDbWithRemote(db);
       if (args.format === 'json') {
         console.log(JSON.stringify(result, null, 2));
         return;

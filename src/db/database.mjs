@@ -1782,7 +1782,8 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     legacyTempNotNull,
     ensureOwnerBaselineStrategy,
     getActiveStrategy,
-    getStrategyDeployment
+    getStrategyDeployment,
+    encryptSecret
   });
 
   // ==================== 管理员后台：全局概览、用户与数据管理、群体统计与策略下发 ====================

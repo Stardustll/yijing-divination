@@ -251,6 +251,8 @@ node src/cli.mjs --uninstall-skill claude-code
 
 </details>
 
+跨端同步会带上 AI 配置和 API Key，服务端收到后按主密钥加密存储；公网部署请使用 HTTPS。
+
 ---
 
 <a id="enterprise"></a>

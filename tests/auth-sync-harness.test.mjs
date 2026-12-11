@@ -9,6 +9,7 @@ import { hashPassword, hashToken, verifyPassword } from '../src/auth/auth.mjs';
 import { createAppServer } from '../src/server.mjs';
 import { randomUUID } from 'node:crypto';
 import { divine } from '../src/core/divine.mjs';
+import { formatAiConfigRow } from '../src/db/schema.mjs';
 import {
   detectHarnesses,
   installSkillToHarnesses,
@@ -356,7 +357,7 @@ test('门禁1B：claimLocalData 将本地离线卦录与配置安全合并入账
   assert.equal(userReadingsAfter.data.items.length, 3);
 });
 
-test('门禁1C：POST /api/sync/merge LWW 合并、软删除墓碑传播与 API 密钥默认不同步红线', async (t) => {
+test('门禁1C：POST /api/sync/merge LWW 合并、软删除墓碑传播与 API 密钥加密同步', async (t) => {
   const workDir = createIsolatedTempDir('gate1-merge');
   const dbPath = join(workDir, 'merge.db');
   const app = await startEphemeralServer({ dbPath, runtimeMode: 'cloud-server' });
@@ -414,7 +415,7 @@ test('门禁1C：POST /api/sync/merge LWW 合并、软删除墓碑传播与 API 
     token,
     body: {
       since: null,
-      syncAiKeys: false,
+      syncAiKeys: true,
       items: {
         readings: [
           {
@@ -502,19 +503,62 @@ test('门禁1C：POST /api/sync/merge LWW 合并、软删除墓碑传播与 API 
   const returnedR2 = merge1.data.changes.readings.find((item) => item.chartId === r2.data.chartId);
   assert.ok(returnedR2 && returnedR2.question === '服务端较新问题R2', '服务端胜出记录必须通过 changes 回传收敛');
 
-  // 安全红线断言：同步只下发元数据，API Key 绝不离开服务端
+  // 同步会带上 API Key：传输明文，服务端落库时再加密
   const returnedServerCfg = merge1.data.changes.aiConfigs.find((c) => c.name === 'ServerSecretCfg');
-  assert.ok(returnedServerCfg, '应下发服务端 AI 配置非敏感元数据');
-  assert.equal(returnedServerCfg.apiKey, undefined, '同步绝不下发任何形式的 apiKey');
+  assert.ok(returnedServerCfg, '应下发服务端 AI 配置');
+  assert.equal(typeof returnedServerCfg.apiKey, 'string');
+  assert.ok(returnedServerCfg.apiKey.length > 0, '同步应下发 API Key');
+  assert.equal(returnedServerCfg.apiKey.startsWith('enc:v1:'), false, '下发的是明文密钥，不是本机密文');
   assert.equal(returnedServerCfg.model, 'gpt-4.1');
 
   const rawDb = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const clientCfgRow = rawDb.prepare('SELECT api_key, model FROM ai_configs WHERE owner_id = ? AND name = ?').get(reg.data.user.id, 'ClientSecretCfg');
     assert.equal(clientCfgRow.model, 'claude-sonnet-4-5');
-    assert.equal(clientCfgRow.api_key, '', '同步不接收明文 apiKey，服务端不可落库');
+    assert.ok(clientCfgRow.api_key.startsWith('enc:v1:'), '同步来的 API Key 必须加密落库');
+    assert.ok(formatAiConfigRow(clientCfgRow, true).apiKey.length > 0, '落库的密钥应可解密');
   } finally {
     rawDb.close();
+  }
+
+  // 两端 updatedAt 相同时也要更新 Key（升级后补 Key 的关键路径）
+  const seedDb = new DatabaseSync(dbPath, { readOnly: true });
+  let currentKey = '';
+  try {
+    currentKey = formatAiConfigRow(
+      seedDb.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND name = ?').get(reg.data.user.id, 'ServerSecretCfg'),
+      true
+    ).apiKey;
+  } finally {
+    seedDb.close();
+  }
+  const equalTsKey = `${currentKey}-tie`;
+  const equalMerge = await requestJson(baseUrl, '/api/sync/merge', {
+    method: 'POST',
+    token,
+    body: {
+      since: null,
+      items: {
+        aiConfigs: [{
+          name: 'ServerSecretCfg',
+          provider: 'openai',
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: equalTsKey,
+          model: 'gpt-4.1',
+          updatedAt: returnedServerCfg.updatedAt,
+          createdAt: returnedServerCfg.createdAt,
+          deletedAt: null
+        }]
+      }
+    }
+  });
+  assert.equal(equalMerge.status, 200);
+  const rawDb2 = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const row = rawDb2.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND name = ?').get(reg.data.user.id, 'ServerSecretCfg');
+    assert.equal(formatAiConfigRow(row, true).apiKey, equalTsKey, '时间戳相同的配置也必须更新 Key');
+  } finally {
+    rawDb2.close();
   }
 
   // 重复推送相同 clientUid 应幂等去重
@@ -579,14 +623,16 @@ test('门禁1C：POST /api/sync/merge LWW 合并、软删除墓碑传播与 API 
   assert.equal(activeList.data.items.length, 1, 'R1 与 R3 软删除后仅剩 R2 可见');
   assert.equal(activeList.data.items[0].chartId, r2.data.chartId);
 
-  // 即使客户端声明 syncAiKeys: true，也不下发 API Key
+  // 全量拉取时同样带上 API Key
   const optInKeyMerge = await requestJson(baseUrl, '/api/sync/merge', {
     method: 'POST',
     token,
     body: { since: null, syncAiKeys: true, items: {} }
   });
   const cfgWithKey = optInKeyMerge.data.changes.aiConfigs.find((c) => c.name === 'ServerSecretCfg');
-  assert.equal(cfgWithKey.apiKey, undefined, '同步始终只传输元数据');
+  assert.ok(cfgWithKey, '应下发服务端 AI 配置');
+  assert.ok(typeof cfgWithKey.apiKey === 'string' && cfgWithKey.apiKey.length > 0, '同步应下发 API Key');
+  assert.equal(cfgWithKey.apiKey.startsWith('enc:v1:'), false, '下发的是明文密钥');
 });
 
 test('门禁1D：本地桌面 SQLite ↔ 远程账号服务器真实跨实例双向同步', async (t) => {
@@ -652,14 +698,14 @@ test('门禁1D：本地桌面 SQLite ↔ 远程账号服务器真实跨实例双
       account: 'desktop_syncer',
       claimLocalData: true,
       password: 'SyncPassword#2026',
-      syncAiKeys: false
+      syncAiKeys: true
     }
   });
   assert.equal(connectRes.status, 200);
   assert.equal(connectRes.data.ok, true);
   assert.equal(connectRes.data.connected, true);
 
-  // 断言本地卦录与验卦已落入远程账号库，且密钥未泄露
+  // 断言本地卦录与验卦已落入远程账号库，且密钥已加密同步
   const remoteReading = await requestJson(remoteUrl, `/api/readings/${encodeURIComponent(localChartId)}`, { token: remoteToken });
   assert.equal(remoteReading.status, 200, '本地离线卦应同步至远程账号库');
   assert.equal(remoteReading.data.reading.question, '桌面本地离线首卦');
@@ -670,7 +716,8 @@ test('门禁1D：本地桌面 SQLite ↔ 远程账号服务器真实跨实例双
   try {
     const syncedCfg = remoteRawDb.prepare('SELECT api_key, model FROM ai_configs WHERE owner_id = ? AND name = ?').get(remoteReg.data.user.id, '桌面本地AI');
     assert.equal(syncedCfg.model, 'gpt-4.1');
-    assert.equal(syncedCfg.api_key, '', '桌面默认同步绝不可将明文密钥上传至远程服务器');
+    assert.ok(syncedCfg.api_key.startsWith('enc:v1:'), '同步到远端的密钥必须加密落库');
+    assert.ok(formatAiConfigRow(syncedCfg, true).apiKey.length > 0, '远端密钥应可解密');
   } finally {
     remoteRawDb.close();
   }

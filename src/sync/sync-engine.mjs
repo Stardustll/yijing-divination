@@ -3,9 +3,23 @@ import { encodeSyncBatches } from '../../web/sync-batches.mjs';
 export const SYNC_PROTOCOL_VERSION = 2;
 
 /**
+ * 判断同步目标是否为本机或内网地址（允许 HTTP，公网仍要求 HTTPS）。
+ *
+ * @param {string} hostname URL 主机名
+ * @returns {boolean} 是否为回环、私网或链路本地地址
+ */
+function isPrivateSyncHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host.endsWith('.local') || !host.includes('.')
+    || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)
+    || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host)
+    || host === '::1' || /^f[cd][0-9a-f]{2}:/.test(host) || /^fe80:/.test(host);
+}
+
+/**
  * 服务器端多端双向增量同步合并核心（协议版本 v2）：
  * 基于 updated_at 执行 Last-Write-Wins（含软删除墓碑传播）、对话记录按 client_uid 幂等去重、
- * 合并策略版本历史且不破坏对方激活策略；AI 配置仅同步元数据，API Key 不离开服务端。
+ * 合并策略版本历史且不破坏对方激活策略；AI 配置连同 API Key 一起同步，写入数据库时按服务端密钥加密。
  *
  * @param {object} db createDatabase() 返回的数据库实例
  * @param {string} ownerId 当前已认证用户 ID
@@ -135,19 +149,22 @@ export function mergeSyncPayload(db, ownerId, payload = {}) {
  *
  * @param {object} localDb 本地桌面/运行版 SQLite 数据库实例
  * @param {object} [options] 同步选项
- * @param {boolean} [options.syncAiKeys] 兼容字段；API Key 不再随同步传输
  * @param {number} [options.maxRetries=3] 瞬时错误最大重试次数
  * @param {number} [options.baseDelayMs=300] 指数退避基础间隔毫秒数
  * @returns {Promise<{ ok: boolean, protocolVersion: number, attempts: number, remoteUrl: string, user: object, syncedAt: string, serverTime: string, stats: { pushed: number, pulled: number, merged: number }, serverStats: object, report: object|null, sync: object }>} 同步报告
  */
-export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 3, baseDelayMs = 300 } = {}) {
+export async function syncLocalDbWithRemote(localDb, { maxRetries = 3, baseDelayMs = 300 } = {}) {
   const state = localDb.getSyncState({ includeToken: true });
   if (!state.connected || !state.remoteUrl || !state.authToken) {
     throw new Error('尚未连接远程账号服务器，请先登录或注册远程同步账号');
   }
 
-  const effectiveSyncAiKeys = syncAiKeys !== undefined ? Boolean(syncAiKeys) : Boolean(state.syncAiKeys);
   const remoteUrl = state.remoteUrl.replace(/\/+$/, '');
+  const remoteParsed = URL.canParse(remoteUrl) ? new URL(remoteUrl) : null;
+  const remotePrivate = remoteParsed && isPrivateSyncHost(remoteParsed.hostname);
+  if (!remoteParsed || (remoteParsed.protocol !== 'https:' && !(remoteParsed.protocol === 'http:' && remotePrivate))) {
+    throw new Error('同步载荷包含 API Key，公网服务器必须使用 HTTPS；本机与内网地址可用 HTTP');
+  }
   const localSnapshot = localDb.exportSyncSnapshot('local', null);
   const batches = encodeSyncBatches({
     protocolVersion: SYNC_PROTOCOL_VERSION,
@@ -232,7 +249,7 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 
     pushed += data.stats.pushed;
   }
   const syncedAt = data.serverTime;
-  const sync = localDb.setSyncState({ lastSyncedAt: syncedAt, syncAiKeys: effectiveSyncAiKeys });
+  const sync = localDb.setSyncState({ lastSyncedAt: syncedAt, syncAiKeys: true });
 
   return {
     ok: true,
@@ -264,7 +281,6 @@ export async function syncLocalDbWithRemote(localDb, { syncAiKeys, maxRetries = 
  * @param {string} [options.displayName] 注册昵称（可选）
  * @param {string} [options.inviteCode] 注册邀请码（可选）
  * @param {string} [options.registerNote] 注册审核申请说明（可选）
- * @param {boolean} [options.syncAiKeys=false] 兼容字段；API Key 不再随同步传输
  * @param {boolean} [options.autoSync=true] 是否开启自动同步标记
  * @param {string} [options.deviceLabel='desktop-local-app'] 设备标识
  * @returns {Promise<object>} 连接与首次同步结果（或待审核回执）
@@ -279,7 +295,6 @@ export async function connectRemoteAccount(localDb, {
   displayName,
   inviteCode,
   registerNote,
-  syncAiKeys = false,
   claimLocalData = false,
   autoSync = true,
   deviceLabel = 'desktop-local-app'
@@ -287,6 +302,9 @@ export async function connectRemoteAccount(localDb, {
   const url = URL.canParse(remoteUrl) ? new URL(remoteUrl) : null;
   if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error('请提供合法的远程服务器地址（需以 http:// 或 https:// 开头）');
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isPrivateSyncHost(url.hostname))) {
+    throw new Error('同步载荷包含 API Key，公网服务器必须使用 HTTPS；本机与内网地址可用 HTTP');
   }
   const cleanUrl = url.href.replace(/\/+$/, '');
   if (!password) {
@@ -349,10 +367,10 @@ export async function connectRemoteAccount(localDb, {
     authToken: authData.token,
     lastSyncedAt: null,
     autoSync: autoSync !== false,
-    syncAiKeys: Boolean(syncAiKeys)
+    syncAiKeys: true
   });
 
-  const syncResult = await syncLocalDbWithRemote(localDb, { syncAiKeys: Boolean(syncAiKeys) });
+  const syncResult = await syncLocalDbWithRemote(localDb);
   return {
     ok: true,
     connected: true,

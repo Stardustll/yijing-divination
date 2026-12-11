@@ -12,6 +12,13 @@
 - 手动策略微调：新增 `web/strategy-editor.js`，覆盖 `STRATEGY_BOUNDS` 全部参数，实时计算字段级 Diff，碰到古法约束直接拦截。个人端和管理后台都可以「保存并生效」或「生成待审提案」，新增 `POST /api/strategy/manual`、`POST /api/admin/strategy/manual`。
 - CLI：新增 `--strategy-tune`、`--proposals`（支持 `--search` / `--status` / `--source` / `--limit`）和 `--proposal-rollback`。
 
+### 变更
+
+- AI 配置同步现在包含 API Key：导出快照带明文，服务端合并时用主密钥加密落库；空值或掩码不会覆盖已有密钥。
+- 两端 `updatedAt` 相同的配置也会按明文比对补齐 Key，AI 配置改为全量导出，升级后已有配置能自动同步。
+- `/api/sync/merge` 只接受 Bearer 令牌并返回 `Cache-Control: no-store`；公网同步强制 HTTPS，本机与内网地址可用 HTTP。
+- `--sync-ai-keys` 与 `syncAiKeys` 字段保留兼容，但不再控制是否传输。
+
 ### 修复与重构
 
 - `src/db/database.mjs` 拆成 `schema.mjs`、`strategy-repo.mjs`、`sync-repo.mjs` 和一个精简的聚合层；`web/app.js` 拆出 `strategy-editor.js`、`strategy-view.js`、`admin-view.js`，减少约 2400 行。Service Worker 缓存清单同步更新。

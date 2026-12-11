@@ -1039,6 +1039,12 @@ export function createAppServer(options = {}) {
           replyJson(401, { error: '云端同步需要先登录账号' });
           return;
         }
+        // 响应里可能含明文 API Key，只允许显式 Bearer，避免 Cookie + 跨端口页面读取
+        if (!/^Bearer\s+\S+/i.test(String(req.headers.authorization || ''))) {
+          replyJson(403, { error: '同步接口只接受 Bearer 令牌认证' });
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
         const body = await parseJsonBody();
         const result = mergeSyncPayload(db, authUser.id, body);
         writeAudit({
@@ -1079,7 +1085,7 @@ export function createAppServer(options = {}) {
       }
       if (method === 'POST' && pathname === '/api/sync/run') {
         const body = await parseJsonBody();
-        const result = await syncLocalDbWithRemote(db, { syncAiKeys: false });
+        const result = await syncLocalDbWithRemote(db);
         replyJson(200, result);
         return;
       }

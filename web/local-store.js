@@ -22,7 +22,7 @@ const DEFAULT_PREFS = {
   user: null,
   accountServer: '',
   lastSyncedAt: '',
-  syncAiKeys: false,
+  syncAiKeys: true,
   pendingSyncCount: 0
 };
 
@@ -899,7 +899,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     return { ok: true };
   };
 
-  const exportAllForSync = async ({ since = '', syncAiKeys = false } = {}) => {
+  const exportAllForSync = async ({ since = '' } = {}) => {
     const [readings, verifications, interpretations, strategies, aiConfigs] = await Promise.all([
       getAll('readings'),
       getAll('verifications'),
@@ -938,7 +938,8 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
         createdAt: it.createdAt
       })),
       strategies: strategies.filter((s) => Number(s.version) > 1 && isAfter(s.updatedAt || s.createdAt)),
-      aiConfigs: aiConfigs.filter((c) => isAfter(c.updatedAt || c.createdAt)).map((c) => {
+      // AI 配置始终全量导出，保证换设备或升级后 Key 能补齐
+      aiConfigs: aiConfigs.map((c) => {
         const entry = {
           name: c.name,
           provider: c.provider,
@@ -949,15 +950,15 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
           isActive: Boolean(c.isActive),
           createdAt: c.createdAt,
           updatedAt: c.updatedAt || c.createdAt,
-          deletedAt: c.deletedAt || null
+          deletedAt: c.deletedAt || null,
+          apiKey: c.deletedAt ? '' : (c.apiKey || '')
         };
-        // API Key 不随同步载荷导出，避免明文离开本机
         return entry;
       })
     };
   };
 
-  const applyRemoteSyncChanges = async (changes = {}, { syncAiKeys = false, strategyDeployment = null } = {}) => {
+  const applyRemoteSyncChanges = async (changes = {}, { strategyDeployment = null, persistApiKeys = true } = {}) => {
     let pulled = 0;
 
     // 先合并策略以便按版本号映射本地 strategyVersionId
@@ -1118,14 +1119,17 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
       const rUpd = c.updatedAt || c.updated_at || '';
       const lUpd = local?.updatedAt || '';
       if (!local || String(rUpd) >= String(lUpd)) {
-        // 同步不接收远端 API Key，保留本机已有值
-        const incomingKey = local?.apiKey || '';
+        // 服务端直连模式不落明文 Key；离线直连模式带 Key 就更新，空值或掩码保留本机已有值
+        const incomingKey = typeof c.apiKey === 'string' ? c.apiKey.trim() : '';
+        const key = persistApiKeys && incomingKey && !incomingKey.includes('****')
+          ? incomingKey
+          : (local?.apiKey || '');
         const rec = {
           ...(local ? { id: local.id } : {}),
           name: c.name,
           provider: c.provider || 'custom',
           baseUrl: c.baseUrl || c.base_url || '',
-          apiKey: incomingKey,
+          apiKey: key,
           model: c.model || '',
           contextWindow: Number(c.contextWindow || c.context_window || 1048576),
           reasoningEffort: c.reasoningEffort || c.reasoning_effort || 'auto',
@@ -1234,6 +1238,19 @@ export async function probeServerHealth(serverUrl = '', timeoutMs = 4500) {
 }
 
 /**
+ * 判断同步目标是否为本机或内网地址（允许 HTTP，公网仍要求 HTTPS）。
+ * @param {string} hostname URL 主机名。
+ * @returns {boolean} 是否为回环、私网或链路本地地址。
+ */
+function isPrivateSyncHost(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host.endsWith('.local') || !host.includes('.')
+    || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)
+    || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host)
+    || host === '::1' || /^f[cd][0-9a-f]{2}:/.test(host) || /^fe80:/.test(host);
+}
+
+/**
  * 执行纯浏览器 IndexedDB ↔ 远程或当前账号服务器的双向增量合并同步（支持指数退避重试与 401/429 状态透传）。
  * @param {object} options - 同步参数。
  * @param {object} options.localClient - `createLocalDataClient()` 返回的本地客户端。
@@ -1241,7 +1258,7 @@ export async function probeServerHealth(serverUrl = '', timeoutMs = 4500) {
  * @param {string} [options.token=''] - 账号 Bearer Token。
  * @param {string} [options.since=''] - 可选本地上传过滤起点。
  * @param {string} [options.pullSince] - 服务端已确认的拉取游标，不用于筛选设备本地写入。
- * @param {boolean} [options.syncAiKeys=false] - 是否显式同步 AI API 密钥（默认关闭）。
+ * @param {boolean} [options.persistApiKeys=true] - 是否把服务端下发的 API Key 写入本地 IndexedDB。
  * @param {number} [options.maxRetries=3] - 网络波动或 5xx/429 时的最大指数退避重试次数。
  * @returns {Promise<{ok: boolean, serverTime: string, stats: {pushed: number, pulled: number, merged: number}, attempts: number}>} 同步结果报告。
  */
@@ -1251,14 +1268,26 @@ export async function syncWithAccountServer({
   token = '',
   since = '',
   pullSince = since,
-  syncAiKeys = false,
+  persistApiKeys = true,
   maxRetries = 3
 }) {
   const base = normalizeServerUrl(serverUrl);
-  const items = await localClient.exportAllForSync({ since, syncAiKeys });
+  const effectiveBase = base || (typeof location !== 'undefined' ? location.origin : '');
+  if (effectiveBase) {
+    let parsed = null;
+    try {
+      parsed = new URL(effectiveBase);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isPrivateSyncHost(parsed.hostname)))) {
+      throw new Error('同步载荷包含 API Key，公网服务器必须使用 HTTPS；本机与内网地址可用 HTTP');
+    }
+  }
+  const items = await localClient.exportAllForSync({ since });
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const batches = encodeSyncBatches({ protocolVersion: 2, since: pullSince || undefined, items, syncAiKeys: Boolean(syncAiKeys) });
+  const batches = encodeSyncBatches({ protocolVersion: 2, since: pullSince || undefined, items });
 
   let attempts = 0, data;
   const stats = { pushed: 0, pulled: 0, merged: 0 };
@@ -1313,7 +1342,7 @@ export async function syncWithAccountServer({
         || !['readings', 'verifications', 'interpretations', 'strategies', 'aiConfigs'].every(key => Array.isArray(data.changes?.[key]))) {
       throw new Error('同步服务器未返回有效的合并回执，请检查 API 地址与反向代理配置');
     }
-    await localClient.applyRemoteSyncChanges(data.changes, { strategyDeployment: data.strategyDeployment, syncAiKeys });
+    await localClient.applyRemoteSyncChanges(data.changes, { strategyDeployment: data.strategyDeployment, persistApiKeys });
     for (const key of Object.keys(stats)) stats[key] += data.stats[key];
   }
   const serverTime = data.serverTime;

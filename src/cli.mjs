@@ -149,7 +149,7 @@ SQLite 卦簿、直连 AI 解卦与策略优化选项:
   --uninstall-skill [targetId]          从指定 Harness（或搭配 --custom-dir）卸载 Skill
   --sync-status                         查看本地 SQLite 与远程账号服务器连接和同步状态
   --sync-run                            立即执行一次本地 SQLite ↔ 远程账号服务器双向同步
-  --sync-ai-keys                        兼容旧参数；API Key 不再随同步传输，传入也会被忽略
+  --sync-ai-keys                        兼容旧参数；AI Key 现在默认随同步传输
   --create-admin <username> <password>  在 SQLite 中创建新的管理员账号（可搭配 --email / --display-name）
   --promote-admin <username>            将已有用户提升为活跃管理员账号
   --create-invite [count]               生成邀请码（支持 --prefix / --role / --max-uses / --expires-days / --bound-email / --note / --no-auto-approve）
@@ -434,9 +434,7 @@ export async function main(argv = process.argv.slice(2)) {
     }
 
     if (args['sync-run']) {
-      const result = await syncLocalDbWithRemote(db, {
-        syncAiKeys: args['sync-ai-keys'] ? true : undefined
-      });
+      const result = await syncLocalDbWithRemote(db);
       if (args.format === 'json') {
         console.log(JSON.stringify(result, null, 2));
         return;

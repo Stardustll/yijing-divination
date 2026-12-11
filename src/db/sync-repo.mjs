@@ -2,6 +2,7 @@ import { PROVIDER_PRESETS } from '../ai/provider.mjs';
 import {
   compareIsoTime,
   DEFAULT_OWNER,
+  formatAiConfigRow,
   formatStrategyRow,
   formatVerificationRow,
   LEGACY_STATUS_MAP,
@@ -21,6 +22,7 @@ import {
  * @param {(ownerId?: string) => void} deps.ensureOwnerBaselineStrategy 租户基线策略确保器
  * @param {(ownerId?: string) => object} deps.getActiveStrategy 租户当前激活策略读取器
  * @param {(ownerId: string) => object|null} deps.getStrategyDeployment 租户部署回执读取器
+ * @param {(plaintext: string) => string} deps.encryptSecret 静态加密函数（用于写入同步来的 API Key）
  * @returns {object} 同步仓储方法集合
  */
 export function createSyncRepo({
@@ -30,7 +32,8 @@ export function createSyncRepo({
   legacyTempNotNull,
   ensureOwnerBaselineStrategy,
   getActiveStrategy,
-  getStrategyDeployment
+  getStrategyDeployment,
+  encryptSecret
 }) {
   const getSyncState = ({ includeToken = false } = {}) => {
     const row = sqlite.prepare('SELECT * FROM sync_state WHERE id = 1').get();
@@ -42,7 +45,7 @@ export function createSyncRepo({
         user: null,
         lastSyncedAt: null,
         autoSync: true,
-        syncAiKeys: false,
+        syncAiKeys: true,
         updatedAt: null
       };
       if (includeToken) empty.authToken = '';
@@ -56,7 +59,8 @@ export function createSyncRepo({
       user,
       lastSyncedAt: row.last_synced_at || null,
       autoSync: Boolean(row.auto_sync),
-      syncAiKeys: Boolean(row.sync_ai_keys),
+      // 字段保留兼容，传输行为已固定为包含 Key
+      syncAiKeys: true,
       updatedAt: row.updated_at || null
     };
     if (includeToken) state.authToken = row.auth_token || '';
@@ -204,9 +208,8 @@ export function createSyncRepo({
       : sqlite.prepare('SELECT * FROM strategy_profiles WHERE owner_id = ? ORDER BY version ASC').all(owner);
     const strategies = strategyRows.map(formatStrategyRow);
 
-    const configRows = hasSince
-      ? sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND COALESCE(updated_at, created_at) > ? ORDER BY id ASC').all(owner, sinceVal)
-      : sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? ORDER BY id ASC').all(owner);
+    // AI 配置量很小，始终全量导出，保证升级后已有配置的 Key 能补到其他设备
+    const configRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? ORDER BY id ASC').all(owner);
     const aiConfigs = configRows.map((row) => {
       const base = {
         name: row.name,
@@ -221,6 +224,16 @@ export function createSyncRepo({
         updatedAt: row.updated_at,
         deletedAt: row.deleted_at ?? null
       };
+      // 同步要带上 Key；墓碑和解不开的密文不导出，避免泄露或用空值覆盖对端已有密钥
+      if (row.deleted_at || !row.api_key) {
+        base.apiKey = '';
+      } else {
+        try {
+          base.apiKey = formatAiConfigRow(row, true)?.apiKey || '';
+        } catch {
+          delete base.apiKey;
+        }
+      }
       return base;
     });
 
@@ -535,7 +548,7 @@ export function createSyncRepo({
       acceptedCount++;
     }
 
-    // 5. 合并 AI 服务配置元数据（不接收 API Key，保留服务端已有密钥；全局配置不参与同步）
+    // 5. 合并 AI 服务配置（携带 API Key 时加密落库；空值或掩码保留已有密钥；全局配置不参与同步）
     let activeConfigCount = Number(sqlite.prepare('SELECT COUNT(*) AS cnt FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1').get(owner).cnt);
 
     for (const cfg of Array.isArray(incoming.aiConfigs) ? incoming.aiConfigs : []) {
@@ -547,8 +560,14 @@ export function createSyncRepo({
       const incomingDeleted = cfg.deletedAt || null;
       const existing = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND name = ?').get(owner, name);
 
-      // 同步不接收任何 API Key；保留服务端已有密钥
-      const finalApiKey = existing ? existing.api_key : '';
+      // 带 Key 同步：非空且非掩码时加密写入；空值或掩码保留已有密钥
+      const incomingKey = typeof cfg.apiKey === 'string' ? cfg.apiKey.trim() : '';
+      const keyIsMasked = incomingKey.includes('****') || /^\*+$/.test(incomingKey);
+      const keyIsCiphertext = incomingKey.startsWith('enc:v1:');
+      const incomingHasKey = Boolean(incomingKey && !keyIsMasked && !keyIsCiphertext);
+      const finalApiKey = incomingHasKey
+        ? encryptSecret(incomingKey)
+        : (existing ? existing.api_key : '');
 
       const preset = PROVIDER_PRESETS[provider] || PROVIDER_PRESETS.custom;
       const contextWindow = Number.isFinite(Number(cfg.contextWindow)) && Number(cfg.contextWindow) > 0
@@ -607,10 +626,30 @@ export function createSyncRepo({
             existing.id,
             owner
           );
-          acceptedKeys.aiConfigs.add(name);
           acceptedCount++;
+          // 没带 Key 但服务端有：保留服务端密钥，并让这条配置随 changes 回传
+          if (incomingHasKey || !existing.api_key) acceptedKeys.aiConfigs.add(name);
         } else if (cmp === 0 && Boolean(incomingDeleted) === Boolean(existing.deleted_at)) {
-          unchangedKeys.aiConfigs.add(name);
+          if (incomingDeleted || !incomingHasKey) {
+            if (!existing.api_key || incomingHasKey) unchangedKeys.aiConfigs.add(name);
+            // 服务端有 Key、请求没带：保持未标记，让快照把 Key 回传
+          } else {
+            let existingPlain = '';
+            try {
+              existingPlain = formatAiConfigRow(existing, true)?.apiKey || '';
+            } catch {
+              existingPlain = '';
+            }
+            if (existingPlain === incomingKey) {
+              unchangedKeys.aiConfigs.add(name);
+            } else if (!existingPlain || incomingKey > existingPlain) {
+              // 时间戳相同且两端 Key 不同：按字典序收敛，避免两台设备来回覆盖
+              sqlite.prepare('UPDATE ai_configs SET api_key = ? WHERE id = ? AND owner_id = ?').run(finalApiKey, existing.id, owner);
+              acceptedKeys.aiConfigs.add(name);
+              acceptedCount++;
+            }
+            // 服务端明文更大时保持未标记，让快照把服务端 Key 回传
+          }
         } else {
           serverWins.aiConfigs.add(name);
         }

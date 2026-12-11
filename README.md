@@ -100,9 +100,9 @@ c c c
 - **经文**：64 卦 384 爻、彖传、大象、纳甲装卦数据全部内置，程序运行中不会修改原典。
 - **多端**：浏览器 / PWA、Tauri 2 桌面端（系统 WebView + Node sidecar）、Android WebView、CLI 与 Agent Skill。
 - **账号**：注册策略管理，可个人签发邀请码。
-- **同步**：Last-Write-Wins 增量合并，删除走墓碑，重复请求幂等；AI 配置只同步元数据。
+- **同步**：Last-Write-Wins 增量合并，删除走墓碑，重复请求幂等；AI 配置连同 API Key 一起同步，服务端收到后加密入库。
 - **AI**：DeepSeek、OpenAI、Gemini、Claude、通义千问、智谱、Kimi、Ollama 及任意 OpenAI 兼容接口，SSE 流式输出，可同盘追问。
-- **密钥**：服务端保存的 API Key 用 `AES-256-GCM` 加密，主密钥首次启动自动生成；管理员看不到用户私有配置。
+- **密钥**：API Key 同步写入服务端时用 `AES-256-GCM` 加密，主密钥首次启动自动生成；列表、导出和备份只返回掩码，管理员看不到用户私有配置。
 
 </details>
 
@@ -174,6 +174,8 @@ Docker 部署常用这几个，其余都有默认值：
 限流、CORS、运行模式等变量见 [docs/usage.md](docs/usage.md#env)。
 
 > 自动生成的主密钥保存在数据库同目录（Docker 为 `/data/.yijing-keyring.key`），备份时要和数据库一起保留。丢了它，已加密的 AI Key 就解不开了。
+
+> 跨端同步会把 AI 配置和 API Key 一起发到你的服务器，公网部署请务必走 HTTPS。
 
 ---
 

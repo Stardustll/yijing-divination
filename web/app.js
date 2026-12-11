@@ -1318,7 +1318,7 @@ export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = 
   try {
     let stats = { pushed: 0, pulled: 0 };
     if (isDesktopRemote) {
-      const syncRes = await apiJson('/api/sync/run', { syncAiKeys: state.storagePrefs.syncAiKeys });
+      const syncRes = await apiJson('/api/sync/run', {});
       const syncedAt = syncRes.serverTime || new Date().toISOString();
       stats = syncRes.stats || stats;
       state.serverSyncState = { ...state.serverSyncState, lastSyncedAt: syncedAt };
@@ -1332,7 +1332,7 @@ export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = 
         token: state.storagePrefs.token,
         since: '',
         pullSince: state.storagePrefs.lastSyncedAt,
-        syncAiKeys: state.storagePrefs.syncAiKeys,
+        persistApiKeys: isBrowserStorageMode(),
         maxRetries: 3
       });
       stats = res.stats || stats;
@@ -2429,7 +2429,7 @@ export async function handleClientServerSettings(event, action) {
     window.clearTimeout(state.connection.autoSyncTimer);
     window.clearInterval(state.connection.autoSyncPollTimer);
     window.clearInterval(state.connection.healthTimer);
-    state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0, syncAiKeys: false });
+    state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0, syncAiKeys: true });
     state.serverSyncState = null;
     window.location.reload();
   } catch (err) {
@@ -2647,7 +2647,6 @@ export async function handleAuthSubmit(evt) {
         inviteCode: isReg ? (inviteCode || undefined) : undefined,
         registerNote: isReg ? (registerNote || undefined) : undefined,
         password,
-        syncAiKeys: state.storagePrefs.syncAiKeys,
         autoSync: true
       });
       if (res.pendingApproval) {
@@ -2699,14 +2698,14 @@ export async function handleAuthSubmit(evt) {
         let syncNote = '';
         if (!isDesktop) {
           if (claimLocalData) {
-            const guest = await createLocalDataClient().exportAllForSync({ syncAiKeys: state.storagePrefs.syncAiKeys });
-            await state.localClient.applyRemoteSyncChanges(guest, { syncAiKeys: state.storagePrefs.syncAiKeys });
+            const guest = await createLocalDataClient().exportAllForSync();
+            await state.localClient.applyRemoteSyncChanges(guest);
           }
           const synced = await syncWithAccountServer({
             localClient: state.localClient,
             serverUrl: base,
             token,
-            syncAiKeys: state.storagePrefs.syncAiKeys
+            persistApiKeys: isBrowserStorageMode()
           });
           if (state.storagePrefs.token === token) state.storagePrefs.lastSyncedAt = synced.serverTime;
           syncNote = synced.stats.pushed > 0 ? `，已合并 ${synced.stats.pushed} 条本机记录` : '';
