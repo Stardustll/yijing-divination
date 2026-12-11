@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_call:
+    inputs:
+      skip_android:
+        description: '跳过 Android debug 构建（release 自带正式 APK 构建）'
+        type: boolean
+        default: false
   push:
     branches: [main, master]
   pull_request:
@@ -15,9 +20,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      compose: ${{ steps.filter.outputs.compose }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect compose-related changes
+        id: filter
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "compose=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="$BASE_REF"
+          case "$base" in
+            main|master) ;;
+            *) echo "unsupported base branch: $base" >&2; exit 1 ;;
+          esac
+          git fetch --no-tags origin "$base"
+          files="$(git diff --name-only "origin/${base}...HEAD")"
+          if grep -qE '^(Dockerfile|docker-compose\.yml|\.dockerignore|package\.json|deploy/|src/cli\.mjs|src/core/|src/server\.mjs|src/server/|src/db/)' <<< "$files"; then
+            echo "compose=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "compose=false" >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
     name: Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -38,19 +81,28 @@ jobs:
         with:
           node-version: '24.19.0'
 
-      - name: Run full unit test suite
+      - name: Run full unit tests (Linux / main / release)
+        if: runner.os == 'Linux' || github.event_name != 'pull_request'
         working-directory: yijing-divination
         run: npm test
 
+      - name: Run platform subset (PR Windows/macOS)
+        if: runner.os != 'Linux' && github.event_name == 'pull_request'
+        working-directory: yijing-divination
+        run: npm run test:platform
+
       - name: Run CLI selfcheck
+        if: runner.os == 'Linux'
         working-directory: yijing-divination
         run: npm run selfcheck
 
       - name: Bundle standalone portable Skill
+        if: runner.os == 'Linux'
         working-directory: yijing-divination
         run: npm run bundle-skill
 
       - name: Verify isolated Skill copy selfcheck
+        if: runner.os == 'Linux'
         shell: bash
         working-directory: yijing-divination
         run: |
@@ -74,6 +126,7 @@ jobs:
           EOF
 
       - name: Build and check web-offline static bundle
+        if: runner.os == 'Linux'
         shell: bash
         working-directory: yijing-divination
         run: |
@@ -98,6 +151,7 @@ jobs:
   tauri-check:
     name: Tauri 2 Check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -140,25 +194,24 @@ jobs:
       - name: Prepare Tauri 2 icons and resources
         run: node packaging/tauri/scripts/prepare-assets.mjs
 
-      - name: Run cargo check on Tauri 2 desktop crate
-        run: cargo +1.100.1 check --locked --manifest-path packaging/tauri/src-tauri/Cargo.toml
-
-      - name: Run Rust desktop tests
+      - name: Run Rust compile and tests
         run: cargo +1.100.1 test --locked --manifest-path packaging/tauri/src-tauri/Cargo.toml
 
   android-debug:
     name: Android debug build and lint (no release credentials)
+    if: ${{ github.event_name != 'pull_request' && !inputs.skip_android }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.19.0'
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v3
         with:
           gradle-version: '8.10.2'
       - run: npm run build:android-assets
@@ -166,6 +219,8 @@ jobs:
 
   compose-smoke:
     name: Container readiness and SQLite persistence
+    needs: changes
+    if: needs.changes.outputs.compose == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

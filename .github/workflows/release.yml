@@ -35,6 +35,8 @@ jobs:
   ci:
     needs: verify
     uses: ./.github/workflows/ci.yml
+    with:
+      skip_android: true
 
   verify:
     name: Verify & Resolve Version
@@ -113,6 +115,8 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.19.0'
+          cache: npm
+          cache-dependency-path: packaging/tauri/package-lock.json
 
       - name: Install Linux Tauri 2 system dependencies
         if: runner.os == 'Linux'
@@ -143,8 +147,16 @@ jobs:
           workspaces: './packaging/tauri/src-tauri -> target'
           prefix-key: tauri-${{ matrix.target }}
 
+      - name: Cache portable Node runtime
+        id: portable-node-cache
+        uses: actions/cache@v4 # v4（待固定 SHA）
+        with:
+          path: .portable-node
+          key: portable-node-${{ matrix.node_platform }}-24.19.0
+
       - name: Download official portable Node 24 runtime
-        id: portable-node
+        id: portable-node-download
+        if: steps.portable-node-cache.outputs.cache-hit != 'true'
         shell: bash
         env:
           NODE_PLATFORM: ${{ matrix.node_platform }}
@@ -153,7 +165,7 @@ jobs:
           node --input-type=module - <<'EOF'
           import { execFileSync } from 'node:child_process';
           import { createHash } from 'node:crypto';
-          import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+          import { mkdirSync, writeFileSync } from 'node:fs';
           import { join, resolve } from 'node:path';
 
           const version = '24.19.0';
@@ -196,9 +208,18 @@ jobs:
           }
 
           const extractedDir = join(workDir, filename.replace(/\.(zip|tar\.gz)$/, ''));
-          appendFileSync(process.env.GITHUB_OUTPUT, `node_dir=${extractedDir}\n`);
           console.log('Portable Node extracted to:', extractedDir);
           EOF
+
+      - name: Resolve portable Node directory
+        id: portable-node
+        shell: bash
+        env:
+          NODE_PLATFORM: ${{ matrix.node_platform }}
+        run: |
+          dir=".portable-node/node-v24.19.0-${NODE_PLATFORM}"
+          test -d "$dir"
+          echo "node_dir=$dir" >> "$GITHUB_OUTPUT"
 
       - name: Prepare Tauri 2 icons, app-bundle and embedded Node 24 runtime
         shell: bash
