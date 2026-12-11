@@ -4,6 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { decryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-vault.mjs';
 
 export const DEFAULT_OWNER = 'local';
+
+/** 当前数据库 schema 版本；修改表结构时递增并补对应迁移。 */
+export const SCHEMA_VERSION = 1;
 export const GLOBAL_STRATEGY_OWNER = '__global_default__';
 export const GLOBAL_AI_OWNER = '__global_ai__';
 export const VALID_ROLES = new Set(['user', 'admin']);
@@ -798,6 +801,11 @@ function migrateLegacySchema(sqlite, runInTransaction) {
  * @returns {{ legacyTempNotNull: boolean }} 迁移探测元信息
  */
 export function initDatabaseSchema(sqlite, runInTransaction) {
+  const currentVersion = Number(sqlite.prepare('PRAGMA user_version').get().user_version) || 0;
+  if (currentVersion > SCHEMA_VERSION) {
+    throw new Error(`数据库 schema 版本 ${currentVersion} 高于当前程序支持的 ${SCHEMA_VERSION}，请升级程序后再打开`);
+  }
+
   sqlite.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -1027,7 +1035,10 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
     );
   `);
 
-  migrateLegacySchema(sqlite, runInTransaction);
+  if (currentVersion < SCHEMA_VERSION) {
+    migrateLegacySchema(sqlite, runInTransaction);
+    sqlite.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  }
 
   sqlite.exec(`
     CREATE INDEX IF NOT EXISTS idx_readings_created ON readings(created_at DESC);

@@ -32,6 +32,7 @@
 ### 后端与核心（`src/`）
 
 - 标准 ESM，函数保持扁平，不做没有业务意义的抽象和兜底。
+- 改表结构时递增 `src/db/schema.mjs` 的 `SCHEMA_VERSION`，并在 `initDatabaseSchema` 里补对应迁移；不要只改 `CREATE TABLE`。
 - 顶层函数写 JSDoc，`src/`、`web/`、`skill/scripts/` 都算。
 - 新增或修改 HTTP 接口时，安全响应头、2 MB 体积上限、RBAC 守卫和审计日志要一起覆盖。
 

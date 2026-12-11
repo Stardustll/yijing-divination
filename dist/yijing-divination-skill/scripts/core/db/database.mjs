@@ -84,11 +84,12 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     }
   };
 
-  const { legacyTempNotNull } = initDatabaseSchema(sqlite, runInTransaction);
-  const keyringEnabled = options.keyring === false
-    ? false
-    : (options.keyring === true || hasKeyringRecord(sqlite));
+  let legacyTempNotNull;
   try {
+    ({ legacyTempNotNull } = initDatabaseSchema(sqlite, runInTransaction));
+    const keyringEnabled = options.keyring === false
+      ? false
+      : (options.keyring === true || hasKeyringRecord(sqlite));
     if (keyringEnabled) {
       initializeKeyring({ sqlite, runInTransaction, nextTimestamp, dbPath: targetPath });
     } else {

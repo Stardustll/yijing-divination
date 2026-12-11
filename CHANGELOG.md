@@ -19,6 +19,7 @@
 - `/api/sync/merge` 只接受 Bearer 令牌并返回 `Cache-Control: no-store`；公网同步强制 HTTPS，本机与内网地址可用 HTTP。
 - `--sync-ai-keys` 与 `syncAiKeys` 字段保留兼容，但不再控制是否传输。
 - 新增同步状态 `keyBackfillDone`：首次/升级后全量传 Key，完成后 AI 配置改回增量导出，减少 Key 反复过网。
+- 数据库初始化写入 `PRAGMA user_version`：旧库自动迁移到当前 schema 版本，检测到高于程序的版本时拒绝启动。
 - 会话 Cookie 在 HTTPS（含可信代理 `X-Forwarded-Proto: https`）下附加 `Secure`；直连 HTTP 与局域网部署行为不变。
 - 密码策略统一为至少 8 位且同时包含字母和数字，覆盖注册、改密、管理员建号、重置密码与 CLI 建管理员。
 - 新增 `npm run check:skill-bundle`：重新打包便携 Skill 后校验 `dist` 与 `src` 一致，CI 用它防止旧包进入发行。
