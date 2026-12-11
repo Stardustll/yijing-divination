@@ -144,33 +144,9 @@ CLI 还支持查经、排盘、保存卦录、验卦和策略调整。详见[命
 
 <p>本地排盘不需要登录。跨端同步和 AI 解读需要配置相应服务；使用外部 AI 服务时，卦例内容会按所选服务商的配置发送。</p>
 
-<details>
-<summary><strong>连接与部署说明</strong></summary>
-
-<ul>
-  <li>手机上的 <code>127.0.0.1</code> 指向手机本身。移动端应使用手机可访问的服务根地址，不要在地址后追加 <code>/api</code>。</li>
-  <li>独立托管的静态前端应通过 HTTP(S) 提供；若与 API 不同源，请将前端来源加入 <code>YIJING_CORS_ORIGINS</code>。</li>
-  <li>升级已有云端部署时保留原来的 <code>YIJING_MASTER_KEY</code>。仅当服务位于可信反向代理之后时，才启用 <code>YIJING_TRUST_PROXY</code>。</li>
-  <li>访客记录不会自动上传。登录后，浏览器按服务地址和用户区分本地缓存；合并记录前请先确认数据归属。</li>
-</ul>
 
 <p>配置文件见 <a href=".env.example">环境变量模板</a> 和 <a href="deploy/nginx.conf.example">Nginx 示例</a>。完整步骤见<a href="docs/usage.md#enterprise">部署手册</a>。</p>
 </details>
-
----
-
-<a id="architecture"></a>
-## 工作原理
-
-<picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/assets/cards/architecture-mobile-dark.svg" />
-  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="docs/assets/cards/architecture-mobile-light.svg" />
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cards/architecture-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/cards/architecture-light.svg" />
-  <img alt="客户端、本地排盘与数据存储结构图" src="docs/assets/cards/architecture-light.svg" width="100%" />
-</picture>
-
-排盘可在本机运行。登录同步和 AI 解读属于可选服务，按需配置。
 
 ---
 
