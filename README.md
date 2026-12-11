@@ -137,7 +137,7 @@ CLI 还支持查经、排盘、保存卦录、验卦和策略调整。详见[命
     </td>
     <td width="50%" valign="top">
       <h3>云端部署</h3>
-      <p>可使用 Docker Compose 和 Nginx。配置管理员密码及 <code>YIJING_MASTER_KEY</code> 后，再启用账号同步。</p>
+      <p>可使用 Docker Compose 和 Nginx。配置管理员密码即可启用账号同步；AI 主密钥默认自动生成并保存于数据卷。</p>
     </td>
   </tr>
 </table>

@@ -55,7 +55,7 @@ flowchart LR
 | **天文节气与历法** | 《钦定协纪辨方书》、许剑伟《寿星天文历》、Jean Meeus《Astronomical Algorithms》 | 立春 315° 交节换年、十二节交节换月、1900–2100 农历对照、JDN 日干支与均时差 `EoT` |
 | **起卦数学精确分布** | 《周易·系辞上》、朱熹《筮仪》、《火珠林》三钱古法 | CSPRNG 大衍收敛 `6: 6.25% (1/16) · 7: 31.25% (5/16) · 8: 43.75% (7/16) · 9: 18.75% (3/16)`（老阳:少阴:少阳:老阴 = **`3:7:5:1`**）；三钱收敛 `12.5% : 37.5% : 37.5% : 12.5%` |
 | **经典古例回归测试** | 野鹤老人《增删卜易》、王洪绪《卜筮正宗》、《黄金策》 | **6 大真实历史古例**（飞伏神、化进退神、真空/假空、暗动 vs 日破、三合局、回头生克）端到端自动化断言 |
-| **持续质量门禁** | Node 24 `node:test` + Rust `cargo test` + 脱离仓库便携 Skill 验证 | `npm test` **51/51 PASS**、Rust `cargo test` **6/6 PASS**、`npm run selfcheck` 与便携 Skill 双 **15/15 PASS** |
+| **持续质量门禁** | Node 24 `node:test` + Rust `cargo test` + 脱离仓库便携 Skill 验证 | `npm test`、Rust `cargo test`、`npm run selfcheck` 与便携 Skill 自检全部通过 |
 
 ---
 
@@ -107,18 +107,22 @@ npm run build:tauri
 ```bash
 cd yijing-divination
 
-# 1. 复制环境变量模板，并务必生成强随机 YIJING_MASTER_KEY 与 YIJING_ADMIN_PASSWORD
+# 1. 复制环境变量模板，并设置至少 12 位的 YIJING_ADMIN_PASSWORD
 cp .env.example .env
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 
-# 将两次独立生成的随机值分别写入 .env 的 YIJING_MASTER_KEY 和 YIJING_ADMIN_PASSWORD，替换示例口令后继续。
+# 将生成的随机值写入 .env 的 YIJING_ADMIN_PASSWORD。
+# AI 主密钥无需手填：首次启动自动生成，保存于数据卷 /data/.yijing-keyring.key。
 
-# 2. 一键构建并后台启动生产容器（默认绑定 127.0.0.1:3864 供反向代理接入）
+# 2. 一键构建并后台启动生产容器（默认仅本机可访问）
 docker compose up -d --build
 
-# 3. 验证服务健康探针与就绪状态
+# 3. 本机验证服务健康探针与就绪状态
 curl -fsS http://127.0.0.1:3864/api/health
 curl -fsS http://127.0.0.1:3864/api/ready
+
+# 4. 如需局域网访问，先在 .env 设置 HOST=0.0.0.0，再重建容器
+# curl -fsS http://<DEPLOY_HOST_IP>:3864/api/ready
 ```
 
 > [!TIP]
@@ -148,7 +152,7 @@ docker compose pull yijing-divination
 docker compose up -d --no-build
 ```
 
-镜像构建只在 GitHub Release **正式发布**后触发，上传不会自动更新正在运行的服务器。服务器仍需在 `.env` 配置 `YIJING_MASTER_KEY` 与至少 12 位的 `YIJING_ADMIN_PASSWORD`；升级时保留原密钥和 Docker 数据卷。触发定义及固定版本的 Docker Actions 见 [docker-publish.yml](../.github/workflows/docker-publish.yml)。
+镜像构建只在 GitHub Release **正式发布**后触发，上传不会自动更新正在运行的服务器。服务器仍需在 `.env` 配置至少 12 位的 `YIJING_ADMIN_PASSWORD`；AI 主密钥默认自动生成并保存于数据卷，已有部署如原本设置了 `YIJING_MASTER_KEY`，保留启动一次后系统会自动写入密钥环，之后可移除；默认仅监听本机，如需局域网访问将 `HOST` 改为 `0.0.0.0`，如需更换端口则调整 `PORT`；升级时保留 Docker 数据卷。触发定义及固定版本的 Docker Actions 见 [docker-publish.yml](../.github/workflows/docker-publish.yml)。
 
 ### 方式 4：终端 CLI 排盘
 
@@ -232,30 +236,19 @@ node src/cli.mjs --uninstall-skill claude-code
 ### 3. 环境变量与 API 完整参考
 
 <details>
-<summary><strong>展开查看完整环境变量配置表（对应 <a href="../.env.example"><code>.env.example</code></a>）</strong></summary>
+<summary><strong>展开查看部署环境变量表（对应 <a href="../.env.example"><code>.env.example</code></a>）</strong></summary>
 
 <br />
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `HOST` | `127.0.0.1` | 服务端监听地址（容器内监听 `0.0.0.0`，宿主机反代建议 `127.0.0.1`） |
-| `PORT` | `3864` | HTTP / SSE 服务监听端口 |
-| `YIJING_PUBLISH_HOST` | `127.0.0.1` | Docker Compose 宿主机端口绑定地址（默认仅绑定回环供 Nginx 反代） |
-| `YIJING_SERVER_MODE` | `web-server` | 运行模式：`web-server`（本地默认）、`cloud-server`（生产多用户，强制鉴权并关闭本机 Skill 安装）、`desktop`、`local-app` |
-| `YIJING_DB_PATH` | `./data/yijing.db` | SQLite 数据库文件路径（容器默认 `/data/yijing.db`，支持 `:memory:` 内存库） |
-| `YIJING_CLOUD_URL` | *(留空)* | 可选预置远程云端同步服务器基址（供桌面/离线发行构建注入） |
-| `YIJING_TRUST_PROXY` | `0` | 位于 Nginx/Caddy/Traefik 反向代理后设为 `1`，仅当请求只能来自可信代理且代理覆盖转发头时启用 |
-| `YIJING_CORS_ORIGINS` | *(回环、Tauri 与 Android)* | 逗号分隔的额外跨域白名单（如 `https://yijing.example.com,https://admin.example.com`） |
-| `YIJING_MASTER_KEY` | *(留空)* | **云端必填**：以 `scrypt` 派生密钥并采用 `AES-256-GCM` 静态加密库内 AI API Key |
-| `YIJING_ADMIN_USERNAME` | `admin` | 空库首次引导时创建的默认管理员用户名 |
-| `YIJING_ADMIN_PASSWORD` | 云端必填 | 云端服务启动时要求至少 12 位，仅用于首次建管理员；不重置已有账号。 |
-| `YIJING_ADMIN_NAME` | `系统管理员` | 默认初始管理员展示昵称 |
-| `YIJING_DISABLE_RATE_LIMIT` | `0` | 设为 `1` 关闭滑动窗口限流（仅建议用于隔离压测或自动化测试） |
-| `YIJING_RATE_LIMIT_WINDOW_MS` | `60000` | 滑动窗口限流时长（毫秒，默认 1 分钟） |
-| `YIJING_RATE_LIMIT_AUTH_MAX` | `30` | 单 IP 每窗口 `POST /api/auth/login` 与 `/register` 最大尝试次数 |
-| `YIJING_RATE_LIMIT_API_MAX` | `300` | 单 IP 每窗口常规 `/api/*` 最大请求数（`/api/health` 与 `/api/ready` 豁免） |
-| `YIJING_AI_PROVIDER` / `BASE_URL` / `API_KEY` / `MODEL` | *(留空)* | 可选服务端兜底 AI 配置（仅当用户账号库内无激活 AI 配置时生效） |
-| `YIJING_AI_CONTEXT_WINDOW` / `YIJING_AI_REASONING_EFFORT` | `1048576` / `auto` | 可选服务端兜底 AI 上下文窗口与思考深度默认值（遵循现代模型规范，不设人为输出截断） |
+| `HOST` | `127.0.0.1` | Compose 宿主机发布地址，默认仅本机可访问；容器内部固定监听 `0.0.0.0` |
+| `PORT` | `3864` | Compose 宿主机发布端口；容器内部服务端口固定为 `3864` |
+| `YIJING_TRUST_PROXY` | `0` | 位于 Nginx/Caddy/Traefik 等可信反向代理后设为 `1`，直连保持 `0` |
+| `YIJING_MASTER_KEY` | *(可选)* | 外部主密钥，仅用于迁移/恢复；留空则首次启动自动生成 |
+| `YIJING_ADMIN_PASSWORD` | **必填** | 初始管理员密码，至少 12 位，仅用于首次建管理员 |
+
+> 自动生成的主密钥以 AES-256-GCM 加密后存入数据库，宿主密钥位于数据库同目录（Docker 为 `/data/.yijing-keyring.key`）；备份时需与数据库一起保留，丢失或更换会导致已存 AI Key 不可解。镜像固定 `cloud-server`，数据库路径 `/data/yijing.db` 内置；同源 Web 部署无需 CORS。`web-server` / `desktop` / `local-app` 等运行模式及限流、AI 环境兜底变量均有默认值，需要覆盖时在 Compose `environment` 中显式添加。
 
 </details>
 
@@ -285,7 +278,7 @@ node src/cli.mjs --uninstall-skill claude-code
 ## 跨平台原生安装包与 CI/CD 候选发布
 
 仓库内置两套开箱即用的 GitHub Actions 工作流：
-- **持续集成（[.github/workflows/ci.yml](../.github/workflows/ci.yml)）**：在 `ubuntu-24.04`、`windows-2025`、`macos-15` 三平台自动执行全量 `npm test`、`npm run selfcheck`、脱离仓库便携 Skill 校验、`web-offline` 离线包校验及 Tauri 2 Rust 编译与单测；另跑 Android debug 构建与 lint、容器重建与持久化检查。
+- **持续集成（[.github/workflows/ci.yml](../.github/workflows/ci.yml)）**：PR 在 Linux 执行全量 `npm test`，Windows/macOS 执行平台子集；main/release 三平台执行全量 `npm test`；`npm run selfcheck`、脱离仓库便携 Skill 校验与 `web-offline` 构建在 Linux 执行；Tauri 2 Rust 编译与单测三平台执行；Android debug 构建与 lint 在 main/release 执行；容器重建与持久化检查在相关路径变更或 main/release 执行。
 - **四端候选构建（[.github/workflows/release.yml](../.github/workflows/release.yml)）**：推送与根包版本对应的 `v*.*.*` Tag，或手动选择同一个已有标签触发 `workflow_dispatch`（支持可选 `version`、`cloud_url` 预置同步地址与 `prerelease`），自动下载官方校验版便携 Node 24 注入 Tauri 2 资源目录、构建全平台原生安装包、编译 Android APK、打包独立便携 Skill 并生成统一 `SHA256SUMS.txt`。工作流创建 **草稿**；详见[标签、签名和云地址规则](release-policy.md)。根据[原生验收清单](acceptance.md)核对同一批产物后再人工发布：
 
 | 终端平台与架构 | 发行产物文件名 | 运行形态与核心特性 |
@@ -315,7 +308,7 @@ yijing-divination/
 ├── deploy/nginx.conf.example                        # HTTPS 与 AI SSE 无缓冲反向代理配置
 ├── LICENSE / SECURITY.md / CHANGELOG.md / CONTRIBUTING.md
 ├── .github/workflows/
-│   ├── ci.yml                                       # 三平台 Node 24 单测 + Skill 校验 + Tauri 2 Rust 检查
+│   ├── ci.yml                                       # PR Linux 全量/平台子集 + Skill 校验 + Tauri 2 Rust 编译与单测
 │   └── release.yml                                  # Win/macOS/Linux 原生包 + Android APK + Skill 发布草稿
 ├── docs/assets/                                     # 自托管深浅主题 SVG 视觉卡片与实机画廊截图
 ├── research/                                        # 50 仓库开源生态调研 & 正统易学典籍考据规范

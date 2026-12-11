@@ -7,30 +7,11 @@ services:
     container_name: yijing-divination
     restart: unless-stopped
     ports:
-      - "${YIJING_PUBLISH_HOST:-127.0.0.1}:${PORT:-3864}:3864"
+      - "${HOST:-127.0.0.1}:${PORT:-3864}:3864"
     environment:
-      NODE_ENV: production
-      HOST: "0.0.0.0"
-      PORT: "3864"
-      YIJING_SERVER_MODE: "${YIJING_SERVER_MODE:-cloud-server}"
-      YIJING_DB_PATH: "/data/yijing.db"
       YIJING_TRUST_PROXY: "${YIJING_TRUST_PROXY:-0}"
-      YIJING_CLOUD_URL: "${YIJING_CLOUD_URL:-}"
-      YIJING_DISABLE_RATE_LIMIT: "${YIJING_DISABLE_RATE_LIMIT:-0}"
-      YIJING_AI_PROVIDER: "${YIJING_AI_PROVIDER:-}"
-      YIJING_AI_BASE_URL: "${YIJING_AI_BASE_URL:-}"
-      YIJING_AI_API_KEY: "${YIJING_AI_API_KEY:-}"
-      YIJING_AI_MODEL: "${YIJING_AI_MODEL:-}"
-      YIJING_AI_CONTEXT_WINDOW: "${YIJING_AI_CONTEXT_WINDOW:-1048576}"
-      YIJING_AI_REASONING_EFFORT: "${YIJING_AI_REASONING_EFFORT:-auto}"
-      YIJING_CORS_ORIGINS: "${YIJING_CORS_ORIGINS:-}"
-      YIJING_MASTER_KEY: "${YIJING_MASTER_KEY:?Set the database encryption key in .env}"
-      YIJING_ADMIN_USERNAME: "${YIJING_ADMIN_USERNAME:-admin}"
+      YIJING_MASTER_KEY: "${YIJING_MASTER_KEY:-}"
       YIJING_ADMIN_PASSWORD: "${YIJING_ADMIN_PASSWORD:?Set an initial administrator password in .env}"
-      YIJING_ADMIN_NAME: "${YIJING_ADMIN_NAME:-系统管理员}"
-      YIJING_RATE_LIMIT_WINDOW_MS: "${YIJING_RATE_LIMIT_WINDOW_MS:-60000}"
-      YIJING_RATE_LIMIT_AUTH_MAX: "${YIJING_RATE_LIMIT_AUTH_MAX:-30}"
-      YIJING_RATE_LIMIT_API_MAX: "${YIJING_RATE_LIMIT_API_MAX:-300}"
     volumes:
       - yijing_data:/data
     read_only: true

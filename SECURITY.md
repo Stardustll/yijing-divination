@@ -24,10 +24,10 @@
   - 服务端内置后台定时器周期清理过期会话（`purgeExpiredSessions`）。
 
 ### 2.2 AI 密钥静态加密（`src/server/crypto-vault.mjs`）
-- 配置环境变量 `YIJING_MASTER_KEY` 后，数据库层写入 `ai_configs.api_key` 自动使用 `scryptSync(masterKey, 'yijing-vault-v1', 32)` 派生 256-bit 密钥并配合每条记录独立 12 字节随机 IV 执行 **AES-256-GCM 认证加密**，以 `enc:v1:<ivHex>:<tagHex>:<cipherHex>` 形态落盘；
+- 云端模式首次启动自动生成 32 字节主密钥（也可用 `YIJING_MASTER_KEY` 显式覆盖）；主密钥用数据卷内 0600 宿主密钥（`/data/.yijing-keyring.key`）包装后存入数据库 `system_settings`，写入 `ai_configs.api_key` 时使用 `scryptSync(masterKey, 'yijing-vault-v1', 32)` 派生 256-bit 密钥并配合每条记录独立 12 字节随机 IV 执行 **AES-256-GCM 认证加密**，以 `enc:v1:<ivHex>:<tagHex>:<cipherHex>` 形态落盘；
 - 读取时仅在内部服务端发起 AI 请求（`includeSecret: true`）阶段按需透明解密；所有前端列表接口（`GET /api/ai/configs`）、个人数据导出（`GET /api/account/export`）与管理员全站备份（`GET /api/admin/backup`）均强制脱敏掩码输出，**绝不输出密码哈希、会话令牌或明文 API 密钥**；
 - 无缝向后兼容未开启主密钥时的历史明文配置（不以 `enc:v1:` 开头则原样读取）；
-- 跨端双向云同步默认关闭 `syncAiKeys`（`false`），未经用户显式授权绝不在客户端与服务端间传输明文 AI API 密钥。
+- 跨端双向云同步只同步 AI 配置元数据，不在客户端与服务端间传输 AI API Key（明文或密文）。
 
 ### 2.3 多租户隔离与管理员 RBAC（`src/db/database.mjs` & `src/server.mjs`）
 - **严格租户边界**：所有卦录、验卦、AI 对话、策略版本、优化记录与 AI 配置均绑定 `owner_id`，并通过 `db.forOwner(ownerId)` 强制注入作用域过滤，跨用户按 `chartId` 访问、修改或删除一律返回 `404`；
@@ -48,8 +48,8 @@
 
 在公网或企业内网部署 `cloud-server` 模式前，请务必逐项核对：
 
-1. **修改默认管理员密码**：云端模式启动时必须通过 `YIJING_ADMIN_PASSWORD` 提供至少 12 位的强随机密码，并设置 `YIJING_MASTER_KEY`；Web 和桌面的本机默认配置不得当作生产凭据。
-2. **启用 AI 密钥静态加密**：设置高熵 32 字节以上随机字符串作为 `YIJING_MASTER_KEY`，并妥善离线备份该主密钥（丢失主密钥将导致已加密的 `enc:v1:` API Key 无法解密）。
+1. **修改默认管理员密码**：云端模式启动时必须通过 `YIJING_ADMIN_PASSWORD` 提供至少 12 位的强随机密码；Web 和桌面的本机默认配置不得当作生产凭据。
+2. **备份密钥环**：自动生成的宿主密钥位于数据库同目录（Docker 为 `/data/.yijing-keyring.key`），需与数据库一并备份；丢失或更换将导致已加密的 `enc:v1:` API Key 无法解密。可在迁移或恢复时用 `YIJING_MASTER_KEY` 显式覆盖。
 3. **前置 HTTPS 反向代理**：使用 `deploy/nginx.conf.example` 或 Caddy/Traefik 终结 TLS 1.2/1.3，将应用监听绑定至 `127.0.0.1:3864` 并开启 `YIJING_TRUST_PROXY=1`。
 4. **收紧 CORS 白名单**：在 `.env` 中将 `YIJING_CORS_ORIGINS` 明确限定为实际访问域名。
 5. **非 root 最小权限运行**：直接使用项目自带 `Dockerfile` 与 `docker-compose.yml`（非 root 用户 `yijing`、`read_only: true`、`cap_drop: ALL`、`no-new-privileges`），仅向 `/data` 挂载持久化卷。

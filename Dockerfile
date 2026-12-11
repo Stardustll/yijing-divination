@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Stage 1: Prepare clean production runtime tree (zero external npm dependencies)
-FROM node:24-alpine AS builder
+FROM node:24.19.0-alpine AS builder
 WORKDIR /stage
 
 COPY package.json ./
@@ -13,7 +13,7 @@ COPY skill ./skill
 RUN node src/cli.mjs --selfcheck
 
 # Stage 2: Minimal non-root production runtime
-FROM node:24-alpine AS runtime
+FROM node:24.19.0-alpine AS runtime
 LABEL org.opencontainers.image.title="yijing-divination" \
       org.opencontainers.image.description="Zero-dependency classical Yijing divination engine, AI strategy workbench, and multi-tenant sync server" \
       org.opencontainers.image.licenses="MIT"
