@@ -60,7 +60,7 @@ flowchart LR
 ---
 
 <a id="quick-start"></a>
-## 快速开始（五种开箱即用方式）
+## 快速开始
 
 ### 方式 1：Web 在线服务（纯 Node.js >= 24，零 `npm install`）
 
