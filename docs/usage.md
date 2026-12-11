@@ -151,6 +151,8 @@ node src/cli.mjs --audit-logs 30 --action auth --format json
 node src/cli.mjs --backup ./backup-snapshot.json
 ```
 
+本地/桌面未设置 `YIJING_ADMIN_PASSWORD` 时不会自动创建管理员；需要管理后台时用 `node src/cli.mjs --create-admin <用户名> <密码>` 建号。
+
 完整参数见 `node src/cli.mjs --help`。
 
 <a id="agent-skill"></a>
@@ -199,7 +201,7 @@ node src/cli.mjs --uninstall-skill claude-code
 | `PORT` | `3864` | Compose 宿主机发布端口；容器内端口固定 `3864` |
 | `YIJING_TRUST_PROXY` | `0` | 在可信反向代理后设 `1`，按 `X-Forwarded-For` 取客户端 IP；直连保持 `0` |
 | `YIJING_MASTER_KEY` | 可选 | 外部主密钥，仅用于迁移/恢复；留空则首次启动自动生成 |
-| `YIJING_ADMIN_PASSWORD` | 必填 | 初始管理员密码，至少 12 位；cloud-server 每次启动都会校验，初始化后不要删 |
+| `YIJING_ADMIN_PASSWORD` | 必填 | 初始管理员密码，至少 12 位；cloud-server 每次启动都会校验，初始化后不要删。本地/桌面不设则不会自动建管理员 |
 
 镜像固定 `cloud-server` 模式，数据库路径 `/data/yijing.db`。同源部署不需要配 CORS。以下变量都有默认值，一般不用动，需要时在 Compose 的 `environment` 里显式添加：
 

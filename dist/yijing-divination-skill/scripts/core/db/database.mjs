@@ -136,8 +136,9 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     if (existingAdmin) {
       return { created: false, admin: formatUserRow(existingAdmin, false) };
     }
+    const password = String(process.env.YIJING_ADMIN_PASSWORD || '').trim();
+    if (!password) return { created: false, admin: null };
     const username = String(process.env.YIJING_ADMIN_USERNAME || 'admin').trim() || 'admin';
-    const password = String(process.env.YIJING_ADMIN_PASSWORD || 'admin123456');
     const displayName = String(process.env.YIJING_ADMIN_NAME || '系统管理员').trim() || '系统管理员';
     const now = nextTimestamp();
     const sameName = sqlite.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1').get(username);
