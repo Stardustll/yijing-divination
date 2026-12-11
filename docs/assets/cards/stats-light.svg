@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="230" viewBox="0 0 1200 230" role="img" aria-label="项目概览：零 npm 依赖、15 项自检、384 爻内置、6 个古例回归；技术栈 Node 24、SQLite、Tauri、Docker、Android、node:test">
+<defs>
+<linearGradient id="sbglight" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#FAF6EE"/><stop offset="100%" stop-color="#F1EADC"/></linearGradient>
+</defs>
+<rect x="1" y="1" width="1198" height="228" rx="22" fill="url(#sbglight)" stroke="#DDD1BC" stroke-width="1.5"/>
+<rect x="13" y="13" width="1174" height="204" rx="14" fill="none" stroke="#CBBBA0" stroke-opacity="0.45"/>
+<text x="48" y="58" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="11" font-weight="600" letter-spacing="2.4" fill="#8B6424">AT A GLANCE</text>
+<text x="48" y="92" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="24" font-weight="700" letter-spacing="0.6" fill="#1D1C1A">零依赖，可离线，可自托管</text>
+<text x="48" y="118" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="12.5" fill="#786F62">排盘、历法与经文全部在本地计算，同步和 AI 按需开启。</text>
+<text x="48" y="176" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="36" font-weight="700" fill="#2B6B50">0</text>
+<text x="48" y="200" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" fill="#786F62">npm 依赖</text>
+<text x="186" y="176" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="36" font-weight="700" fill="#2E5266">15</text>
+<text x="186" y="200" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" fill="#786F62">自检项</text>
+<text x="324" y="176" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="36" font-weight="700" fill="#8B6424">384</text>
+<text x="324" y="200" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" fill="#786F62">爻文内置</text>
+<text x="462" y="176" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="36" font-weight="700" fill="#A93226">6</text>
+<text x="462" y="200" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="13" fill="#786F62">古例回归</text>
+<line x1="640" y1="52" x2="640" y2="206" stroke="#CBBBA0" stroke-opacity="0.55"/>
+<rect x="747.0" y="70" width="104" height="32" rx="8" fill="#F3ECDD" stroke="#E4D9C4"/>
+<text x="799.0" y="91" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="12.5" fill="#4A433A">Node 24</text>
+<rect x="863.0" y="70" width="118" height="32" rx="8" fill="#F3ECDD" stroke="#E4D9C4"/>
+<text x="922.0" y="91" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="12.5" fill="#4A433A">SQLite WAL</text>
+<rect x="993.0" y="70" width="92" height="32" rx="8" fill="#F3ECDD" stroke="#E4D9C4"/>
+<text x="1039.0" y="91" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="12.5" fill="#4A433A">Tauri 2</text>
+<rect x="756.0" y="122" width="88" height="32" rx="8" fill="#F3ECDD" stroke="#E4D9C4"/>
+<text x="800.0" y="143" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="12.5" fill="#4A433A">Docker</text>
+<rect x="856.0" y="122" width="96" height="32" rx="8" fill="#F3ECDD" stroke="#E4D9C4"/>
+<text x="904.0" y="143" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="12.5" fill="#4A433A">Android</text>
+<rect x="964.0" y="122" width="112" height="32" rx="8" fill="#F3ECDD" stroke="#E4D9C4"/>
+<text x="1020.0" y="143" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="12.5" fill="#4A433A">node:test</text>
+</svg>

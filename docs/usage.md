@@ -326,7 +326,7 @@ yijing-divination/
 ├── deploy/nginx.conf.example                        # HTTPS 与 SSE 反代配置
 ├── .github/workflows/                               # CI 与发布
 ├── docs/
-│   ├── assets/                                      # 横幅与截图
+│   ├── assets/                                      # 横幅、功能卡片与截图
 │   ├── acceptance.md                                # 发布验收
 │   ├── release-policy.md                            # 标签与签名规则
 │   └── usage.md                                     # 本文

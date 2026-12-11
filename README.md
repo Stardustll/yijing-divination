@@ -17,6 +17,10 @@
   <a href="packaging/android"><img src="https://img.shields.io/badge/Android-APK%20%2F%20PWA-2B6B50?style=flat-square&logo=android&logoColor=white" alt="Android" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1D1C1A?style=flat-square" alt="MIT" /></a>
 </p>
+<p>
+  <a href="https://github.com/Stardustll/yijing-divination/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Stardustll/yijing-divination/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
+  <a href="https://github.com/Stardustll/yijing-divination/releases"><img src="https://img.shields.io/github/v/tag/Stardustll/yijing-divination?style=flat-square&label=tag" alt="Latest tag" /></a>
+</p>
 
 <p>
   <strong>六爻、梅花易数和周易古筮，排盘、查经和解卦都在同一个本地工作台完成。</strong><br />
@@ -70,51 +74,46 @@
 <a id="features"></a>
 ## 功能
 
-**排盘**
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cards/features-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/cards/features-light.svg" />
+  <img alt="功能卡片：三派排盘、天文历法、经文与古例、多端、账号同步、AI 解卦" src="docs/assets/cards/features-light.svg" width="100%" />
+</picture>
+</div>
 
-- 京房纳甲六爻：模拟摇钱或手动录爻，输出世应、纳甲、六亲、六神、旬空、月破。
-- 梅花易数：按时间、数字或汉字笔画起卦，看本卦、互卦、变卦与体用生克。
-- 周易古筮：大衍筮法十八变，按朱熹七法取占，附卦爻辞与《十翼》传文。
+排盘之外，还有两块：
 
-**历法与经文**
+- **管理后台**：RBAC、用户审核、邀请码、封禁与强踢会话；操作审计带来源 IP 和 `X-Request-Id`；全站备份自动脱敏。
+- **工程**：主程序没有 npm 依赖；镜像非 root 并带健康探针，Compose 额外启用只读根文件系统、`cap_drop: ALL`；CI 覆盖 Linux / Windows / macOS / Android。
 
-- Meeus 太阳视黄经算法计算二十四节气，立春换年、交节换月。
-- 真太阳时（经度差 + 均时差）、早/晚子时两种换日口径。
-- 1900–2100 年农历与闰月换算。
-- 64 卦 384 爻经文、彖传、大象、纳甲装卦数据全部内置，程序运行中不会修改原典数据。
+规则出处和公式推导见 [研究文档](research/classical-books-and-rules.md)。
 
-**多端**
+<details>
+<summary><strong>展开看每项能力的具体实现</strong></summary>
 
-- 浏览器与 PWA：连服务端时用 SQLite，纯静态离线版用 IndexedDB。
-- Tauri 2 桌面端：系统 WebView + 内置 Node sidecar，支持 Windows / macOS / Linux。
-- Android：Kotlin + WebView 工程，可离线排盘，联网后双向同步。
-- CLI 与 AI Agent Skill：终端排盘、验卦，安装到本机已检测到的 AI 工具（见 [Harness 列表](docs/usage.md#agent-skill)）。
+<br />
 
-**账号与同步**
+- **京房纳甲六爻**：摇钱或手动录爻，输出世应、纳甲、六亲、六神、旬空、月破。
+- **梅花易数**：时间、数字或汉字笔画起卦，看本卦、互卦、变卦与体用生克。
+- **周易古筮**：大衍十八变，按朱熹七法取占，附卦爻辞与《十翼》传文。
+- **历法**：Meeus 太阳视黄经算二十四节气，立春换年、交节换月；真太阳时含经度差与均时差；支持早/晚子时两种换日口径。
+- **经文**：64 卦 384 爻、彖传、大象、纳甲装卦数据全部内置，程序运行中不会修改原典。
+- **多端**：浏览器 / PWA、Tauri 2 桌面端（系统 WebView + Node sidecar）、Android WebView、CLI 与 Agent Skill。
+- **账号**：注册策略五档（`open` / `approval` / `invite_only` / `invite_or_approval` / `closed`），可个人签发邀请码。
+- **同步**：Last-Write-Wins 增量合并，删除走墓碑，重复请求幂等；AI 配置只同步元数据。
+- **AI**：DeepSeek、OpenAI、Gemini、Claude、通义千问、智谱、Kimi、Ollama 及任意 OpenAI 兼容接口，SSE 流式输出，可同盘追问。
+- **密钥**：API Key 用 `AES-256-GCM` 加密存库，主密钥首次启动自动生成；管理员看不到用户私有配置。
 
-- 多租户隔离，卦录按 `owner_id` 归属，跨用户访问一律返回 404。
-- 注册策略五档（`open` / `approval` / `invite_only` / `invite_or_approval` / `closed`），支持个人签发邀请码。
-- 增量同步按 Last-Write-Wins 合并，删除走墓碑，重复请求幂等。
-- AI 配置只同步元数据，API Key 不上传、不下发。
+</details>
 
-**AI 解卦**
-
-- 支持 DeepSeek、OpenAI、Gemini、Claude、通义千问、智谱、Kimi、Ollama 和任意 OpenAI 兼容接口。
-- SSE 流式输出，同一盘可继续追问；在线拉取模型列表、测试连通性。
-- API Key 以 AES-256-GCM 加密存库，主密钥首次启动自动生成。
-- 用户可以用验卦结果微调策略，管理员可以下发全局策略，但看不到用户的私有配置。
-
-**管理后台**
-
-- RBAC 分权、用户审核、封禁与强踢会话、全站数据管理。
-- 操作审计（登录、改密、同步、导出、策略下发等），含来源 IP 与 `X-Request-Id`。
-- 全站备份自动脱敏，导出不含密码哈希、会话令牌和明文 Key。
-
-**工程**
-
-- 主程序没有 npm 依赖，只用 Node 24 内置模块（`node:sqlite` / `node:crypto` / `node:test`）。
-- 镜像以非 root 用户运行并带健康探针；Compose 另外启用只读根文件系统、`cap_drop: ALL` 和 `no-new-privileges`。
-- CI 覆盖 Linux / Windows / macOS / Android，发布产物附 `SHA256SUMS.txt`。
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cards/stats-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/cards/stats-light.svg" />
+  <img alt="项目概览：零 npm 依赖、15 项自检、384 爻内置、6 个古例回归；技术栈 Node 24、SQLite、Tauri 2、Docker、Android、node:test" src="docs/assets/cards/stats-light.svg" width="100%" />
+</picture>
+</div>
 
 规则出处和公式推导见 [研究文档](research/classical-books-and-rules.md)。
 
@@ -125,19 +124,38 @@
 
 需要 Node.js 24 或更高版本。
 
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>本地运行</h3>
+      <p><code>npm start</code></p>
+      <p>打开 <code>http://127.0.0.1:3864</code>。主程序不需要 <code>npm install</code>，数据写入 <code>data/yijing.db</code>。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>Docker</h3>
+      <p><code>cp .env.example .env</code><br /><code>docker compose up -d --build</code></p>
+      <p>先在 <code>.env</code> 里填一个至少 12 位的 <code>YIJING_ADMIN_PASSWORD</code>。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>桌面端</h3>
+      <p><code>npm run desktop</code></p>
+      <p>轻量启动器，不需要 Rust。Tauri 2 版见 <a href="docs/usage.md#quick-start">运行方式</a>。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>离线静态版</h3>
+      <p><code>npm run build:offline</code></p>
+      <p>输出到 <code>dist/web-offline/</code>，用 IndexedDB 存数据，可放到任意静态服务器。</p>
+    </td>
+  </tr>
+</table>
+
+手写克隆命令：
+
 ```sh
 git clone https://github.com/Stardustll/yijing-divination.git
-cd yijing-divination
-npm start
-```
-
-打开 <http://127.0.0.1:3864>。主程序没有 npm 依赖，不需要 `npm install`；数据默认写入 `./data/yijing.db`。
-
-Docker 部署：
-
-```sh
-cp .env.example .env          # 填一个至少 12 位的 YIJING_ADMIN_PASSWORD
-docker compose up -d --build
+cd yijing-divination && npm start
 ```
 
 Compose 默认把端口发布到 `127.0.0.1`，只有本机能访问。需要局域网访问时，在 `.env` 里把 `HOST` 改成 `0.0.0.0` 再重建容器。
@@ -192,16 +210,48 @@ npm run selfcheck   # 15 项历法、概率与古例自检
 <a id="docs"></a>
 ## 文档
 
-| 文档 | 内容 |
-| :--- | :--- |
-| [使用与部署](docs/usage.md) | 五种运行方式、环境变量、HTTP API、发行包、目录结构 |
-| [发布验收](docs/acceptance.md) | Docker、Windows 安装包、Android 真机的验收步骤 |
-| [发布规则](docs/release-policy.md) | 标签、版本号、签名与草稿发布规则 |
-| [安全策略](SECURITY.md) | 鉴权、加密、多租户边界与生产部署清单 |
-| [贡献指南](CONTRIBUTING.md) | 环境准备、古法约束、代码风格与提交前检查 |
-| [变更日志](CHANGELOG.md) | 各版本的改动记录 |
-| [典籍与算法](research/classical-books-and-rules.md) | 经文版本、排盘规则、概率分布与古例依据 |
-| [生态调研](research/online-skills-and-projects.md) | 同类开源项目与 Agent Skill 的横向调研 |
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/usage.md"><strong>使用与部署</strong></a><br />
+      <sub>运行方式、环境变量、HTTP API、发行包、目录结构</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/acceptance.md"><strong>发布验收</strong></a><br />
+      <sub>Docker、Windows 安装包、Android 真机的验收步骤</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/release-policy.md"><strong>发布规则</strong></a><br />
+      <sub>标签、版本号、签名与草稿发布规则</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="SECURITY.md"><strong>安全策略</strong></a><br />
+      <sub>鉴权、加密、多租户边界与生产部署清单</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="CONTRIBUTING.md"><strong>贡献指南</strong></a><br />
+      <sub>环境准备、古法约束、代码风格与提交前检查</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="CHANGELOG.md"><strong>变更日志</strong></a><br />
+      <sub>各版本的改动记录</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="research/classical-books-and-rules.md"><strong>典籍与算法</strong></a><br />
+      <sub>经文版本、排盘规则、概率分布与古例依据</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="research/online-skills-and-projects.md"><strong>生态调研</strong></a><br />
+      <sub>同类开源项目与 Agent Skill 的横向调研</sub>
+    </td>
+  </tr>
+</table>
 
 发行包下载和 CI/CD 说明见 [docs/usage.md#downloads](docs/usage.md#downloads)。
 
