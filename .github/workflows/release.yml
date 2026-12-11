@@ -505,8 +505,6 @@ jobs:
 
             构建提交：`${{ needs.verify.outputs.commit }}`。发行类型：${{ needs.verify.outputs.cloud_url && '已配置云同步' || '纯离线，无账号同步' }}。
 
-            桌面端已全面升级为 **Tauri 2 原生桌面壳应用**（复用系统原生 WebView2 / WKWebView / WebKitGTK，内嵌便携 Node 24 与本地 SQLite Sidecar，支持系统托盘、原生中文菜单栏、单实例锁与 stdin-EOF 防僵尸退出机制），无需预装 Node.js 即可开箱即用。
-
             ### 跨平台原生安装包一览
 
             | 平台与架构 | 发行产物文件名 | 说明 |
