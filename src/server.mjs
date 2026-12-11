@@ -150,6 +150,20 @@ function readJsonBody(req, maxBytes = DEFAULT_MAX_BODY_BYTES) {
 }
 
 /**
+ * 判断请求是否通过 HTTPS 到达（直连 TLS，或可信代理转发的 X-Forwarded-Proto）。
+ *
+ * @param {import('node:http').IncomingMessage} req HTTP 请求对象
+ * @param {boolean} trustProxy 是否信任反向代理转发头
+ * @returns {boolean} 是否为 HTTPS 请求
+ */
+function isSecureRequest(req, trustProxy) {
+  if (req.socket && req.socket.encrypted) return true;
+  if (!trustProxy) return false;
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
+/**
  * 提取请求来源 IP（仅在显式启用 trustProxy 时信任 X-Forwarded-For 首个地址，防止客户端伪造头绕过限流）。
  *
  * @param {import('node:http').IncomingMessage} req HTTP 请求对象
@@ -530,7 +544,7 @@ export function createAppServer(options = {}) {
         replyJson(200, {
           defaultServerUrl, serverUrl: cloudServerUrl, customServerUrl,
           usesDefault: customServerUrl === null, sync: activeDb.getSyncState()
-        }, { 'Cache-Control': 'no-store', ...(switched ? { 'Set-Cookie': buildSessionCookie('', 0) } : {}) });
+        }, { 'Cache-Control': 'no-store', ...(switched ? { 'Set-Cookie': buildSessionCookie('', 0, { secure: isSecureRequest(req, trustProxy) }) } : {}) });
         return;
       }
       if (method === 'GET' && pathname === '/api/meta') {
@@ -692,7 +706,7 @@ export function createAppServer(options = {}) {
         replyJson(
           200,
           { ok: true, pendingApproval: false, status: 'active', user, token, sessionId: session.id, claimed },
-          { 'Set-Cookie': buildSessionCookie(token, SESSION_MAX_AGE_SEC) }
+          { 'Set-Cookie': buildSessionCookie(token, SESSION_MAX_AGE_SEC, { secure: isSecureRequest(req, trustProxy) }) }
         );
         return;
       }
@@ -762,7 +776,7 @@ export function createAppServer(options = {}) {
           targetId: session.id,
           detail: { deviceLabel, claimedLocalData: claimed !== null }
         });
-        replyJson(200, { ok: true, user, token, sessionId: session.id, claimed }, { 'Set-Cookie': buildSessionCookie(token, SESSION_MAX_AGE_SEC) });
+        replyJson(200, { ok: true, user, token, sessionId: session.id, claimed }, { 'Set-Cookie': buildSessionCookie(token, SESSION_MAX_AGE_SEC, { secure: isSecureRequest(req, trustProxy) }) });
         return;
       }
       if (method === 'POST' && pathname === '/api/auth/logout') {
@@ -776,7 +790,7 @@ export function createAppServer(options = {}) {
             });
           }
         }
-        replyJson(200, { ok: true }, { 'Set-Cookie': buildSessionCookie('', 0) });
+        replyJson(200, { ok: true }, { 'Set-Cookie': buildSessionCookie('', 0, { secure: isSecureRequest(req, trustProxy) }) });
         return;
       }
       if (method === 'GET' && pathname === '/api/auth/me') {
@@ -957,7 +971,7 @@ export function createAppServer(options = {}) {
           targetId: authUser.id,
           detail: { username: result.username }
         });
-        replyJson(200, { ok: true, deleted: true, username: result.username }, { 'Set-Cookie': buildSessionCookie('', 0) });
+        replyJson(200, { ok: true, deleted: true, username: result.username }, { 'Set-Cookie': buildSessionCookie('', 0, { secure: isSecureRequest(req, trustProxy) }) });
         return;
       }
       if (method === 'PUT' && pathname === '/api/auth/profile') {

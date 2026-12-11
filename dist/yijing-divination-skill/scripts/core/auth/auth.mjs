@@ -89,14 +89,15 @@ export function extractAuthToken(req) {
 }
 
 /**
- * 构造安全的会话 Cookie 响应头字符串（HttpOnly; Path=/; SameSite=Lax）。
+ * 构造安全的会话 Cookie 响应头字符串（HttpOnly; Path=/; SameSite=Lax；HTTPS 可加 Secure）。
  *
  * @param {string} token 会话 Token（传入空字符串可立即清除 Cookie）
  * @param {number} [maxAgeSec=2592000] 有效期秒数（默认 30 天）
+ * @param {{ secure?: boolean }} [options] 可选属性，`secure` 为 true 时附加 Secure
  * @returns {string} Set-Cookie 头值
  */
-export function buildSessionCookie(token, maxAgeSec = 2592000) {
+export function buildSessionCookie(token, maxAgeSec = 2592000, { secure = false } = {}) {
   const safeMaxAge = token && Number(maxAgeSec) > 0 ? Math.floor(Number(maxAgeSec)) : 0;
   const encoded = token && safeMaxAge > 0 ? encodeURIComponent(token) : '';
-  return `${SESSION_COOKIE_NAME}=${encoded}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${safeMaxAge}`;
+  return `${SESSION_COOKIE_NAME}=${encoded}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${safeMaxAge}${secure ? '; Secure' : ''}`;
 }
