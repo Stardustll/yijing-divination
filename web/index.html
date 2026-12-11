@@ -70,6 +70,13 @@
           </svg>
           <span class="sidebar-nav-label">策略演进</span>
         </button>
+        <button type="button" class="nav-tab sidebar-nav-item" role="tab" aria-selected="false" data-view="settings" title="设置">
+          <svg class="sidebar-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6h.05A1.7 1.7 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.05a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"></path>
+          </svg>
+          <span class="sidebar-nav-label">设置</span>
+        </button>
         <button type="button" id="nav-admin-btn" class="nav-tab sidebar-nav-item is-admin-nav is-hidden" role="tab" aria-selected="false" data-view="admin" title="管理后台">
           <svg class="sidebar-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z"></path>
@@ -112,7 +119,7 @@
             <span id="masthead-ai-label">配置 AI</span>
             <span id="masthead-strategy-badge" class="strategy-mini-badge">v1</span>
           </button>
-          <button type="button" id="btn-account-status" class="account-status-pill" aria-haspopup="dialog" aria-controls="account-drawer" aria-label="登录" title="登录 / 注册">
+          <button type="button" id="btn-account-status" class="account-status-pill" aria-haspopup="dialog" aria-label="账号与设置" title="账号与设置">
             <svg class="account-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="8" r="4"></circle>
               <path d="M5 20a7 7 0 0 1 14 0"></path>
@@ -837,7 +844,61 @@
         </div>
       </section>
 
-      <!-- 视图六：Web 管理后台（仅 role === 'admin' 可见并自动进入） -->
+      <!-- 视图六：设置（外观 / 账号与同步 / AI / 关于） -->
+      <section id="view-settings" class="view-panel" role="tabpanel" aria-label="设置">
+        <div class="settings-page">
+          <div class="settings-head folio-box">
+            <div class="box-header compact-header">
+              <h2 class="box-title">设置</h2>
+              <span id="settings-runtime-label" class="rule-tag tone-info">离线</span>
+            </div>
+            <p class="box-hint">外观、账号、同步和 AI 配置都集中在这里。修改账号资料、会话或数据请使用下方「账号与同步」。</p>
+          </div>
+
+          <div class="settings-grid">
+            <section class="settings-card folio-box" aria-labelledby="settings-appearance-title">
+              <div class="box-header compact-header">
+                <h2 class="box-title" id="settings-appearance-title">外观</h2>
+              </div>
+              <div class="settings-row">
+                <div class="settings-row-text">
+                  <strong>界面主题</strong>
+                  <p class="box-hint">宣纸日间 / 曜墨暗夜，只影响当前设备显示。</p>
+                </div>
+                <div class="settings-theme-options" role="group" aria-label="界面主题">
+                  <button type="button" class="settings-theme-btn" data-theme-choice="light" aria-pressed="false">宣纸</button>
+                  <button type="button" class="settings-theme-btn" data-theme-choice="dark" aria-pressed="false">曜墨</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-card folio-box" aria-labelledby="settings-ai-title">
+              <div class="box-header compact-header">
+                <h2 class="box-title" id="settings-ai-title">AI 解卦</h2>
+                <button type="button" id="settings-ai-open" class="btn-outline btn-xs">配置模型</button>
+              </div>
+              <div id="settings-ai-summary" class="settings-summary"></div>
+            </section>
+
+            <section class="settings-card folio-box settings-card-wide" aria-labelledby="settings-account-title">
+              <div class="box-header compact-header">
+                <h2 class="box-title" id="settings-account-title">账号与同步</h2>
+                <span class="box-hint">登录、资料、设备、邀请与数据管理</span>
+              </div>
+              <div id="settings-account-slot" class="settings-account-slot"></div>
+            </section>
+
+            <section class="settings-card folio-box settings-card-wide" aria-labelledby="settings-about-title">
+              <div class="box-header compact-header">
+                <h2 class="box-title" id="settings-about-title">关于</h2>
+              </div>
+              <div id="settings-about-body" class="settings-summary"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图七：Web 管理后台（仅 role === 'admin' 可见并自动进入） -->
       <section id="view-admin" class="view-panel" role="tabpanel" aria-label="管理后台">
         <div class="strategy-top-bar admin-top-bar">
           <div>
@@ -1468,6 +1529,10 @@
       <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 7-8"/><path d="M14 7h6v6"/></svg>
       <span>演进</span>
     </button>
+    <button type="button" class="mobile-tab-btn" role="tab" aria-selected="false" data-view="settings" aria-label="设置" title="设置">
+      <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6h.05A1.7 1.7 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.05a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg>
+      <span>设置</span>
+    </button>
     <button type="button" id="mobile-nav-admin-btn" class="mobile-tab-btn is-admin-mobile-tab is-hidden" role="tab" aria-selected="false" data-view="admin" aria-label="管理后台" title="管理后台">
       <svg class="mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z"/><path d="m9.5 12 1.8 1.8 3.5-3.6"/></svg>
       <span>管理</span>
@@ -1581,13 +1646,6 @@
           <div id="auth-password-confirm-wrap" class="field-group compact-field is-hidden">
             <label class="field-label" for="auth-password-confirm">确认密码</label>
             <input type="password" id="auth-password-confirm" class="text-input" autocomplete="new-password" placeholder="再次输入密码以确认">
-          </div>
-
-          <div class="field-group compact-field">
-            <label class="checkbox-row">
-              <input type="checkbox" id="auth-claim-local">
-              <span>将此设备上的访客记录合并到本次登录的账号</span>
-            </label>
           </div>
 
           <div class="stage-actions drawer-actions">

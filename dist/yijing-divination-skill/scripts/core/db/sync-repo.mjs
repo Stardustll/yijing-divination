@@ -255,10 +255,11 @@ export function createSyncRepo({
     return { readings, verifications, interpretations, strategies, aiConfigs };
   };
 
-  const applySyncRecords = (ownerId = DEFAULT_OWNER, incoming = {}, { acceptClearReceipts = false } = {}) => runInTransaction(() => {
+  const applySyncRecords = (ownerId = DEFAULT_OWNER, incoming = {}, { acceptClearReceipts = false, forceKeys = null } = {}) => runInTransaction(() => {
     const owner = ownerId || DEFAULT_OWNER;
     ensureOwnerBaselineStrategy(owner);
     const now = nextTimestamp();
+    const forced = (entity, key) => Array.isArray(forceKeys?.[entity]) && forceKeys[entity].map(String).includes(String(key));
 
     const acceptedKeys = {
       readings: new Set(),
@@ -365,7 +366,7 @@ export function createSyncRepo({
         else serverWins.readings.add(chartId);
         continue;
       }
-      const incomingUpdated = item.updatedAt || item.deletedAt || item.createdAt || now;
+      const incomingUpdated = forced('readings', chartId) ? now : (item.updatedAt || item.deletedAt || item.createdAt || now);
       const incomingDeleted = item.deletedAt || null;
       const existing = sqlite.prepare('SELECT * FROM readings WHERE chart_id = ?').get(chartId);
       if (existing && existing.owner_id !== owner) continue;
@@ -457,7 +458,7 @@ export function createSyncRepo({
       const parentReading = sqlite.prepare('SELECT chart_id FROM readings WHERE chart_id = ? AND owner_id = ?').get(chartId, owner);
       if (!parentReading) continue;
 
-      const incomingUpdated = v.updatedAt || v.deletedAt || v.createdAt || now;
+      const incomingUpdated = forced('verifications', chartId) ? now : (v.updatedAt || v.deletedAt || v.createdAt || now);
       const incomingDeleted = v.deletedAt || null;
       const existing = sqlite.prepare('SELECT * FROM verifications WHERE chart_id = ? AND owner_id = ?').get(chartId, owner);
 
@@ -571,7 +572,7 @@ export function createSyncRepo({
       const name = String(cfg?.name || '').trim();
       const provider = String(cfg?.provider || '').trim();
       if (!name || !provider) continue;
-      const incomingUpdated = cfg.updatedAt || cfg.deletedAt || cfg.createdAt || now;
+      const incomingUpdated = forced('aiConfigs', name) ? now : (cfg.updatedAt || cfg.deletedAt || cfg.createdAt || now);
       const incomingDeleted = cfg.deletedAt || null;
       const existing = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND name = ?').get(owner, name);
 
@@ -674,12 +675,36 @@ export function createSyncRepo({
     return { acceptedCount, acceptedKeys, unchangedKeys, serverWins };
   });
 
+  /**
+   * 将本地冲突记录的 updated_at 推到当前时间，让后续 LWW 合并保留本机版本。
+   *
+   * @param {{readings?: string[], verifications?: string[], aiConfigs?: string[]}} keys 冲突主键
+   * @param {string} [timestamp] 目标时间戳
+   * @returns {number} 更新的记录数
+   */
+  const touchSyncRecords = (keys = {}, timestamp = nextTimestamp()) => runInTransaction(() => {
+    const ts = timestamp || nextTimestamp();
+    let updated = 0;
+    const touch = (table, keyColumn, list) => {
+      const stmt = sqlite.prepare(`UPDATE ${table} SET updated_at = ? WHERE owner_id = ? AND ${keyColumn} = ?`);
+      for (const key of Array.isArray(list) ? list : []) {
+        const result = stmt.run(ts, DEFAULT_OWNER, String(key));
+        updated += Number(result.changes || 0);
+      }
+    };
+    touch('readings', 'chart_id', keys.readings);
+    touch('verifications', 'chart_id', keys.verifications);
+    touch('ai_configs', 'name', keys.aiConfigs);
+    return updated;
+  });
+
   return {
     getSyncState,
     checkDesktopSyncDestination,
     setSyncState,
     clearSyncState,
     exportSyncSnapshot,
-    applySyncRecords
+    applySyncRecords,
+    touchSyncRecords
   };
 }

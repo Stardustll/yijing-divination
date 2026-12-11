@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createDatabase } from '../src/db/database.mjs';
 import { createAppServer } from '../src/server.mjs';
 import { decryptSecret, encryptSecret, isEncryptedSecret } from '../src/server/crypto-vault.mjs';
+process.env.YIJING_ADMIN_PASSWORD = 'admin123456';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = resolve(HERE, '..');

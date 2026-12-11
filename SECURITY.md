@@ -15,6 +15,7 @@
 
 ## 1. 鉴权与会话（`src/auth/auth.mjs`）
 
+- 不再使用硬编码的默认管理员密码；未设置 `YIJING_ADMIN_PASSWORD` 的本地/桌面实例不会自动创建管理员。
 - 密码用 `scryptSync` 加每个账号独立的 16 字节随机盐，存储格式 `scrypt$<saltHex>$<derivedHex>`，校验时用 `timingSafeEqual` 做常量时间比较。
 - 注册、改密、管理员建号与重置密码统一要求：至少 8 位，且同时包含字母和数字。
 - 登录签发 32 字节随机 Token，通过 `HttpOnly; Path=/; SameSite=Lax` Cookie 或 `Authorization: Bearer` 传递；请求经 HTTPS（含可信代理 `X-Forwarded-Proto: https`）时 Cookie 附加 `Secure`。

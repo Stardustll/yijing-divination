@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { PROVIDER_PRESETS } from '../ai/provider.mjs';
 import { hashPassword, hashToken, validatePasswordStrength } from '../auth/auth.mjs';
 import { encryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-vault.mjs';
-import { hasKeyringRecord, initializeKeyring, resetKeyringStatus } from '../server/keyring.mjs';
+import { initializeKeyring, resetKeyringStatus } from '../server/keyring.mjs';
 import {
   aggregateVerificationRows,
   DEFAULT_OWNER,
@@ -48,7 +48,7 @@ export { getDefaultDbPath, maskApiKey };
  *
  * @param {string} [dbPath] 数据库路径（默认 getDefaultDbPath()，支持 ':memory:'）
  * @param {object} [options] 初始化选项
- * @param {boolean} [options.keyring] 是否启用密钥环；未指定时若库中已有密钥环记录则自动启用
+ * @param {boolean} [options.keyring=true] 是否启用密钥环（默认启用；显式 false 关闭）
  * @returns {object} 数据库操作句柄
  */
 export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
@@ -87,9 +87,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
   let legacyTempNotNull;
   try {
     ({ legacyTempNotNull } = initDatabaseSchema(sqlite, runInTransaction));
-    const keyringEnabled = options.keyring === false
-      ? false
-      : (options.keyring === true || hasKeyringRecord(sqlite));
+    const keyringEnabled = options.keyring !== false;
     if (keyringEnabled) {
       initializeKeyring({ sqlite, runInTransaction, nextTimestamp, dbPath: targetPath });
     } else {
@@ -138,8 +136,9 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     if (existingAdmin) {
       return { created: false, admin: formatUserRow(existingAdmin, false) };
     }
+    const password = String(process.env.YIJING_ADMIN_PASSWORD || '').trim();
+    if (!password) return { created: false, admin: null };
     const username = String(process.env.YIJING_ADMIN_USERNAME || 'admin').trim() || 'admin';
-    const password = String(process.env.YIJING_ADMIN_PASSWORD || 'admin123456');
     const displayName = String(process.env.YIJING_ADMIN_NAME || '系统管理员').trim() || '系统管理员';
     const now = nextTimestamp();
     const sameName = sqlite.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1').get(username);
@@ -1775,7 +1774,8 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     setSyncState,
     clearSyncState,
     exportSyncSnapshot,
-    applySyncRecords
+    applySyncRecords,
+    touchSyncRecords
   } = createSyncRepo({
     sqlite,
     runInTransaction,
@@ -2842,6 +2842,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     clearSyncState,
     exportSyncSnapshot,
     applySyncRecords,
+    touchSyncRecords,
     recordAuditLog,
     listAuditLogs,
     exportAccountBundle,

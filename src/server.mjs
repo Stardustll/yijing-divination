@@ -27,6 +27,7 @@ import {
   SYNC_PROTOCOL_VERSION,
   connectRemoteAccount,
   mergeSyncPayload,
+  previewRemoteSync,
   syncLocalDbWithRemote
 } from './sync/sync-engine.mjs';
 import { createRateLimiter } from './server/rate-limiter.mjs';
@@ -325,7 +326,7 @@ export function createAppServer(options = {}) {
   const databases = new Map();
   const initialDbPath = supportsLocalHarnessInstall ? getClientServerDatabasePath(baseDbPath, baseServerUrl, cloudServerUrl) : baseDbPath;
   const initialDbKey = baseDbPath === ':memory:' ? cloudServerUrl : resolve(initialDbPath);
-  let activeDb = createDatabase(initialDbPath, { keyring: runtimeMode === 'cloud-server' ? true : undefined });
+  let activeDb = createDatabase(initialDbPath);
   databases.set(initialDbKey, activeDb);
   if (settingsPath && savedSettings.baseServerUrl === null) {
     saveClientServerSettings(settingsPath, { serverUrl: customServerUrl, baseServerUrl });
@@ -1082,7 +1083,20 @@ export function createAppServer(options = {}) {
         replyJson(200, { ok: true, runtimeMode, ...db.getSyncState() });
         return;
       }
-      if (method === 'POST' && ['/api/sync/connect', '/api/sync/run', '/api/sync/disconnect'].includes(pathname)) {
+      if (method === 'GET' && pathname === '/api/sync/snapshot') {
+        if (!authUser) {
+          replyJson(401, { error: '读取同步快照需要先登录账号' });
+          return;
+        }
+        if (!/^Bearer\s+\S+/i.test(String(req.headers.authorization || ''))) {
+          replyJson(403, { error: '同步接口只接受 Bearer 令牌认证' });
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        replyJson(200, { ok: true, changes: scopedDb.exportSyncSnapshot(null) });
+        return;
+      }
+      if (method === 'POST' && ['/api/sync/connect', '/api/sync/preview', '/api/sync/run', '/api/sync/disconnect'].includes(pathname)) {
         const address = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
         const host = String(req.headers.host || '').toLowerCase();
         const origin = req.headers.origin;
@@ -1100,9 +1114,25 @@ export function createAppServer(options = {}) {
         replyJson(200, result);
         return;
       }
+      if (method === 'POST' && pathname === '/api/sync/preview') {
+        try {
+          const conflicts = await previewRemoteSync(db);
+          replyJson(200, { ok: true, conflicts });
+        } catch (err) {
+          replyJson(400, { ok: false, error: err.message });
+        }
+        return;
+      }
       if (method === 'POST' && pathname === '/api/sync/run') {
         const body = await parseJsonBody();
-        const result = await syncLocalDbWithRemote(db);
+        const conflictPolicy = body.conflictPolicy === 'local' || body.conflictPolicy === 'cloud' ? body.conflictPolicy : undefined;
+        const rawKeys = body.conflictKeys && typeof body.conflictKeys === 'object' ? body.conflictKeys : null;
+        const conflictKeys = rawKeys ? {
+          readings: Array.isArray(rawKeys.readings) ? rawKeys.readings.slice(0, 1000).map(String) : [],
+          verifications: Array.isArray(rawKeys.verifications) ? rawKeys.verifications.slice(0, 1000).map(String) : [],
+          aiConfigs: Array.isArray(rawKeys.aiConfigs) ? rawKeys.aiConfigs.slice(0, 1000).map(String) : []
+        } : undefined;
+        const result = await syncLocalDbWithRemote(db, { conflictPolicy, conflictKeys });
         replyJson(200, result);
         return;
       }

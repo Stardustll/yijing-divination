@@ -91,7 +91,8 @@
 </picture>
 </div>
 
-- **管理后台**：用户审核、邀请码、封禁与强踢会话；操作审计带来源 IP 和 `X-Request-Id`；全站备份自动脱敏。
+- **设置页**：主题切换、AI 配置入口、账号资料/设备/邀请/数据管理、同步状态和版本信息集中在一个页面。
+- **管理后台**：RBAC、用户审核、邀请码、封禁与强踢会话；操作审计带来源 IP 和 `X-Request-Id`；全站备份自动脱敏。
 - **工程**：主程序没有 npm 依赖；镜像非 root 并带健康探针，Compose 额外启用只读根文件系统、`cap_drop: ALL`；CI 覆盖 Linux / Windows / macOS / Android。
 
 <details>
@@ -106,7 +107,7 @@
 - **经文**：64 卦 384 爻、彖传、大象、纳甲装卦数据全部内置，程序运行中不会修改原典。
 - **多端**：浏览器 / PWA、Tauri 2 桌面端（系统 WebView + Node sidecar）、Android WebView、CLI 与 Agent Skill。
 - **账号**：注册策略管理，可个人签发邀请码。
-- **同步**：Last-Write-Wins 增量合并，删除走墓碑，重复请求幂等；AI 配置连同 API Key 一起同步：首次全量补齐，之后只传变更；服务端收到后加密入库。
+- **同步**：Last-Write-Wins 增量合并，删除走墓碑，重复请求幂等；AI 配置连同 API Key 一起同步：首次全量补齐，之后只传变更；服务端收到后加密入库。登录时自动合并本机与云端数据，冲突可一次性选择保留云端或本机。
 - **AI**：DeepSeek、OpenAI、Gemini、Claude、通义千问、智谱、Kimi、Ollama 及任意 OpenAI 兼容接口，SSE 流式输出，可同盘追问。
 - **密钥**：API Key 同步写入服务端时用 `AES-256-GCM` 加密，主密钥首次启动自动生成；列表、导出和备份只返回掩码，管理员看不到用户私有配置。
 
@@ -167,12 +168,12 @@ Docker 部署常用这几个，其余都有默认值：
 | `HOST` | `127.0.0.1` | Compose 宿主机发布地址；容器内固定监听 `0.0.0.0` |
 | `PORT` | `3864` | Compose 宿主机发布端口；容器内端口固定 `3864` |
 | `YIJING_TRUST_PROXY` | `0` | 在 Nginx / Caddy / Traefik 后面设为 `1`，否则保持 `0` |
-| `YIJING_ADMIN_PASSWORD` | 必填 | 初始管理员密码，至少 12 位；cloud-server 每次启动都会校验，初始化后也别删 |
+| `YIJING_ADMIN_PASSWORD` | 必填 | 初始管理员密码，至少 12 位；cloud-server 每次启动都会校验，初始化后也别删。本地/桌面不设则不会自动建管理员 |
 | `YIJING_MASTER_KEY` | 可选 | 外部主密钥，仅用于迁移或恢复；留空则自动生成 |
 
 限流、CORS、运行模式等变量见 [docs/usage.md](docs/usage.md#env)。
 
-> 自动生成的主密钥保存在数据库同目录（Docker 为 `/data/.yijing-keyring.key`），备份时要和数据库一起保留。弄丢了的话，已加密的 AI Key 就解不开了。
+> 自动生成的主密钥保存在数据库同目录（Docker 为 `/data/.yijing-keyring.key`）；本地和桌面版同样会生成 `.yijing-keyring.key`。备份时要和数据库一起保留，丢了它，已加密的 AI Key 就解不开了。
 
 > 跨端同步会把 AI 配置和 API Key 一起发到服务器，公网部署请务必走 HTTPS。
 

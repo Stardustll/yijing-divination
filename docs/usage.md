@@ -151,6 +151,8 @@ node src/cli.mjs --audit-logs 30 --action auth --format json
 node src/cli.mjs --backup ./backup-snapshot.json
 ```
 
+本地/桌面未设置 `YIJING_ADMIN_PASSWORD` 时不会自动创建管理员；需要管理后台时用 `node src/cli.mjs --create-admin <用户名> <密码>` 建号。
+
 完整参数见 `node src/cli.mjs --help`。
 
 <a id="agent-skill"></a>
@@ -199,7 +201,7 @@ node src/cli.mjs --uninstall-skill claude-code
 | `PORT` | `3864` | Compose 宿主机发布端口；容器内端口固定 `3864` |
 | `YIJING_TRUST_PROXY` | `0` | 在可信反向代理后设 `1`，按 `X-Forwarded-For` 取客户端 IP；直连保持 `0` |
 | `YIJING_MASTER_KEY` | 可选 | 外部主密钥，仅用于迁移/恢复；留空则首次启动自动生成 |
-| `YIJING_ADMIN_PASSWORD` | 必填 | 初始管理员密码，至少 12 位；cloud-server 每次启动都会校验，初始化后不要删 |
+| `YIJING_ADMIN_PASSWORD` | 必填 | 初始管理员密码，至少 12 位；cloud-server 每次启动都会校验，初始化后不要删。本地/桌面不设则不会自动建管理员 |
 
 镜像固定 `cloud-server` 模式，数据库路径 `/data/yijing.db`。同源部署不需要配 CORS。以下变量都有默认值，一般不用动，需要时在 Compose 的 `environment` 里显式添加：
 
@@ -223,7 +225,7 @@ node src/cli.mjs --uninstall-skill claude-code
 
 自动生成的主密钥用 AES-256-GCM 加密后写入 `system_settings`，解开它需要数据库同目录的宿主密钥：
 
-- 备份时必须同时保留数据库和 `.yijing-keyring.key`；
+- Docker、本地 Web 与桌面新库首次启动都会生成宿主密钥；备份时必须同时保留数据库和 `.yijing-keyring.key`；
 - 两者不一致时服务拒绝启动，不会静默换钥；
 - 迁移时可以用 `YIJING_MASTER_KEY` 显式覆盖，启动一次后会写回密钥环。
 
@@ -245,13 +247,13 @@ node src/cli.mjs --uninstall-skill claude-code
 | AI | `GET /api/ai/presets`、`GET\|POST /api/ai/configs`、`POST /api/ai/configs/:id/activate`、`DELETE /api/ai/configs/:id`、`POST /api/ai/models`、`POST /api/ai/test`、`POST /api/ai/interpret` |
 | 策略 | `GET\|PUT /api/strategy/current`、`POST /api/strategy/manual`、`GET /api/strategy/versions`、`POST /api/strategy/versions/:id/activate`、`GET /api/strategy/optimizations`、`POST /api/strategy/optimize`、`POST /api/strategy/optimizations/:id/(apply\|reject\|rollback)` |
 | 账号 | `GET /api/auth/policy`、`POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/me`、`PUT /api/auth/profile`、`GET /api/auth/sessions`、`POST /api/auth/sessions/revoke-others`、`DELETE /api/auth/sessions/:id`、`GET\|POST /api/account/invites`、`DELETE /api/account/invites/:id`、`GET /api/account/export`、`POST /api/account/import`、`POST /api/account/clear-data`、`DELETE /api/account` |
-| 同步 | `POST /api/sync/merge`、`GET /api/sync/status`、`POST /api/sync/connect`、`POST /api/sync/run`、`POST /api/sync/disconnect` |
+| 同步 | `POST /api/sync/merge`、`GET /api/sync/snapshot`、`GET /api/sync/status`、`POST /api/sync/connect`、`POST /api/sync/preview`、`POST /api/sync/run`、`POST /api/sync/disconnect` |
 | Skill | `GET /api/skill/harnesses`、`POST /api/skill/install`、`POST\|DELETE /api/skill/uninstall` |
 | 管理员 | `GET /api/admin/overview`、`GET\|PUT /api/admin/settings`、`GET /api/admin/reviews`、`GET\|POST /api/admin/users`、`POST /api/admin/users/batch-action`、`POST /api/admin/users/:id/(approve\|reject)`、`GET\|DELETE /api/admin/users/:id/data`、`DELETE /api/admin/users/:id/sessions`、`GET /api/admin/users/:id/export`、`PUT\|DELETE /api/admin/users/:id`、`GET\|POST /api/admin/invites`、`PUT\|DELETE /api/admin/invites/:id`、`GET /api/admin/readings`、`POST /api/admin/readings/(batch-delete\|export)`、`GET\|DELETE /api/admin/readings/:chartId`、`PUT /api/admin/readings/:chartId/verify`、`GET /api/admin/strategy/optimizations`、`POST /api/admin/strategy/optimize`、`POST /api/admin/strategy/manual`、`POST /api/admin/strategy/optimizations/:id/(apply\|reject\|rollback)`、`GET /api/admin/audit-logs`、`GET /api/admin/backup` |
 
 </details>
 
-跨端同步首次会全量带上 AI 配置和 API Key，之后只传变更；服务端收到后按主密钥加密存储。公网部署请使用 HTTPS。
+跨端同步首次会全量带上 AI 配置和 API Key，之后只传变更；服务端收到后按主密钥加密存储。登录时若本机与云端存在同名但内容不同的记录，会弹一次选择：保留云端或保留本机；之后按时间戳增量同步。公网部署请使用 HTTPS。
 
 ---
 

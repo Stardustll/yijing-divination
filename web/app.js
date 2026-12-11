@@ -11,6 +11,7 @@ import {
 } from './hexagram-svg.js';
 import {
   createLocalDataClient,
+  fetchRemoteSyncSnapshot,
   loadStoragePrefs,
   normalizeServerUrl,
   probeServerHealth,
@@ -18,6 +19,7 @@ import {
   STORAGE_PREFS_KEY,
   syncWithAccountServer
 } from './local-store.js';
+import { bumpAllSyncRecords, bumpSyncSnapshot, filterSyncSnapshot, findSyncConflicts, mergeSyncConflicts, pickSyncSnapshot } from './sync-batches.mjs';
 import {
   buildOfflineLocalInterpretation,
   castOfflineSingleStep,
@@ -43,6 +45,7 @@ const VIEW_META = {
   library: { title: '六十四卦典籍', sub: '《周易》本经十翼 · 八宫世应 · 静态纳甲' },
   ledger: { title: '卦簿与验卦', sub: '历史卦录归档 · 结构化验卦复盘' },
   strategy: { title: '策略演进', sub: '验卦洞察 · 手动微调 · 提案搜索撤回' },
+  settings: { title: '设置', sub: '外观 · 账号与同步 · AI 配置 · 数据与关于' },
   admin: { title: '管理后台', sub: '多用户治理 · 数据稽核 · 选定样本定向决策更新' }
 };
 
@@ -1115,6 +1118,7 @@ export function refreshHeaderStatus() {
       renderAiReadingPanel();
     }
   }
+  if (document.getElementById('settings-ai-summary')) renderSettingsView();
 }
 
 /**
@@ -1471,14 +1475,14 @@ export function refreshAccountStatus() {
   if (activeUser) {
     const displayName = activeUser.displayName || activeUser.username || '易友';
     btn.classList.add('is-logged-in');
-    btn.title = '用户中心';
-    btn.setAttribute('aria-label', `用户中心：${displayName}`);
+    btn.title = '账号与设置';
+    btn.setAttribute('aria-label', `账号与设置：${displayName}`);
     dot.classList.remove('is-hidden');
     label.textContent = displayName;
   } else {
     btn.classList.remove('is-logged-in');
-    btn.title = '登录 / 注册';
-    btn.setAttribute('aria-label', '登录');
+    btn.title = '登录 / 注册 · 设置';
+    btn.setAttribute('aria-label', '账号与设置');
     dot.classList.add('is-hidden');
     label.textContent = '登录';
   }
@@ -1699,6 +1703,10 @@ export function switchView(viewId, subTab) {
   } else if (nextView === 'strategy') {
     if (subTab) switchStrategyTab(subTab);
     strategyCtrl.loadStrategyCenter();
+  } else if (nextView === 'settings') {
+    refreshAccountStatus();
+    renderClientServerSettings();
+    renderSettingsView();
   } else if (nextView === 'admin') {
     if (subTab) adminCtrl.switchAdminTab(subTab, false);
     adminCtrl.loadAdminDashboard();
@@ -2463,7 +2471,7 @@ export async function handleClientServerSettings(event, action) {
 }
 
 /**
- * 打开右侧滑出「登录 / 用户中心抽屉」（首开前预渲染防 CLS、零毛玻璃滤镜、零闪烁，并支持自动接管邀请注册）。
+ * 打开「设置」视图并定位到账号与同步区域（支持自动接管邀请注册）。
  * @param {object} [options] - 可选打开参数。
  * @param {'login'|'register'} [options.authMode] - 未登录时预设登录或注册标签。
  * @param {string} [options.inviteCode] - 自动回填并预检的邀请码。
@@ -2472,9 +2480,9 @@ export async function handleClientServerSettings(event, action) {
  */
 export async function openAccountDrawer(options = {}) {
   if (state.aiDrawerOpen) closeAiDrawer();
-  const wasOpen = state.accountDrawerOpen;
-  state.accountDrawerOpen = true;
+  state.accountDrawerOpen = false;
   closeRulePopover();
+  switchView('settings');
 
   if (!getActiveUser()) {
     if (options.inviteCode) {
@@ -2489,22 +2497,7 @@ export async function openAccountDrawer(options = {}) {
 
   refreshAccountStatus();
   renderClientServerSettings();
-  acquireDrawerScrollLock();
-
-  const drawer = document.getElementById('account-drawer');
-  const backdrop = document.getElementById('account-drawer-backdrop');
-  backdrop.classList.remove('is-hidden');
-  backdrop.setAttribute('aria-hidden', 'false');
-  if (!wasOpen) {
-    window.clearTimeout(state.accountDrawerSettleTimer);
-    drawer.classList.remove('is-settled');
-    drawer.classList.add('is-open');
-    drawer.setAttribute('aria-hidden', 'false');
-    state.accountDrawerSettleTimer = window.setTimeout(() => {
-      state.accountDrawerSettleTimer = null;
-      if (state.accountDrawerOpen) drawer.classList.add('is-settled');
-    }, 260);
-  }
+  renderSettingsView();
 
   const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
   const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
@@ -2538,19 +2531,13 @@ export async function openAccountDrawer(options = {}) {
 }
 
 /**
- * 关闭右侧滑出「登录 / 用户中心抽屉」。
+ * 重置用户中心状态；设置页作为普通视图，不涉及抽屉开关。
  * @returns {void}
  */
 export function closeAccountDrawer() {
   state.accountDrawerOpen = false;
   window.clearTimeout(state.accountDrawerSettleTimer);
   state.accountDrawerSettleTimer = null;
-  const drawer = document.getElementById('account-drawer');
-  const backdrop = document.getElementById('account-drawer-backdrop');
-  drawer.classList.remove('is-settled', 'is-open');
-  drawer.setAttribute('aria-hidden', 'true');
-  backdrop.classList.add('is-hidden');
-  backdrop.setAttribute('aria-hidden', 'true');
   releaseDrawerScrollLockIfIdle();
 }
 
@@ -2578,6 +2565,28 @@ export function setAuthFormMode(mode) {
 }
 
 /**
+ * 登录合并前让用户在云端版本与本机版本之间做一次性选择。
+ *
+ * @param {{ total: number, byEntity: Record<string, number> }} conflicts 冲突统计
+ * @returns {Promise<'local'|'cloud'>} local 表示保留本机，cloud 表示保留云端
+ */
+async function promptSyncConflicts(conflicts) {
+  const labels = { readings: '卦录', verifications: '验卦', aiConfigs: 'AI 配置' };
+  const parts = Object.entries(conflicts.byEntity || {})
+    .filter(([, count]) => count > 0)
+    .map(([entity, count]) => `${labels[entity] || entity} ${count} 条`);
+  const keepLocal = await showAppConfirm({
+    title: '检测到本机与云端数据冲突',
+    message: `共 ${conflicts.total} 条记录两边内容不同：${parts.join('、')}。`,
+    detail: '选择「保留本机」会把本机版本上传并覆盖云端；选择「保留云端」会以云端版本覆盖本机。未冲突的记录会正常合并。',
+    confirmText: '保留本机',
+    cancelText: '保留云端',
+    danger: true
+  });
+  return keepLocal ? 'local' : 'cloud';
+}
+
+/**
  * 处理账号登录或动态策略注册提交（支持邀请码、注册备注、待审核回执与账户审核/禁用状态精确提示）。
  * @param {Event} evt - 表单提交事件。
  * @returns {Promise<void>}
@@ -2589,7 +2598,6 @@ export async function handleAuthSubmit(evt) {
   const msgEl = document.getElementById('auth-form-msg');
   const password = document.getElementById('auth-password').value;
   const passwordConfirm = document.getElementById('auth-password-confirm').value;
-  const claimLocalData = document.getElementById('auth-claim-local').checked;
   const isReg = state.authMode === 'register';
 
   const account = document.getElementById('auth-account').value.trim();
@@ -2656,7 +2664,8 @@ export async function handleAuthSubmit(evt) {
     if (isDesktop && cloudUrl) {
       const res = await apiJson('/api/sync/connect', {
         remoteUrl: cloudUrl,
-        claimLocalData,
+        claimLocalData: true,
+        preview: true,
         mode: state.authMode,
         account: isReg ? undefined : account,
         username: isReg ? username : undefined,
@@ -2670,11 +2679,27 @@ export async function handleAuthSubmit(evt) {
       if (res.pendingApproval) {
         pendingResult = res;
       } else {
-        if (!res.sync?.connected || !res.sync.user?.id || !res.sync.remoteUrl || !res.serverTime) {
+        if (!res.sync?.connected || !res.sync.user?.id || !res.sync.remoteUrl) {
           throw new Error('桌面同步未返回有效的账号绑定回执');
         }
-        const syncedAt = res.serverTime;
-        state.serverSyncState = res.sync;
+        let conflictPolicy = null;
+        let conflictKeys = null;
+        try {
+          const preview = await apiJson('/api/sync/preview', {}, 'POST');
+          if (preview?.conflicts?.total > 0) {
+            conflictPolicy = await promptSyncConflicts(preview.conflicts);
+            conflictKeys = preview.conflicts.keys;
+          }
+        } catch {
+          // 预览不可用时按常规增量同步
+        }
+        const runRes = await apiJson('/api/sync/run', {
+          conflictPolicy: conflictPolicy || undefined,
+          conflictKeys: conflictKeys || undefined
+        }, 'POST');
+        if (!runRes?.ok || !runRes.serverTime) throw new Error('首次同步未完成，请稍后重试');
+        const syncedAt = runRes.serverTime;
+        state.serverSyncState = runRes.sync || res.sync;
         const accountServer = res.sync.remoteUrl;
         const user = res.sync.user;
         state.localClient = createLocalDataClient(accountServer, user.id);
@@ -2685,7 +2710,7 @@ export async function handleAuthSubmit(evt) {
           lastSyncedAt: syncedAt,
           pendingSyncCount: 0
         });
-        showToast('已登录并开启云端无感自动同步');
+        showToast(conflictPolicy ? '已登录并按你的选择合并云端与本机数据' : '已登录并开启云端无感自动同步');
       }
     } else {
       const base = state.backendAvailable ? '' : cloudUrl;
@@ -2698,9 +2723,8 @@ export async function handleAuthSubmit(evt) {
             password,
             inviteCode: inviteCode || undefined,
             registerNote: registerNote || undefined,
-            claimLocalData: isDesktop ? claimLocalData : false
           }
-        : { account, password, claimLocalData: isDesktop ? claimLocalData : false };
+        : { account, password };
       const res = await apiJson(endpoint, body, 'POST', { token: '' });
 
       if (res.pendingApproval) {
@@ -2711,21 +2735,66 @@ export async function handleAuthSubmit(evt) {
         if (!token || !user?.id) throw new Error('登录服务未返回有效会话');
         const accountServer = base || window.location.origin;
         state.localClient = createLocalDataClient(accountServer, user.id);
-        state.storagePrefs = saveStoragePrefs({ token, user, accountServer, pendingSyncCount: 0, lastSyncedAt: '', keyBackfillDone: false, aiConfigsSyncedAt: '' });
+        const prevPrefs = loadStoragePrefs();
+        const sameAccount = prevPrefs.user?.id === user.id
+          && normalizeServerUrl(prevPrefs.accountServer) === normalizeServerUrl(accountServer);
+        state.storagePrefs = saveStoragePrefs({
+          token,
+          user,
+          accountServer,
+          pendingSyncCount: 0,
+          lastSyncedAt: sameAccount ? prevPrefs.lastSyncedAt : '',
+          keyBackfillDone: sameAccount ? prevPrefs.keyBackfillDone : false,
+          aiConfigsSyncedAt: sameAccount ? prevPrefs.aiConfigsSyncedAt : ''
+        });
 
         let syncNote = '';
         if (!isDesktop) {
-          if (claimLocalData) {
-            const guest = await createLocalDataClient().exportAllForSync();
-            await state.localClient.applyRemoteSyncChanges(guest);
+          const guest = await createLocalDataClient().exportAllForSync({ fullAiConfigs: true });
+          const accountSnapshot = await state.localClient.exportAllForSync({ fullAiConfigs: true });
+          const hasLocalData = [guest, accountSnapshot]
+            .some((snapshot) => Object.values(snapshot).some((items) => Array.isArray(items) && items.length > 0));
+          let syncConflictPolicy = null;
+          let syncConflictKeys = null;
+          if (hasLocalData) {
+            let guestMerge = guest;
+            let bumpGuestRecords = false;
+            try {
+              const remote = await fetchRemoteSyncSnapshot({ serverUrl: base, token });
+              bumpGuestRecords = true;
+              const ignoreMissingLocalApiKey = !isBrowserStorageMode();
+              const guestConflicts = findSyncConflicts(guest, remote, { ignoreMissingLocalApiKey });
+              const accountConflicts = findSyncConflicts(accountSnapshot, remote, { ignoreMissingLocalApiKey });
+              const conflicts = mergeSyncConflicts(guestConflicts, accountConflicts);
+              if (conflicts.total > 0) {
+                syncConflictPolicy = await promptSyncConflicts(conflicts);
+                syncConflictKeys = conflicts.keys;
+                if (syncConflictPolicy === 'cloud') {
+                  guestMerge = filterSyncSnapshot(guest, guestConflicts);
+                } else {
+                  guestMerge = bumpSyncSnapshot(guest, guestConflicts);
+                  const accountPick = pickSyncSnapshot(accountSnapshot, accountConflicts);
+                  if (Object.values(accountPick).some((items) => Array.isArray(items) && items.length > 0)) {
+                    await state.localClient.applyRemoteSyncChanges(bumpSyncSnapshot(accountPick, accountConflicts));
+                  }
+                }
+              }
+            } catch {
+              // 云端快照不可用时按常规 LWW 合并
+            }
+            await state.localClient.applyRemoteSyncChanges(bumpGuestRecords ? bumpAllSyncRecords(guestMerge) : guestMerge);
           }
           const synced = await syncWithAccountServer({
             localClient: state.localClient,
             serverUrl: base,
             token,
+            since: state.storagePrefs.lastSyncedAt,
+            pullSince: state.storagePrefs.lastSyncedAt,
             persistApiKeys: isBrowserStorageMode(),
             keyBackfill: !state.storagePrefs.keyBackfillDone,
-            aiConfigsSince: state.storagePrefs.aiConfigsSyncedAt
+            aiConfigsSince: state.storagePrefs.aiConfigsSyncedAt,
+            conflictPolicy: syncConflictPolicy,
+            conflictKeys: syncConflictKeys
           });
           if (state.storagePrefs.token === token) {
             state.storagePrefs.lastSyncedAt = synced.serverTime;
@@ -5201,10 +5270,75 @@ export async function handleAiConfigCardAction(evt) {
   }
 }
 
-/* 视图六（Web 管理后台）已模块化至 ./admin-view.js */
+/* 视图七（Web 管理后台）已模块化至 ./admin-view.js */
 
 /**
- * 启动前端应用：恢复主题与侧栏折叠态、初始化 Tauri 无边框窗口控制、绑定全部六视图与抽屉交互并拉取 /api/meta。
+ * 应用主题并同步顶部切换按钮、meta theme-color 与设置页按钮状态。
+ * @param {'light'|'dark'} theme 目标主题
+ * @param {boolean} [persist=true] 是否写入 localStorage
+ * @returns {void}
+ */
+function applyThemePreference(theme, persist = true) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  const label = document.getElementById('theme-toggle-label');
+  if (label) label.textContent = next === 'dark' ? '宣纸' : '曜墨';
+  const metaThemeEl = document.getElementById('meta-theme-color');
+  if (metaThemeEl) metaThemeEl.setAttribute('content', next === 'dark' ? '#141311' : '#F4EFE6');
+  document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+    const active = btn.dataset.themeChoice === next;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // 隐私浏览模式下忽略持久化写入
+    }
+  }
+}
+
+/**
+ * 渲染设置页的主题选中态、AI 摘要、运行模式与版本信息。
+ * @returns {void}
+ */
+function renderSettingsView() {
+  const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+    const active = btn.dataset.themeChoice === theme;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+
+  const ai = state.aiStatus || {};
+  const aiSummary = document.getElementById('settings-ai-summary');
+  if (aiSummary) {
+    aiSummary.innerHTML = ai.configured
+      ? `<div class="settings-kv"><span>当前模型</span><strong>${escapeHtml(ai.name || ai.model || '已配置')}</strong></div>`
+        + `<div class="settings-kv"><span>服务商</span><strong>${escapeHtml(ai.provider || '—')}</strong></div>`
+        + `<div class="settings-kv"><span>上下文</span><strong>${escapeHtml(formatTokenShort(ai.contextWindow || 1048576))}</strong></div>`
+      : '<span class="box-hint">还没有配置外部模型。未配置时使用本地规则推演，不会上传任何数据。</span>';
+  }
+
+  const runtimeLabel = document.getElementById('settings-runtime-label');
+  if (runtimeLabel) {
+    const labels = { 'web-server': '本机服务', desktop: '桌面端', 'local-app': '本地应用', 'cloud-server': '云端服务', offline: '离线' };
+    runtimeLabel.textContent = labels[state.runtimeMode] || state.runtimeMode;
+  }
+
+  const about = document.getElementById('settings-about-body');
+  if (about) {
+    const version = state.meta?.serverVersion || '离线版';
+    about.innerHTML = `<div class="settings-kv"><span>版本</span><strong>${escapeHtml(version)}</strong></div>`
+      + `<div class="settings-kv"><span>运行模式</span><strong>${escapeHtml(state.runtimeMode)}</strong></div>`
+      + `<div class="settings-kv"><span>数据存储</span><strong>${escapeHtml(getStorageLabel())}</strong></div>`
+      + `<div class="settings-kv"><span>账号</span><strong>${state.storagePrefs.user ? '已登录' : '未登录'}</strong></div>`;
+  }
+}
+
+/**
+ * 启动前端应用：恢复主题与侧栏折叠态、初始化 Tauri 无边框窗口控制、绑定全部视图与抽屉交互并拉取 /api/meta。
  * @returns {Promise<void>}
  */
 export async function initApp() {
@@ -5220,11 +5354,13 @@ export async function initApp() {
     savedTheme = 'light';
     savedSidebarCollapsed = false;
   }
-  document.documentElement.setAttribute('data-theme', savedTheme);
-  document.getElementById('theme-toggle-label').textContent = savedTheme === 'dark' ? '宣纸' : '曜墨';
-  const metaThemeEl = document.getElementById('meta-theme-color');
-  if (metaThemeEl) metaThemeEl.setAttribute('content', savedTheme === 'dark' ? '#141311' : '#F4EFE6');
+  applyThemePreference(savedTheme, false);
   applySidebarCollapsed(savedSidebarCollapsed, false);
+
+  // 把原用户中心抽屉搬进设置视图，保留既有表单与事件绑定
+  const accountBody = document.querySelector('#account-drawer .drawer-body');
+  const settingsAccountSlot = document.getElementById('settings-account-slot');
+  if (accountBody && settingsAccountSlot) settingsAccountSlot.appendChild(accountBody);
 
   // 1. 左侧可折叠导航栏、手机底栏、Tauri 窗口控制、用户中心抽屉、AI 抽屉与主题切换
   document.getElementById('btn-sidebar-toggle').addEventListener('click', () => {
@@ -5412,16 +5548,12 @@ export async function initApp() {
   document.getElementById('btn-ai-open-drawer').addEventListener('click', () => openAiDrawer());
 
   document.getElementById('theme-toggle').addEventListener('click', () => {
-    const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
-    document.getElementById('theme-toggle-label').textContent = next === 'dark' ? '宣纸' : '曜墨';
-    if (metaThemeEl) metaThemeEl.setAttribute('content', next === 'dark' ? '#141311' : '#F4EFE6');
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, next);
-    } catch {
-      // 隐私浏览模式下忽略持久化写入
-    }
+    applyThemePreference(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
   });
+  document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
+    btn.addEventListener('click', () => applyThemePreference(btn.dataset.themeChoice));
+  });
+  document.getElementById('settings-ai-open').addEventListener('click', () => openAiDrawer());
   document.getElementById('active-chart-pill').addEventListener('click', () => switchView('workbench'));
   document.getElementById('btn-go-cast').addEventListener('click', () => switchView('cast'));
   document.getElementById('btn-recast').addEventListener('click', () => switchView('cast'));
@@ -5647,7 +5779,7 @@ export async function initApp() {
     }
 
     if ((evt.ctrlKey || evt.metaKey) && evt.key === 'Enter') {
-      if (state.confirmModalOpen || state.aiDrawerOpen || state.accountDrawerOpen) return;
+      if (state.confirmModalOpen || state.aiDrawerOpen || state.accountDrawerOpen || state.activeView === 'settings') return;
       if (state.activeView === 'cast') {
         evt.preventDefault();
         if (state.method === 'manual') {
@@ -5700,7 +5832,7 @@ export async function initApp() {
 
   // 5. 古籍规则浮窗交互
   document.addEventListener('mouseover', (evt) => {
-    if (state.aiDrawerOpen || state.accountDrawerOpen) return;
+    if (state.aiDrawerOpen || state.accountDrawerOpen || state.activeView === 'settings') return;
     const ruleBtn = evt.target.closest('[data-rule]');
     if (ruleBtn && !state.popoverPinned) {
       openRulePopover(ruleBtn, ruleBtn.dataset.rule, false);
