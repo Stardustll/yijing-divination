@@ -1553,10 +1553,10 @@ export async function getOfflineHexagramDetail(identifier) {
  * @returns {string} 完整 HTML5 文档字符串。
  */
 export function exportOfflineChartHtml(chart, extra = {}) {
-  const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   const diag = chart[chart.mode]?.diagnosis || { trend: '', summary: '', evidenceChain: [] };
   const interps = Array.isArray(extra.interpretations) ? extra.interpretations : [];
-  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>易道卷宗 · ${esc(chart.hexagrams.ben.fullName)} · ${esc(chart.chartId)}</title>`
+  return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>易道卷宗 · ${esc(chart.hexagrams.ben.fullName)} · ${esc(chart.chartId)}</title>`
     + `<style>body{margin:0;padding:24px 14px;background:#F5F0E6;color:#1D1C1A;font-family:"Noto Serif SC",serif;line-height:1.75}.scroll{max-width:860px;margin:0 auto;background:#FCF9F2;border:1px solid #DDD2BE;padding:28px}.box{border:1px solid #DDD2BE;background:#FFFDF8;padding:14px 16px;margin:14px 0}h1{margin:0 0 8px;color:#A93226}h2{margin:0 0 10px;font-size:16px;color:#2B5166;border-left:3px solid #A93226;padding-left:8px}pre{white-space:pre-wrap;font-family:Consolas,monospace;font-size:13px;background:#F5F0E6;padding:12px}</style></head>`
     + `<body><div class="scroll"><h1>${esc(chart.hexagrams.ben.unicode)} ${esc(chart.hexagrams.ben.fullName)}${chart.hexagrams.bian ? ` 之 ${esc(chart.hexagrams.bian.fullName)}` : ''}</h1>`
     + `<p>原盘编号：${esc(chart.chartId)} ｜ 占问：${esc(chart.question)}</p>`

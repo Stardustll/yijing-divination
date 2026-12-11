@@ -1203,6 +1203,10 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'POST' && pathname === '/api/export-html') {
+        if (runtimeMode === 'cloud-server' && !authUser) {
+          replyJson(401, { error: '云端服务模式请先登录账号' });
+          return;
+        }
         const body = await parseJsonBody();
         const stored = body?.chartId ? scopedDb.getReading(body.chartId) : null;
         const chartInput = body?.hexagrams ? body : (stored?.chart || body);
@@ -1215,6 +1219,7 @@ export function createAppServer(options = {}) {
           ...baseHeaders,
           ...rateLimitHeaders,
           'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
           'Content-Length': Buffer.byteLength(html)
         });
         res.end(html);

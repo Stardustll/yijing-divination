@@ -75,7 +75,8 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 /**
@@ -583,12 +584,12 @@ export function exportChartHtml(chartOrOptions, extra = {}) {
     const rowsHtml = [...ly.lines].reverse().map((l) => {
       const fu = l.fushen ? `${l.fushen.liuqin}${l.fushen.ganzhi}${l.fushen.element}（${l.fushen.relationToFei}）` : '—';
       const ch = l.changed ? `${l.changed.liuqin}${l.changed.ganzhi}${l.changed.element}` : '—';
-      const badges = l.badges.map((b) => `<span class="badge ${b.tone}">${escapeHtml(b.label)}</span>`).join(' ');
+      const badges = l.badges.map((b) => `<span class="badge ${escapeHtml(b.tone)}">${escapeHtml(b.label)}</span>`).join(' ');
       return `<tr class="${l.isMoving ? 'moving-row' : ''}">
         <td>${escapeHtml(l.liushen)}</td>
         <td>${escapeHtml(fu)}</td>
         <td><strong>${escapeHtml(l.liuqin)}${escapeHtml(l.ganzhi)}${escapeHtml(l.element)}</strong> ${l.isShi ? '<span class="sy shi">世</span>' : ''}${l.isYing ? '<span class="sy ying">应</span>' : ''}</td>
-        <td class="mono">${l.bit === '1' ? '━━━' : '━ ━'} ${l.isMoving ? `<span class="red">${l.symbol}</span>` : ''}</td>
+        <td class="mono">${l.bit === '1' ? '━━━' : '━ ━'} ${l.isMoving ? `<span class="red">${escapeHtml(l.symbol)}</span>` : ''}</td>
         <td>${escapeHtml(ch)}</td>
         <td>${escapeHtml(l.monthStrength)} / 日${escapeHtml(l.dayChangsheng)} ${badges}</td>
       </tr>`;
@@ -601,7 +602,7 @@ export function exportChartHtml(chartOrOptions, extra = {}) {
   } else if (mode === 'meihua') {
     const mh = chart.meihua;
     detailSection = `<section class="card"><h2>梅花体用生克与三段演变</h2>
-      <p><strong>体用确立：</strong>${mh.tiPosition === 'upper' ? '上体下用' : '下体上用'} ｜ 体卦：${escapeHtml(mh.tiTrigram.name)}${mh.tiTrigram.symbol}（${escapeHtml(mh.tiTrigram.element)}·${escapeHtml(mh.seasonalQi.tiStrength)}）</p>
+      <p><strong>体用确立：</strong>${mh.tiPosition === 'upper' ? '上体下用' : '下体上用'} ｜ 体卦：${escapeHtml(mh.tiTrigram.name)}${escapeHtml(mh.tiTrigram.symbol)}（${escapeHtml(mh.tiTrigram.element)}·${escapeHtml(mh.seasonalQi.tiStrength)}）</p>
       <table><thead><tr><th>阶段</th><th>卦名</th><th>作用经卦</th><th>体用关系</th><th>层级与断义</th></tr></thead><tbody>
         <tr><td>本卦（起始）</td><td>${escapeHtml(mh.stages.start.hexagram)}</td><td>${escapeHtml(mh.stages.start.targetTrigram)}（${escapeHtml(mh.stages.start.targetElement)}）</td><td>${escapeHtml(mh.stages.start.relation)}</td><td>${escapeHtml(mh.stages.start.level)} — ${escapeHtml(mh.stages.start.meaning)}</td></tr>
         <tr><td>下互（前段）</td><td>${escapeHtml(mh.stages.processLower.hexagram)}</td><td>${escapeHtml(mh.stages.processLower.targetTrigram)}（${escapeHtml(mh.stages.processLower.targetElement)}）</td><td>${escapeHtml(mh.stages.processLower.relation)}</td><td>${escapeHtml(mh.stages.processLower.level)} — ${escapeHtml(mh.stages.processLower.meaning)}</td></tr>
@@ -610,7 +611,7 @@ export function exportChartHtml(chartOrOptions, extra = {}) {
       </tbody></table>
       <p class="note">${escapeHtml(mh.huNote)}</p>
       <p class="note"><strong>四季卦气：</strong>${escapeHtml(mh.seasonalQi.note)}</p>
-      <p class="note"><strong>克应数理：</strong>基准先天数 ${mh.yingqi.baseXiantianSum}（急 ${mh.yingqi.paceAdjustments.fast.value} / 常 ${mh.yingqi.paceAdjustments.normal.value} / 缓 ${mh.yingqi.paceAdjustments.slow.value}）；${escapeHtml(mh.yingqi.elementTiming)}</p>
+      <p class="note"><strong>克应数理：</strong>基准先天数 ${escapeHtml(mh.yingqi.baseXiantianSum)}（急 ${escapeHtml(mh.yingqi.paceAdjustments.fast.value)} / 常 ${escapeHtml(mh.yingqi.paceAdjustments.normal.value)} / 缓 ${escapeHtml(mh.yingqi.paceAdjustments.slow.value)}）；${escapeHtml(mh.yingqi.elementTiming)}</p>
     </section>`;
   } else {
     const zy = chart.zhouyi;
@@ -653,6 +654,7 @@ export function exportChartHtml(chartOrOptions, extra = {}) {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" />
 <title>易学排盘卷宗 · ${escapeHtml(hexagrams.ben.fullName)} · ${escapeHtml(chart.chartId)}</title>
 <style>
   body { margin: 0; padding: 28px 16px; background: #F6F1E7; color: #1F1E1C; font-family: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif; line-height: 1.75; }
@@ -708,17 +710,17 @@ export function exportChartHtml(chartOrOptions, extra = {}) {
   <section class="hex-grid">
     <div class="hex-card">
       <div>本卦</div>
-      <h3>${hexagrams.ben.unicode} ${escapeHtml(hexagrams.ben.fullName)}</h3>
+      <h3>${escapeHtml(hexagrams.ben.unicode)} ${escapeHtml(hexagrams.ben.fullName)}</h3>
       ${renderHexagramSvg(hexagrams.ben.binary, movingPos)}
     </div>
     <div class="hex-card">
       <div>互卦${hexagrams.huFromChanged ? '（乾坤互变）' : ''}</div>
-      <h3>${hexagrams.hu.unicode} ${escapeHtml(hexagrams.hu.fullName)}</h3>
+      <h3>${escapeHtml(hexagrams.hu.unicode)} ${escapeHtml(hexagrams.hu.fullName)}</h3>
       ${renderHexagramSvg(hexagrams.hu.binary)}
     </div>
     <div class="hex-card">
       <div>变卦（之卦）</div>
-      <h3>${hexagrams.bian ? `${hexagrams.bian.unicode} ${escapeHtml(hexagrams.bian.fullName)}` : '六静无变'}</h3>
+      <h3>${hexagrams.bian ? `${escapeHtml(hexagrams.bian.unicode)} ${escapeHtml(hexagrams.bian.fullName)}` : '六静无变'}</h3>
       ${renderHexagramSvg(hexagrams.bian ? hexagrams.bian.binary : hexagrams.ben.binary)}
     </div>
   </section>

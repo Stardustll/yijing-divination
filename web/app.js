@@ -3875,7 +3875,7 @@ export function renderWorkbench(chart) {
     + `<span class="gz-pillar">${escapeHtml(cal.pillars.hour.ganzhi)}时</span>`
     + `</div>`
     + `<span class="gz-meta-item">公历：<strong>${escapeHtml(cal.civilTime.formatted)}</strong></span>`
-    + (cal.trueSolar.enabled ? `<span class="gz-meta-item">真太阳时：<strong>${escapeHtml(cal.trueSolar.formatted)}</strong>（${cal.trueSolar.longitude}°E）</span>` : '')
+    + (cal.trueSolar.enabled ? `<span class="gz-meta-item">真太阳时：<strong>${escapeHtml(cal.trueSolar.formatted)}</strong>（${escapeHtml(cal.trueSolar.longitude)}°E）</span>` : '')
     + `<span class="gz-meta-item">农历：<strong>${escapeHtml(lunarStr)}</strong></span>`
     + `<span class="gz-meta-item">节气/月建：<strong>${escapeHtml(cal.solarTerm.current)} · ${escapeHtml(cal.monthBranch)}月</strong></span>`
     + (chart.mode === 'liuyao'
@@ -4502,7 +4502,7 @@ function renderLiuyaoSection(chart) {
     });
 
     rowsHtml.push(
-      `<tr class="najia-row${ln.isMoving ? ' is-moving-row' : ''}" data-line-pos="${ln.position}">`
+      `<tr class="najia-row${ln.isMoving ? ' is-moving-row' : ''}" data-line-pos="${escapeHtml(ln.position)}">`
       + `<td class="god-cell" title="${escapeHtml(ln.liushenMeaning)}">${escapeHtml(ln.liushen)}</td>`
       + `<td class="fushen-cell">${fushenHtml}</td>`
       + `<td class="line-main-cell"><span class="liuqin-text">${escapeHtml(ln.liuqin)}</span><span class="ganzhi-text">${escapeHtml(ln.ganzhi)}${escapeHtml(ln.element)}</span>${shiYingHtml}</td>`
@@ -4519,8 +4519,8 @@ function renderLiuyaoSection(chart) {
   if (ly.patterns.chongHeTransition) globalBadges.push(`<button type="button" class="rule-tag tone-info" data-rule="六冲卦">${escapeHtml(ly.patterns.chongHeTransition)}</button>`);
   if (ly.patterns.isGuaFanyin) globalBadges.push('<button type="button" class="rule-tag tone-danger" data-rule="反吟">卦变反吟</button>');
   if (ly.patterns.isGuaFuyin) globalBadges.push('<button type="button" class="rule-tag tone-ochre" data-rule="伏吟">卦变伏吟</button>');
-  if (ly.patterns.isDuFa) globalBadges.push(`<span class="cat-pill">独发：第${ly.patterns.duFaPosition}爻</span>`);
-  if (ly.patterns.isDuJing) globalBadges.push(`<span class="cat-pill">独静：第${ly.patterns.duJingPosition}爻</span>`);
+  if (ly.patterns.isDuFa) globalBadges.push(`<span class="cat-pill">独发：第${escapeHtml(ly.patterns.duFaPosition)}爻</span>`);
+  if (ly.patterns.isDuJing) globalBadges.push(`<span class="cat-pill">独静：第${escapeHtml(ly.patterns.duJingPosition)}爻</span>`);
   ly.sanhe.forEach((sh) => {
     globalBadges.push(`<button type="button" class="rule-tag tone-info" data-rule="三合局" data-classic-note="${escapeHtml(sh.note)}">${escapeHtml(sh.branches.join(''))}三合${escapeHtml(sh.resultElement)}（${escapeHtml(sh.liuqin)}局·${escapeHtml(sh.type)}）</button>`);
   });
@@ -4538,7 +4538,7 @@ function renderLiuyaoSection(chart) {
 
   const evidenceHtml = diag.evidenceChain.map((ev) => {
     const posList = ev.highlightLines || [];
-    const posAttr = posList.length ? ` data-lines="${posList.join(',')}"` : '';
+    const posAttr = posList.length ? ` data-lines="${escapeHtml(posList.join(','))}"` : '';
     const posBadge = posList.length ? `<span class="line-link-pill">联动 ${posList.map((p) => LINE_NAMES_ZH[p - 1]).join('·')}</span>` : '';
     return `<li class="evidence-item"${posAttr}>`
       + `<div class="evidence-head"><span class="evidence-label">${escapeHtml(ev.title)}</span>${posBadge}</div>`
@@ -4577,7 +4577,7 @@ function renderLiuyaoSection(chart) {
     { role: '忌神（克用）', liuqin: ys.jishen.liuqin, pos: ys.jishen.positions, isFu: false },
     { role: '仇神（助忌）', liuqin: ys.choushen.liuqin, pos: ys.choushen.positions, isFu: false }
   ].map((g) => (
-    `<div class="ys-card"${g.pos.length ? ` data-lines="${g.pos.join(',')}"` : ''}>`
+    `<div class="ys-card"${g.pos.length ? ` data-lines="${escapeHtml(g.pos.join(','))}"` : ''}>`
     + `<div class="ys-role">${g.role} · ${escapeHtml(g.liuqin)}</div>`
     + `<div>${escapeHtml(formatLinePos(g.pos, g.isFu))}</div>`
     + `</div>`
@@ -4616,7 +4616,7 @@ function renderMeihuaSection(chart) {
   const renderTrigramSummary = (tri, roleName, strengthText, cls) => (
     `<div class="trigram-card ${cls}">`
     + `<div class="trigram-card-head"><strong>${roleName}：${escapeHtml(tri.name)}卦（${escapeHtml(tri.nature)} · ${escapeHtml(tri.element)}）</strong><span class="trigram-big-sym">${escapeHtml(tri.symbol)}</span></div>`
-    + `<div class="box-hint">先天数 ${tri.xiantianNumber} · 后天方位 ${escapeHtml(tri.directionHoutian)} · 卦气：${escapeHtml(strengthText)}</div>`
+    + `<div class="box-hint">先天数 ${escapeHtml(tri.xiantianNumber)} · 后天方位 ${escapeHtml(tri.directionHoutian)} · 卦气：${escapeHtml(strengthText)}</div>`
     + `</div>`
   );
 
@@ -4661,7 +4661,7 @@ function renderMeihuaSection(chart) {
     + `<ul class="evidence-list">`
     + diag.evidenceChain.map((ev) => {
       const posList = ev.highlightLines || [];
-      return `<li class="evidence-item"${posList.length ? ` data-lines="${posList.join(',')}"` : ''}>`
+      return `<li class="evidence-item"${posList.length ? ` data-lines="${escapeHtml(posList.join(','))}"` : ''}>`
         + `<div class="evidence-head"><span class="evidence-label">${escapeHtml(ev.title)}</span>`
         + (posList.length ? `<span class="line-link-pill">联动 ${posList.map((p) => LINE_NAMES_ZH[p - 1]).join('·')}</span>` : '')
         + `</div><div>${escapeHtml(ev.detail)}</div>`
@@ -4676,10 +4676,10 @@ function renderMeihuaSection(chart) {
     `<div class="box-header compact-header"><h2 class="box-title">四季卦气与克应数理</h2><span class="box-hint">${escapeHtml(mh.seasonalQi.monthBranch)}月 · ${escapeHtml(mh.seasonalQi.season)}令</span></div>`
     + `<p style="margin:0 0 9px;font-size:0.84rem;">${escapeHtml(mh.seasonalQi.note)}</p>`
     + (mh.externalOmen ? `<div class="boundary-note" style="margin:0 0 10px;"><strong>外应录记：</strong>${escapeHtml(mh.externalOmen)}（${escapeHtml(mh.externalOmenNote)}）</div>` : '')
-    + `<div class="timing-box"><h4>先天数应期参考（本卦数和 ${yq.baseXiantianSum} · 含动爻全和 ${yq.fullXiantianSum}）</h4>`
+    + `<div class="timing-box"><h4>先天数应期参考（本卦数和 ${escapeHtml(yq.baseXiantianSum)} · 含动爻全和 ${escapeHtml(yq.fullXiantianSum)}）</h4>`
     + `<p style="margin:0 0 6px;">${escapeHtml(yq.elementTiming)}</p>`
     + `<ul class="timing-list">`
-    + paces.map((p) => `<li><strong>${escapeHtml(p.label)} → ${p.value}</strong>：${escapeHtml(p.note)}</li>`).join('')
+    + paces.map((p) => `<li><strong>${escapeHtml(p.label)} → ${escapeHtml(p.value)}</strong>：${escapeHtml(p.note)}</li>`).join('')
     + `<li>${escapeHtml(yq.unitNote)}</li>`
     + `</ul></div>`;
 }
@@ -4694,7 +4694,7 @@ function renderZhouyiSection(chart) {
   const diag = zy.diagnosis;
 
   const renderTarget = (item, isPrimary) => {
-    const posAttr = item.position ? ` data-lines="${item.position}"` : '';
+    const posAttr = item.position ? ` data-lines="${escapeHtml(item.position)}"` : '';
     const xiangText = item.xiaoxiang || item.daxiang || '';
     return `<div class="zhuxi-target-item${isPrimary ? ' is-primary-target' : ''}"${posAttr}>`
       + `<div class="evidence-head"><strong>【${escapeHtml(item.role)}】${escapeHtml(item.label)}</strong>`
@@ -4709,7 +4709,7 @@ function renderZhouyiSection(chart) {
   document.getElementById('school-chart-panel').innerHTML =
     `<div class="box-header compact-header"><h2 class="box-title">朱熹《易学启蒙》变占导航</h2><button type="button" class="rule-tag tone-info" data-rule="朱熹变占" data-classic-note="${escapeHtml(`《易学启蒙·考变占》：${zy.ruleQuote}`)}">变占七法原典</button></div>`
     + `<div class="zhuxi-card">`
-    + `<h3 class="zhuxi-rule-title">动爻数：${zy.movingCount} 爻 · ${escapeHtml(zy.ruleName)}</h3>`
+    + `<h3 class="zhuxi-rule-title">动爻数：${escapeHtml(zy.movingCount)} 爻 · ${escapeHtml(zy.ruleName)}</h3>`
     + `<p style="margin:0 0 6px;font-size:0.84rem;color:var(--ink-secondary);">${escapeHtml(zy.ruleExplanation)}</p>`
     + `<blockquote class="maxim-quote" style="margin-top:5px;">${escapeHtml(zy.ruleQuote)}<span class="maxim-source">—— 朱熹《易学启蒙·考变占第四》</span></blockquote>`
     + `<div class="zhuxi-target-list">`
@@ -4728,7 +4728,7 @@ function renderZhouyiSection(chart) {
     + `<ul class="evidence-list">`
     + diag.evidenceChain.map((ev) => {
       const posList = ev.highlightLines || [];
-      return `<li class="evidence-item"${posList.length ? ` data-lines="${posList.join(',')}"` : ''}>`
+      return `<li class="evidence-item"${posList.length ? ` data-lines="${escapeHtml(posList.join(','))}"` : ''}>`
         + `<div class="evidence-head"><span class="evidence-label">${escapeHtml(ev.title)}</span>`
         + (posList.length ? `<span class="line-link-pill">联动 ${posList.map((p) => LINE_NAMES_ZH[p - 1]).join('·')}</span>` : '')
         + `</div><div>${escapeHtml(ev.detail)}</div>`
@@ -4763,7 +4763,7 @@ export function renderScripturesPanel(chart) {
 
   const linesHtml = targetHex.lines.map((ln) => {
     const isMov = activeId === 'ben' && movingSet.has(ln.position);
-    return `<div class="scripture-line-item${isMov ? ' is-moving-line' : ''}" data-lines="${ln.position}">`
+    return `<div class="scripture-line-item${isMov ? ' is-moving-line' : ''}" data-lines="${escapeHtml(ln.position)}">`
       + `<strong>${escapeHtml(ln.label)}${isMov ? '（动）' : ''}：</strong>${escapeHtml(ln.yaoci)}`
       + `<span class="scripture-xiaoxiang">${escapeHtml(ln.xiaoxiang)}</span>`
       + `</div>`;

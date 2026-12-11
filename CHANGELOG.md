@@ -28,6 +28,7 @@
 - `src/db/database.mjs` 拆成 `schema.mjs`、`strategy-repo.mjs`、`sync-repo.mjs` 和一个精简的聚合层；`web/app.js` 拆出 `strategy-editor.js`、`strategy-view.js`、`admin-view.js`，减少约 2400 行。Service Worker 缓存清单同步更新。
 - 修复 SQLite `LIKE` 查询未转义 `%` / `_` / `\` 的问题。
 - 修复离线引擎与后端在策略校验、`defaultMethodByMode`、占类推荐和 `customGuidelines` 上的行为差异。
+- 修复导入/同步卦录字段未经转义进入前端 `innerHTML` 和导出 HTML 的存储型 XSS；导出文档与响应增加禁用脚本的 CSP，云端模式的 `/api/export-html` 要求登录。
 - 起卦页的默认参数改为跟随策略实时同步；手动微调或撤回后立即刷新真太阳时、换日口径和推荐提示。
 - 补齐 `strategy.manual_tune`、`strategy.proposal_rollback`、`admin.strategy_manual` 的审计动作元数据，并修掉移动端横向溢出。
 
