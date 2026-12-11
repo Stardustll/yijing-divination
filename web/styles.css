@@ -7294,22 +7294,6 @@ html[data-theme="dark"] .confirm-modal {
   font-weight: 600;
 }
 
-.settings-account-slot {
-  min-width: 0;
-}
-
-.settings-account-slot > .drawer-body {
-  display: block;
-  padding: 0;
-  overflow: visible;
-  contain: none;
-  background: transparent;
-}
-
-.settings-account-slot .client-server-card {
-  margin-bottom: 12px;
-}
-
 @media (max-width: 900px) {
   .settings-grid {
     grid-template-columns: minmax(0, 1fr);

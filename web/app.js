@@ -45,7 +45,7 @@ const VIEW_META = {
   library: { title: '六十四卦典籍', sub: '《周易》本经十翼 · 八宫世应 · 静态纳甲' },
   ledger: { title: '卦簿与验卦', sub: '历史卦录归档 · 结构化验卦复盘' },
   strategy: { title: '策略演进', sub: '验卦洞察 · 手动微调 · 提案搜索撤回' },
-  settings: { title: '设置', sub: '外观 · 账号与同步 · AI 配置 · 数据与关于' },
+  settings: { title: '设置', sub: '外观 · AI 配置 · 关于' },
   admin: { title: '管理后台', sub: '多用户治理 · 数据稽核 · 选定样本定向决策更新' }
 };
 
@@ -1475,14 +1475,14 @@ export function refreshAccountStatus() {
   if (activeUser) {
     const displayName = activeUser.displayName || activeUser.username || '易友';
     btn.classList.add('is-logged-in');
-    btn.title = '账号与设置';
-    btn.setAttribute('aria-label', `账号与设置：${displayName}`);
+    btn.title = '账号中心';
+    btn.setAttribute('aria-label', `账号中心：${displayName}`);
     dot.classList.remove('is-hidden');
     label.textContent = displayName;
   } else {
     btn.classList.remove('is-logged-in');
-    btn.title = '登录 / 注册 · 设置';
-    btn.setAttribute('aria-label', '账号与设置');
+    btn.title = '登录 / 注册';
+    btn.setAttribute('aria-label', '账号登录');
     dot.classList.add('is-hidden');
     label.textContent = '登录';
   }
@@ -2471,7 +2471,7 @@ export async function handleClientServerSettings(event, action) {
 }
 
 /**
- * 打开「设置」视图并定位到账号与同步区域（支持自动接管邀请注册）。
+ * 打开独立账号中心抽屉（支持自动接管邀请注册）。
  * @param {object} [options] - 可选打开参数。
  * @param {'login'|'register'} [options.authMode] - 未登录时预设登录或注册标签。
  * @param {string} [options.inviteCode] - 自动回填并预检的邀请码。
@@ -2480,24 +2480,35 @@ export async function handleClientServerSettings(event, action) {
  */
 export async function openAccountDrawer(options = {}) {
   if (state.aiDrawerOpen) closeAiDrawer();
-  state.accountDrawerOpen = false;
+  const wasOpen = state.accountDrawerOpen;
+  state.accountDrawerOpen = true;
   closeRulePopover();
-  switchView('settings');
 
   if (!getActiveUser()) {
-    if (options.inviteCode) {
-      document.getElementById('auth-invite-code').value = options.inviteCode;
-    }
-    if (options.authMode) {
-      setAuthFormMode(options.authMode);
-    }
+    if (options.inviteCode) document.getElementById('auth-invite-code').value = options.inviteCode;
+    if (options.authMode) setAuthFormMode(options.authMode);
   } else if (options.accountTab) {
     switchAccountTab(options.accountTab, false);
   }
 
   refreshAccountStatus();
   renderClientServerSettings();
-  renderSettingsView();
+  acquireDrawerScrollLock();
+
+  const drawer = document.getElementById('account-drawer');
+  const backdrop = document.getElementById('account-drawer-backdrop');
+  backdrop.classList.remove('is-hidden');
+  backdrop.setAttribute('aria-hidden', 'false');
+  if (!wasOpen) {
+    window.clearTimeout(state.accountDrawerSettleTimer);
+    drawer.classList.remove('is-settled');
+    drawer.classList.add('is-open');
+    drawer.setAttribute('aria-hidden', 'false');
+    state.accountDrawerSettleTimer = window.setTimeout(() => {
+      state.accountDrawerSettleTimer = null;
+      if (state.accountDrawerOpen) drawer.classList.add('is-settled');
+    }, 260);
+  }
 
   const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
   const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
@@ -2538,6 +2549,12 @@ export function closeAccountDrawer() {
   state.accountDrawerOpen = false;
   window.clearTimeout(state.accountDrawerSettleTimer);
   state.accountDrawerSettleTimer = null;
+  const drawer = document.getElementById('account-drawer');
+  const backdrop = document.getElementById('account-drawer-backdrop');
+  drawer.classList.remove('is-settled', 'is-open');
+  drawer.setAttribute('aria-hidden', 'true');
+  backdrop.classList.add('is-hidden');
+  backdrop.setAttribute('aria-hidden', 'true');
   releaseDrawerScrollLockIfIdle();
 }
 
@@ -5332,8 +5349,7 @@ function renderSettingsView() {
     const version = state.meta?.serverVersion || '离线版';
     about.innerHTML = `<div class="settings-kv"><span>版本</span><strong>${escapeHtml(version)}</strong></div>`
       + `<div class="settings-kv"><span>运行模式</span><strong>${escapeHtml(state.runtimeMode)}</strong></div>`
-      + `<div class="settings-kv"><span>数据存储</span><strong>${escapeHtml(getStorageLabel())}</strong></div>`
-      + `<div class="settings-kv"><span>账号</span><strong>${state.storagePrefs.user ? '已登录' : '未登录'}</strong></div>`;
+      + `<div class="settings-kv"><span>数据存储</span><strong>${escapeHtml(getStorageLabel())}</strong></div>`;
   }
 }
 
@@ -5356,11 +5372,6 @@ export async function initApp() {
   }
   applyThemePreference(savedTheme, false);
   applySidebarCollapsed(savedSidebarCollapsed, false);
-
-  // 把原用户中心抽屉搬进设置视图，保留既有表单与事件绑定
-  const accountBody = document.querySelector('#account-drawer .drawer-body');
-  const settingsAccountSlot = document.getElementById('settings-account-slot');
-  if (accountBody && settingsAccountSlot) settingsAccountSlot.appendChild(accountBody);
 
   // 1. 左侧可折叠导航栏、手机底栏、Tauri 窗口控制、用户中心抽屉、AI 抽屉与主题切换
   document.getElementById('btn-sidebar-toggle').addEventListener('click', () => {

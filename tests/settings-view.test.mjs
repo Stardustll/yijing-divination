@@ -7,16 +7,22 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 
-test('设置视图：独立视图、账号中心迁移与桌面/移动入口', () => {
+test('设置视图：账号登录与中心保持独立，设置只展示应用偏好', () => {
   const html = readFileSync(join(ROOT, 'web', 'index.html'), 'utf8');
   const appJs = readFileSync(join(ROOT, 'web', 'app.js'), 'utf8');
   const sw = readFileSync(join(ROOT, 'web', 'sw.js'), 'utf8');
 
   assert.match(html, /id="view-settings"/, '必须存在独立设置视图');
-  assert.match(html, /id="settings-account-slot"/, '设置页必须提供账号中心挂载点');
+  const settingsMarkup = html.split('id="view-settings"')[1].split('<!-- 视图七')[0];
+  assert.doesNotMatch(settingsMarkup, /登录|注册|账号与同步|用户中心/, '设置页不应包含账号登录与账号管理内容');
+  assert.doesNotMatch(html, /settings-account-slot|settings-account-title/, '设置页不应包含账号管理挂载点');
+  assert.match(html, /id="account-guest-panel" class="drawer-form"/, '登录/注册面板应留在独立账号中心');
+  assert.match(html, /id="account-user-panel" class="drawer-form account-user-center is-hidden"/, '登录后的账号中心也应留在独立容器');
   assert.ok((html.match(/data-view="settings"/g) || []).length >= 2, '桌面侧栏与移动底栏都应有设置入口');
-  assert.match(appJs, /settingsAccountSlot\.appendChild\(accountBody\)/, '账号中心应迁移进设置视图');
+  assert.match(appJs, /const drawer = document\.getElementById\('account-drawer'\)/, '登录入口应打开独立账号抽屉');
+  assert.match(appJs, /drawer\.classList\.add\('is-open'\)/, '账号抽屉应使用独立打开状态');
   assert.match(appJs, /settings: \{ title: '设置'/, 'VIEW_META 必须包含设置页');
-  assert.match(appJs, /switchView\('settings'\)/, '账号入口应切换到设置视图');
-  assert.match(sw, /CACHE_PREFIX \+ 'v10'/, '设置页改版需更新 Service Worker 缓存版本');
+  assert.match(appJs, /const wasOpen = state\.accountDrawerOpen/, '账号按钮继续打开独立账号中心');
+  assert.doesNotMatch(appJs, /state\.accountDrawerOpen = false;\s*switchView\('settings'\)/, '已登录账号入口不应跳入设置页');
+  assert.match(sw, /CACHE_PREFIX \+ 'v11'/, '设置页改版需更新 Service Worker 缓存版本');
 });
