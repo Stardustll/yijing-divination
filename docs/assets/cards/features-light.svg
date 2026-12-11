@@ -35,7 +35,7 @@
 <g transform="translate(450,314)" fill="none" stroke="#2B6B50" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2.5 19 5.5v5.3c0 4.6-3.2 7.6-8 8.7-4.8-1.1-8-4.1-8-8.7V5.5z"/><path d="M7.4 11.2 9.9 13.6 14.8 8.6"/></g>
 <text x="488" y="322" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="19.5" font-weight="600" fill="#1D1C1A">账号与同步</text>
 <text x="488" y="350" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="14" fill="#4A433A">多租户、RBAC、审计</text>
-<text x="488" y="374" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="14" fill="#786F62">AI Key 只在服务端加密保存</text>
+<text x="488" y="374" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="14" fill="#786F62">AI Key 不随同步传输</text>
 <rect x="450" y="399" width="36" height="2" rx="1" fill="#2B6B50" fill-opacity="0.7"/>
 <rect x="800" y="286" width="352" height="140" rx="14" fill="#FFFDF9" stroke="#E4D9C4" stroke-width="1"/>
 <g transform="translate(826,314)" fill="none" stroke="#A93226" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 2.2l2.1 6.1 6.1 2.1-6.1 2.1L11 18.6l-2.1-6.1L2.8 10.4l6.1-2.1z"/></g>

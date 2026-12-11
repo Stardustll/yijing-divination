@@ -82,8 +82,7 @@
 </picture>
 </div>
 
-排盘之外，还有两块：
-
+c c c
 - **管理后台**：RBAC、用户审核、邀请码、封禁与强踢会话；操作审计带来源 IP 和 `X-Request-Id`；全站备份自动脱敏。
 - **工程**：主程序没有 npm 依赖；镜像非 root 并带健康探针，Compose 额外启用只读根文件系统、`cap_drop: ALL`；CI 覆盖 Linux / Windows / macOS / Android。
 
@@ -100,10 +99,10 @@
 - **历法**：Meeus 太阳视黄经算二十四节气，立春换年、交节换月；真太阳时含经度差与均时差；支持早/晚子时两种换日口径。
 - **经文**：64 卦 384 爻、彖传、大象、纳甲装卦数据全部内置，程序运行中不会修改原典。
 - **多端**：浏览器 / PWA、Tauri 2 桌面端（系统 WebView + Node sidecar）、Android WebView、CLI 与 Agent Skill。
-- **账号**：注册策略五档（`open` / `approval` / `invite_only` / `invite_or_approval` / `closed`），可个人签发邀请码。
+- **账号**：注册策略管理，可个人签发邀请码。
 - **同步**：Last-Write-Wins 增量合并，删除走墓碑，重复请求幂等；AI 配置只同步元数据。
 - **AI**：DeepSeek、OpenAI、Gemini、Claude、通义千问、智谱、Kimi、Ollama 及任意 OpenAI 兼容接口，SSE 流式输出，可同盘追问。
-- **密钥**：API Key 用 `AES-256-GCM` 加密存库，主密钥首次启动自动生成；管理员看不到用户私有配置。
+- **密钥**：服务端保存的 API Key 用 `AES-256-GCM` 加密，主密钥首次启动自动生成；管理员看不到用户私有配置。
 
 </details>
 
