@@ -1293,8 +1293,8 @@ export function createAdminController(ctx) {
     const password = document.getElementById('admin-new-password').value;
     const role = document.getElementById('admin-new-role').value;
 
-    if (!username || password.length < 6) {
-      msgEl.textContent = '请填写用户名与至少 6 位初始密码';
+    if (!username || password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+      msgEl.textContent = '请填写用户名与初始密码（至少 8 位，含字母和数字）';
       return;
     }
 
@@ -1735,9 +1735,13 @@ export function createAdminController(ctx) {
           message: `正在为「${user.displayName || user.username}」(@${user.username}) 重置登录密码。`,
           detail: '重置后请通过安全渠道告知新密码，并建议提醒用户尽快修改。',
           confirmText: '保存新密码',
-          input: { label: '新密码（至少 6 位）', placeholder: '请输入至少 6 位新密码', type: 'password', required: true, minLength: 6 }
+          input: { label: '新密码（至少 8 位，含字母和数字）', placeholder: '请输入至少 8 位，含字母和数字', type: 'password', required: true, minLength: 8 }
         });
         if (!pr.confirmed) return;
+        if (pr.value.length < 8 || !/[A-Za-z]/.test(pr.value) || !/\d/.test(pr.value)) {
+          showToast('新密码至少 8 位，且需同时包含字母和数字');
+          return;
+        }
         try {
           await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { resetPassword: pr.value }, 'PUT');
           showToast(`已重置「${user.displayName || user.username}」的登录密码`);

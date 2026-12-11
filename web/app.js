@@ -566,6 +566,19 @@ export function formatTokenShort(tokens) {
  * @param {string} rawMarkdown - 原始 Markdown 字符串。
  * @returns {string} 安全转义并结构化后的 HTML 片段。
  */
+/**
+ * 校验用户设置的密码强度：至少 8 位，且同时包含字母和数字。
+ * @param {string} password 明文密码
+ * @returns {string} 错误提示；空串表示通过
+ */
+function validatePasswordStrength(password) {
+  const value = String(password || '');
+  if (value.length < 8 || !/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) {
+    return '密码至少 8 位，且需同时包含字母和数字';
+  }
+  return '';
+}
+
 export function renderSafeMarkdown(rawMarkdown) {
   const escaped = escapeHtml(rawMarkdown || '').replace(/\r\n?/g, '\n');
   const formatInline = (text) => text
@@ -2196,7 +2209,7 @@ export function evaluatePasswordStrength(pwd) {
 
   const val = String(pwd || '');
   let level = 0;
-  if (val.length >= 6) {
+  if (val.length >= 8 && /[A-Za-z]/.test(val) && /\d/.test(val)) {
     level = 1;
     const variety = [/[a-z]/.test(val), /[A-Z]/.test(val), /\d/.test(val), /[^a-zA-Z0-9]/.test(val)].filter(Boolean).length;
     if (val.length >= 8 && variety >= 2) level = 2;
@@ -2204,7 +2217,7 @@ export function evaluatePasswordStrength(pwd) {
   }
 
   const levelMeta = [
-    { text: '密码强度：至少 6 位', cls: '' },
+    { text: '密码强度：至少 8 位，含字母和数字', cls: '' },
     { text: '密码强度：弱（建议混合数字与字母）', cls: 'is-weak' },
     { text: '密码强度：中（安全性良好）', cls: 'is-medium' },
     { text: '密码强度：强（高强度保护）', cls: 'is-strong' }
@@ -2593,9 +2606,10 @@ export async function handleAuthSubmit(evt) {
       msgEl.textContent = '请输入 2-32 位用户名';
       return;
     }
-    if (password.length < 6) {
+    const passwordError = validatePasswordStrength(password);
+    if (passwordError) {
       msgEl.className = 'ai-test-result is-err';
-      msgEl.textContent = '密码长度至少为 6 位';
+      msgEl.textContent = passwordError;
       return;
     }
     if (password !== passwordConfirm) {
@@ -2805,6 +2819,14 @@ export async function handleProfileUpdate(evt) {
   const newPassword = document.getElementById('profile-new-password').value;
   const revokeOtherSessions = document.getElementById('profile-revoke-others').checked;
   const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+
+  if (newPassword) {
+    const passwordError = validatePasswordStrength(newPassword);
+    if (passwordError) {
+      showToast(passwordError);
+      return;
+    }
+  }
 
   try {
     const res = await apiJson(

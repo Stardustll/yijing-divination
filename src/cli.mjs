@@ -2,6 +2,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validatePasswordStrength } from './auth/auth.mjs';
 import { divine, exportChartHtml, getHexagramDetail, runSelfCheck } from './core/divine.mjs';
 import { createDatabase, getDefaultDbPath } from './db/database.mjs';
 import { interpretReading } from './ai/interpreter.mjs';
@@ -286,6 +287,10 @@ export async function main(argv = process.argv.slice(2)) {
       const password = String(args['create-admin-password'] || args.password || '');
       if (!username || !password) {
         throw new Error('用法：node src/cli.mjs --create-admin <username> <password> [--email <邮箱>] [--display-name <昵称>]');
+      }
+      const passwordError = validatePasswordStrength(password);
+      if (passwordError) {
+        throw new Error(passwordError);
       }
       const user = db.adminCreateUser({
         username,

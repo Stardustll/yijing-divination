@@ -43,6 +43,20 @@ export function verifyPassword(password, storedHash) {
  * @param {string} token 原始会话 Token
  * @returns {string} SHA-256 十六进制字符串
  */
+/**
+ * 校验用户设置的密码强度：至少 8 位，且同时包含字母和数字。
+ *
+ * @param {string} password 明文密码
+ * @returns {string} 错误提示；空串表示通过
+ */
+export function validatePasswordStrength(password) {
+  const value = String(password || '');
+  if (value.length < 8 || !/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) {
+    return '密码至少 8 位，且需同时包含字母和数字';
+  }
+  return '';
+}
+
 export function hashToken(token) {
   return createHash('sha256').update(String(token || '')).digest('hex');
 }

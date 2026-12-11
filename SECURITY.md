@@ -16,6 +16,7 @@
 ## 1. 鉴权与会话（`src/auth/auth.mjs`）
 
 - 密码用 `scryptSync` 加每个账号独立的 16 字节随机盐，存储格式 `scrypt$<saltHex>$<derivedHex>`，校验时用 `timingSafeEqual` 做常量时间比较。
+- 注册、改密、管理员建号与重置密码统一要求：至少 8 位，且同时包含字母和数字。
 - 登录签发 32 字节随机 Token，通过 `HttpOnly; Path=/; SameSite=Lax` Cookie 或 `Authorization: Bearer` 传递；请求经 HTTPS（含可信代理 `X-Forwarded-Proto: https`）时 Cookie 附加 `Secure`。
 - `sessions` 表只存 Token 的 SHA-256 摘要，不落明文。对外只暴露 `sess_*` 句柄，可以按设备吊销。
 - 禁用账号或重置密码会清空该用户所有会话；后台定时清理过期会话。

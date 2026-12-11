@@ -20,6 +20,7 @@ import {
   generateSessionToken,
   hashPassword,
   hashToken,
+  validatePasswordStrength,
   verifyPassword
 } from './auth/auth.mjs';
 import {
@@ -646,8 +647,9 @@ export function createAppServer(options = {}) {
           replyJson(400, { error: '用户名须为 2~32 位非空白字符' });
           return;
         }
-        if (password.length < 6) {
-          replyJson(400, { error: '密码长度不能少于 6 位' });
+        const passwordError = validatePasswordStrength(password);
+        if (passwordError) {
+          replyJson(400, { error: passwordError });
           return;
         }
         if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -1004,8 +1006,9 @@ export function createAppServer(options = {}) {
         let passwordHash;
         if (body.newPassword !== undefined && String(body.newPassword).length > 0) {
           const newPwd = String(body.newPassword);
-          if (newPwd.length < 6) {
-            replyJson(400, { error: '新密码长度不能少于 6 位' });
+          const passwordError = validatePasswordStrength(newPwd);
+          if (passwordError) {
+            replyJson(400, { error: passwordError });
             return;
           }
           const fullUser = db.getUserById(authUser.id, { includePasswordHash: true });

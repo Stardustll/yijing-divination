@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { PROVIDER_PRESETS } from '../ai/provider.mjs';
-import { hashPassword, hashToken } from '../auth/auth.mjs';
+import { hashPassword, hashToken, validatePasswordStrength } from '../auth/auth.mjs';
 import { encryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-vault.mjs';
 import { hasKeyringRecord, initializeKeyring, resetKeyringStatus } from '../server/keyring.mjs';
 import {
@@ -2090,8 +2090,9 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     if (cleanUsername.length < 2 || cleanUsername.length > 32 || /\s/.test(cleanUsername)) {
       throw new Error('用户名须为 2~32 位非空白字符');
     }
-    if (rawPassword.length < 6) {
-      throw new Error('密码长度不能少于 6 位');
+    const passwordError = validatePasswordStrength(rawPassword);
+    if (passwordError) {
+      throw new Error(passwordError);
     }
     if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       throw new Error('邮箱格式不正确');
@@ -2176,8 +2177,9 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     const shouldResetPassword = resetPassword !== undefined && String(resetPassword).length > 0;
     if (shouldResetPassword) {
       const pwd = String(resetPassword);
-      if (pwd.length < 6) {
-        throw new Error('重置密码长度不能少于 6 位');
+      const passwordError = validatePasswordStrength(pwd);
+      if (passwordError) {
+        throw new Error(`重置${passwordError}`);
       }
       sets.push('password_hash = ?');
       params.push(hashPassword(pwd));
