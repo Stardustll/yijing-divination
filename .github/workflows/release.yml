@@ -495,10 +495,9 @@ jobs:
         run: |
           set -euo pipefail
           node packaging/scripts/release-policy.mjs
-          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
-          if grep -Fxq "$RELEASE_TAG" <<< "$existing"; then
-            echo "::error::A release or draft already exists for $RELEASE_TAG"; exit 1
-          fi
+          # gh release create performs the authoritative duplicate-release check;
+          # avoid a separate releases-list API call that can be denied by a
+          # repository/organization token policy before draft creation.
           options=()
           if [[ "$PRERELEASE" == true ]]; then options+=(--prerelease); fi
           notes="$(cat <<'RELEASE_NOTES' | sed 's/^            //'
@@ -533,17 +532,10 @@ jobs:
           RELEASE_NOTES
           )"
 
-          generated_notes="$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
-            -f tag_name="$RELEASE_TAG" \
-            -f target_commitish="$RELEASE_COMMIT" \
-            --jq '.body')"
-          if [[ -z "$generated_notes" ]]; then
-            echo "::error::GitHub returned empty generated release notes"; exit 1
-          fi
           notes="${notes}
 
-          ## 本次更新
-
-          ${generated_notes}"
+          ## 本次更新"
+          # --generate-notes appends GitHub's PR/commit summary after the
+          # project-specific notes supplied above.
           gh release create "$RELEASE_TAG" --draft --verify-tag --target "$RELEASE_COMMIT" "${options[@]}" \
-            --title "易道卷宗 $RELEASE_TAG" --notes "$notes" release-assets/*
+            --title "易道卷宗 $RELEASE_TAG" --generate-notes --notes "$notes" release-assets/*

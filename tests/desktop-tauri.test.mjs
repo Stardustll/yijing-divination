@@ -379,8 +379,7 @@ test('门禁3A：CI/CD 流水线、根脚本、.gitignore 与前端原生菜单�
     'build-android:',
     'build-skill:',
     'SHA256SUMS.txt',
-    'releases/generate-notes',
-    'generated_notes',
+    '--generate-notes',
     '本次更新'
   ]) {
     assert.ok(releaseYml.includes(token), `release.yml 缺少必需发行配置：${token}`);
@@ -403,6 +402,9 @@ test('门禁3A：CI/CD 流水线、根脚本、.gitignore 与前端原生菜单�
   assert.match(dockerPublishYml, /if \[\[ "\$PRERELEASE" != "true" \]\]/, 'Docker 预发行版本不得覆盖 latest 标签');
   assert.match(dockerPublishYml, /RELEASE_TAG.*package_version/s, 'Docker 镜像发布前必须核对 release tag 与 package.json 版本');
   assert.doesNotMatch(dockerPublishYml, /pull_request:/, 'PR 工作流不得获取 Docker Hub 发布凭据');
+
+  assert.doesNotMatch(releaseYml, /repos\/\$GITHUB_REPOSITORY\/releases\?per_page=/, '创建草稿前不得调用多余的 Releases 列表 API');
+  assert.match(releaseYml, /gh release create[\s\S]*--draft[\s\S]*--notes/, '必须由 gh release create 创建草稿并传入说明');
 
   const appJs = readFileSync(join(PROJECT_ROOT, 'web', 'app.js'), 'utf8');
   assert.ok(appJs.includes('window.__yijingDesktopAction = handleDesktopAction'), 'web/app.js 必须挂载 window.__yijingDesktopAction');
