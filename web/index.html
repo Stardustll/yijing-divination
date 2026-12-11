@@ -1486,6 +1486,29 @@
     </div>
 
     <div class="drawer-body">
+      <section id="client-server-settings" class="client-server-card is-hidden" aria-labelledby="client-server-heading">
+        <div class="client-server-head">
+          <h3 id="client-server-heading">服务器设置</h3>
+          <span id="client-server-source" class="client-server-source">发行默认</span>
+        </div>
+        <p class="box-hint">使用发行版提供的服务，或连接你自己的易道卷宗服务器。</p>
+        <dl class="client-server-summary">
+          <div><dt>当前服务器</dt><dd id="client-server-current"></dd></div>
+          <div><dt>发行默认</dt><dd id="client-server-default"></dd></div>
+        </dl>
+        <form id="client-server-form">
+          <label class="field-label" for="client-server-url">服务器地址</label>
+          <input id="client-server-url" type="url" class="text-input mono-input" inputmode="url" autocomplete="url" spellcheck="false" placeholder="https://yijing.example.com" aria-describedby="client-server-help">
+          <p id="client-server-help" class="box-hint">填写 HTTPS 根地址，不要附加 /api。切换后需重新登录，原服务器记录会保留。</p>
+          <div class="client-server-actions">
+            <button type="button" id="btn-client-server-test" class="btn-outline">测试连接</button>
+            <button type="submit" id="btn-client-server-save" class="btn-primary">保存并切换</button>
+            <button type="button" id="btn-client-server-reset" class="btn-outline">恢复默认</button>
+          </div>
+          <div id="client-server-result" class="ai-test-result is-hidden" role="status" aria-live="polite"></div>
+        </form>
+      </section>
+
       <!-- 未登录态：动态策略驱动账号登录 / 注册 -->
       <section id="account-guest-panel" class="drawer-form">
         <div class="auth-mode-tabs" role="tablist" aria-label="账号登录或注册">

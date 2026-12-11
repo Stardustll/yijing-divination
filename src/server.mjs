@@ -7,6 +7,14 @@ import { castSingleStep } from './core/casting.mjs';
 import { divine, exportChartHtml, getHexagramDetail, getMeta } from './core/divine.mjs';
 import { createDatabase, getDefaultDbPath } from './db/database.mjs';
 import {
+  getClientServerDatabasePath,
+  getClientServerSettingsPath,
+  getStoredDesktopServerUrl,
+  loadClientServerSettings,
+  normalizeClientServerUrl,
+  saveClientServerSettings
+} from './server/client-server-settings.mjs';
+import {
   buildSessionCookie,
   extractAuthToken,
   generateSessionToken,
@@ -289,9 +297,23 @@ export function createAppServer(options = {}) {
       throw new Error('云端服务要求配置至少 12 位的 YIJING_ADMIN_PASSWORD；现有账号不会被重置');
     }
   }
-  const db = createDatabase(options.dbPath || getDefaultDbPath());
+  const baseDbPath = options.dbPath || getDefaultDbPath();
   const supportsLocalHarnessInstall = runtimeMode === 'desktop' || runtimeMode === 'local-app';
-  const cloudServerUrl = String(options.cloudServerUrl ?? process.env.YIJING_CLOUD_URL ?? '').trim().replace(/\/+$/, '');
+  const configuredUrl = String(options.cloudServerUrl ?? process.env.YIJING_CLOUD_URL ?? '').trim().replace(/\/+$/, '');
+  const defaultServerUrl = supportsLocalHarnessInstall && configuredUrl ? normalizeClientServerUrl(configuredUrl) : configuredUrl;
+  const settingsPath = supportsLocalHarnessInstall ? getClientServerSettingsPath(baseDbPath) : null;
+  const savedSettings = loadClientServerSettings(settingsPath);
+  const baseServerUrl = savedSettings.baseServerUrl ?? (supportsLocalHarnessInstall ? getStoredDesktopServerUrl(baseDbPath) : null) ?? defaultServerUrl;
+  let customServerUrl = savedSettings.serverUrl;
+  let cloudServerUrl = customServerUrl ?? defaultServerUrl;
+  const databases = new Map();
+  const initialDbPath = supportsLocalHarnessInstall ? getClientServerDatabasePath(baseDbPath, baseServerUrl, cloudServerUrl) : baseDbPath;
+  const initialDbKey = baseDbPath === ':memory:' ? cloudServerUrl : resolve(initialDbPath);
+  let activeDb = createDatabase(initialDbPath);
+  databases.set(initialDbKey, activeDb);
+  if (settingsPath && savedSettings.baseServerUrl === null) {
+    saveClientServerSettings(settingsPath, { serverUrl: customServerUrl, baseServerUrl });
+  }
   const maxBodyBytes = Number(options.maxBodyBytes) > 0 ? Number(options.maxBodyBytes) : DEFAULT_MAX_BODY_BYTES;
   const trustProxy = options.trustProxy ?? (process.env.YIJING_TRUST_PROXY === '1' || process.env.YIJING_TRUST_PROXY === 'true');
   const rawCors = options.corsOrigins !== undefined ? options.corsOrigins : (process.env.YIJING_CORS_ORIGINS || '');
@@ -319,12 +341,10 @@ export function createAppServer(options = {}) {
     });
 
   const activeStreams = new Set();
+  let activeMutations = 0;
+  let switchingServer = false;
   const purgeTimer = setInterval(() => {
-    try {
-      db.purgeExpiredSessions();
-    } catch {
-      // ignore cleanup tick after db closed
-    }
+    for (const database of databases.values()) database.purgeExpiredSessions();
   }, SESSION_PURGE_INTERVAL_MS);
   purgeTimer.unref();
 
@@ -389,6 +409,32 @@ export function createAppServer(options = {}) {
     });
     const parseJsonBody = () => readJsonBody(req, maxBodyBytes);
 
+    const isServerSettings = pathname === '/api/client/server';
+    if (isServerSettings && (!supportsLocalHarnessInstall || !['GET', 'PUT'].includes(method))) {
+      replyJson(404, { error: 'Not Found', path: pathname });
+      return;
+    }
+    if (isServerSettings) {
+      const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+      const host = String(req.headers.host || '');
+      const origin = req.headers.origin;
+      const trustedOrigin = origin === `http://${host}` || origin === `https://${host}` || BUILTIN_TRUSTED_ORIGINS.has(origin);
+      const sameOriginRead = method === 'GET' && !origin && req.headers['sec-fetch-site'] === 'same-origin';
+      if (!['127.0.0.1', '::1'].includes(remote) || !LOOPBACK_ORIGIN_RE.test(`http://${host}`)
+          || (!trustedOrigin && !sameOriginRead) || req.headers['sec-fetch-site'] === 'cross-site') {
+        replyJson(403, { error: '服务器设置仅允许本机同源客户端访问' });
+        return;
+      }
+    }
+    const changingServer = isServerSettings && method === 'PUT';
+    const mutating = supportsLocalHarnessInstall && !isServerSettings && pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(method);
+    if ((changingServer || mutating) && switchingServer) {
+      replyJson(409, { error: '服务器正在切换，请稍后重试', code: 'SERVER_BUSY' });
+      return;
+    }
+    if (changingServer) switchingServer = true;
+    if (mutating) activeMutations++;
+    const db = activeDb;
     const authToken = extractAuthToken(req);
     const authUser = authToken ? db.getSessionUser(authToken) : null;
     const ownerId = authUser ? authUser.id : 'local';
@@ -445,14 +491,63 @@ export function createAppServer(options = {}) {
         });
         return;
       }
+      if (isServerSettings) {
+        let switched = false;
+        if (changingServer) {
+          const body = await parseJsonBody();
+          if (!body || !Object.hasOwn(body, 'serverUrl')) throw new Error('请提供 serverUrl；null 表示恢复默认');
+          const selectedUrl = body.serverUrl === null ? null : normalizeClientServerUrl(body.serverUrl);
+          const nextCustomUrl = selectedUrl === defaultServerUrl ? null : selectedUrl;
+          const nextUrl = nextCustomUrl ?? defaultServerUrl;
+          switched = nextUrl !== cloudServerUrl;
+          if (switched && (activeMutations > 0 || activeStreams.size > 0)) {
+            replyJson(409, { error: '同步、写入或 AI 解读尚未完成，请稍后切换', code: 'SERVER_BUSY' });
+            return;
+          }
+          const nextPath = getClientServerDatabasePath(baseDbPath, baseServerUrl, nextUrl);
+          const nextKey = baseDbPath === ':memory:' ? nextUrl : resolve(nextPath);
+          let nextDb = databases.get(nextKey);
+          if (!nextDb) {
+            nextDb = createDatabase(nextPath);
+            databases.set(nextKey, nextDb);
+          }
+          saveClientServerSettings(settingsPath, { serverUrl: nextCustomUrl, baseServerUrl });
+          if (switched) {
+            for (const database of new Set([db, nextDb])) {
+              database.clearSyncState();
+              for (const user of database.listUsersAdmin()) database.revokeAllUserSessions(user.id);
+            }
+            activeDb = nextDb;
+            server.db = nextDb;
+          }
+          customServerUrl = nextCustomUrl;
+          cloudServerUrl = nextUrl;
+          server.cloudServerUrl = cloudServerUrl;
+        }
+        replyJson(200, {
+          defaultServerUrl, serverUrl: cloudServerUrl, customServerUrl,
+          usesDefault: customServerUrl === null, sync: activeDb.getSyncState()
+        }, { 'Cache-Control': 'no-store', ...(switched ? { 'Set-Cookie': buildSessionCookie('', 0) } : {}) });
+        return;
+      }
       if (method === 'GET' && pathname === '/api/meta') {
         const vaultEncrypted = Boolean(String(process.env.YIJING_MASTER_KEY || '').trim());
+        const requestOrigin = URL.canParse(req.headers.origin) ? new URL(req.headers.origin) : null;
+        const forwardedProto = trustProxy ? String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() : '';
+        const protocol = req.socket.encrypted || forwardedProto === 'https' ? 'https:' : 'http:';
+        const browserServerUrl = requestOrigin && ['http:', 'https:'].includes(requestOrigin.protocol)
+          && requestOrigin.host.toLowerCase() === url.host.toLowerCase()
+          ? requestOrigin.origin : `${protocol}//${url.host}`;
         replyJson(200, {
           ...getMeta(),
           serverVersion: SERVER_VERSION,
           protocolVersion: SYNC_PROTOCOL_VERSION,
           runtimeMode,
-          cloudServerUrl,
+          cloudServerUrl: supportsLocalHarnessInstall ? cloudServerUrl : browserServerUrl,
+          ...(supportsLocalHarnessInstall ? { clientServer: {
+            defaultServerUrl, serverUrl: cloudServerUrl, customServerUrl,
+            usesDefault: customServerUrl === null, sync: db.getSyncState()
+          } } : {}),
           auth: { authenticated: Boolean(authUser), user: authUser },
           policy: db.getAuthPolicy(),
           sync: db.getSyncState(),
@@ -2075,10 +2170,13 @@ export function createAppServer(options = {}) {
       } else if (!res.writableEnded) {
         res.end();
       }
+    } finally {
+      if (mutating) activeMutations--;
+      if (changingServer) switchingServer = false;
     }
   });
 
-  server.db = db;
+  server.db = activeDb;
   server.runtimeMode = runtimeMode;
   server.cloudServerUrl = cloudServerUrl;
   const cleanupResources = () => {
@@ -2091,13 +2189,14 @@ export function createAppServer(options = {}) {
     }
     activeStreams.clear();
   };
+  let finalized = false;
   const finalizeDb = () => {
-    try {
-      db.checkpointWal();
-    } catch {
-      // ignore checkpoint if already closed
+    if (finalized) return;
+    finalized = true;
+    for (const database of databases.values()) {
+      database.checkpointWal();
+      database.close();
     }
-    db.close();
   };
   const origClose = server.close.bind(server);
   server.close = (cb) => {

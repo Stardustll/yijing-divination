@@ -104,6 +104,56 @@ html[data-theme="dark"] {
   --highlight-ring: rgba(216, 101, 85, 0.72);
 }
 
+/* 客户端连接设置与账号抽屉共用宣纸 / 曜墨配色。 */
+.client-server-card {
+  margin-bottom: 20px;
+  padding: 18px;
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-panel);
+  background: var(--bg-elevated);
+}
+
+.client-server-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.client-server-head h3 {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 18px;
+}
+
+.client-server-source {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  color: var(--indigo);
+  background: var(--indigo-soft);
+  font-size: 12px;
+}
+
+.client-server-summary {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0;
+  font-size: 12px;
+}
+
+.client-server-summary > div {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.client-server-summary dt { color: var(--ink-muted); }
+.client-server-summary dd { margin: 0; overflow-wrap: anywhere; color: var(--ink-secondary); }
+.client-server-card .box-hint { margin: 8px 0; line-height: 1.6; }
+.client-server-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.client-server-actions > button { flex: 1 1 auto; min-height: 40px; }
+
 *,
 *::before,
 *::after {

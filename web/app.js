@@ -31,6 +31,7 @@ import {
 } from './offline-engine.js';
 import { createStrategyController } from './strategy-view.js';
 import { createAdminController } from './admin-view.js';
+import { resolveClientServerSettings, saveClientServerOverride, validateClientServerUrl } from './client-server.mjs';
 
 const LEGACY_LEDGER_STORAGE_KEY = 'yijing_divination_ledger_v1';
 const THEME_STORAGE_KEY = 'yijing_divination_theme_v1';
@@ -350,6 +351,9 @@ const state = {
   backendAvailable: false,
   runtimeMode: 'offline',
   cloudServerUrl: '',
+  clientServer: { editable: false, defaultServerUrl: '', serverUrl: '', customServerUrl: null, usesDefault: true },
+  serverSettingsBusy: false,
+  authSubmitting: false,
   supportsLocalHarnessInstall: false,
   storagePrefs: loadStoragePrefs(),
   serverSyncState: null,
@@ -943,10 +947,11 @@ export async function apiJson(url, payload, method, opts = {}) {
   const httpMethod = method || (payload === undefined ? 'GET' : 'POST');
   const headers = { Accept: 'application/json' };
   const isAbsolute = /^https?:\/\//i.test(url);
-  const sameAccountServer = !state.storagePrefs.accountServer || state.storagePrefs.accountServer === window.location.origin;
+  const requestOrigin = new URL(url, window.location.href).origin;
+  const accountOrigin = new URL(state.storagePrefs.accountServer || window.location.origin).origin;
   const authToken = opts.token !== undefined
     ? opts.token
-    : (!isAbsolute && sameAccountServer && !state.serverSyncState?.connected ? state.storagePrefs.token : '');
+    : (requestOrigin === accountOrigin && !state.serverSyncState?.connected ? state.storagePrefs.token : '');
   if (authToken && state.storagePrefs.accountServer
       && new URL(url, window.location.href).origin !== new URL(state.storagePrefs.accountServer).origin) {
     throw new Error('账号服务器与请求地址不一致，请检查云端地址后重试');
@@ -1292,7 +1297,7 @@ export function updateConnectionStatusUi() {
  */
 export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = false } = {}) {
   const activeUser = getActiveUser();
-  if (!activeUser || state.connection.autoSyncing || !state.connection.online) {
+  if (!activeUser || state.serverSettingsBusy || state.connection.autoSyncing || !state.connection.online) {
     return { ok: false, pushed: 0, pulled: 0 };
   }
   if (state.connection.rateLimitUntil > Date.now()) {
@@ -2155,8 +2160,9 @@ export function parseUrlInviteCode() {
  * @returns {Promise<{policy: object|null, invitePreview: object|null}>} 策略与邀请码预检结果。
  */
 export async function fetchAuthPolicy(inviteCode = '') {
-  const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
-  if (!state.backendAvailable && !base) {
+  const desktop = state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app';
+  const base = desktop ? state.cloudServerUrl : (state.backendAvailable ? '' : (state.cloudServerUrl || ''));
+  if ((desktop || !state.backendAvailable) && !base) {
     state.authPolicy = null;
     state.invitePreview = null;
     renderAuthPolicyAndInviteUi();
@@ -2350,6 +2356,97 @@ export function renderAccountOverviewPanel() {
 }
 
 /**
+ * 显示客户端服务器选择；普通浏览器不展示或读取可修改的服务器配置。
+ * @returns {void}
+ */
+export function renderClientServerSettings() {
+  const settings = state.clientServer;
+  document.getElementById('client-server-settings').classList.toggle('is-hidden', !settings.editable);
+  if (!settings.editable) return;
+  document.getElementById('client-server-current').textContent = settings.serverUrl || '未配置（离线使用）';
+  document.getElementById('client-server-default').textContent = settings.defaultServerUrl || '未预置服务器';
+  document.getElementById('client-server-source').textContent = settings.usesDefault ? '发行默认' : '自定义';
+  document.getElementById('client-server-url').value = settings.serverUrl;
+  document.getElementById('btn-client-server-reset').disabled = settings.usesDefault;
+}
+
+/**
+ * 测试或切换客户端服务器；切换前确认并丢弃旧会话，原服务器的数据空间不迁移。
+ * @param {Event} event 表单或按钮事件。
+ * @param {'test'|'save'|'reset'} action 用户选择的操作。
+ * @returns {Promise<void>}
+ */
+export async function handleClientServerSettings(event, action) {
+  event.preventDefault();
+  if (!state.clientServer.editable || state.serverSettingsBusy) return;
+  const result = document.getElementById('client-server-result');
+  const buttons = document.querySelectorAll('#client-server-form button');
+  const input = document.getElementById('client-server-url');
+  let switching = false;
+  state.serverSettingsBusy = true;
+  buttons.forEach(button => { button.disabled = true; });
+  input.disabled = true;
+  result.className = 'ai-test-result';
+  try {
+    const serverUrl = action === 'reset'
+      ? state.clientServer.defaultServerUrl
+      : validateClientServerUrl(input.value);
+    const changed = serverUrl !== state.clientServer.serverUrl;
+    if (action !== 'test' && (state.connection.autoSyncing || state.aiStreaming || state.authSubmitting)) {
+      throw new Error('当前正在处理请求，请完成同步、解读或登录后再切换服务器');
+    }
+    if (serverUrl && (action === 'test' || (changed && action === 'save'))) {
+      result.textContent = '正在测试连接…';
+      const health = await probeServerHealth(serverUrl);
+      if (!health.ok) throw new Error('未连接到可用的易道卷宗服务器，请检查地址、HTTPS 证书与网络');
+      result.className = 'ai-test-result is-ok';
+      result.textContent = `连接正常，延迟 ${health.latencyMs} ms`;
+    }
+    if (action === 'test') return;
+    if (changed) {
+      const confirmed = await openConfirmDialog({
+        title: '切换服务器',
+        message: serverUrl ? `将连接到 ${serverUrl}` : '恢复后将以离线方式使用。',
+        detail: '当前账号将退出。原服务器记录保留在原数据空间，不会自动上传到新服务器。',
+        confirmText: '切换并重新登录'
+      });
+      if (!confirmed) return;
+    }
+    const value = action === 'reset' || serverUrl === state.clientServer.defaultServerUrl ? null : serverUrl;
+    let savedSettings;
+    if (state.backendAvailable) {
+      savedSettings = await apiJson('/api/client/server', { serverUrl: value }, 'PUT', { token: '', skipAuthReset: true });
+    } else {
+      saveClientServerOverride(value);
+    }
+    if (!changed) {
+      state.clientServer = { ...state.clientServer, customServerUrl: value, usesDefault: value === null, ...savedSettings };
+      renderClientServerSettings();
+      result.className = 'ai-test-result is-ok';
+      result.textContent = value === null ? '已恢复发行默认设置' : '服务器设置已保存';
+      return;
+    }
+    switching = true;
+    window.clearTimeout(state.connection.autoSyncTimer);
+    window.clearInterval(state.connection.autoSyncPollTimer);
+    window.clearInterval(state.connection.healthTimer);
+    state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0, syncAiKeys: false });
+    state.serverSyncState = null;
+    window.location.reload();
+  } catch (err) {
+    result.className = 'ai-test-result is-err';
+    result.textContent = err.message;
+  } finally {
+    if (!switching) {
+      state.serverSettingsBusy = false;
+      input.disabled = false;
+      buttons.forEach(button => { button.disabled = false; });
+      document.getElementById('btn-client-server-reset').disabled = state.clientServer.usesDefault;
+    }
+  }
+}
+
+/**
  * 打开右侧滑出「登录 / 用户中心抽屉」（首开前预渲染防 CLS、零毛玻璃滤镜、零闪烁，并支持自动接管邀请注册）。
  * @param {object} [options] - 可选打开参数。
  * @param {'login'|'register'} [options.authMode] - 未登录时预设登录或注册标签。
@@ -2375,6 +2472,7 @@ export async function openAccountDrawer(options = {}) {
   }
 
   refreshAccountStatus();
+  renderClientServerSettings();
   acquireDrawerScrollLock();
 
   const drawer = document.getElementById('account-drawer');
@@ -2470,6 +2568,7 @@ export function setAuthFormMode(mode) {
  */
 export async function handleAuthSubmit(evt) {
   evt.preventDefault();
+  if (state.serverSettingsBusy) return;
   const submitBtn = document.getElementById('btn-auth-submit');
   const msgEl = document.getElementById('auth-form-msg');
   const password = document.getElementById('auth-password').value;
@@ -2530,6 +2629,7 @@ export async function handleAuthSubmit(evt) {
     return;
   }
 
+  state.authSubmitting = true;
   submitBtn.disabled = true;
   msgEl.className = 'ai-test-result';
   msgEl.textContent = isReg ? '正在提交注册…' : '正在验证登录…';
@@ -2688,6 +2788,7 @@ export async function handleAuthSubmit(evt) {
       msgEl.textContent = err.message;
     }
   } finally {
+    state.authSubmitting = false;
     submitBtn.disabled = false;
   }
 }
@@ -5077,6 +5178,9 @@ export async function handleAiConfigCardAction(evt) {
  * @returns {Promise<void>}
  */
 export async function initApp() {
+  if (window.location.hostname === 'appassets.androidplatform.net' && window.YijingAndroid) {
+    window.__YIJING_PLATFORM__ = 'android-apk';
+  }
   let savedTheme = 'light';
   let savedSidebarCollapsed = false;
   try {
@@ -5106,6 +5210,9 @@ export async function initApp() {
   initDesktopWindowControls();
   adminCtrl.bindAdminEvents();
   document.getElementById('btn-account-status').addEventListener('click', () => openAccountDrawer());
+  document.getElementById('client-server-form').addEventListener('submit', (event) => handleClientServerSettings(event, 'save'));
+  document.getElementById('btn-client-server-test').addEventListener('click', (event) => handleClientServerSettings(event, 'test'));
+  document.getElementById('btn-client-server-reset').addEventListener('click', (event) => handleClientServerSettings(event, 'reset'));
   document.getElementById('btn-account-drawer-close').addEventListener('click', closeAccountDrawer);
   document.getElementById('account-drawer-backdrop').addEventListener('click', closeAccountDrawer);
   const accountDrawerEl = document.getElementById('account-drawer');
@@ -5964,7 +6071,11 @@ export async function initApp() {
       if (!meta?.runtimeMode || !Array.isArray(meta.hexagramsSummary)) throw new Error('不是易道卷宗服务');
       state.backendAvailable = true;
       state.runtimeMode = meta.runtimeMode;
-      state.cloudServerUrl = normalizeServerUrl(meta.cloudServerUrl || '');
+      state.clientServer = resolveClientServerSettings({
+        platform: window.__YIJING_PLATFORM__, runtimeMode: state.runtimeMode, origin: window.location.origin,
+        defaultServerUrl: normalizeServerUrl(meta.cloudServerUrl || ''), desktopSettings: meta.clientServer
+      });
+      state.cloudServerUrl = state.clientServer.serverUrl;
       state.supportsLocalHarnessInstall = meta.supportsLocalHarnessInstall === true
         && (meta.runtimeMode === 'desktop' || meta.runtimeMode === 'local-app')
         && window.__YIJING_PLATFORM__ !== 'android-apk';
@@ -5980,20 +6091,22 @@ export async function initApp() {
       state.runtimeMode = 'offline';
       state.supportsLocalHarnessInstall = false;
       meta = await getOfflineMeta();
-      try {
+      let defaultServerUrl = '';
+      if (window.__YIJING_PLATFORM__ === 'android-apk') {
         const cfgRes = await fetch('./app-config.json', { cache: 'no-store' });
         if (cfgRes.ok) {
           const appCfg = await cfgRes.json();
-          state.cloudServerUrl = normalizeServerUrl(appCfg?.cloudServerUrl || '');
+          defaultServerUrl = normalizeServerUrl(appCfg?.cloudServerUrl || '');
         }
-      } catch {
-        state.cloudServerUrl = '';
       }
-      if (!state.cloudServerUrl && state.storagePrefs.token && state.storagePrefs.accountServer !== window.location.origin) {
-        state.cloudServerUrl = state.storagePrefs.accountServer;
-      }
+      state.clientServer = resolveClientServerSettings({
+        platform: window.__YIJING_PLATFORM__, runtimeMode: state.runtimeMode,
+        origin: window.location.origin, defaultServerUrl
+      });
+      state.cloudServerUrl = state.clientServer.serverUrl;
     }
 
+    renderClientServerSettings();
     document.querySelector('[data-strategy-tab="skill"]').classList.toggle('is-hidden', !state.supportsLocalHarnessInstall);
 
     const desktopSync = (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app') && meta.sync?.connected ? meta.sync : null;
