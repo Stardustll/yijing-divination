@@ -3,7 +3,7 @@
  */
 
 const CACHE_PREFIX = `yijing-folio:${self.registration.scope}:static:`;
-const CACHE_NAME = CACHE_PREFIX + 'v16';
+const CACHE_NAME = CACHE_PREFIX + 'v17';
 const STATIC_ASSETS = [
   './',
   './index.html',

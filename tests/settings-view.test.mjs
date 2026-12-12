@@ -22,6 +22,12 @@ test('设置视图：账号登录与中心保持独立，设置只展示应用�
   assert.match(appJs, /const drawer = document\.getElementById\('account-drawer'\)/, '登录入口应打开独立账号抽屉');
   assert.match(appJs, /drawer\.classList\.add\('is-open'\)/, '账号抽屉应使用独立打开状态');
   assert.match(appJs, /settings: \{ title: '设置'/, 'VIEW_META 必须包含设置页');
+  assert.match(appJs, /settingsRuntimeLabel\.textContent = state\.connection\.serverHealthy \? '在线' : \(isProbing \? '检测中' : '离线'\)/, '设置页状态应反映当前服务探测结果');
+  const healthProbe = appJs.split('export async function runHealthProbe')[1].split('\n}\n')[0];
+  assert.doesNotMatch(healthProbe, /if \(!onlineNow \|\| !canReachServer\)/, '不能仅因 Android WebView 的 navigator.onLine 误报而跳过真实服务探测');
+  assert.match(healthProbe, /state\.connection\.online = onlineHint \|\| res\.ok/, '服务探测成功时应覆盖平台误报的离线状态');
+  assert.match(appJs, /const disclosure = document\.getElementById\('client-server-settings'\)/, '服务器地址设置应由底部折叠项控制');
+  assert.match(html, /<details id="client-server-settings" class="client-server-disclosure is-hidden">\s*<summary[^>]*>修改服务器地址<\/summary>/, '登录抽屉底部的服务器地址设置应默认收起');
   assert.match(appJs, /const wasOpen = state\.accountDrawerOpen/, '账号按钮继续打开独立账号中心');
   assert.doesNotMatch(appJs, /state\.accountDrawerOpen = false;\s*switchView\('settings'\)/, '已登录账号入口不应跳入设置页');
   assert.match(settingsMarkup, /id="btn-settings-export-data"/, '设置页应提供数据导出入口');
@@ -37,6 +43,6 @@ test('设置视图：账号登录与中心保持独立，设置只展示应用�
   assert.match(appJs, /encryptBackup\(picked, password\)/, '加密格式应输出加密信封');
   assert.match(appJs, /isEncryptedBackup\(raw\)/, '导入应识别加密备份并提示密码');
   assert.match(appJs, /btn-settings-import-data'\)\.addEventListener\('click'/, '导入按钮应打开文件选择');
-  assert.match(sw, /CACHE_PREFIX \+ 'v16'/, '静态资源改动需更新 Service Worker 缓存版本');
+  assert.match(sw, /CACHE_PREFIX \+ 'v17'/, '静态资源改动需更新 Service Worker 缓存版本');
   assert.match(sw, /'\.\/backup-crypto\.js'/, '备份加密模块必须进入离线缓存');
 });
