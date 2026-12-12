@@ -60,11 +60,10 @@ flowchart LR
 ---
 
 <a id="quick-start"></a>
-<<<<<<< HEAD
-## 运行方式
-=======
+
+
 ## 快速开始
->>>>>>> 59860e1037339bbdf9302e72405e23d45b3da5c2
+
 
 ### 1. 本地 Web 服务
 
@@ -82,13 +81,10 @@ npm start -- --host 0.0.0.0 --port 3864 --db ./data/yijing.db
 npm start -- --mode cloud-server     # 多用户模式；需先设置 YIJING_ADMIN_PASSWORD（至少 12 位）
 ```
 
-<<<<<<< HEAD
+
 ### 2. Docker Compose
 
 Compose 使用 Alpine + Node 24 镜像，进程以非 root 用户运行，根文件系统只读，只挂载 `/data` 数据卷。
-=======
-### 方式 3：Docker Compose 部署
->>>>>>> 59860e1037339bbdf9302e72405e23d45b3da5c2
 
 ```bash
 cp .env.example .env
