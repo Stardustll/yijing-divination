@@ -169,7 +169,7 @@ Docker 部署常用这几个，其余都有默认值：
 | `PORT` | `3864` | Compose 宿主机发布端口；容器内端口固定 `3864` |
 | `YIJING_TRUST_PROXY` | `0` | 在 Nginx / Caddy / Traefik 后面设为 `1`，否则保持 `0` |
 | `YIJING_ADMIN_PASSWORD` | 必填 | 初始管理员密码，至少 12 位；cloud-server 每次启动都会校验，初始化后也别删。本地/桌面不设则不会自动建管理员 |
-| `YIJING_MASTER_KEY` | 可选 | 外部主密钥，仅用于迁移或恢复；留空则自动生成 |
+| `YIJING_MASTER_KEY` | 自动生成 | 正常不用配；迁移或恢复旧库时临时加到 compose 的 `environment` |
 
 限流、CORS、运行模式等变量见 [docs/usage.md](docs/usage.md#env)。
 

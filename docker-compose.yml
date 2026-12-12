@@ -7,7 +7,6 @@ services:
       - "${HOST:-127.0.0.1}:${PORT:-3864}:3864"
     environment:
       YIJING_TRUST_PROXY: "${YIJING_TRUST_PROXY:-0}"
-      YIJING_MASTER_KEY: "${YIJING_MASTER_KEY:-}"
       YIJING_ADMIN_PASSWORD: "${YIJING_ADMIN_PASSWORD:?Set an initial administrator password in .env}"
     volumes:
       - yijing_data:/data

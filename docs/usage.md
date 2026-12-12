@@ -241,7 +241,7 @@ node src/cli.mjs --uninstall-skill claude-code
 | `HOST` | `127.0.0.1` | Compose 宿主机发布地址，默认仅本机；容器内固定监听 `0.0.0.0` |
 | `PORT` | `3864` | Compose 宿主机发布端口；容器内端口固定 `3864` |
 | `YIJING_TRUST_PROXY` | `0` | 在可信反向代理后设 `1`，按 `X-Forwarded-For` 取客户端 IP；直连保持 `0` |
-| `YIJING_MASTER_KEY` | 可选 | 外部主密钥，仅用于迁移/恢复；留空则首次启动自动生成 |
+| `YIJING_MASTER_KEY` | 自动生成 | 正常不用配；迁移/恢复旧库时临时加到 compose 的 `environment`，启动一次后写回密钥环 |
 | `YIJING_ADMIN_PASSWORD` | 必填 | 初始管理员密码，至少 12 位；cloud-server 每次启动都会校验，初始化后不要删。本地/桌面不设则不会自动建管理员 |
 
 镜像固定 `cloud-server` 模式，数据库路径 `/data/yijing.db`。同源部署不需要配 CORS。以下变量都有默认值，一般不用动，需要时在 Compose 的 `environment` 里显式添加：
