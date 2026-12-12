@@ -132,7 +132,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>Docker</h3>
-      <p><code>cp .env.example .env</code><br /><code>docker compose up -d --build</code></p>
+      <p><code>cp .env.example .env</code><br /><code>docker compose up -d</code></p>
       <p>先在 <code>.env</code> 里填一个至少 12 位的 <code>YIJING_ADMIN_PASSWORD</code>。镜像地址：<code>stardustll/yijing-divination</code>。</p>
     </td>
   </tr>

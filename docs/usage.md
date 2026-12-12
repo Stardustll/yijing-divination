@@ -83,7 +83,7 @@ npm start -- --mode cloud-server     # 多用户模式；需先设置 YIJING_ADM
 
 ### 2. Docker Compose
 
-Compose 使用 Alpine + Node 24 镜像，进程以非 root 用户运行，根文件系统只读，只挂载 `/data` 数据卷。
+Compose 使用 Alpine + Node 24 镜像，进程以 uid 1001 运行，数据只写 `/data` 卷。
 
 从仓库源码构建：
 
@@ -91,11 +91,12 @@ Compose 使用 Alpine + Node 24 镜像，进程以非 root 用户运行，根文
 cp .env.example .env
 # 在 .env 里填 YIJING_ADMIN_PASSWORD（至少 12 位）
 
-docker compose up -d --build
+docker build -t stardustll/yijing-divination:latest .
+docker compose up -d
 curl -fsS http://127.0.0.1:3864/api/health
 curl -fsS http://127.0.0.1:3864/api/ready
 
-# 需要局域网访问：把 .env 的 HOST 改成 0.0.0.0，再重建
+# 需要局域网访问：把 .env 的 HOST 改成 0.0.0.0
 docker compose up -d --force-recreate
 ```
 
@@ -106,7 +107,7 @@ services:
   yijing-divination:
     image: stardustll/yijing-divination:latest
     container_name: yijing-divination
-    restart: unless-stopped
+    user: "1001:1001"
     ports:
       - "127.0.0.1:3864:3864"
     environment:
@@ -114,25 +115,6 @@ services:
       YIJING_TRUST_PROXY: "0"
     volumes:
       - yijing_data:/data
-    read_only: true
-    tmpfs:
-      - /tmp
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3864/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    stop_grace_period: 15s
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "5"
 
 volumes:
   yijing_data:
@@ -145,6 +127,13 @@ curl -fsS http://127.0.0.1:3864/api/ready
 ```
 
 `YIJING_ADMIN_PASSWORD` 只在空库首次启动时用来创建管理员，之后不要从环境里删掉，每次启动都会校验。需要局域网直接访问时把端口改成 `"3864:3864"`，或在外层放反向代理。
+
+容器以 uid 1001 写 `/data`。复用了 root 属主的旧卷或 bind mount 时，先修一次权限，否则会报 `unable to open database file`：
+
+```bash
+docker run --rm --user root --entrypoint chown -v yijing-divination_yijing_data:/data stardustll/yijing-divination:latest -R 1001:1001 /data
+sudo chown -R 1001:1001 /path/to/host-data   # bind mount 时在宿主机执行
+```
 
 AI 主密钥不需要手填：首次启动自动生成，用宿主密钥包装后存入数据库，宿主密钥在 `/data/.yijing-keyring.key`。
 
