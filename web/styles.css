@@ -7295,6 +7295,10 @@ html[data-theme="dark"] .confirm-modal {
   margin-top: 12px;
 }
 
+.settings-actions a.btn-outline {
+  text-decoration: none;
+}
+
 .settings-helper {
   margin: 10px 0 0;
   font-size: 0.78rem;

@@ -38,6 +38,11 @@ test('设置视图：账号登录与中心保持独立，设置只展示应用�
   assert.match(settingsMarkup, /data-backup-scope="readings"/, '设置页应提供备份范围勾选');
   assert.match(settingsMarkup, /id="settings-backup-include-keys"/, '设置页应提供 API Key 备份开关');
   assert.match(settingsMarkup, /id="settings-backup-format"/, '设置页应提供导出格式选择');
+  assert.match(settingsMarkup, /id="settings-open-source"/, '设置页应提供开源声明卡片');
+  assert.ok((settingsMarkup.match(/data-open-source-link/g) || []).length >= 3, '开源声明应提供仓库、反馈和更新日志入口');
+  assert.match(settingsMarkup, /https:\/\/github\.com\/Stardustll\/yijing-divination/, '开源声明应指向项目仓库');
+  assert.match(appJs, /desktop_open_url/, '桌面端应通过受限原生命令打开开源链接');
+  assert.match(appJs, /settings-open-source'\)\.addEventListener\('click'/, '开源链接应绑定点击处理');
   assert.match(appJs, /format: document\.getElementById\('settings-backup-format'\)\.value/, '导出应读取所选格式');
   assert.match(appJs, /仍然导出明文/, '明文导出必须提示泄露风险');
   assert.match(appJs, /encryptBackup\(picked, password\)/, '加密格式应输出加密信封');
