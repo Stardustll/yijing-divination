@@ -1,6 +1,6 @@
 # 使用与部署
 
-[返回项目首页](../README.md) · [运行方式](#quick-start) · [配置](#env) · [部署](#enterprise) · [发行包](#downloads)
+[返回项目首页](../README.md) · [快速开始](#quick-start) · [配置](#env) · [部署](#deployment) · [发行包](#downloads)
 
 ---
 
@@ -42,7 +42,7 @@ flowchart LR
     DB --> A1 --> A2 --> A3 --> DB
 ```
 
-主程序是纯 ESM，没有外部 npm 依赖：跑起来只需要 Node 24 内置的 `node:sqlite`、`node:crypto`、`node:test`。
+主程序是纯 ESM，运行时不依赖外部 npm 包；启动需要 Node 24 提供的 `node:sqlite`、`node:crypto` 等内置模块。开发和桌面打包仍会用到测试、Tauri 等开发依赖。
 
 ### 规则与数据来源
 
@@ -69,10 +69,12 @@ flowchart LR
 
 ```bash
 cd yijing-divination
-npm start                 # http://127.0.0.1:3864，数据库 ./data/yijing.db
+npm start                 # http://127.0.0.1:3864，数据库 data/yijing.db
 npm run desktop           # 轻量桌面启动器，不需要 Rust
 npm run build:offline     # 纯静态离线版，输出到 dist/web-offline/
 ```
+
+`npm start` 默认使用仓库根目录下的 `data/yijing.db`。可以用 `YIJING_DB_PATH` 或 `--db` 指定其他 SQLite 文件；如果设置了相对路径，它相对于当前工作目录解析。
 
 常用参数：
 
@@ -126,7 +128,7 @@ docker compose up -d
 curl -fsS http://127.0.0.1:3864/api/ready
 ```
 
-`YIJING_ADMIN_PASSWORD` 只在空库首次启动时用来创建管理员，之后不要从环境里删掉，每次启动都会校验。需要局域网直接访问时把端口改成 `"3864:3864"`，或在外层放反向代理。
+`YIJING_ADMIN_PASSWORD` 只在空库首次启动时用来创建管理员；`cloud-server` 模式每次启动都会要求它至少 12 位，但不会重置已有账号密码。本地/桌面模式不设置它时不会自动创建管理员。需要局域网直接访问时把端口改成 `"3864:3864"`，或在外层放反向代理。
 
 容器以 uid 1001 写 `/data`。复用了 root 属主的旧卷或 bind mount 时，先修一次权限，否则会报 `unable to open database file`：
 
@@ -135,14 +137,14 @@ docker run --rm --user root --entrypoint chown -v yijing-divination_yijing_data:
 sudo chown -R 1001:1001 /path/to/host-data   # bind mount 时在宿主机执行
 ```
 
-AI 主密钥不需要手填：首次启动自动生成，用宿主密钥包装后存入数据库，宿主密钥在 `/data/.yijing-keyring.key`。
+AI 主密钥不需要手填：首次启动会自动生成，用宿主密钥包装后写入数据库。宿主密钥默认与数据库放在同一目录，Docker 中是 `/data/.yijing-keyring.key`；也可以用 `YIJING_KEY_FILE` 指定位置。备份时要同时保留数据库和宿主密钥文件。
 
 > [!TIP]
 > HTTPS 反代参考 [deploy/nginx.conf.example](../deploy/nginx.conf.example)。里面已经给 `POST /api/ai/interpret` 配好 `proxy_buffering off`、`gzip off`、`X-Accel-Buffering: no`，否则 AI 的 SSE 流会被缓冲成一次性输出。
 
 ### 3. Tauri 2 桌面端
 
-桌面端用系统 WebView（WebView2 / WKWebView / WebKitGTK）加一个内置的 Node 24 sidecar，自带托盘、中文菜单、单实例锁。
+桌面端用系统 WebView（WebView2 / WKWebView / WebKitGTK）加载本地 sidecar，自带托盘、中文菜单和单实例锁。发布包会优先使用随包提供的 Node 运行时；开发环境找不到随包运行时时才回退到系统中的 Node。桌面数据默认放在系统应用数据目录：Windows 为 `%LOCALAPPDATA%\YijingDivination\yijing.db`，macOS 为 `~/Library/Application Support/YijingDivination/yijing.db`，Linux 为 `$XDG_DATA_HOME/yijing-divination/yijing.db`（未设置时通常是 `~/.local/share/yijing-divination/yijing.db`）。可用 `YIJING_DB_PATH` 或启动参数 `--db` 覆盖。
 
 需要 Node 24 和 Rust stable。Ubuntu / Debian 先装系统依赖：
 
@@ -249,8 +251,8 @@ node src/cli.mjs --uninstall-skill claude-code
 | 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `YIJING_SERVER_MODE` | `web-server` | 运行模式：`web-server` / `cloud-server` / `desktop` / `local-app` |
-| `YIJING_DB_PATH` | `data/yijing.db` | SQLite 路径，镜像内为 `/data/yijing.db` |
-| `YIJING_KEY_FILE` | 数据库同目录 | 宿主密钥路径，镜像内为 `/data/.yijing-keyring.key` |
+| `YIJING_DB_PATH` | 本地为 `data/yijing.db`；镜像为 `/data/yijing.db` | SQLite 数据库路径；相对路径按当前工作目录解析 |
+| `YIJING_KEY_FILE` | 数据库同目录 | 宿主密钥文件路径；未设置时使用数据库同目录的 `.yijing-keyring.key` |
 | `YIJING_CORS_ORIGINS` | 空 | 额外允许的跨域来源，逗号分隔 |
 | `YIJING_REGISTRATION_MODE` | `open` | 初始注册策略：`open` / `approval` / `invite_only` / `invite_or_approval` / `closed` |
 | `YIJING_ADMIN_USERNAME` | `admin` | 初始管理员用户名 |
@@ -264,11 +266,11 @@ node src/cli.mjs --uninstall-skill claude-code
 
 </details>
 
-自动生成的主密钥用 AES-256-GCM 加密后写入 `system_settings`，解开它需要数据库同目录的宿主密钥：
+自动生成的主密钥用 `AES-256-GCM` 加密后写入 `system_settings`，解开它需要宿主密钥文件：
 
-- Docker、本地 Web 与桌面新库首次启动都会生成宿主密钥；备份时必须同时保留数据库和 `.yijing-keyring.key`；
-- 两者不一致时服务拒绝启动，不会静默换钥；
-- 迁移时可以用 `YIJING_MASTER_KEY` 显式覆盖，启动一次后会写回密钥环。
+- Docker、本地 Web 与桌面新库首次启动都会生成宿主密钥；备份时必须同时保留数据库和 `.yijing-keyring.key`，或保留 `YIJING_KEY_FILE` 指定的文件；
+- 数据库记录和宿主密钥不匹配时服务会拒绝启动，不会静默换钥；
+- 迁移或恢复旧库时可以设置原来的 `YIJING_MASTER_KEY` 启动一次，之后再改回密钥环文件方式。
 
 ### HTTP API
 
@@ -298,27 +300,28 @@ node src/cli.mjs --uninstall-skill claude-code
 
 ---
 
-<a id="enterprise"></a>
+<a id="deployment"></a>
 ## 部署
 
 ### 生产检查清单
 
-1. **管理员密码**：`YIJING_ADMIN_PASSWORD` 至少 12 位，且不要和别的服务复用。
-2. **备份密钥环**：数据库和 `.yijing-keyring.key` 一起备份；只备份数据库的话，加密的 AI Key 恢复不了。
+1. **管理员密码**：`YIJING_ADMIN_PASSWORD` 至少 12 位，且不要和别的服务复用。它用于 cloud-server 启动校验和空库初始化，不会在后续启动时重置已有管理员密码。
+2. **备份密钥环**：数据库和 `.yijing-keyring.key` 一起备份；只备份数据库的话，加密的 AI Key 恢复不了。若配置了 `YIJING_KEY_FILE`，同时备份该路径的文件。
 3. **HTTPS**：用 [deploy/nginx.conf.example](../deploy/nginx.conf.example) 或 Caddy / Traefik 终结 TLS，应用只监听 `127.0.0.1`，并设 `YIJING_TRUST_PROXY=1`。
 4. **CORS**：需要跨域时把 `YIJING_CORS_ORIGINS` 收紧到实际域名。
-5. **最小权限**：直接用仓库里的 Dockerfile 和 Compose，不要改成 root 运行或放开根文件系统写权限。
+5. **容器权限**：仓库镜像默认以 UID 1001 的非 root 用户运行，Compose 只挂载 `/data`。复用旧卷或 bind mount 时，先确认宿主目录允许 UID 1001 写入。需要额外的只读根文件系统、`cap_drop` 或 `no-new-privileges` 时，请在自己的部署文件中单独验证 SQLite 和日志行为。
 6. **审计**：定期看 `audit_logs`，关注高频 `auth.login_failed`；用 `GET /api/admin/backup` 或 `node src/cli.mjs --backup` 归档快照。
 
 ### Docker Hub 自动发布
 
-GitHub Release 正式发布后，`docker-publish.yml` 会自动构建 amd64 + arm64 镜像并推送。
+Docker 镜像不会在创建 Release 草稿时推送。只有把 GitHub Release 手动标记为 **published** 后，`docker-publish.yml` 才会启动，构建并推送 `linux/amd64` 和 `linux/arm64` 两个平台的镜像。这里的镜像构建使用发布 tag 对应的源码，并再次校验 tag 与 `package.json` 版本一致。
 
-1. 在 Docker Hub 建仓库 `stardustll/yijing-divination`。Public 可匿名拉取；Private 需要服务器用只读令牌登录。
-2. 仓库 **Settings → Secrets and variables → Actions** 添加 Secret `DOCKERHUB_TOKEN`：Docker Hub 账号 `stardustll` 的 Access Token，权限 Read & Write。
-3. 按 [release.yml](../.github/workflows/release.yml) 打 tag 并等 CI 完成。发布正式 Release 后自动推送：
-   - 稳定版：`stardustll/yijing-divination:版本号` 和 `:latest`；
-   - 预发行版：只推版本号，不动 `latest`。
+1. 在 Docker Hub 建仓库 `stardustll/yijing-divination`。Public 仓库可匿名拉取；Private 仓库需要服务器使用只读令牌登录。
+2. 在仓库 **Settings → Secrets and variables → Actions** 添加 Secret `DOCKERHUB_TOKEN`：Docker Hub 账号 `stardustll` 的 Access Token，权限至少需要推送镜像。
+3. 按 [发布规则](release-policy.md) 推送版本 tag 或手动运行 Release 工作流。Release 工作流会先创建草稿；完成[发布验收](acceptance.md)后手动发布该草稿，Docker 工作流才会推送：
+   - 稳定版：`stardustll/yijing-divination:<版本号>` 和 `:latest`；
+   - 预发行版：只推 `:<版本号>`，不更新 `:latest`。
+4. 发布前确认 `package.json` 版本与 Release tag 一致。Docker 工作流会再次校验 `v<版本号>` 与 `package.json`，不一致时直接失败。
 
 服务器直接用上面的单文件 Compose 拉取：
 
@@ -338,10 +341,11 @@ docker compose up -d
 <a id="downloads"></a>
 ## 发行包
 
-两个工作流：
+三个工作流共同完成验证、构建和发布：
 
-- [ci.yml](../.github/workflows/ci.yml)：PR 时 Linux 跑全量测试、Windows/macOS 跑平台子集；main 和 release 三平台跑全量。另外执行 `selfcheck`、便携 Skill 校验、`web-offline` 构建、Tauri Rust 测试、Android debug 构建，以及相关文件改动时的 Compose 冒烟检查。
-- [release.yml](../.github/workflows/release.yml)：推送与 `package.json` 版本一致的 `v*.*.*` tag，或手动选择已有 tag 触发。流程会按仓库内置的 SHA-256 校验值下载便携 Node 24，构建各平台安装包和 Android APK，打包便携 Skill，生成 `SHA256SUMS.txt`。产物先进入草稿，按[发布验收](acceptance.md)核对后再人工发布。标签和签名规则见[发布规则](release-policy.md)。
+- [ci.yml](../.github/workflows/ci.yml)：PR 时 Linux 跑全量测试、Windows/macOS 跑平台子集；推送到 `main` / `master` 时三平台跑全量。另外执行 `selfcheck`、便携 Skill 校验、`web-offline` 构建、Tauri Rust 测试、Android debug 构建，以及相关文件改动时的 Compose 持久化冒烟检查。
+- [release.yml](../.github/workflows/release.yml)：推送与 `package.json` 版本一致的 `v*.*.*` tag，或在 Actions 中选择已有 tag 手动触发。流程会校验 tag、事件提交和远端 tag 指向同一提交，按仓库内置的 SHA-256 校验值下载便携 Node 24，构建各平台安装包和 Android APK，打包便携 Skill，生成 `SHA256SUMS.txt`，最后创建 GitHub Release 草稿。草稿的 Release notes 包含固定的产物与校验说明，并追加 GitHub 根据标签生成的提交/PR 摘要；`CHANGELOG.md` 不会自动合并进去。按[发布验收](acceptance.md)核对后，需要人工把草稿发布为正式 Release。
+- [docker-publish.yml](../.github/workflows/docker-publish.yml)：只监听 `release.published` 事件。正式 Release 发布后，校验 tag 与 `package.json` 版本一致，构建并推送 amd64 + arm64 镜像；稳定版同时更新 `latest`，预发行版不更新 `latest`。
 
 | 平台 | 产物 |
 | :--- | :--- |
@@ -398,6 +402,6 @@ yijing-divination/
 
 ```bash
 npm test                                                               # 全部单元与集成测试
-npm run selfcheck                                                      # 15 项历法、概率与古例自检
+npm run selfcheck                                                      # 历法、概率与古例自检
 cargo test --manifest-path packaging/tauri/src-tauri/Cargo.toml        # Tauri Rust 测试
 ```

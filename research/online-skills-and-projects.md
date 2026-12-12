@@ -2,7 +2,7 @@
 
 > **调研范围**：GitHub、ClawHub（OpenClaw）、skills.sh、MCP Server 生态、开源历法与术数排盘引擎、Web/桌面可视化排盘项目与提示词体系  
 > **覆盖术数**：周易古筮（大衍筮法）、京房纳甲六爻、梅花易数、四柱八字、紫微斗数、奇门遁甲、大六壬、太乙神数及综合术数工作台  
-> **数据核验说明**：本报告列举的 **50 个核心 GitHub 开源仓库**均经过 GitHub REST API 实时元数据核验（验证仓库存续、Star 数、开发语言、开源协议与最近维护状态），并拉取研读了 15 个头部代表项目的原始 `README.md` 与架构规范；调研过程中检索到的失效链接（如 `dajiaohuang/divination-skills` 返回 HTTP 404）以及名实不符仓库（如 `eamanc-lab/fortune-telling-skills` 实为西方十二星座运势生成，并非东方术数）均已剔除或明确甄别。
+> **数据说明**：这是一份阶段性调研记录，第三方仓库的 Star 数、维护状态、协议和链接都会变化。文中的数量和判断只代表调研时的快照；使用前请打开原仓库确认当前状态。失效链接和定位不符的项目会在正文中单独标注。
 
 ---
 
@@ -27,8 +27,8 @@
 | **第二代：专用排盘库 + MCP 工具外挂** | 2025 | 确定性历法/术数库封装为 MCP Server（stdio / Streamable HTTP），模型调工具取盘面 JSON | `cantian-ai/bazi-mcp`（436★）、`SiwuXue/ziwei-mcp`（24★）、`SpenserCai/qimen-rs`（11★） | 解决了“算错盘”，但若缺少结构化解卦方法论约束，模型仍易泛泛而谈或漏看关键规则 |
 | **第三代：确定性引擎 + 古籍真值层 + 工程化 Agent Skill + 美学可视化** | 2025 末–2026 | **本地确定性计算 → 规则事实/证据层展开 → `SKILL.md` 分步推理契约与典籍切片 → 事实一致性审计 → 传统美学交互前端/HTML 卷宗输出** | `jinchenma94/bazi-skill`（4,388★）、`Brhiza/mingyu`（632★）、`muyen/meihua-yishu`（220★）、`ml8s/liki`（109★）、`HeiGeAi/HeiGe-SuanMing`（81★）、`shubhaviatiningsih-byte/fortune-liuyao-skill`（79★） | 生态爆发快、分化明显；单术数垂类仍存在历法口径不统一、起卦概率失真、缺少跨古例自动化回归等缺口 |
 
-**四大核心行业共识**：
-1. **“代码管排盘，模型管推演，古籍管依据”已成绝对铁律**：高星标杆项目无一例外禁止 LLM 心算干支、节气、纳甲与世应。
+**这次调研得到的几个共同做法**：
+1. **“代码管排盘，模型管推演，古籍管依据”已成绝对铁律**：高星参考项目项目无一例外禁止 LLM 心算干支、节气、纳甲与世应。
 2. **零依赖/低门槛决定 Skill 传播力**：`jinchenma94/bazi-skill` 仅凭“纯 Python 标准库无 `pip` 依赖 + 清晰 `SKILL.md` + 九大典籍参考”即斩获 **4,388 Stars**；`fortune-liuyao-skill` 则选择直接 vendor 内置 MIT 协议的 `lunar_python` 实现 `python -S` 零外部依赖运行。
 3. **跨实现差分验证成为可信度分水岭**：头部硬核引擎不再自说自话，而是以 `sxtwl` + `lunar-python` 双历法交叉校验，以 `bopo/najia`、`yigram-najia-rules`、`iztro` 或经典古例作为差分预言机（differential oracle）纳入 CI 门禁。
 4. **分发渠道以 GitHub + `npx skills add` + ClawHub 为主**：`skills.sh` 偏重软件工程类技能（React/Git/API），传统术数 Skill 极少在 `skills.sh` 核心索引中直接曝光，而是通过 GitHub 仓库配合 `npx skills add <owner>/<repo>`、Claude Code `.claude/skills/` 或 OpenClaw 的 **ClawHub** 技能市场广泛流行。
@@ -43,14 +43,14 @@
 | :--- | :---: | :---: | :---: | :--- | :--- |
 | [jinchenma94/bazi-skill](https://github.com/jinchenma94/bazi-skill) | **4,388** | Python | MIT | 四柱八字 | **现象级爆款 Skill**。采用极简 `SKILL.md` + `scripts/pai_pan.py`（纯 Python 标准库，零 `pip` 依赖）+ 4 份 `references/`（含九大命理经典规则摘要）+ 回归测试 `test_pai_pan.py`，交互式收集生辰并触发分析。 |
 | [Brhiza/mingyu](https://github.com/Brhiza/mingyu) | **632** | TypeScript | MIT | **48 项全术数**（含六爻/梅花/周易/八字/紫微/奇门/大六壬等） | **开源界全栈航母**。同源支持 Web 工作台（`sydf.cc`）、Agent Skill（`skills/mingyu/SKILL.md`）、MCP（Router/Full 双模式）、REST API 与离线单文件 CLI；内置端侧 2.2 MiB INT8 量化意图路由模型、完整《周易》64 卦与 4,096 条《焦氏易林》。 |
-| [muyen/meihua-yishu](https://github.com/muyen/meihua-yishu) | **220** | Python | CC BY-NC-SA 4.0 | 梅花易数（兼测字/十应） | **梅花易数 Skill 标杆**。支持秒级/时辰时间起卦、数字/声音/颜色/方位起卦；通过体用生克 + 卦德双透镜及本/互/变/错/综五卦视野解读；自带实证评测报告，明确反对“五行生克机械打分”，同时兼容 Claude Code、ChatGPT Custom GPT 与 Gemini Gems。 |
+| [muyen/meihua-yishu](https://github.com/muyen/meihua-yishu) | **220** | Python | CC BY-NC-SA 4.0 | 梅花易数（兼测字/十应） | **梅花易数 Skill 参考项目**。支持秒级/时辰时间起卦、数字/声音/颜色/方位起卦；通过体用生克 + 卦德双透镜及本/互/变/错/综五卦视野解读；自带实证评测报告，明确反对“五行生克机械打分”，同时兼容 Claude Code、ChatGPT Custom GPT 与 Gemini Gems。 |
 | [weizeW/mingli-skills](https://github.com/weizeW/mingli-skills) | **114** | Python | 未声明 | 紫微/八字/六爻/印占/奇门 | 面向 Claude Code / LLM Agent 的 5 大术数工程化 Skill 体系。 |
 | [ml8s/liki](https://github.com/ml8s/liki) | **109** | Python | MIT | 八字/紫微/六爻/奇门/风水/择日/起名 | **真值表驱动典范**。`npx skills add ml8s/liki` 安装，对接 MCP Streamable HTTP 引擎；内置 **829 条古籍真值表断言**（893 条件组、1,355 条件行，每条溯源原典）、192 个节气边界三库（`lunar-python`/`sxtwl`/`bazi-calculator`）强一致校验、未知时辰事件考时校准，以及 SHA-256 证据摘要。 |
 | [xuemian168/bazi-skill](https://github.com/xuemian168/bazi-skill) | **84** | Python | Apache-2.0 | 八字/紫微/合婚/择日 | 面向 Codex 与 Claude Code 的八字/紫微 Skill，强调真太阳时校正与查表计算分离。 |
-| [HeiGeAi/HeiGe-SuanMing](https://github.com/HeiGeAi/HeiGe-SuanMing) | **81** | Python | PolyForm NC | 八字/紫微/梅花/六爻/奇门/数字八星 | **可审计推演标杆**。“脚本先算准，方法论再解释”，每条断语强制标注推理链（孤证不立、至少双处佐证）；六爻以京房回归测试钉死、奇门支持拆补/置闰双法；自动输出雅致脱敏 HTML 命书并附“白话翻译框”。 |
+| [HeiGeAi/HeiGe-SuanMing](https://github.com/HeiGeAi/HeiGe-SuanMing) | **81** | Python | PolyForm NC | 八字/紫微/梅花/六爻/奇门/数字八星 | **可审计推演参考项目**。“脚本先算准，方法论再解释”，每条断语强制标注推理链（孤证不立、至少双处佐证）；六爻以京房回归测试钉死、奇门支持拆补/置闰双法；自动输出雅致脱敏 HTML 命书并附“白话翻译框”。 |
 | [shubhaviatiningsih-byte/fortune-liuyao-skill](https://github.com/shubhaviatiningsih-byte/fortune-liuyao-skill) | **79** | Python | Apache-2.0 | **京房纳甲六爻** | **六爻 Skill 教科书范本**。内置 vendored `lunar_python==1.4.8`（支持 `python -S --selfcheck` 零依赖自检）；支持自动/逐次/手动三钱（回显爻值数组防录反）；确定性展开排盘与规则事实（伏神、进退神、空破、应期条件），反对机械打分，支持聊天完整解读 + 独立 HTML 卦盘合并导出。 |
 | [dhicoc/chinese-traditional-wisdom-skill](https://github.com/dhicoc/chinese-traditional-wisdom-skill) | **32** | TypeScript | MIT | 八字/紫微/六爻/梅花/奇门/大六壬/太乙/皇极/风水/五运六气 | **本地优先传统文化咨询 Skill**。含 24 个工作区的纯前端可视化 Dashboard + 32 个本地 CLI 工具 + 30 篇古籍书库 + 6 份确定性 JSON 映射表；严格区分“本地计算事实 / 传统解释 / 现实建议”三层边界。 |
-| [Johnson-Jia/liuyao-divination](https://github.com/Johnson-Jia/liuyao-divination) | **14** | Python | MIT | **京房纳甲六爻** | **模块化典籍 + 古例回归标杆**。`SKILL.md` 搭配 **13 册精细技法 `references/`**（专章辨析暗动 vs 日破、贵≠旺、空墓、化进化退等易错点）；内置 `data/zhouyi.json` 公有领域经文与经典手工验证卦例 `pytest` 测试；支持输出古典卷宗风格 HTML 报告。 |
+| [Johnson-Jia/liuyao-divination](https://github.com/Johnson-Jia/liuyao-divination) | **14** | Python | MIT | **京房纳甲六爻** | **模块化典籍 + 古例回归参考项目**。`SKILL.md` 搭配 **13 册精细技法 `references/`**（专章辨析暗动 vs 日破、贵≠旺、空墓、化进化退等易错点）；内置 `data/zhouyi.json` 公有领域经文与经典手工验证卦例 `pytest` 测试；支持输出古典卷宗风格 HTML 报告。 |
 | [Fyrgo8/meihua-divination-skill](https://github.com/Fyrgo8/meihua-divination-skill) | **8** | Python | 未声明 | 梅花易数 | 面向 Codex 的结构化梅花解卦 Skill，定“九步解卦法”，严守红线：**绝不混用六爻纳甲（六亲/六神/世应）体系**，强调卦义先行、动静定体用、月令结合卦气看旺衰。 |
 | [wuji-labs/hetu-luoshu](https://github.com/wuji-labs/hetu-luoshu) | **4** | Python | MIT | 易经辩证思维（非占卜） | **对照样本**：明确声明“Not divination”，仅将《易经》阴阳变易、叩两端、执两用中转化为复杂系统决策与思维推演 Skill。 |
 | [DENGYUFAN0/qigua-skill](https://github.com/DENGYUFAN0/qigua-skill) | **2** | Python | MIT | 易经起卦决策预演 | Claude Code Skill + DeepSeek API Agent 双模式，使用 Python `secrets` 真随机起卦，明确“排盘归代码、解卦归模型（《梅花易数》+《高岛易断》）、事实定夺”。 |
@@ -91,7 +91,7 @@ Model Context Protocol（MCP）让本地或云端排盘引擎可以直接以标�
 | 仓库名与直链 | Stars | 语言 | 覆盖术数 | 传输协议 | 暴露工具与核心接口特点 |
 | :--- | :---: | :---: | :--- | :--- | :--- |
 | [Brhiza/mingyu](https://github.com/Brhiza/mingyu) | **632** | TypeScript | 48 项全术数 | Streamable HTTP & stdio | **首创 Router / Full 双模式**：`?mode=router` 仅暴露 4 个核心路由工具，相比全量模式节省 **约 97% 上下文 Token**；提供 `repromptToken` 支持基于原盘无损追问。 |
-| [cantian-ai/bazi-mcp](https://github.com/cantian-ai/bazi-mcp) | **436** | TypeScript | 四柱八字 | Streamable HTTP & stdio | **标杆八字 MCP**（脱胎于 GPT Store 热门参天八字 GPT）。核心工具：`getBaziDetail`（公/农历排盘，含 `eightCharProviderSect` 控制早晚子时）、`getSolarTimes`（四柱反推公历时间）、`getChineseCalendar`（干支/节气/黄历转换）。 |
+| [cantian-ai/bazi-mcp](https://github.com/cantian-ai/bazi-mcp) | **436** | TypeScript | 四柱八字 | Streamable HTTP & stdio | **参考项目八字 MCP**（脱胎于 GPT Store 热门参天八字 GPT）。核心工具：`getBaziDetail`（公/农历排盘，含 `eightCharProviderSect` 控制早晚子时）、`getSolarTimes`（四柱反推公历时间）、`getChineseCalendar`（干支/节气/黄历转换）。 |
 | [ml8s/liki](https://github.com/ml8s/liki) | **109** | Python/Remote | 7 大术数 | Streamable HTTP | **计算与解读端点分离**：免费端拆分为 `engine/mcp`（确定性天文排盘）与 `counsel/mcp`（真值表规则匹配），输出附带 SHA-256 摘要。 |
 | [SiwuXue/ziwei-mcp](https://github.com/SiwuXue/ziwei-mcp) | **24** | JavaScript | 紫微斗数 | stdio | 基于 Node.js 的紫微斗数排盘与命理分析 MCP 工具包。 |
 | [zhishengyk/liuyao](https://github.com/zhishengyk/liuyao) | **15** | Python | 六爻 | stdio / 本地工具 | 结合离线排盘与古籍（《卜筮正宗》《增删卜易》）RAG 检索的六爻工具链。 |
@@ -141,7 +141,7 @@ Model Context Protocol（MCP）让本地或云端排盘引擎可以直接以标�
 | **大六壬** | [kentang2017/kinliuren](https://github.com/kentang2017/kinliuren) | **120** | Python | MIT | Python 大六壬四课三传排盘经典库。 |
 | **太乙神数** | [kentang2017/kintaiyi](https://github.com/kentang2017/kintaiyi) | **70** | Python | MIT | Python 太乙神数排盘计算库（与上两项并称“古代三式”开源套件）。 |
 | **六爻纳甲** | [bopo/najia](https://github.com/bopo/najia) | **47** | Python | MIT | 早期经典 Python 纳甲六爻库，逻辑简洁，现广泛作为各大新引擎的**差分验证预言机**；已有 TS 移植版 [TaoracleHQ/najia](https://github.com/TaoracleHQ/najia)。 |
-| **六爻纳甲** | [yaomancy/liuyao-engine](https://github.com/yaomancy/liuyao-engine) | **11** | Python | Apache-2.0 | **高工程质量新标杆**：装卦遵《卜筮正宗》、断法遵《增删卜易》、神煞不进核心；以 CSPRNG 模拟三钱、`sxtwl`+`lunar-python` 双历法校验、`bopo/najia`+`yigram-najia-rules` 大规模 CI 差分测试（覆盖率门槛 90%）。 |
+| **六爻纳甲** | [yaomancy/liuyao-engine](https://github.com/yaomancy/liuyao-engine) | **11** | Python | Apache-2.0 | **高工程质量新参考项目**：装卦遵《卜筮正宗》、断法遵《增删卜易》、神煞不进核心；以 CSPRNG 模拟三钱、`sxtwl`+`lunar-python` 双历法校验、`bopo/najia`+`yigram-najia-rules` 大规模 CI 差分测试（覆盖率门槛 90%）。 |
 | **六爻纳甲** | [suanqiu-oss/liuyao-chart](https://github.com/suanqiu-oss/liuyao-chart) | **0** | Python | Apache-2.0 | 专注定义版本化卦盘 JSON 契约（`liuyao_chart.v1`），纯规则无框架依赖。 |
 | **梅花易数** | [handsomejustin/meihua-yi](https://github.com/handsomejustin/meihua-yi) | **9** | Python | MIT | 零外部依赖梅花易数引擎，支持时间/铜钱起卦，特设 `format_hexagram_text()` 输出 LLM 友好卦盘文本。 |
 
@@ -151,7 +151,7 @@ Model Context Protocol（MCP）让本地或云端排盘引擎可以直接以标�
 | :--- | :---: | :--- | :--- |
 | [dreamhunter2333/chatgpt-tarot-divination](https://github.com/dreamhunter2333/chatgpt-tarot-divination) | **1,022** | Vue.js + FastAPI | 老牌爆款多合集（塔罗/八字/梅花/五格/解梦），流式输出、暗色模式、Docker/Vercel 一键部署；但底层偏薄，是典型“一代 AI 占卜”交互参考。 |
 | [Brhiza/mingyu](https://github.com/Brhiza/mingyu) + [Brhiza/sydf](https://github.com/Brhiza/sydf) | **632** / **20** | TypeScript + Vue 3.5 + PWA + IndexedDB | 浏览器纯本地排盘零上传、10 套原创视觉皮肤、一键复制高质量提示词直达 8 大主流 AI、多体系同屏合参、本地 IndexedDB 5,000 条留档与 JSON 备份恢复。 |
-| [1eakkkk/liuyao-tool](https://github.com/1eakkkk/liuyao-tool)（一念六爻） | **17** | Vite + 原生 ES Modules + Cannon.js | **六爻前端 UX 天花板级参考**！① Cannon.js **3D 物理三钱投掷**（支持一键摇卦/逐爻慢摇/逐爻亲投/手动录入）；② **桌面“左盘右断”双向联动**（悬浮/点击右侧断语中的爻位，左侧卦盘高亮；反向亦然）；③ 本地 18 类硬规则标签，点击直看《增删卜易》核对原句与章节出处；④ 5 套低饱和国风主题色（松烟青绿、曜墨素银、霁蓝靛青、檀木暖棕、绛红朱砂）+ 日夜直切；⑤ URL 无状态分享、高清 PNG 长图、免 Key 提示词导出、本地**卦簿验卦登记**与 PWA 离线安装。 |
+| [1eakkkk/liuyao-tool](https://github.com/1eakkkk/liuyao-tool)（一念六爻） | **17** | Vite + 原生 ES Modules + Cannon.js | **六爻前端 UX 可参考的交互案例**！① Cannon.js **3D 物理三钱投掷**（支持一键摇卦/逐爻慢摇/逐爻亲投/手动录入）；② **桌面“左盘右断”双向联动**（悬浮/点击右侧断语中的爻位，左侧卦盘高亮；反向亦然）；③ 本地 18 类硬规则标签，点击直看《增删卜易》核对原句与章节出处；④ 5 套低饱和国风主题色（松烟青绿、曜墨素银、霁蓝靛青、檀木暖棕、绛红朱砂）+ 日夜直切；⑤ URL 无状态分享、高清 PNG 长图、免 Key 提示词导出、本地**卦簿验卦登记**与 PWA 离线安装。 |
 | [0xfnzero/YiSphere](https://github.com/0xfnzero/YiSphere)（易道） | **17** | Python FastAPI + Web 前端 | 典型“后端确定性排盘 + 结构化注入 DeepSeek/OpenAI 对话解卦”全栈原型。 |
 | [lemonteaau/binary-liuyao](https://github.com/lemonteaau/binary-liuyao)（HEX//64） | **8** | TypeScript Web | 打破老旧排盘网页审美，采用赛博终端极客风，支持 7 种起卦方式与完整伏神神煞，纯前端一键复制给 AI。 |
 | [Algieba-dean/guaguale](https://github.com/Algieba-dean/guaguale)（小卦摊） | **7** | React 18 + TypeScript + TailwindCSS | 现代国风多体系排盘（六爻 + 梅花 + 紫微），支持投币动画与六步链路 AI 结构化解读。 |
@@ -160,7 +160,7 @@ Model Context Protocol（MCP）让本地或云端排盘引擎可以直接以标�
 
 ---
 
-## 五、行业痛点与“伪算命”缺陷深度剖析
+## 五、常见问题与实现风险
 
 综合对 50 个开源项目、社区 Prompt 模板及主流大模型实测表现的调研，市面上大量“AI 算命 / 解卦 Skill”之所以显得虚浮、失真甚至沦为电子安慰剂，根源集中在以下 **八大顽疾**：
 
@@ -208,11 +208,11 @@ Model Context Protocol（MCP）让本地或云端排盘引擎可以直接以标�
 
 ---
 
-## 六、给本项目（Skill + 可执行排盘解卦项目）的架构与差异化设计建议
+## 六、对本项目的实现建议
 
-结合本项目的核心定位（`yijing-divination`：聚焦《易经》正统三大占卜体系——**周易古筮 / 京房纳甲六爻 / 梅花易数**，同时交付**高真实度 AI Agent Skill** 与**支持卦象展示、互动起卦与解卦的可执行项目**），综合吸取 50 个开源项目的工程精华，我们建议采用以下 **“四层零幻觉解耦架构”** 与 **六大差异化打法**：
+结合本项目的核心定位（`yijing-divination`：聚焦《易经》正统三大占卜体系——**周易古筮 / 京房纳甲六爻 / 梅花易数**，同时交付**高真实度 AI Agent Skill** 与**支持卦象展示、互动起卦与解卦的可执行项目**），综合吸取 50 个开源项目的工程精华，我们建议采用以下 **“四层可核验解耦架构”** 与 **六大差异化打法**：
 
-### 6.1 推荐总体架构：四层零幻觉同源架构
+### 6.1 推荐总体架构：四层可核验同源架构
 
 ```mermaid
 flowchart TD
@@ -235,7 +235,7 @@ flowchart TD
 
     subgraph L4["L4 · 传统美学交互前端 + 便携交付层（Web UI / CLI / 可选精简 MCP）"]
         D1["宣纸松烟美学工作台<br/>仪式感起卦舞台 · 本/互/变卦象SVG · 左盘右断双向高亮 · 原典悬浮考据"]
-        D2["离线生态闭环<br/>一键导出零幻觉 AI 解卦 Prompt · 古典卷宗 HTML/长图 · 本地卦簿与验卦复盘"]
+        D2["离线生态闭环<br/>一键导出可核验 AI 解卦 Prompt · 古典卷宗 HTML/长图 · 本地卦簿与验卦复盘"]
     end
 
     L1 --> L2
@@ -250,10 +250,10 @@ flowchart TD
 | 维度 | 市面常见项目的不足 | 本项目的差异化设计与超越点 |
 | :--- | :--- | :--- |
 | **1. 体系聚焦与严格边界** | 要么铺开 48 种术数面面俱到但易学细节稀释，要么只做单一六爻或单一梅花，或把六爻与梅花规则混用 | 深度聚焦**正统易学三大直系脉络（周易古筮大衍筮法 + 京房纳甲六爻 + 梅花易数）**，三大模式共享权威《周易》64 卦语料与历法底座，但在装卦与断法层**严格流派隔离、绝不混派**。 |
-| **2. 经过程序化数学证明的零幻觉底座** | 许多项目硬编码数组缺乏校验，偶发卦辞漏字、错位、六冲/六合漏标或纳甲错误 | 依托本团队独立构建并经过 **100% 自动化不变量校验** 的 4 大静态 JSON 底座（八宫变爻推导校验、世应距离校验、64 卦 384 爻 + 用九用六原文校验、10 卦六冲与 8 卦六合逐爻地支校验），并用 **5 个《增删卜易》/《卜筮正宗》真实古例**做端到端回归测试门禁（对标 `yaomancy/liuyao-engine` 工程水准）。 |
+| **2. 经过程序化数学证明的可核验底座** | 许多项目硬编码数组缺乏校验，偶发卦辞漏字、错位、六冲/六合漏标或纳甲错误 | 依托本团队独立构建并经过 **100% 自动化不变量校验** 的 4 大静态 JSON 底座（八宫变爻推导校验、世应距离校验、64 卦 384 爻 + 用九用六原文校验、10 卦六冲与 8 卦六合逐爻地支校验），并用 **5 个《增删卜易》/《卜筮正宗》真实古例**做端到端回归测试门禁（对标 `yaomancy/liuyao-engine` 工程水准）。 |
 | **3. 真正忠实于古法的起卦数学精度** | 大衍筮法常被错写为等概率甚至搞反老阳/老阴比例；摇卦无仪式感 | 严格模拟大衍筮法五十策三变成爻真实算法（输出每变分策过程，天然满足 `9: 3/16, 8: 7/16, 7: 5/16, 6: 1/16`）与密码学安全随机（CSPRNG）三枚铜钱投掷（`1/8, 3/8, 3/8, 1/8`），兼顾梅花时间/数字/汉字起卦与线下手动录爻（带初爻到上爻二次确认防录反）。 |
 | **4. 吸取头部精华的 `SKILL.md` 工程契约** | 要么只有单薄 Prompt 易鸡汤化，要么强依赖重环境安装 | 融合 `jinchenma94/bazi-skill`（零门槛）、`fortune-liuyao-skill`（规则事实展开 + 事实自检）与 `Johnson-Jia/liuyao-divination`（分册技法 `references/` + 精细辨误）：<br>• **零额外重依赖**：同源 CLI 脚本即开即用，附 `--selfcheck` 自检；<br>• **强制“先算后断”**：引擎不仅输出原始盘面，还输出可核验的“规则事实清单”（用神/原忌仇神、月日旺衰、暗动 vs 日破、进退神、飞伏、空破、应期候选条件），禁止机械打分，引导 LLM 输出有主次、有古籍引文、有现实行动边界的清晰判断；<br>• **原盘锁定**：追问严禁重摇，严守“一事不二占”。 |
-| **5. 东方古籍美学交互与“左盘右断”联动** | 传统排盘网页视觉陈旧拥挤；普通 AI 聊天框无法直观呈现六爻卦象与变卦关系 | 借鉴 `1eakkkk/liuyao-tool` 并升级打造**宣纸/墨韵/朱砂传统美学前端**：<br>• 高精度 SVG 卦画（阳爻 `━━━`、阴爻 `━ ━`、老阳 `○`、老阴 `×` 传统朱笔标记）+ 本卦/互卦/变卦/错综卦对照视图；<br>• 桌面端**“左盘右断”双向联动**（点击右侧解卦理由中的某一爻或规则标签，左侧盘面对应爻位与作用线高亮，并弹出《增删卜易》/《周易》原典出处）；<br>• 兼容**零 API Key 模式**（内置本地结构化规则初断 + 一键复制“零幻觉结构化 AI 解卦 Prompt”粘贴到任意大模型）与**BYOK 流式 AI 深度解卦模式**，同时支持导出独立古典卷宗 HTML/长图与本地卦簿验卦复盘。 |
+| **5. 东方古籍美学交互与“左盘右断”联动** | 传统排盘网页视觉陈旧拥挤；普通 AI 聊天框无法直观呈现六爻卦象与变卦关系 | 借鉴 `1eakkkk/liuyao-tool` 并实现**宣纸/墨韵/朱砂传统美学前端**：<br>• 高精度 SVG 卦画（阳爻 `━━━`、阴爻 `━ ━`、老阳 `○`、老阴 `×` 传统朱笔标记）+ 本卦/互卦/变卦/错综卦对照视图；<br>• 桌面端**“左盘右断”双向联动**（点击右侧解卦理由中的某一爻或规则标签，左侧盘面对应爻位与作用线高亮，并弹出《增删卜易》/《周易》原典出处）；<br>• 兼容**零 API Key 模式**（内置本地结构化规则初断 + 一键复制“可核验结构化 AI 解卦 Prompt”粘贴到任意大模型）与**BYOK 流式 AI 深度解卦模式**，同时支持导出独立古典卷宗 HTML/长图与本地卦簿验卦复盘。 |
 | **6. 理性文化定位与合规伦理内建** | 易被诟病宣扬宿命论或给出危险医疗/投资建议 | 明确遵循传统占卜古礼（诚心、一事一问、不义不占）与现代理性边界：将易学定位为“传统文化研习、象数思维启发与多视角决策复盘框架”，对医疗诊断、法律诉讼、杠杆投资等高风险议题触发审慎提示，结论明确标注推理依据与局限性。 |
 
 ### 6.3 关键落地清单（供后续引擎、Skill 与前端团队直接复用）
@@ -266,7 +266,7 @@ flowchart TD
 
 ## 附录：调研核验核心链接汇总
 
-- **Agent Skills 标杆**：
+- **Agent Skills 参考项目**：
   - [jinchenma94/bazi-skill](https://github.com/jinchenma94/bazi-skill)（4,388★，极简零依赖八字 Skill）
   - [Brhiza/mingyu](https://github.com/Brhiza/mingyu)（632★，48 术数全栈平台 + Skill + Router MCP）
   - [muyen/meihua-yishu](https://github.com/muyen/meihua-yishu)（220★，梅花易数 Skill + 实证评测）
@@ -278,9 +278,9 @@ flowchart TD
   - [dhicoc/chinese-traditional-wisdom-skill](https://github.com/dhicoc/chinese-traditional-wisdom-skill)（32★，本地优先 24 工作区传统文化 Skill）
   - [Johnson-Jia/liuyao-divination](https://github.com/Johnson-Jia/liuyao-divination)（14★，13 册技法手册 + 古例回归测试 + 古典卷宗 HTML）
   - [Fyrgo8/meihua-divination-skill](https://github.com/Fyrgo8/meihua-divination-skill)（8★，不混派九步梅花解卦 Skill）
-- **MCP Server 标杆**：
+- **MCP Server 参考项目**：
   - [cantian-ai/bazi-mcp](https://github.com/cantian-ai/bazi-mcp)（436★）、[SiwuXue/ziwei-mcp](https://github.com/SiwuXue/ziwei-mcp)（24★）、[zhishengyk/liuyao](https://github.com/zhishengyk/liuyao)（15★）、[shunshi-ai/bazi-reader-mcp](https://github.com/shunshi-ai/bazi-reader-mcp)（12★）、[SpenserCai/qimen-rs](https://github.com/SpenserCai/qimen-rs)（11★）、[NortonHuang-SUFE/MCP-Liuyao](https://github.com/NortonHuang-SUFE/MCP-Liuyao)（6★）、[PeterYuen/ziwei-mcp](https://github.com/PeterYuen/ziwei-mcp)（3★）、[ronload/bazi-flex-mcp](https://github.com/ronload/bazi-flex-mcp)（2★）、[wenyili/iching-mcp](https://github.com/wenyili/iching-mcp)（1★）、[shunshi-ai/liuyao-mcp](https://github.com/shunshi-ai/liuyao-mcp)
-- **开源历法与排盘引擎标杆**：
+- **开源历法与排盘引擎参考项目**：
   - [SylarLong/iztro](https://github.com/SylarLong/iztro)（4,534★）、[SylarLong/react-iztro](https://github.com/SylarLong/react-iztro)（537★）、[6tail/lunar-javascript](https://github.com/6tail/lunar-javascript)（1,770★）、[6tail/lunar-python](https://github.com/6tail/lunar-python)（709★）、[6tail/tyme4ts](https://github.com/6tail/tyme4ts)（529★）、[6tail/tyme4py](https://github.com/6tail/tyme4py)（98★）、[6tail/tyme4rs](https://github.com/6tail/tyme4rs)（78★）、[kentang2017/ichingshifa](https://github.com/kentang2017/ichingshifa)（319★）、[yuangu/sxtwl_cpp](https://github.com/yuangu/sxtwl_cpp)（260★）、[kentang2017/kinqimen](https://github.com/kentang2017/kinqimen)（196★）、[kentang2017/kinliuren](https://github.com/kentang2017/kinliuren)（120★）、[kentang2017/kintaiyi](https://github.com/kentang2017/kintaiyi)（70★）、[bopo/najia](https://github.com/bopo/najia)（47★）、[yaomancy/liuyao-engine](https://github.com/yaomancy/liuyao-engine)（11★）、[handsomejustin/meihua-yi](https://github.com/handsomejustin/meihua-yi)（9★）
-- **开源前端/桌面应用标杆**：
+- **开源前端/桌面应用参考项目**：
   - [dreamhunter2333/chatgpt-tarot-divination](https://github.com/dreamhunter2333/chatgpt-tarot-divination)（1,022★）、[1eakkkk/liuyao-tool](https://github.com/1eakkkk/liuyao-tool)（17★）、[0xfnzero/YiSphere](https://github.com/0xfnzero/YiSphere)（17★）、[lemonteaau/binary-liuyao](https://github.com/lemonteaau/binary-liuyao)（8★）、[Algieba-dean/guaguale](https://github.com/Algieba-dean/guaguale)（7★）、[cmdCQ/AI3000](https://github.com/cmdCQ/AI3000)（5★）

@@ -93,7 +93,7 @@
 
 - **设置页**：主题切换、AI 配置入口、按范围导出加密备份或明文 JSON（可选包含 API Key）并导入恢复、运行模式、数据存储与版本信息；登录和账号中心通过顶部账号按钮单独打开。
 - **管理后台**：RBAC、用户审核、邀请码、封禁与强踢会话；操作审计带来源 IP 和 `X-Request-Id`；全站备份自动脱敏。
-- **工程**：主程序没有 npm 依赖；镜像非 root 并带健康探针，Compose 额外启用只读根文件系统、`cap_drop: ALL`；CI 覆盖 Linux / Windows / macOS / Android。
+- **工程**：主程序没有运行时 npm 依赖；镜像以非 root 用户运行并带健康探针，数据写入独立的 `/data` 卷；CI 覆盖 Linux / Windows / macOS / Android。
 
 <details>
 <summary><strong>展开看每项能力的具体实现</strong></summary>
@@ -121,7 +121,7 @@
 <a id="quick-start"></a>
 ## 快速开始
 
-需要 Node.js 24 或更高版本。
+需要 Node.js 24 或更高版本。Docker 镜像已经内置 Node，不需要在宿主机安装 Node。
 
 <table>
   <tr>
@@ -140,7 +140,7 @@
     <td width="50%" valign="top">
       <h3>桌面端</h3>
       <p><code>npm run desktop</code></p>
-      <p>轻量启动器，不需要 Rust。Tauri 2 版见 <a href="docs/usage.md#quick-start">运行方式</a>。</p>
+      <p>轻量启动器，不需要 Rust。Tauri 2 版见 <a href="docs/usage.md#quick-start">快速开始</a>。</p>
     </td>
     <td width="50%" valign="top">
       <h3>离线静态版</h3>
@@ -150,32 +150,19 @@
   </tr>
 </table>
 
-源码运行：
+从源码开始使用：
 
 ```sh
 git clone https://github.com/Stardustll/yijing-divination.git
-cd yijing-divination && npm start
+cd yijing-divination
+npm start
 ```
 
-Compose 默认把端口发布到 `127.0.0.1`，只有本机能访问。按需求在 `.env` 里把 `HOST` 改成 `0.0.0.0` 再重建容器。
+启动后打开 `http://127.0.0.1:3864`，可以直接起卦、查经和保存本机卦录；AI 解卦需要先在设置中添加服务商和 API Key。需要登录、多设备同步或远程访问时，再按[部署说明](docs/usage.md#deployment)配置云端服务。Compose 默认只向本机发布端口；需要局域网访问时，把 `.env` 中的 `HOST` 改为 `0.0.0.0`，然后执行 `docker compose up -d --force-recreate`。
 
-### 环境变量
+环境变量、数据目录、备份方式和同步限制统一写在 [docs/usage.md](docs/usage.md#env)。
 
-Docker 部署常用这几个，其余都有默认值：
-
-| 变量 | 默认值 | 说明 |
-| :--- | :--- | :--- |
-| `HOST` | `127.0.0.1` | Compose 宿主机发布地址；容器内固定监听 `0.0.0.0` |
-| `PORT` | `3864` | Compose 宿主机发布端口；容器内端口固定 `3864` |
-| `YIJING_TRUST_PROXY` | `0` | 在 Nginx / Caddy / Traefik 后面设为 `1`，否则保持 `0` |
-| `YIJING_ADMIN_PASSWORD` | 必填 | 初始管理员密码，至少 12 位；cloud-server 每次启动都会校验，初始化后也别删。本地/桌面不设则不会自动建管理员 |
-| `YIJING_MASTER_KEY` | 自动生成 | 正常不用配；迁移或恢复旧库时临时加到 compose 的 `environment` |
-
-限流、CORS、运行模式等变量见 [docs/usage.md](docs/usage.md#env)。
-
-> 自动生成的主密钥保存在数据库同目录（Docker 为 `/data/.yijing-keyring.key`）；本地和桌面版同样会生成 `.yijing-keyring.key`。备份时要和数据库一起保留，丢了它，已加密的 AI Key 就解不开了。
-
-> 跨端同步会把 AI 配置和 API Key 一起发到服务器，公网部署请务必走 HTTPS。
+> 跨端同步会把 AI 配置和 API Key 一起发到服务器，公网部署请使用 HTTPS。
 
 ---
 
@@ -184,7 +171,7 @@ Docker 部署常用这几个，其余都有默认值：
 
 ```sh
 npm test            # 全部单元与集成测试
-npm run selfcheck   # 15 项历法、概率与古例自检
+npm run selfcheck   # 历法、概率与古例自检
 ```
 
 其他常用脚本：

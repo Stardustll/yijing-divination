@@ -1,6 +1,6 @@
 # Security Policy / 安全策略
 
-项目既可以在本机单用户跑，也可以当作多租户服务部署。下面写清楚鉴权、加密、隔离分别做到什么程度，以及发现漏洞后怎么联系。
+项目既可以在本机单用户运行，也可以作为带账号和同步功能的服务部署。下面记录当前实现的鉴权、加密和数据隔离边界，以及漏洞报告方式。
 
 ---
 
@@ -17,7 +17,7 @@
 
 - 不再使用硬编码的默认管理员密码；未设置 `YIJING_ADMIN_PASSWORD` 的本地/桌面实例不会自动创建管理员。
 - 密码用 `scryptSync` 加每个账号独立的 16 字节随机盐，存储格式 `scrypt$<saltHex>$<derivedHex>`，校验时用 `timingSafeEqual` 做常量时间比较。
-- 注册、改密、管理员建号与重置密码统一要求：至少 8 位，且同时包含字母和数字。
+- 注册、改密、管理员建号与重置密码要求密码至少 8 位，并同时包含字母和数字。云端服务的 `YIJING_ADMIN_PASSWORD` 另要求至少 12 位，用于启动时校验。
 - 登录签发 32 字节随机 Token，通过 `HttpOnly; Path=/; SameSite=Lax` Cookie 或 `Authorization: Bearer` 传递；请求经 HTTPS（含可信代理 `X-Forwarded-Proto: https`）时 Cookie 附加 `Secure`。
 - `sessions` 表只存 Token 的 SHA-256 摘要，不落明文。对外只暴露 `sess_*` 句柄，可以按设备吊销。
 - 禁用账号或重置密码会清空该用户所有会话；后台定时清理过期会话。
@@ -33,7 +33,7 @@
 - 设置页导出的加密备份在浏览器本地用 PBKDF2(SHA-256) 派生密钥 + AES-GCM 加密，密码不落盘；选择明文 JSON 导出时必须先确认泄露风险。
 - 跨端同步首次会全量带上 AI 配置和 API Key，之后只传变更；服务端收到后用主密钥加密入库。列表、默认导出和备份接口返回掩码；显式包含 Key 的账号导出需 Bearer 令牌，桌面本机库导出仅限回环同源。公网服务器强制 HTTPS（本机与内网可用 HTTP），`/api/sync/merge` 只接受 Bearer 令牌并返回 `Cache-Control: no-store`。
 
-## 3. 多租户与 RBAC（`src/db/database.mjs`、`src/server.mjs`）
+## 3. 多租户与 RBAC（`src/db/`、`src/server.mjs`）
 
 - 卦录、验卦、AI 对话、策略版本、优化记录和 AI 配置都带 `owner_id`，查询统一走 `db.forOwner(ownerId)`；跨用户访问一律返回 404。
 - `/api/admin/*` 要求已登录（否则 401）且 `role === 'admin' && status === 'active'`（否则 403）。
@@ -58,7 +58,7 @@
 2. 数据库和 `/data/.yijing-keyring.key` 一起备份。只备份数据库，加密的 AI Key 恢复不了。
 3. 前面挂 Nginx / Caddy / Traefik 终结 TLS，应用只监听 `127.0.0.1`，并设 `YIJING_TRUST_PROXY=1`。
 4. 需要跨域时把 `YIJING_CORS_ORIGINS` 收紧到实际域名。
-5. 用仓库自带的 Dockerfile 和 Compose：非 root 用户、`read_only: true`、`cap_drop: ALL`、`no-new-privileges`，只挂 `/data`。
+5. 使用仓库自带的 Dockerfile 和 Compose。容器以 UID 1001 的非 root 用户运行，只把持久化数据挂载到 `/data`；复用旧卷或 bind mount 前，确认宿主目录允许 UID 1001 写入。
 6. 定期用 `GET /api/admin/backup` 或 `node src/cli.mjs --backup` 归档快照，并检查 `audit_logs` 里的异常登录。
 
 ---
