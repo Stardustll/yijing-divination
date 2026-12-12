@@ -47,7 +47,7 @@
 
 ### 服务端
 
-- AI 密钥加密：`ai_configs.api_key` 用 scrypt 派生密钥加 12 字节随机 IV 做 AES-256-GCM 加密，落盘格式 `enc:v1:<iv>:<tag>:<cipher>`；兼容历史明文记录。
+- AI 密钥加密：`ai_configs.api_key` 用 scrypt 派生密钥加 12 字节随机 IV 做 AES-256-GCM 加密，落盘格式 `enc:v1:<iv>:<tag>:<cipher>`；加解密原语在 `src/server/crypto-vault.mjs`，兼容历史明文记录。
 - 密钥环：首次启动自动生成主密钥，用宿主密钥包装后存入 `system_settings`；支持 `YIJING_MASTER_KEY` 覆盖和指纹校验。
 - 限流：零依赖滑动窗口限流器，认证端点和普通 API 分档，超限返回 429、`Retry-After` 和 `X-RateLimit-*`。
 - 安全头与请求校验：统一注入安全响应头与 `X-Request-Id`；请求体上限 2 MB，畸形 JSON 返回 400；支持 `YIJING_CORS_ORIGINS` 和 `YIJING_TRUST_PROXY`。
