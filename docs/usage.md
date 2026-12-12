@@ -109,11 +109,13 @@ services:
   yijing-divination:
     image: stardustll/yijing-divination:latest
     container_name: yijing-divination
+# 用管理员身份 user: "0:0" 省事，但风险较大，自行斟酌
     user: "1001:1001"
     ports:
-      - "127.0.0.1:3864:3864"
+      - "3864:3864"
     environment:
       YIJING_ADMIN_PASSWORD: "替换成至少 12 位的密码"
+# 使用反向代理将此项改为1
       YIJING_TRUST_PROXY: "0"
     volumes:
       - yijing_data:/data
@@ -127,8 +129,6 @@ docker compose pull
 docker compose up -d
 curl -fsS http://127.0.0.1:3864/api/ready
 ```
-
-`YIJING_ADMIN_PASSWORD` 只在空库首次启动时用来创建管理员；`cloud-server` 模式每次启动都会要求它至少 12 位，但不会重置已有账号密码。本地/桌面模式不设置它时不会自动创建管理员。需要局域网直接访问时把端口改成 `"3864:3864"`，或在外层放反向代理。
 
 容器以 uid 1001 写 `/data`。复用了 root 属主的旧卷或 bind mount 时，先修一次权限，否则会报 `unable to open database file`：
 
@@ -321,40 +321,11 @@ node src/cli.mjs --uninstall-skill claude-code
 5. **容器权限**：仓库镜像默认以 UID 1001 的非 root 用户运行，Compose 只挂载 `/data`。复用旧卷或 bind mount 时，先确认宿主目录允许 UID 1001 写入。需要额外的只读根文件系统、`cap_drop` 或 `no-new-privileges` 时，请在自己的部署文件中单独验证 SQLite 和日志行为。
 6. **审计**：定期看 `audit_logs`，关注高频 `auth.login_failed`；用 `GET /api/admin/backup` 或 `node src/cli.mjs --backup` 归档快照。
 
-### Docker Hub 自动发布
 
-Docker 镜像不会在创建 Release 草稿时推送。只有把 GitHub Release 手动标记为 **published** 后，`docker-publish.yml` 才会启动，构建并推送 `linux/amd64` 和 `linux/arm64` 两个平台的镜像。这里的镜像构建使用发布 tag 对应的源码，并再次校验 tag 与 `package.json` 版本一致。
-
-1. 在 Docker Hub 建仓库 `stardustll/yijing-divination`。Public 仓库可匿名拉取；Private 仓库需要服务器使用只读令牌登录。
-2. 在仓库 **Settings → Secrets and variables → Actions** 添加 Secret `DOCKERHUB_TOKEN`：Docker Hub 账号 `stardustll` 的 Access Token，权限至少需要推送镜像。
-3. 按 [发布规则](release-policy.md) 推送版本 tag 或手动运行 Release 工作流。Release 工作流会先创建草稿；完成[发布验收](acceptance.md)后手动发布该草稿，Docker 工作流才会推送：
-   - 稳定版：`stardustll/yijing-divination:<版本号>` 和 `:latest`；
-   - 预发行版：只推 `:<版本号>`，不更新 `:latest`。
-4. 发布前确认 `package.json` 版本与 Release tag 一致。Docker 工作流会再次校验 `v<版本号>` 与 `package.json`，不一致时直接失败。
-
-服务器直接用上面的单文件 Compose 拉取：
-
-```yaml
-image: stardustll/yijing-divination:latest
-```
-
-```bash
-docker compose pull
-docker compose up -d
-```
-
-推送镜像不会自动更新正在运行的服务器，升级时保留数据卷。使用 `YIJING_MASTER_KEY` 恢复旧库时，确认密钥环记录已写入并完成验证后，再从长期运行配置中移除这个变量；不要在未知原密钥的情况下覆盖已有密钥环。
-
----
-
-<a id="downloads"></a>
 ## 发行包
 
 三个工作流共同完成验证、构建和发布：
 
-- [ci.yml](../.github/workflows/ci.yml)：PR 时 Linux 跑全量测试、Windows/macOS 跑平台子集；推送到 `main` / `master` 时三平台跑全量。另外执行 `selfcheck`、便携 Skill 校验、`web-offline` 构建、Tauri Rust 测试、Android debug 构建，以及相关文件改动时的 Compose 持久化冒烟检查。
-- [release.yml](../.github/workflows/release.yml)：推送与 `package.json` 版本一致的 `v*.*.*` tag，或在 Actions 中选择已有 tag 手动触发。流程会校验 tag、事件提交和远端 tag 指向同一提交，按仓库内置的 SHA-256 校验值下载便携 Node 24，构建各平台安装包和 Android APK，打包便携 Skill，生成 `SHA256SUMS.txt`，最后创建 GitHub Release 草稿。草稿的 Release notes 包含固定的产物与校验说明，并追加 GitHub 根据标签生成的提交/PR 摘要；`CHANGELOG.md` 不会自动合并进去。按[发布验收](acceptance.md)核对后，需要人工把草稿发布为正式 Release。
-- [docker-publish.yml](../.github/workflows/docker-publish.yml)：只监听 `release.published` 事件。正式 Release 发布后，校验 tag 与 `package.json` 版本一致，构建并推送 amd64 + arm64 镜像；稳定版同时更新 `latest`，预发行版不更新 `latest`。
 
 | 平台 | 产物 |
 | :--- | :--- |
