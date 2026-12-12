@@ -1236,7 +1236,7 @@ export function formatStrategyParamVal(val) {
 }
 
 /**
- * 根据实时网络态、`/api/health` 探针延迟、限流倒计时与待同步条数更新侧栏底部状态胶囊与用户中心顶部实时同步状态。
+ * 根据实时网络态、`/api/health` 探针结果、限流倒计时与待同步条数更新设置状态徽标、侧栏胶囊和用户中心同步状态。
  * @returns {void}
  */
 export function updateConnectionStatusUi() {
@@ -1246,6 +1246,15 @@ export function updateConnectionStatusUi() {
   const liveBadgeEl = document.getElementById('account-live-sync-badge');
   const liveDotEl = document.getElementById('account-live-sync-dot');
   const liveTextEl = document.getElementById('account-live-sync-text');
+  const settingsRuntimeLabel = document.getElementById('settings-runtime-label');
+  if (settingsRuntimeLabel) {
+    const isProbing = state.connection.online && state.connection.latencyMs === null;
+    settingsRuntimeLabel.textContent = state.connection.serverHealthy ? '在线' : (isProbing ? '检测中' : '离线');
+    settingsRuntimeLabel.classList.toggle('tone-good', state.connection.serverHealthy);
+    settingsRuntimeLabel.classList.toggle('tone-warn', isProbing);
+    settingsRuntimeLabel.classList.toggle('tone-danger', !state.connection.serverHealthy && !isProbing);
+    settingsRuntimeLabel.classList.toggle('tone-info', false);
+  }
   if (!cardEl || !dotEl || !textEl) return;
 
   const conn = state.connection;
@@ -1427,19 +1436,21 @@ export function scheduleAutoSync(reason = 'mutation', delayMs = 1200) {
  */
 export async function runHealthProbe({ silent = true, autoSyncOnRecover = false } = {}) {
   const prevHealthy = state.connection.serverHealthy;
-  const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
-  state.connection.online = onlineNow;
+  const onlineHint = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  state.connection.online = onlineHint;
 
   const canReachServer = state.backendAvailable || Boolean(state.cloudServerUrl) || /^https?:$/i.test(window.location.protocol);
-  if (!onlineNow || !canReachServer) {
+  if (!canReachServer) {
     state.connection.serverHealthy = false;
     updateConnectionStatusUi();
-    if (!silent) showToast(onlineNow ? '当前为纯单机离线本机暂存模式' : '当前处于离线状态，所有记录自动暂存于本机');
+    if (!silent) showToast('当前为纯单机离线本机暂存模式');
     return { ok: false, latencyMs: 0 };
   }
 
+  // Android WebView may report navigator.onLine=false despite successful requests to its configured server.
   const base = state.backendAvailable ? '' : state.cloudServerUrl;
   const res = await probeServerHealth(base);
+  state.connection.online = onlineHint || res.ok;
   state.connection.serverHealthy = res.ok;
   state.connection.latencyMs = res.ok ? res.latencyMs : 0;
   if (res.ok && res.data) {
@@ -2394,8 +2405,12 @@ export function renderAccountOverviewPanel() {
  */
 export function renderClientServerSettings() {
   const settings = state.clientServer;
-  document.getElementById('client-server-settings').classList.toggle('is-hidden', !settings.editable);
-  if (!settings.editable) return;
+  const disclosure = document.getElementById('client-server-settings');
+  disclosure.classList.toggle('is-hidden', !settings.editable);
+  if (!settings.editable) {
+    disclosure.open = false;
+    return;
+  }
   document.getElementById('client-server-current').textContent = settings.serverUrl || '未配置（离线使用）';
   document.getElementById('client-server-default').textContent = settings.defaultServerUrl || '未预置服务器';
   document.getElementById('client-server-source').textContent = settings.usesDefault ? '发行默认' : '自定义';
@@ -5477,11 +5492,7 @@ function renderSettingsView() {
       : '<span class="box-hint">还没有配置外部模型。未配置时使用本地规则推演，不会上传任何数据。</span>';
   }
 
-  const runtimeLabel = document.getElementById('settings-runtime-label');
-  if (runtimeLabel) {
-    const labels = { 'web-server': '本机服务', desktop: '桌面端', 'local-app': '本地应用', 'cloud-server': '云端服务', offline: '离线' };
-    runtimeLabel.textContent = labels[state.runtimeMode] || state.runtimeMode;
-  }
+  updateConnectionStatusUi();
 
   const dataSummary = document.getElementById('settings-data-summary');
   if (dataSummary) {
@@ -5663,10 +5674,7 @@ export async function initApp() {
     runHealthProbe({ silent: true, autoSyncOnRecover: true });
   });
   window.addEventListener('offline', () => {
-    state.connection.online = false;
-    state.connection.serverHealthy = false;
-    updateConnectionStatusUi();
-    showToast('网络已断开，已自动切入本机暂存保护');
+    runHealthProbe({ silent: true });
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
