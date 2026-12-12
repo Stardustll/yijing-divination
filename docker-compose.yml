@@ -1,15 +1,4 @@
 services:
-  init-data:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: stardustll/yijing-divination:latest
-    user: "0:0"
-    entrypoint: ["chown", "-R", "1001:1001", "/data"]
-    volumes:
-      - yijing_data:/data
-    restart: "no"
-
   yijing-divination:
     build:
       context: .
@@ -17,9 +6,6 @@ services:
     image: stardustll/yijing-divination:latest
     container_name: yijing-divination
     restart: unless-stopped
-    depends_on:
-      init-data:
-        condition: service_completed_successfully
     ports:
       - "${HOST:-127.0.0.1}:${PORT:-3864}:3864"
     environment:
