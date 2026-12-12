@@ -76,14 +76,6 @@ npm run build:offline     # 纯静态离线版，输出到 dist/web-offline/
 
 `npm start` 默认使用仓库根目录下的 `data/yijing.db`。可以用 `YIJING_DB_PATH` 或 `--db` 指定其他 SQLite 文件；如果设置了相对路径，它相对于当前工作目录解析。
 
-Windows PowerShell 如果运行 `npm start` 时出现 `StandardOutputEncoding is only supported when standard output is redirected`，使用 `npm.cmd` 绕过 PowerShell 的 `npm.ps1` 包装器：
-
-```powershell
-npm.cmd start
-```
-
-服务器会在当前终端前台运行，日志显示在该终端，按 `Ctrl+C` 停止。不要用 `Start-Process` 或 `start` 命令启动。
-
 常用参数：
 
 ```bash
