@@ -125,10 +125,10 @@ test('门禁1A：AES-256-GCM 静态密钥加密（YIJING_MASTER_KEY）、篡改�
   assert.throws(() => decryptSecret(tampered, masterKey), '密文被篡改时 GCM 认证标签必须校验失败');
   assert.throws(() => decryptSecret(cipherA, 'wrong-master-key-0000'), '错误主密钥必须解密失败');
 
-  // 2. 未设置 YIJING_MASTER_KEY 时写入历史明文记录（向后兼容模式）
+  // 2. 显式关闭密钥环时写入历史明文记录（向后兼容模式）
   delete process.env.YIJING_MASTER_KEY;
   const legacyPlain = 'sk-legacy-plaintext-key-11223344';
-  const dbLegacy = createDatabase(dbPath);
+  const dbLegacy = createDatabase(dbPath, { keyring: false });
   const legacySaved = dbLegacy.upsertAiConfig({
     name: '历史明文配置',
     provider: 'openai',
@@ -142,7 +142,7 @@ test('门禁1A：AES-256-GCM 静态密钥加密（YIJING_MASTER_KEY）、篡改�
   const rawInspect1 = new DatabaseSync(dbPath);
   const rawLegacyRow = rawInspect1.prepare('SELECT api_key FROM ai_configs WHERE id = ?').get(legacySaved.id);
   rawInspect1.close();
-  assert.equal(rawLegacyRow.api_key, legacyPlain, '未配置主密钥时保持明文落盘以兼容本机轻量场景');
+  assert.equal(rawLegacyRow.api_key, legacyPlain, '显式关闭密钥环时保持明文落盘以兼容本机轻量场景');
 
   // 3. 启用 YIJING_MASTER_KEY 后写入新配置，直查 SQLite 绝无明文，同时无缝兼容旧明文记录
   process.env.YIJING_MASTER_KEY = masterKey;
@@ -602,7 +602,7 @@ test('门禁1E：企业级部署配置文件与开源合规文档完备性校验
     { rel: 'deploy/nginx.conf.example', mustInclude: ['proxy_buffering', 'off;', '/api/ai/interpret', 'Strict-Transport-Security', 'client_max_body_size 2m'] },
     { rel: 'LICENSE', mustInclude: ['MIT License', 'Permission is hereby granted, free of charge'] },
     { rel: 'SECURITY.md', mustInclude: ['AES-256-GCM', 'YIJING_MASTER_KEY', 'scrypt', 'audit_logs', '429'] },
-    { rel: 'CHANGELOG.md', mustInclude: ['[1.0.0]', 'crypto-vault.mjs', 'rate-limiter.mjs', 'audit_logs'] },
+    { rel: 'CHANGELOG.md', mustInclude: ['[0.0.4]', 'crypto-vault.mjs', 'rate-limiter.mjs', 'audit_logs'] },
     { rel: 'CONTRIBUTING.md', mustInclude: ['npm test', 'npm run selfcheck', 'JSDoc', 'backdrop-filter', 'window.confirm'] }
   ];
 

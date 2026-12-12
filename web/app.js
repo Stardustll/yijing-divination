@@ -585,6 +585,12 @@ function validatePasswordStrength(password) {
   return '';
 }
 
+/**
+ * 将 AI 返回的 Markdown 渲染为受控 HTML：先整体转义，再处理行内样式、列表、引用与代码块。
+ *
+ * @param {string} rawMarkdown 原始 Markdown 文本
+ * @returns {string} 可直接写入容器的安全 HTML
+ */
 export function renderSafeMarkdown(rawMarkdown) {
   const escaped = escapeHtml(rawMarkdown || '').replace(/\r\n?/g, '\n');
   const formatInline = (text) => text

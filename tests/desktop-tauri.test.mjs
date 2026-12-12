@@ -362,7 +362,7 @@ test('门禁3A：CI/CD 流水线、根脚本、.gitignore 与前端原生菜单�
     'windows-2025',
     'macos-15',
     'node packaging/tauri/scripts/prepare-assets.mjs',
-    'cargo +1.100.1 check --locked --manifest-path packaging/tauri/src-tauri/Cargo.toml'
+    'cargo +1.100.1 test --locked --manifest-path packaging/tauri/src-tauri/Cargo.toml'
   ]) {
     assert.ok(ciYml.includes(token), `ci.yml 缺少必需步骤/配置：${token}`);
   }
