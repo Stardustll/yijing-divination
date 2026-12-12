@@ -54,10 +54,19 @@ export { getDefaultDbPath, maskApiKey };
 export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
   const targetPath = dbPath || getDefaultDbPath();
   if (targetPath !== ':memory:') {
-    mkdirSync(dirname(resolve(targetPath)), { recursive: true });
+    try {
+      mkdirSync(dirname(resolve(targetPath)), { recursive: true });
+    } catch (err) {
+      throw new Error(`数据库目录不可写：${dirname(resolve(targetPath))}（${err.code || err.message}）。Docker 部署请确认 /data 卷已挂载且对 uid 1001 可写。`);
+    }
   }
 
-  const sqlite = new DatabaseSync(targetPath);
+  let sqlite;
+  try {
+    sqlite = new DatabaseSync(targetPath);
+  } catch (err) {
+    throw new Error(`无法打开数据库 ${targetPath}（${err.message}）。Docker 部署请确认 /data 卷已挂载并以 uid 1001 可写；bind mount 需先 chown -R 1001:1001。`);
+  }
   let closed = false;
   let lastTimestampMs = 0;
 

@@ -100,10 +100,21 @@ docker compose up -d --force-recreate
 
 ```yaml
 services:
+  init-data:
+    image: stardustll/yijing-divination:latest
+    user: "0:0"
+    entrypoint: ["chown", "-R", "1001:1001", "/data"]
+    volumes:
+      - yijing_data:/data
+    restart: "no"
+
   yijing-divination:
     image: stardustll/yijing-divination:latest
     container_name: yijing-divination
     restart: unless-stopped
+    depends_on:
+      init-data:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:3864:3864"
     environment:
@@ -144,6 +155,10 @@ curl -fsS http://127.0.0.1:3864/api/ready
 `YIJING_ADMIN_PASSWORD` 只在空库首次启动时用来创建管理员，之后不要从环境里删掉，每次启动都会校验。需要局域网直接访问时把端口改成 `"3864:3864"`，或在外层放反向代理。
 
 AI 主密钥不需要手填：首次启动自动生成，用宿主密钥包装后存入数据库，宿主密钥在 `/data/.yijing-keyring.key`。
+
+> [!IMPORTANT]
+> 容器以 uid 1001 运行。上面的 `init-data` 会在主服务启动前把 `/data` 卷改成 `1001:1001`，首次部署和旧卷都能直接起。如果日志仍然出现 `unable to open database file`，检查三件事：compose 有没有挂 `yijing_data:/data`（只开 `read_only` 不挂卷一定失败）、bind mount 的宿主机目录是否执行过 `sudo chown -R 1001:1001 <目录>`、旧命名卷是否残留 root 属主。
+>
 
 > [!TIP]
 > HTTPS 反代参考 [deploy/nginx.conf.example](../deploy/nginx.conf.example)。里面已经给 `POST /api/ai/interpret` 配好 `proxy_buffering off`、`gzip off`、`X-Accel-Buffering: no`，否则 AI 的 SSE 流会被缓冲成一次性输出。
