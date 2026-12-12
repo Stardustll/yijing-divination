@@ -1,7 +1,7 @@
 {
   "name": "易道卷宗 · 正统易学排盘与典籍研习台",
   "short_name": "易道卷宗",
-  "description": "正统京房纳甲六爻、梅花易数与周易古筮排盘、典籍研习、卦簿验卦与云同步工作台",
+  "description": "京房纳甲六爻、梅花易数与周易古筮排盘解卦",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
