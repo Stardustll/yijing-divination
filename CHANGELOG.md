@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+### 修复
+
+- Tauri 资源准备脚本只在图标字节变化时才写入 `src-tauri/icons/`，避免每次 `desktop:tauri` 启动都触发文件监听重建、重启应用并撞上 WebView2 用户目录占用（`0x800700AA`）。
+
 ### 文档
 
 - 对齐 README、使用与部署、发布规则、验收、安全策略和贡献指南的描述，补充 Release 草稿、自动生成的 GitHub 更新摘要，以及正式发布后触发 Docker 镜像推送的流程。

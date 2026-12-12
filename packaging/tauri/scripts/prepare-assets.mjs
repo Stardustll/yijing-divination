@@ -257,6 +257,19 @@ export function encodeIcns(blocks) {
 }
 
 /**
+ * 仅在字节内容变化时写入文件，避免无意义的 mtime 变化触发 Tauri dev 重建。
+ *
+ * @param {string} filePath 目标文件路径
+ * @param {Buffer|string} data 待写入内容
+ * @returns {void}
+ */
+function writeIfChanged(filePath, data) {
+  const next = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  if (existsSync(filePath) && readFileSync(filePath).equals(next)) return;
+  writeFileSync(filePath, next);
+}
+
+/**
  * 准备 Tauri 2 构建所需的全部静态图标、宣纸加载过渡页、后端应用资源包与可选便携 Node 24 运行时。
  *
  * @param {object} [options] 可选配置（默认解析命令行 --node-dir、--cloud-url、--preserve-staged 与对应环境变量）
@@ -295,15 +308,15 @@ export function prepareTauriAssets(options = {}) {
     pngBySize.set(s, encodePng(s, s, renderSealRgba(s)));
   }
 
-  writeFileSync(join(ICONS_DIR, '32x32.png'), pngBySize.get(32));
-  writeFileSync(join(ICONS_DIR, '128x128.png'), pngBySize.get(128));
-  writeFileSync(join(ICONS_DIR, '128x128@2x.png'), pngBySize.get(256));
-  writeFileSync(join(ICONS_DIR, 'icon.png'), pngBySize.get(512));
-  writeFileSync(
+  writeIfChanged(join(ICONS_DIR, '32x32.png'), pngBySize.get(32));
+  writeIfChanged(join(ICONS_DIR, '128x128.png'), pngBySize.get(128));
+  writeIfChanged(join(ICONS_DIR, '128x128@2x.png'), pngBySize.get(256));
+  writeIfChanged(join(ICONS_DIR, 'icon.png'), pngBySize.get(512));
+  writeIfChanged(
     join(ICONS_DIR, 'icon.ico'),
     encodeIco([16, 32, 48, 64, 128, 256].map((size) => ({ size, png: pngBySize.get(size) })))
   );
-  writeFileSync(
+  writeIfChanged(
     join(ICONS_DIR, 'icon.icns'),
     encodeIcns([
       { ostype: 'icp4', png: pngBySize.get(16) },
