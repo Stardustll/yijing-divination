@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: yijing-divination:latest
+    image: stardustll/yijing-divination:latest
     container_name: yijing-divination
     restart: unless-stopped
     ports:

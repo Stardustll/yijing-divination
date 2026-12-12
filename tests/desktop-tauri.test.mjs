@@ -388,7 +388,7 @@ test('门禁3A：CI/CD 流水线、根脚本、.gitignore 与前端原生菜单�
   const dockerPublishYml = readFileSync(join(PROJECT_ROOT, '.github', 'workflows', 'docker-publish.yml'), 'utf8');
   for (const token of [
     'types: [published]',
-    'DOCKERHUB_USERNAME',
+    'username: stardustll',
     'DOCKERHUB_TOKEN',
     'yijing-divination:',
     'platforms: linux/amd64,linux/arm64',

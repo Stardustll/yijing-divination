@@ -28,18 +28,16 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ github.event.release.prerelease }}
-          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
         run: |
           set -euo pipefail
-          : "${DOCKERHUB_USERNAME:?Set the GitHub Actions variable DOCKERHUB_USERNAME}"
           package_version="$(node -p "require('./package.json').version")"
           if [[ "$RELEASE_TAG" != "v$package_version" ]]; then
             printf 'Release tag %s does not match package.json version %s\n' "$RELEASE_TAG" "$package_version" >&2
             exit 1
           fi
 
-          version_tag="$DOCKERHUB_USERNAME/yijing-divination:$package_version"
-          latest_tag="$DOCKERHUB_USERNAME/yijing-divination:latest"
+          version_tag="stardustll/yijing-divination:$package_version"
+          latest_tag="stardustll/yijing-divination:latest"
           {
             printf 'version=%s\n' "$package_version"
             printf 'tags<<EOF\n'
@@ -59,7 +57,7 @@ jobs:
       - name: Log in to Docker Hub
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.6.0
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: stardustll
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push image
