@@ -530,15 +530,15 @@ jobs:
 
             | 平台与架构 | 发行产物文件名 | 说明 |
             | :--- | :--- | :--- |
-            | **Windows x64（安装版）** | `yijing-divination-v${{ needs.verify.outputs.version }}-win-x64-setup.exe` | Tauri 2 NSIS 安装包（简体中文/英文），复用系统 WebView2，开箱即用 |
-            | **Windows x64（MSI）** | `yijing-divination-v${{ needs.verify.outputs.version }}-win-x64.msi` | Tauri 2 Windows Installer（MSI），适合静默/批量分发 |
-            | **macOS Apple Silicon** | `yijing-divination-v${{ needs.verify.outputs.version }}-macos-arm64.dmg` | Tauri 2 原生 DMG 镜像，复用系统 WKWebView，安装前请核对 macOS 签名、公证及 Gatekeeper 验收结果 |
-            | **macOS Intel (x64)** | `yijing-divination-v${{ needs.verify.outputs.version }}-macos-x64.dmg` | Tauri 2 Intel 原生 DMG 镜像，复用系统 WKWebView |
-            | **Linux x64（便携镜像）** | `yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.AppImage` | 赋予可执行权限（`chmod +x`）即可运行，复用系统 WebKitGTK 4.1 |
-            | **Linux x64（Debian/Ubuntu）** | `yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.deb` | 标准 `.deb` 安装包（`sudo apt install ./yijing-divination-*.deb`） |
-            | **Android（ARM / 通用）** | `yijing-divination-v${{ needs.verify.outputs.version }}-android.apk` | 原生 WebView 离线应用，IndexedDB 本地保存，支持登录自建服务器双向同步 |
-            | **独立便携 Agent Skill** | `yijing-divination-skill-v${{ needs.verify.outputs.version }}.zip` | 零外部依赖，适配 Antigravity / Claude Code / Codex / Cursor / OpenClaw / Windsurf / Cline |
-            | **SHA-256 校验清单** | `SHA256SUMS.txt` | 全部发行产物的统一完整性校验文件 |
+            | **Windows x64（安装版）** | [`yijing-divination-v${{ needs.verify.outputs.version }}-win-x64-setup.exe`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-win-x64-setup.exe) | Tauri 2 NSIS 安装包（简体中文/英文），复用系统 WebView2，开箱即用 |
+            | **Windows x64（MSI）** | [`yijing-divination-v${{ needs.verify.outputs.version }}-win-x64.msi`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-win-x64.msi) | Tauri 2 Windows Installer（MSI），适合静默/批量分发 |
+            | **macOS Apple Silicon** | [`yijing-divination-v${{ needs.verify.outputs.version }}-macos-arm64.dmg`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-macos-arm64.dmg) | Tauri 2 原生 DMG 镜像，复用系统 WKWebView，安装前请核对 macOS 签名、公证及 Gatekeeper 验收结果 |
+            | **macOS Intel (x64)** | [`yijing-divination-v${{ needs.verify.outputs.version }}-macos-x64.dmg`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-macos-x64.dmg) | Tauri 2 Intel 原生 DMG 镜像，复用系统 WKWebView |
+            | **Linux x64（便携镜像）** | [`yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.AppImage`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.AppImage) | 赋予可执行权限（`chmod +x`）即可运行，复用系统 WebKitGTK 4.1 |
+            | **Linux x64（Debian/Ubuntu）** | [`yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.deb`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.deb) | 标准 `.deb` 安装包（`sudo apt install ./yijing-divination-*.deb`） |
+            | **Android（ARM / 通用）** | [`yijing-divination-v${{ needs.verify.outputs.version }}-android.apk`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-android.apk) | 原生 WebView 离线应用，IndexedDB 本地保存，支持登录自建服务器双向同步 |
+            | **独立便携 Agent Skill** | [`yijing-divination-skill-v${{ needs.verify.outputs.version }}.zip`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-skill-v${{ needs.verify.outputs.version }}.zip) | 零外部依赖，适配 Antigravity / Claude Code / Codex / Cursor / OpenClaw / Windsurf / Cline |
+            | **SHA-256 校验清单** | [`SHA256SUMS.txt`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/SHA256SUMS.txt) | 全部发行产物的统一完整性校验文件 |
 
             ### 完整性校验方法
             ```bash
