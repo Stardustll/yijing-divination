@@ -29,6 +29,7 @@ const LOCAL_REMOTE_APP_COMMANDS: &[&str] = &[
     "desktop_window_start_drag",
     "desktop_window_state",
     "desktop_open_data_dir",
+    "desktop_open_url",
 ];
 
 struct SidecarHandle {
@@ -582,6 +583,49 @@ fn desktop_open_data_dir(state: tauri::State<'_, DataDirState>) -> Result<String
     Ok(state.0.to_string_lossy().into_owned())
 }
 
+/// 桌面端只允许打开项目 GitHub 地址，避免把任意 URL 交给系统协议处理器。
+const OPEN_URL_ALLOWED_PREFIX: &str = "https://github.com/Stardustll/yijing-divination";
+
+#[tauri::command]
+fn desktop_open_url(url: String) -> Result<(), String> {
+    let target = url.trim();
+    let relative = target
+        .strip_prefix(OPEN_URL_ALLOWED_PREFIX)
+        .ok_or_else(|| "只允许打开项目 GitHub 地址".to_string())?;
+    let allowed_relative = relative.is_empty()
+        || relative.starts_with('/')
+        || relative.starts_with('#')
+        || relative.starts_with('?');
+    if !allowed_relative {
+        return Err("只允许打开项目 GitHub 地址".to_string());
+    }
+    if target.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("链接包含非法字符".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", target])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn allow_local_remote_app_commands(authority: &mut tauri::ipc::RuntimeAuthority) {
     let pattern: tauri::utils::url::UrlPattern = "http://(127\\.0\\.0\\.1|localhost):*"
         .parse()
@@ -765,7 +809,8 @@ pub fn run() {
             desktop_window_toggle_pin,
             desktop_window_start_drag,
             desktop_window_state,
-            desktop_open_data_dir
+            desktop_open_data_dir,
+            desktop_open_url
         ])
         .setup(|app| {
             let db_path = match std::env::var("YIJING_DB_PATH") {

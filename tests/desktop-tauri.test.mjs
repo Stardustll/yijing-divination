@@ -152,10 +152,14 @@ test('门禁1A：Tauri 2 工程静态契约、v2 Schema 与 Rust 源码严谨审
     'child.kill()',
     'child.wait()',
     'YIJING_READY=',
-    'window.navigate('
+    'window.navigate(',
+    'desktop_open_url',
+    'url.dll,FileProtocolHandler'
   ]) {
     assert.ok(libRs.includes(requiredToken), `lib.rs 缺少必需逻辑标识：${requiredToken}`);
   }
+  assert.match(libRs, /"desktop_open_url",/, '远程回环页面必须允许调用 desktop_open_url');
+  assert.match(libRs, /fn desktop_open_url\(url: String\)/, '桌面外链命令必须校验入参');
   assert.doesNotMatch(libRs, /window\.eval\(&script\)/, 'Tauri v2 WebviewWindow::eval 接受 impl Into<String>，禁止传 &String 触发 E0277');
   assert.match(libRs, /pub fn run\(\)[\s\S]*?let mut context = tauri::generate_context!\(\);/, '生产入口必须保留默认 Context，正常嵌入 macOS Info.plist');
   assert.match(libRs, /fn remote_loopback_acl_allows_window_and_custom_commands\(\)[\s\S]*?tauri::generate_context!\(\s*test\s*=\s*true\s*\)/, 'ACL 测试必须使用 test = true，避免 macOS 重复嵌入 _EMBED_INFO_PLIST');

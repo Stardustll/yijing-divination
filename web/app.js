@@ -46,7 +46,7 @@ const VIEW_META = {
   library: { title: '六十四卦典籍', sub: '《周易》本经十翼 · 八宫世应 · 静态纳甲' },
   ledger: { title: '卦簿与验卦', sub: '历史卦录归档 · 结构化验卦复盘' },
   strategy: { title: '策略演进', sub: '验卦洞察 · 手动微调 · 提案搜索撤回' },
-  settings: { title: '设置', sub: '外观 · AI 配置 · 数据 · 关于' },
+  settings: { title: '设置', sub: '外观 · AI 配置 · 数据 · 关于 · 开源' },
   admin: { title: '管理后台', sub: '多用户治理 · 数据稽核 · 选定样本定向决策更新' }
 };
 
@@ -5508,6 +5508,24 @@ function renderSettingsView() {
 }
 
 /**
+ * 打开设置页开源声明里的项目链接：桌面端交给受限原生命令用系统浏览器打开，普通浏览器保留 target="_blank"。
+ * @param {MouseEvent} event 链接点击事件。
+ * @returns {Promise<void>}
+ */
+async function handleOpenSourceLink(event) {
+  const link = event.target.closest('[data-open-source-link]');
+  if (!link) return;
+  const isDesktop = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__?.core?.invoke);
+  if (!isDesktop) return;
+  event.preventDefault();
+  try {
+    await invokeTauriCommand('desktop_open_url', { url: link.href });
+  } catch (err) {
+    showToast(`打开链接失败：${err.message}`);
+  }
+}
+
+/**
  * 启动前端应用：恢复主题与侧栏折叠态、初始化 Tauri 无边框窗口控制、绑定全部视图与抽屉交互并拉取 /api/meta。
  * @returns {Promise<void>}
  */
@@ -5742,6 +5760,7 @@ export async function initApp() {
   };
   aiScopeInput.addEventListener('change', syncBackupKeyToggle);
   syncBackupKeyToggle();
+  document.getElementById('settings-open-source').addEventListener('click', handleOpenSourceLink);
   document.getElementById('active-chart-pill').addEventListener('click', () => switchView('workbench'));
   document.getElementById('btn-go-cast').addEventListener('click', () => switchView('cast'));
   document.getElementById('btn-recast').addEventListener('click', () => switchView('cast'));
