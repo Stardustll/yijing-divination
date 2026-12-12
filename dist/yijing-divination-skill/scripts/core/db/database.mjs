@@ -565,10 +565,10 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     };
   };
 
-  const listAiConfigs = (ownerId = DEFAULT_OWNER) => {
+  const listAiConfigs = (ownerId = DEFAULT_OWNER, { includeSecret = false } = {}) => {
     const owner = ownerId || DEFAULT_OWNER;
     const rows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(owner);
-    return rows.map((r) => formatAiConfigRow(r, false));
+    return rows.map((r) => formatAiConfigRow(r, Boolean(includeSecret)));
   };
 
   const listAiConfigsForUser = (ownerId = DEFAULT_OWNER) => [
@@ -1613,17 +1613,21 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       sqlite.prepare('SELECT name, updated_at, deleted_at FROM ai_configs WHERE owner_id = ?').all(owner)
         .map((row) => [row.name, row])
     );
+    let hasActiveAiConfig = Boolean(sqlite.prepare(
+      'SELECT 1 AS ok FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1'
+    ).get(owner));
     for (const cfg of Array.isArray(src.aiConfigs) ? src.aiConfigs : []) {
       const name = String(cfg?.name || '').trim();
       const provider = String(cfg?.provider || '').trim();
       if (!name || !provider) continue;
       const incomingUpdatedAt = cfg.updatedAt || cfg.updated_at || '';
       const local = existingAiConfigs.get(name);
+      if (local?.deleted_at) continue;
       if (local && incomingUpdatedAt && String(local.updated_at || '') > String(incomingUpdatedAt)) continue;
-      if (local && local.deleted_at && (!incomingUpdatedAt || String(incomingUpdatedAt) <= String(local.updated_at || ''))) continue;
-      // 备份里的 apiKey 是掩码或空值，upsertAiConfig 会保留本机已有密钥；
-      // 不传 isActive，避免空 Key 配置抢占并停用本机现有激活模型
-      upsertAiConfig({
+      // 本机已有激活配置时不动激活选择；空库恢复则沿用备份里标记的激活项，而不是按数组顺序
+      const shouldActivate = !hasActiveAiConfig && cfg.isActive === true;
+      // 备份里的 apiKey 是掩码或空值，upsertAiConfig 会保留本机已有密钥
+      const payload = {
         name,
         provider,
         baseUrl: cfg.baseUrl ?? cfg.base_url ?? '',
@@ -1631,7 +1635,11 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
         model: cfg.model ?? '',
         contextWindow: cfg.contextWindow ?? cfg.context_window,
         reasoningEffort: cfg.reasoningEffort ?? cfg.reasoning_effort
-      }, owner);
+      };
+      if (shouldActivate) payload.isActive = true;
+      else if (!local) payload.isActive = false;
+      upsertAiConfig(payload, owner);
+      if (shouldActivate) hasActiveAiConfig = true;
       if (incomingUpdatedAt) {
         sqlite.prepare('UPDATE ai_configs SET updated_at = ? WHERE owner_id = ? AND name = ?')
           .run(String(incomingUpdatedAt), owner, name);
@@ -2657,7 +2665,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     return { items: rows.map(formatAuditLogRow), total };
   };
 
-  const exportAccountBundle = (ownerId = DEFAULT_OWNER) => {
+  const exportAccountBundle = (ownerId = DEFAULT_OWNER, { includeKeys = false } = {}) => {
     const owner = ownerId || DEFAULT_OWNER;
     const readingRows = sqlite.prepare(`
       SELECT * FROM readings
@@ -2704,7 +2712,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       };
     });
 
-    const aiConfigs = listAiConfigs(owner);
+    const aiConfigs = listAiConfigs(owner, { includeSecret: includeKeys });
 
     return {
       exportedAt: new Date().toISOString(),

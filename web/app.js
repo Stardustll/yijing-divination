@@ -34,6 +34,7 @@ import {
 import { createStrategyController } from './strategy-view.js';
 import { createAdminController } from './admin-view.js';
 import { resolveClientServerSettings, saveClientServerOverride, validateClientServerUrl } from './client-server.mjs';
+import { decryptBackup, encryptBackup, isEncryptedBackup } from './backup-crypto.js';
 
 const LEGACY_LEDGER_STORAGE_KEY = 'yijing_divination_ledger_v1';
 const THEME_STORAGE_KEY = 'yijing_divination_theme_v1';
@@ -2958,16 +2959,28 @@ export async function handleProfileUpdate(evt) {
 }
 
 /**
- * 导入并安全合并个人 JSON 备份数据（按运行态对接账号导入、桌面本机库导入或 IndexedDB 整包合并，自动忽略明文密码/密钥）。
+ * 导入个人备份（加密备份先提示密码解密；按运行态对接账号导入、桌面本机库导入或 IndexedDB 整包合并，忽略备份里的明文密码字段）。
  * @param {File} file - 用户选择的 JSON 备份文件。
  * @returns {Promise<void>}
  */
 export async function handleImportAccountData(file) {
   if (!file) return;
   try {
-    const parsed = JSON.parse(await file.text());
+    const raw = JSON.parse(await file.text());
+    let parsed = raw;
+    if (isEncryptedBackup(raw)) {
+      const promptRes = await showAppPrompt({
+        title: '输入备份密码',
+        message: '这个备份文件已加密，需要输入导出时设置的密码。',
+        confirmText: '解密并导入',
+        input: { label: '备份密码', placeholder: '输入备份密码', type: 'password', required: true }
+      });
+      if (!promptRes.confirmed) return;
+      parsed = await decryptBackup(raw, promptRes.value);
+    }
     const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
-    if (getActiveUser() && (state.backendAvailable || base) && state.connection.online && (state.storagePrefs.token || !state.backendAvailable)) {
+    const isDesktopRuntime = state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app';
+    if (getActiveUser() && (state.backendAvailable || base) && state.connection.online && (!isDesktopRuntime || state.storagePrefs.token)) {
       if (Array.isArray(parsed)) {
         // 旧版/兼容格式：纯卦录数组走批量导入，账号导入接口只认 bundle
         const res = await apiJson(`${base}/api/readings/import`, { items: parsed }, 'POST', { token: state.storagePrefs.token });
@@ -2983,7 +2996,7 @@ export async function handleImportAccountData(file) {
         renderAccountOverviewPanel();
       }
       scheduleAutoSync('account-import');
-    } else if (!isBrowserStorageMode() && state.backendAvailable) {
+    } else if (isDesktopRuntime && state.backendAvailable) {
       // 桌面端未登录：导入写本机 SQLite，而不是空的浏览器暂存
       if (Array.isArray(parsed)) {
         const res = await apiJson('/api/readings/import', { items: parsed }, 'POST', {});
@@ -2994,19 +3007,27 @@ export async function handleImportAccountData(file) {
         showToast(`导入合并成功：卦录 ${imp.readings ?? 0} 条 / 验卦 ${imp.verifications ?? 0} 条 / 解卦 ${imp.interpretations ?? 0} 条 / AI 配置 ${imp.aiConfigs ?? 0} 条`);
       }
       if (getActiveUser()) scheduleAutoSync('account-import');
-    } else {
+    } else if (isBrowserStorageMode() || getActiveUser()) {
       const isBundle = parsed && !Array.isArray(parsed)
         && ['readings', 'verifications', 'interpretations', 'strategies', 'aiConfigs'].some((key) => Array.isArray(parsed[key]));
       if (isBundle) {
-        // 完整备份恢复：五类数据按更新时间合并，掩码 Key 不覆盖本机已有密钥
-        const res = await state.localClient.applyRemoteSyncChanges(parsed, { persistApiKeys: false });
+        // 完整备份恢复：五类数据按更新时间合并，备份含明文 Key 时一并写入，掩码 Key 保留本机已有值
+        const res = await state.localClient.applyRemoteSyncChanges(parsed, { persistApiKeys: true, activateFirstAiConfig: true, skipDeletedAiConfigs: true });
         showToast(`已恢复至本机：合并 ${res.pulled ?? 0} 条记录`);
       } else {
         const items = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.readings) ? parsed.readings : []);
         const res = await state.localClient.importReadings(items);
         showToast(`已导入至本机暂存：${res.imported ?? 0} 条`);
       }
-      if (getActiveUser()) scheduleAutoSync('account-import');
+      if (getActiveUser()) {
+        // 写入本机镜像后标记待同步，恢复连接时再推到云端
+        if (state.backendAvailable) {
+          state.storagePrefs = saveStoragePrefs({ pendingSyncCount: Number(state.storagePrefs.pendingSyncCount || 0) + 1 });
+        }
+        scheduleAutoSync('account-import');
+      }
+    } else {
+      throw new Error('当前无法连接服务端，请恢复网络后重试');
     }
     state.aiConfigsLoaded = false;
     await loadAiConfigs().catch(() => {});
@@ -3328,25 +3349,85 @@ export async function handleRevokeOtherSessions() {
   }
 }
 
+const BACKUP_SCOPE_KEYS = ['readings', 'verifications', 'interpretations', 'strategies', 'aiConfigs'];
+
 /**
- * 导出当前账号或本机全部数据（已登录调 `GET /api/account/export`；桌面端未登录调本机数据库导出；浏览器离线导出 IndexedDB 脱敏备份）。
+ * 按所选范围导出个人数据（已登录调 `GET /api/account/export`；桌面端未登录调本机数据库导出；浏览器离线导出 IndexedDB 备份）。
+ * @param {object} [options] - 导出参数。
+ * @param {string[]} [options.scopes] - 需要包含的数据类别键，默认全部。
+ * @param {boolean} [options.includeKeys] - 是否在备份中包含明文 API Key。
+ * @param {'encrypted'|'plain'} [options.format] - 导出格式，默认加密备份。
  * @returns {Promise<void>}
  */
-export async function handleExportAccountData() {
+export async function handleExportAccountData(options = {}) {
+  const scopes = (Array.isArray(options.scopes) ? options.scopes : BACKUP_SCOPE_KEYS).filter((key) => BACKUP_SCOPE_KEYS.includes(key));
+  if (!scopes.length) {
+    showToast('请至少选择一个导出范围');
+    return;
+  }
+  if ((scopes.includes('verifications') || scopes.includes('interpretations')) && !scopes.includes('readings')) {
+    showToast('验卦和 AI 解卦需要连同卦录一起导出');
+    return;
+  }
+  // Key 只属于 AI 配置，未勾选 AI 配置时不请求明文，避免无意义地把密钥带进响应
+  const wantKeys = Boolean(options.includeKeys) && scopes.includes('aiConfigs');
+  const format = options.format === 'plain' ? 'plain' : 'encrypted';
+  if (format === 'encrypted' && !globalThis.crypto?.subtle) {
+    showToast('当前环境不支持加密导出（需要 HTTPS 或本机地址），请在设置中改用明文 JSON');
+    return;
+  }
+  let password = '';
+  if (format === 'plain') {
+    const confirmed = await openConfirmDialog({
+      title: wantKeys ? '导出明文备份（含 API Key）' : '导出明文备份',
+      message: wantKeys
+        ? '备份文件是明文 JSON，任何人都能直接读出全部卦录与 API Key。'
+        : '备份文件是明文 JSON，任何人都能直接读取其中内容。',
+      detail: '明文备份只适合临时迁移到可信设备；建议改用加密备份。',
+      confirmText: '仍然导出明文',
+      danger: true
+    });
+    if (!confirmed) return;
+  } else {
+    const first = await showAppPrompt({
+      title: '设置备份密码',
+      message: '导出文件会用这个密码加密，导入时需要输入同一密码。',
+      detail: '密码不会保存在文件里，忘记后无法恢复备份内容。',
+      confirmText: '下一步',
+      input: { label: '备份密码', placeholder: '至少 8 位', type: 'password', required: true, minLength: 8 }
+    });
+    if (!first.confirmed) return;
+    const second = await showAppPrompt({
+      title: '确认备份密码',
+      message: '再次输入同一密码，避免导出后发现记错。',
+      confirmText: '确认导出',
+      input: { label: '再次输入密码', placeholder: '重复输入备份密码', type: 'password', required: true, minLength: 8 }
+    });
+    if (!second.confirmed) return;
+    if (first.value !== second.value) {
+      showToast('两次输入的备份密码不一致');
+      return;
+    }
+    password = first.value;
+  }
+
   const activeUser = getActiveUser();
   const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
   const dateTag = new Date().toISOString().slice(0, 10);
+  const keyQuery = wantKeys ? '?includeKeys=1' : '';
+  const isDesktopRuntime = state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app';
 
   try {
-    let jsonText = '';
-    let sourceLabel = '本机完整备份';
+    let bundle = null;
+    let sourceLabel = '本机';
 
-    if (activeUser && (state.backendAvailable || base) && state.connection.online && (state.storagePrefs.token || !state.backendAvailable)) {
+    if (activeUser && (state.backendAvailable || base) && state.connection.online && (!isDesktopRuntime || state.storagePrefs.token)) {
+      if (wantKeys && !state.storagePrefs.token) throw new Error('导出明文 API Key 需要登录令牌，请重新登录');
       const headers = { Accept: 'application/json' };
-      if (state.storagePrefs.token && !state.serverSyncState?.connected && new URL(base || window.location.origin).origin === new URL(state.storagePrefs.accountServer || window.location.origin).origin) {
+      if (state.storagePrefs.token && (wantKeys || (!state.serverSyncState?.connected && new URL(base || window.location.origin).origin === new URL(state.storagePrefs.accountServer || window.location.origin).origin))) {
         headers.Authorization = `Bearer ${state.storagePrefs.token}`;
       }
-      const res = await fetch(`${base}/api/account/export`, {
+      const res = await fetch(`${base}/api/account/export${keyQuery}`, {
         method: 'GET',
         headers,
         credentials: base ? 'omit' : 'same-origin'
@@ -3364,30 +3445,43 @@ export async function handleExportAccountData() {
       if (!(res.headers.get('content-type') || '').includes('application/json')) {
         throw new Error('账号数据导出返回了非 JSON 响应');
       }
-      jsonText = await res.text();
-      sourceLabel = '云端账号全量备份';
-    } else if (!isBrowserStorageMode() && state.backendAvailable) {
+      bundle = JSON.parse(await res.text());
+      sourceLabel = '云端账号';
+    } else if (isDesktopRuntime && state.backendAvailable) {
       // 桌面端未登录：数据在本机 SQLite，不能退回空的 IndexedDB 快照
-      const res = await fetch('/api/account/local-export', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+      const res = await fetch(`/api/account/local-export${keyQuery}`, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
       if (!res.ok) throw new Error(`本机数据库导出失败（HTTP ${res.status}）`);
-      jsonText = await res.text();
-      sourceLabel = '本机数据库全量备份';
+      bundle = JSON.parse(await res.text());
+      sourceLabel = '本机数据库';
     }
 
-    if (!jsonText) {
-      const bundle = await state.localClient.exportAccountBundle();
-      jsonText = JSON.stringify(bundle, null, 2);
-      sourceLabel = '本机完整脱敏备份';
+    if (!bundle) {
+      // 登录后离线时账号数据可能暂存在本机镜像里，仍需可导出
+      bundle = await state.localClient.exportAccountBundle({ includeKeys: wantKeys });
+      sourceLabel = '本机';
     }
+
+    const picked = { ...bundle };
+    for (const key of BACKUP_SCOPE_KEYS) {
+      if (!scopes.includes(key)) delete picked[key];
+    }
+    // 账号身份字段与恢复无关，导出时一并去掉，避免按范围导出仍带出邮箱/用户名
+    delete picked.user;
+    delete picked.ownerId;
+    const encrypted = format === 'encrypted';
+    const jsonText = JSON.stringify(encrypted ? await encryptBackup(picked, password) : picked, null, 2);
+    const fileSuffix = encrypted ? '-加密' : (wantKeys ? '-含Key' : '');
 
     const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `易道卷宗-个人数据备份-${dateTag}.json`;
+    link.download = `易道卷宗-个人数据备份-${dateTag}${fileSuffix}.json`;
     link.click();
     URL.revokeObjectURL(url);
-    showToast(`已导出${sourceLabel} JSON（密钥已脱敏）`);
+    showToast(encrypted
+      ? `已导出${sourceLabel}加密备份`
+      : `已导出${sourceLabel}明文备份（${wantKeys ? '含 API Key' : '密钥已脱敏'}）`);
   } catch (err) {
     showToast(`导出个人数据失败：${err.message}`);
   }
@@ -5385,8 +5479,7 @@ function renderSettingsView() {
 
   const dataSummary = document.getElementById('settings-data-summary');
   if (dataSummary) {
-    dataSummary.innerHTML = `<div class="settings-kv"><span>数据存储</span><strong>${escapeHtml(getStorageLabel())}</strong></div>`
-      + '<div class="settings-kv"><span>备份范围</span><strong>卦录 · 验卦 · AI 解卦 · 策略 · AI 配置</strong></div>';
+    dataSummary.innerHTML = `<div class="settings-kv"><span>数据存储</span><strong>${escapeHtml(getStorageLabel())}</strong></div>`;
   }
 
   const about = document.getElementById('settings-about-body');
@@ -5463,8 +5556,8 @@ export async function initApp() {
   document.querySelectorAll('[data-account-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchAccountTab(btn.dataset.accountTab));
   });
-  document.getElementById('btn-account-export-data').addEventListener('click', handleExportAccountData);
-  document.getElementById('btn-guest-export-data').addEventListener('click', handleExportAccountData);
+  document.getElementById('btn-account-export-data').addEventListener('click', () => handleExportAccountData());
+  document.getElementById('btn-guest-export-data').addEventListener('click', () => handleExportAccountData());
   const accImportInput = document.getElementById('account-import-file');
   document.getElementById('btn-account-import-data').addEventListener('click', () => accImportInput.click());
   accImportInput.addEventListener('change', async () => {
@@ -5609,7 +5702,16 @@ export async function initApp() {
     btn.addEventListener('click', () => applyThemePreference(btn.dataset.themeChoice));
   });
   document.getElementById('settings-ai-open').addEventListener('click', () => openAiDrawer());
-  document.getElementById('btn-settings-export-data').addEventListener('click', () => handleExportAccountData());
+  document.getElementById('btn-settings-export-data').addEventListener('click', () => {
+    const scopes = [...document.querySelectorAll('[data-backup-scope]')]
+      .filter((input) => input.checked)
+      .map((input) => input.dataset.backupScope);
+    handleExportAccountData({
+      scopes,
+      includeKeys: document.getElementById('settings-backup-include-keys').checked,
+      format: document.getElementById('settings-backup-format').value
+    });
+  });
   const settingsImportFile = document.getElementById('settings-import-file');
   document.getElementById('btn-settings-import-data').addEventListener('click', () => settingsImportFile.click());
   settingsImportFile.addEventListener('change', async () => {
@@ -5617,6 +5719,15 @@ export async function initApp() {
     settingsImportFile.value = '';
     if (file) await handleImportAccountData(file);
   });
+  // API Key 只随 AI 配置走：未勾选 AI 配置时禁用 Key 开关，避免静默忽略
+  const aiScopeInput = document.querySelector('[data-backup-scope="aiConfigs"]');
+  const backupKeyToggle = document.getElementById('settings-backup-include-keys');
+  const syncBackupKeyToggle = () => {
+    backupKeyToggle.disabled = !aiScopeInput.checked;
+    if (!aiScopeInput.checked) backupKeyToggle.checked = false;
+  };
+  aiScopeInput.addEventListener('change', syncBackupKeyToggle);
+  syncBackupKeyToggle();
   document.getElementById('active-chart-pill').addEventListener('click', () => switchView('workbench'));
   document.getElementById('btn-go-cast').addEventListener('click', () => switchView('cast'));
   document.getElementById('btn-recast').addEventListener('click', () => switchView('cast'));
@@ -6044,6 +6155,14 @@ export async function initApp() {
   });
 
   document.getElementById('btn-ledger-export').addEventListener('click', async () => {
+    const confirmed = await openConfirmDialog({
+      title: '导出明文卦簿 JSON',
+      message: '导出文件是明文，任何拿到文件的人都能读取占问与断语。',
+      detail: '需要加密备份时请到设置页使用「数据」卡片。',
+      confirmText: '仍然导出',
+      danger: true
+    });
+    if (!confirmed) return;
     try {
       const fullList = await Promise.all(
         state.readings.map((r) => (

@@ -915,17 +915,29 @@ export function createAppServer(options = {}) {
           replyJson(401, { error: '请先登录账号' });
           return;
         }
-        const bundle = db.exportAccountBundle(authUser.id);
+        const includeKeys = url.searchParams.get('includeKeys') === '1';
+        if (includeKeys) {
+          // 明文 Key 只允许显式 Bearer 令牌读取，避免同机跨端口页面借 Cookie 跨源读取
+          const bearerMatch = String(req.headers.authorization || '').match(/^Bearer\s+(\S+)$/i);
+          const bearer = bearerMatch ? bearerMatch[1] : '';
+          const bearerUser = bearer ? db.getSessionUser(bearer) : null;
+          if (!bearerUser || bearerUser.id !== authUser.id) {
+            replyJson(403, { error: '导出明文 API Key 必须使用 Bearer 令牌认证' });
+            return;
+          }
+        }
+        const bundle = db.exportAccountBundle(authUser.id, { includeKeys });
         const safeName = String(authUser.username || authUser.id).replace(/[^a-zA-Z0-9._-]/g, '_');
         const dateStamp = new Date().toISOString().slice(0, 10);
         writeAudit({
           action: 'account.export',
           targetType: 'user',
           targetId: authUser.id,
-          detail: { readings: bundle.readings.length, strategies: bundle.strategies.length }
+          detail: { readings: bundle.readings.length, strategies: bundle.strategies.length, includeKeys }
         });
         replyJson(200, bundle, {
-          'Content-Disposition': `attachment; filename="yijing-account-${safeName}-${dateStamp}.json"`
+          'Content-Disposition': `attachment; filename="yijing-account-${safeName}-${dateStamp}.json"`,
+          'Cache-Control': 'no-store'
         });
         return;
       }
@@ -947,7 +959,8 @@ export function createAppServer(options = {}) {
       }
       // 桌面端本地库免登录备份：云端模式必须走带鉴权的 /api/account/export|import
       if (method === 'GET' && pathname === '/api/account/local-export' && runtimeMode !== 'cloud-server') {
-        replyJson(200, db.exportAccountBundle(ownerId), { 'Cache-Control': 'no-store' });
+        const includeKeys = url.searchParams.get('includeKeys') === '1';
+        replyJson(200, db.exportAccountBundle(ownerId, { includeKeys }), { 'Cache-Control': 'no-store' });
         return;
       }
       if (method === 'POST' && pathname === '/api/account/local-import' && runtimeMode !== 'cloud-server') {

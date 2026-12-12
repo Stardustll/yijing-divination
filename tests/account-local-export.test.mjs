@@ -57,4 +57,29 @@ test('桌面端未登录：本地库导出/导入端点读写 SQLite 且结构�
   assert.equal(imported.ok, true);
   assert.equal(typeof imported.imported, 'object');
   assert.equal(typeof imported.imported.aiConfigs, 'number');
+
+  // 默认导出脱敏，includeKeys=1 才带明文；导入后能原样恢复
+  const key = 'sk-local-backup-test';
+  const cfgRes = await fetch(`${app.baseUrl}/api/ai/configs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: '备份测试配置', provider: 'custom', baseUrl: 'https://example.invalid/v1', apiKey: key, model: 'test-model' })
+  });
+  assert.equal(cfgRes.status, 200);
+
+  const maskedExport = await (await fetch(`${app.baseUrl}/api/account/local-export`)).json();
+  assert.notEqual(maskedExport.aiConfigs[0].apiKey, key, '默认导出必须脱敏');
+  assert.match(maskedExport.aiConfigs[0].apiKey, /\*\*\*\*/);
+
+  const plainExport = await (await fetch(`${app.baseUrl}/api/account/local-export?includeKeys=1`)).json();
+  assert.equal(plainExport.aiConfigs[0].apiKey, key, 'includeKeys=1 应返回明文 Key');
+
+  const restoreRes = await fetch(`${app.baseUrl}/api/account/local-import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(plainExport)
+  });
+  assert.equal(restoreRes.status, 200);
+  const restored = await (await fetch(`${app.baseUrl}/api/account/local-export?includeKeys=1`)).json();
+  assert.equal(restored.aiConfigs[0].apiKey, key, '含 Key 的备份导入后应可直接使用');
 });

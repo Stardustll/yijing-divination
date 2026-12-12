@@ -963,7 +963,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     };
   };
 
-  const applyRemoteSyncChanges = async (changes = {}, { strategyDeployment = null, persistApiKeys = true, forceKeys = null } = {}) => {
+  const applyRemoteSyncChanges = async (changes = {}, { strategyDeployment = null, persistApiKeys = true, forceKeys = null, activateFirstAiConfig = false, skipDeletedAiConfigs = false } = {}) => {
     const forced = (entity, key) => Array.isArray(forceKeys?.[entity]) && forceKeys[entity].map(String).includes(String(key));
     let pulled = 0;
 
@@ -1124,10 +1124,12 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
 
     const existingCfgs = await getAll('aiConfigs');
     const cfgByName = new Map(existingCfgs.map((c) => [c.name, c]));
+    let hasActiveCfg = existingCfgs.some((c) => c.isActive && !c.deletedAt);
     const incomingCfgs = Array.isArray(changes.aiConfigs) ? changes.aiConfigs : [];
     for (const c of incomingCfgs) {
       if (!c.name) continue;
       const local = cfgByName.get(c.name);
+      if (skipDeletedAiConfigs && local?.deletedAt) continue;
       const rUpd = c.updatedAt || c.updated_at || '';
       const lUpd = local?.updatedAt || '';
       if (!local || forced('aiConfigs', c.name) || String(rUpd) >= String(lUpd)) {
@@ -1136,6 +1138,9 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
         const key = persistApiKeys && incomingKey && !incomingKey.includes('****')
           ? incomingKey
           : (local?.apiKey || '');
+        // 恢复备份时若本机没有激活配置，沿用备份里标记的激活项；日常同步不改变激活选择
+        const shouldActivate = activateFirstAiConfig && !hasActiveCfg && c.isActive === true;
+        if (shouldActivate) hasActiveCfg = true;
         const rec = {
           ...(local ? { id: local.id } : {}),
           name: c.name,
@@ -1145,7 +1150,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
           model: c.model || '',
           contextWindow: Number(c.contextWindow || c.context_window || 1048576),
           reasoningEffort: c.reasoningEffort || c.reasoning_effort || 'auto',
-          isActive: local ? Boolean(local.isActive) : false,
+          isActive: local ? (shouldActivate || Boolean(local.isActive)) : shouldActivate,
           createdAt: c.createdAt || c.created_at || local?.createdAt || new Date().toISOString(),
           updatedAt: rUpd || new Date().toISOString(),
           deletedAt: c.deletedAt ?? c.deleted_at ?? null
@@ -1159,7 +1164,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     return { pulled };
   };
 
-  const exportAccountBundle = async () => {
+  const exportAccountBundle = async ({ includeKeys = false } = {}) => {
     const [readings, verifications, interpretations, strategies, aiConfigs] = await Promise.all([
       getAll('readings'),
       getAll('verifications'),
@@ -1183,7 +1188,7 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
         strategyVersion: versionById.get(Number(it.strategyVersionId)) ?? null
       })),
       strategies: strategies.sort((a, b) => Number(a.version) - Number(b.version)),
-      aiConfigs: aiConfigs.filter((c) => !c.deletedAt).map((c) => formatAiConfig(c, false))
+      aiConfigs: aiConfigs.filter((c) => !c.deletedAt).map((c) => formatAiConfig(c, includeKeys))
     };
   };
 

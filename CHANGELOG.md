@@ -8,7 +8,7 @@
 
 ### 新增
 
-- 设置页新增「数据」卡片：导出全部数据与导入备份 JSON，复用账号中心同一套脱敏导出和合并逻辑。新增 `/api/account/local-export` 与 `/api/account/local-import`（仅桌面/本地运行版的回环同源请求可用），桌面端未登录时读写本机 SQLite 而不是空的浏览器暂存；离线 PWA 导入改为整包合并五类数据。备份补齐策略版本号，`importAccountBundle` 按更新时间合并并保留备份内时间戳、同时恢复 AI 配置（掩码 Key 保留本机值，不抢占激活状态、不复活已删除配置）。
+- 设置页新增「数据」卡片：可勾选导出范围（卦录 / 验卦 / AI 解卦 / 策略 / AI 配置）并选择是否包含明文 API Key，导出加密备份或明文 JSON、导入时自动识别并解密。加密备份用 PBKDF2(SHA-256) + AES-GCM，密码只由用户持有；选择明文格式时先弹出泄露风险确认。账号导出明文 Key 时强制 Bearer 令牌并返回 no-store，审计日志记录是否包含 Key。新增 `/api/account/local-export` 与 `/api/account/local-import`（仅桌面/本地运行版的回环同源请求可用），桌面端未登录时读写本机 SQLite 而不是空的浏览器暂存；离线 PWA 导入改为整包合并五类数据。备份补齐策略版本号，`importAccountBundle` 按更新时间合并并保留备份内时间戳、同时恢复 AI 配置（含 Key 时写入并加密，掩码 Key 保留本机值；本机已有激活配置时不改动，空库恢复沿用备份标记的激活项；不复活已删除配置）。
 - 策略提案检索与撤回：`GET /api/strategy/optimizations` 和 `/api/admin/strategy/optimizations` 支持按关键词、状态、来源、下发范围筛选，离线 IndexedDB 侧能力对齐；新增 `POST /api/strategy/optimizations/:id/rollback`，个人可撤回已生效提案。管理员回退保持原子性，版本漂移时返回 409 和冲突清单。
 - 手动策略微调：新增 `web/strategy-editor.js`，覆盖 `STRATEGY_BOUNDS` 全部参数，实时计算字段级 Diff，碰到古法约束直接拦截。个人端和管理后台都可以「保存并生效」或「生成待审提案」，新增 `POST /api/strategy/manual`、`POST /api/admin/strategy/manual`。
 - CLI：新增 `--strategy-tune`、`--proposals`（支持 `--search` / `--status` / `--source` / `--limit`）和 `--proposal-rollback`。
