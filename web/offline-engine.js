@@ -61,24 +61,25 @@ export const DEFAULT_STRATEGY_CONFIG = {
 
 export const OFFLINE_AI_PRESETS = {
   contextWindows: [
-    { id: '1m', label: '1M', tokens: 1048576, note: '超长上下文（Gemini / GPT-4.1+ / Qwen-Long 等）' },
+    { id: '1m', label: '1M', tokens: 1048576, note: '超长上下文（DeepSeek / Gemini / GPT-4.1+ / Qwen-Long 等）' },
     { id: '512k', label: '512K', tokens: 524288, note: '长文档与全量历史验卦参考' },
     { id: '256k', label: '256K', tokens: 262144, note: '高容量主流旗舰档位' },
-    { id: '128k', label: '128K', tokens: 131072, note: '标准现代主流档位（DeepSeek / Kimi / GLM 等）' },
+    { id: '128k', label: '128K', tokens: 131072, note: '标准现代主流档位（Kimi / GLM / 通义千问 等）' },
     { id: '64k', label: '64K', tokens: 65536, note: '轻量高速或中小型模型' },
     { id: '32k', label: '32K', tokens: 32768, note: '本地 Ollama / 紧凑窗口' }
   ],
   reasoningEfforts: [
-    { id: 'auto', label: '自动', note: '遵循模型默认推理策略' },
-    { id: 'low', label: '轻度', note: '快速响应、简洁直断' },
-    { id: 'medium', label: '均衡', note: '兼顾速度与卦理推演深度' },
-    { id: 'high', label: '深度', note: '充分推演动变、飞伏与应期' },
-    { id: 'off', label: '关闭', note: '禁用扩展思考、直出结果' }
+    { id: 'auto', label: 'auto', note: '跟随服务商默认思考策略，不额外下发参数' },
+    { id: 'off', label: 'off', note: '关闭深度思考直出结果（DeepSeek 下发 thinking.disabled，Gemini 用最低 128 预算）' },
+    { id: 'low', label: 'low', note: '快速响应、简洁直断' },
+    { id: 'medium', label: 'medium', note: '均衡推理；DeepSeek 按官方映射下发 high' },
+    { id: 'high', label: 'high', note: '充分推演动变、飞伏与应期' },
+    { id: 'max', label: 'max', note: '最深度思考（DeepSeek 原样透传；Gemini 用最高预算；其余 OpenAI 兼容端点降为 high）' }
   ]
 };
 
 export const OFFLINE_PROVIDER_PRESETS = [
-  { id: 'deepseek', name: 'DeepSeek', provider: 'deepseek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-reasoner', recommendedModels: ['deepseek-reasoner', 'deepseek-chat'], defaultContextWindow: 131072, defaultReasoningEffort: 'auto', requiresApiKey: true },
+  { id: 'deepseek', name: 'DeepSeek', provider: 'deepseek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-flash', recommendedModels: ['deepseek-flash', 'deepseek-v4-pro'], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto', requiresApiKey: true },
   { id: 'openai', name: 'OpenAI', provider: 'openai', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5', recommendedModels: ['gpt-5', 'gpt-4.1', 'o4-mini'], defaultContextWindow: 1048576, defaultReasoningEffort: 'medium', requiresApiKey: true },
   { id: 'gemini', name: 'Google Gemini', provider: 'gemini', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'gemini-2.5-pro', recommendedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'], defaultContextWindow: 1048576, defaultReasoningEffort: 'medium', requiresApiKey: true },
   { id: 'anthropic', name: 'Anthropic Claude', provider: 'anthropic', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-5', recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-1'], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto', requiresApiKey: true },
@@ -212,7 +213,8 @@ const ELEMENT_MONTHS = {
 const SEASON_RESIDUAL_ELEMENT = { 辰: '木', 未: '火', 戌: '金', 丑: '水' };
 const ALL_LIUQIN = ['父母', '兄弟', '官鬼', '妻财', '子孙'];
 const FORBIDDEN_GUIDELINE_RE = /(篡改|改写|虚构).*(卦辞|爻辞|纳甲|世应|概率|节气)|(梅花).*(混入|加入|使用).*(六亲|六神|世应|纳甲)/;
-const GEMINI_THINKING_BUDGET = { off: 0, low: 1024, medium: 4096, high: 16384 };
+const GEMINI_THINKING_BUDGET = { off: 128, low: 1024, medium: 4096, high: 16384, max: 24576 };
+const BROWSER_REASONING_EFFORTS = new Set(['auto', 'off', 'low', 'medium', 'high', 'max']);
 
 const DEG2RAD = Math.PI / 180;
 const MS_PER_DAY = 86400000;
@@ -1899,7 +1901,9 @@ export async function streamBrowserDirectAi(aiConfig, chart, strategyProfile, {
   const preset = OFFLINE_PROVIDER_PRESETS.find((p) => p.id === aiConfig.provider) || OFFLINE_PROVIDER_PRESETS[OFFLINE_PROVIDER_PRESETS.length - 1];
   const protocol = aiConfig.protocol || preset.protocol || 'openai';
   const cleanBase = String(aiConfig.baseUrl || preset.baseUrl || '').replace(/\/+$/, '');
-  const effort = aiConfig.reasoningEffort || 'auto';
+  const effortRaw = String(aiConfig.reasoningEffort || '').trim().toLowerCase();
+  const effort = BROWSER_REASONING_EFFORTS.has(effortRaw) ? effortRaw : (preset.defaultReasoningEffort || 'auto');
+  const providerId = aiConfig.provider || preset.provider;
 
   const systemPrompt = `你是精通中国传统易学文献的严谨研究者，严守流派隔离与一事不二占（原盘 ${chart.chartId}），策略版本 v${strategyProfile?.version ?? 1}，严禁篡改排盘事实。`;
   const messages = [{ role: 'user', content: chart.aiPrompt }];
@@ -1934,14 +1938,35 @@ export async function streamBrowserDirectAi(aiConfig, chart, strategyProfile, {
     url = /\/chat\/completions$/.test(cleanBase) ? cleanBase : `${cleanBase}/chat/completions`;
     if (aiConfig.apiKey) headers.Authorization = `Bearer ${aiConfig.apiKey}`;
     body = { model: aiConfig.model, messages: [{ role: 'system', content: systemPrompt }, ...messages], stream: true };
-    if (effort === 'low' || effort === 'medium' || effort === 'high') body.reasoning_effort = effort;
+    if (effort !== 'auto') {
+      if (providerId === 'deepseek') {
+        body.thinking = { type: effort === 'off' ? 'disabled' : 'enabled' };
+        if (effort !== 'off') body.reasoning_effort = effort === 'medium' ? 'high' : effort;
+      } else if (effort !== 'off') {
+        body.reasoning_effort = effort === 'max' ? 'high' : effort;
+      }
+    }
   }
 
   const startedAt = Date.now();
-  const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+  const postJson = () => fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+  let res = await postJson();
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(`上游 AI 响应 HTTP ${res.status}：${errText.slice(0, 160)}`);
+    // 部分兼容网关拒收 thinking / reasoning_effort（Gemini 写在 generationConfig.thinkingConfig），剥离后重试一次，与服务端行为对齐
+    const sentThinking = Boolean(body.thinking || body.reasoning_effort || body.generationConfig?.thinkingConfig);
+    if (res.status === 400 && sentThinking && /thinking|reasoning/i.test(errText)) {
+      delete body.thinking;
+      delete body.reasoning_effort;
+      if (body.generationConfig) delete body.generationConfig.thinkingConfig;
+      res = await postJson();
+      if (!res.ok) {
+        const retryText = await res.text();
+        throw new Error(`上游 AI 响应 HTTP ${res.status}：${retryText.slice(0, 160)}`);
+      }
+    } else {
+      throw new Error(`上游 AI 响应 HTTP ${res.status}：${errText.slice(0, 160)}`);
+    }
   }
 
   const reader = res.body.getReader();

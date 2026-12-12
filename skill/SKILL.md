@@ -182,7 +182,7 @@ node "<skill-dir>/scripts/divine.mjs" --strategy-rollback 1
 
 本技能支持本地持久化闭环（全部基于 Node 24 原生 `node:sqlite`，零外部依赖）：
 1. **SQLite 持久化卦簿**：排盘与同盘追问对话（`ai_interpretations`）、事后验卦记录（`verifications`）、多档位 AI 配置（`ai_configs`，对外自动脱敏）、策略版本（`strategy_profiles`）与优化日志（`optimization_runs`）全部落盘管理，支持同盘 `chartId` 跨会话连续追问。
-2. **直连 AI 深度解卦与现代化模型配置**：优先读取 SQLite 中激活的 AI 配置（支持 DeepSeek / OpenAI / Google Gemini / Anthropic Claude / 通义千问 / 智谱 GLM / Kimi / Ollama / 自定义兼容），未入库时自动识别 `YIJING_AI_PROVIDER` / `YIJING_AI_BASE_URL` / `YIJING_AI_API_KEY` / `YIJING_AI_MODEL` / `YIJING_AI_CONTEXT_WINDOW` / `YIJING_AI_MAX_OUTPUT_TOKENS` / `YIJING_AI_REASONING_EFFORT` 环境变量。遵循现代推理与旗舰模型规范，**默认不发送过时 `temperature` 参数**，支持 `1M / 512K / 256K / 128K / 64K / 32K` 上下文窗口动态调节同盘多轮追问（最多 24 轮）与同类历史验卦参考（最多 8 条）注入预算，支持 `auto / low / medium / high / off` 思考深度及 400 自动降级重试。
+2. **直连 AI 深度解卦与现代化模型配置**：优先读取 SQLite 中激活的 AI 配置（支持 DeepSeek / OpenAI / Google Gemini / Anthropic Claude / 通义千问 / 智谱 GLM / Kimi / Ollama / 自定义兼容），未入库时自动识别 `YIJING_AI_PROVIDER` / `YIJING_AI_BASE_URL` / `YIJING_AI_API_KEY` / `YIJING_AI_MODEL` / `YIJING_AI_CONTEXT_WINDOW` / `YIJING_AI_MAX_OUTPUT_TOKENS` / `YIJING_AI_REASONING_EFFORT` 环境变量。遵循现代推理与旗舰模型规范，**默认不发送过时 `temperature` 参数**，支持 `1M / 512K / 256K / 128K / 64K / 32K` 上下文窗口动态调节同盘多轮追问（最多 24 轮）与同类历史验卦参考（最多 8 条）注入预算，支持 `auto / off / low / medium / high / max` 思考深度，DeepSeek 走 `thinking` 开关加 `reasoning_effort`，其余 OpenAI 兼容端点按 `low`/`medium`/`high` 下发，遇 400 自动降级重试。
 3. **策略安全护栏（铁律锁定）**：AI 优化器仅在安全上下界内微调**默认起卦倾向、流派内部权重、应期偏置与经验准则**，经 `validateAndClampStrategyPatch` 裁剪后生成可审计的新版本并支持随时一键回滚；**绝对禁止**篡改 64 卦经文、京房纳甲世应、大衍/三钱概率、天文节气公式或打破三派隔离红线。
 
 ---

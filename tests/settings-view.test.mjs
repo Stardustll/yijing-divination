@@ -24,5 +24,5 @@ test('设置视图：账号登录与中心保持独立，设置只展示应用�
   assert.match(appJs, /settings: \{ title: '设置'/, 'VIEW_META 必须包含设置页');
   assert.match(appJs, /const wasOpen = state\.accountDrawerOpen/, '账号按钮继续打开独立账号中心');
   assert.doesNotMatch(appJs, /state\.accountDrawerOpen = false;\s*switchView\('settings'\)/, '已登录账号入口不应跳入设置页');
-  assert.match(sw, /CACHE_PREFIX \+ 'v11'/, '设置页改版需更新 Service Worker 缓存版本');
+  assert.match(sw, /CACHE_PREFIX \+ 'v12'/, '静态资源改动需更新 Service Worker 缓存版本');
 });

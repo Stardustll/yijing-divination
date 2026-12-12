@@ -206,11 +206,12 @@ const TIMING_LABELS = {
 };
 
 const REASONING_LABELS = {
-  auto: '自动',
-  low: '轻度',
-  medium: '均衡',
-  high: '深度',
-  off: '关闭'
+  auto: 'auto',
+  off: 'off',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  max: 'max'
 };
 
 const ENUM_LABELS = {
@@ -247,24 +248,25 @@ const DEFAULT_FEEDBACK_TAGS = [
 
 const DEFAULT_AI_PRESETS = {
   contextWindows: [
-    { id: '1m', label: '1M', tokens: 1048576, note: '超长上下文（Gemini / GPT-4.1+ / Qwen-Long 等）' },
+    { id: '1m', label: '1M', tokens: 1048576, note: '超长上下文（DeepSeek / Gemini / GPT-4.1+ / Qwen-Long 等）' },
     { id: '512k', label: '512K', tokens: 524288, note: '长文档与全量历史验卦参考' },
     { id: '256k', label: '256K', tokens: 262144, note: '高容量主流旗舰档位' },
-    { id: '128k', label: '128K', tokens: 131072, note: '标准现代主流档位（DeepSeek / Kimi / GLM 等）' },
+    { id: '128k', label: '128K', tokens: 131072, note: '标准现代主流档位（Kimi / GLM / 通义千问 等）' },
     { id: '64k', label: '64K', tokens: 65536, note: '轻量高速或中小型模型' },
     { id: '32k', label: '32K', tokens: 32768, note: '本地 Ollama / 紧凑窗口' }
   ],
   reasoningEfforts: [
-    { id: 'auto', label: '自动', note: '遵循模型默认推理策略' },
-    { id: 'low', label: '轻度', note: '快速响应、简洁直断' },
-    { id: 'medium', label: '均衡', note: '兼顾速度与卦理推演深度' },
-    { id: 'high', label: '深度', note: '充分推演动变、飞伏与应期' },
-    { id: 'off', label: '关闭', note: '禁用扩展思考、直出结果' }
+    { id: 'auto', label: 'auto', note: '跟随服务商默认思考策略，不额外下发参数' },
+    { id: 'off', label: 'off', note: '关闭深度思考直出结果（DeepSeek 下发 thinking.disabled，Gemini 用最低 128 预算）' },
+    { id: 'low', label: 'low', note: '快速响应、简洁直断' },
+    { id: 'medium', label: 'medium', note: '均衡推理；DeepSeek 按官方映射下发 high' },
+    { id: 'high', label: 'high', note: '充分推演动变、飞伏与应期' },
+    { id: 'max', label: 'max', note: '最深度思考（DeepSeek 原样透传；Gemini 用最高预算；其余 OpenAI 兼容端点降为 high）' }
   ]
 };
 
 const FALLBACK_PROVIDER_PRESETS = [
-  { id: 'deepseek', name: 'DeepSeek', provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-reasoner', recommendedModels: ['deepseek-reasoner', 'deepseek-chat'], defaultContextWindow: 131072, defaultReasoningEffort: 'auto' },
+  { id: 'deepseek', name: 'DeepSeek', provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-flash', recommendedModels: ['deepseek-flash', 'deepseek-v4-pro'], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto' },
   { id: 'openai', name: 'OpenAI', provider: 'openai', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5', recommendedModels: ['gpt-5', 'gpt-4.1', 'o4-mini'], defaultContextWindow: 1048576, defaultReasoningEffort: 'medium' },
   { id: 'gemini', name: 'Google Gemini', provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', defaultModel: 'gemini-2.5-pro', recommendedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'], defaultContextWindow: 1048576, defaultReasoningEffort: 'medium' },
   { id: 'anthropic', name: 'Anthropic Claude', provider: 'anthropic', baseUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-4-5', recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-1'], defaultContextWindow: 1048576, defaultReasoningEffort: 'auto' },
@@ -1091,7 +1093,7 @@ export function closeRulePopover() {
 export function refreshHeaderStatus() {
   const ai = state.aiStatus || {};
   const ctxShort = formatTokenShort(ai.contextWindow || 1048576);
-  const reasoningLabel = REASONING_LABELS[ai.reasoningEffort || 'auto'] || '自动';
+  const reasoningLabel = REASONING_LABELS[ai.reasoningEffort || 'auto'] || 'auto';
   const ver = state.activeStrategy?.version || 1;
 
   document.getElementById('masthead-ai-dot').classList.toggle('is-online', Boolean(ai.configured));
@@ -1812,7 +1814,7 @@ export function syncAiParamChips() {
 
   const reasonPresets = state.meta.aiPresets?.reasoningEfforts || DEFAULT_AI_PRESETS.reasoningEfforts;
   const reasonObj = reasonPresets.find((r) => r.id === reasoning);
-  document.getElementById('ai-reasoning-badge').textContent = reasonObj ? reasonObj.label : (REASONING_LABELS[reasoning] || '自动');
+  document.getElementById('ai-reasoning-badge').textContent = reasonObj ? reasonObj.label : (REASONING_LABELS[reasoning] || 'auto');
   document.getElementById('ai-reasoning-note').textContent = reasonObj?.note || '遵循模型默认推理策略；不兼容该字段的上游接口将自动优雅降级。';
   document.querySelectorAll('#ai-reasoning-presets [data-reasoning]').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.reasoning === reasoning);
@@ -1974,7 +1976,7 @@ export function renderAiConfigLists() {
 
   drawerList.innerHTML = state.aiConfigs.map((cfg) => {
     const ctxShort = formatTokenShort(cfg.contextWindow ?? 1048576);
-    const reasonLbl = REASONING_LABELS[cfg.reasoningEffort || 'auto'] || '自动';
+    const reasonLbl = REASONING_LABELS[cfg.reasoningEffort || 'auto'] || 'auto';
     return `<div class="drawer-cfg-item${cfg.isActive ? ' is-active-cfg' : ''}" data-cfg-id="${escapeHtml(cfg.id)}">`
       + `<div class="drawer-cfg-info">`
       + `<div class="drawer-cfg-title">`
@@ -1993,7 +1995,7 @@ export function renderAiConfigLists() {
 
   strategyList.innerHTML = state.aiConfigs.map((cfg) => {
     const ctxShort = formatTokenShort(cfg.contextWindow ?? 1048576);
-    const reasonLbl = REASONING_LABELS[cfg.reasoningEffort || 'auto'] || '自动';
+    const reasonLbl = REASONING_LABELS[cfg.reasoningEffort || 'auto'] || 'auto';
     return `<div class="ai-cfg-card${cfg.isActive ? ' is-active-cfg' : ''}" data-cfg-id="${escapeHtml(cfg.id)}">`
       + `<div class="ai-cfg-head">`
       + `<span class="ai-cfg-name">${escapeHtml(cfg.name)}</span>`
@@ -4062,7 +4064,7 @@ export function renderAiReadingPanel() {
   const strat = chart.strategy || state.activeStrategy || { version: 1, name: '正统基线策略' };
   const ai = state.aiStatus || {};
   const ctxShort = formatTokenShort(ai.contextWindow || 1048576);
-  const reasonLbl = REASONING_LABELS[ai.reasoningEffort || 'auto'] || '自动';
+  const reasonLbl = REASONING_LABELS[ai.reasoningEffort || 'auto'] || 'auto';
   state.lastReadingHeaderKey = `${chart.chartId}|${strat.version || 1}|${Boolean(ai.configured)}|${ai.model || ''}|${ctxShort}|${reasonLbl}`;
 
   document.getElementById('ai-reading-badges').innerHTML =

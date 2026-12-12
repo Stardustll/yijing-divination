@@ -31,6 +31,8 @@
 
 ### 修复与重构
 
+- DeepSeek 预设改用官网现行模型 `deepseek-flash` / `deepseek-v4-pro`，上下文窗口改为 1M；旧名 `deepseek-chat` / `deepseek-reasoner` 不再出现在推荐里。
+- 思考深度统一为 `auto / off / low / medium / high / max` 小写规范令牌；DeepSeek 按官方 `thinking: {type}` 加 `reasoning_effort` 下发（`medium` 映射为 `high`），`max` 只在 DeepSeek 原生透传，其余 OpenAI 兼容端点降级为 `high`，`off` 不再误发 `reasoning_effort`。Gemini 的 `off` 改用最低合法预算 128，浏览器直连补齐令牌归一化与 400 剥离重试，与桌面端行为一致。
 - `src/db/database.mjs` 拆成 `schema.mjs`、`strategy-repo.mjs`、`sync-repo.mjs` 和一个精简的聚合层；`web/app.js` 拆出 `strategy-editor.js`、`strategy-view.js`、`admin-view.js`，减少约 2400 行。Service Worker 缓存清单同步更新。
 - 修复 SQLite `LIKE` 查询未转义 `%` / `_` / `\` 的问题。
 - 修复离线引擎与后端在策略校验、`defaultMethodByMode`、占类推荐和 `customGuidelines` 上的行为差异。

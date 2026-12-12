@@ -4,20 +4,21 @@
  */
 
 export const CONTEXT_WINDOW_PRESETS = [
-  { id: '1m', label: '1M', tokens: 1048576, note: '超长上下文（Gemini / GPT-4.1+ / Qwen-Long 等）' },
+  { id: '1m', label: '1M', tokens: 1048576, note: '超长上下文（DeepSeek / Gemini / GPT-4.1+ / Qwen-Long 等）' },
   { id: '512k', label: '512K', tokens: 524288, note: '长文档与全量历史验卦参考' },
   { id: '256k', label: '256K', tokens: 262144, note: '高容量主流旗舰档位' },
-  { id: '128k', label: '128K', tokens: 131072, note: '标准现代主流档位（DeepSeek / Kimi / GLM 等）' },
+  { id: '128k', label: '128K', tokens: 131072, note: '标准现代主流档位（Kimi / GLM / 通义千问 等）' },
   { id: '64k', label: '64K', tokens: 65536, note: '轻量高速或中小型模型' },
   { id: '32k', label: '32K', tokens: 32768, note: '本地 Ollama / 紧凑窗口' }
 ];
 
 export const REASONING_EFFORT_PRESETS = [
-  { id: 'auto', label: '自动', note: '遵循模型默认推理策略' },
-  { id: 'low', label: '轻度', note: '快速响应、简洁直断' },
-  { id: 'medium', label: '均衡', note: '兼顾速度与卦理推演深度' },
-  { id: 'high', label: '深度', note: '充分推演动变、飞伏与应期' },
-  { id: 'off', label: '关闭', note: '禁用扩展思考、直出结果' }
+  { id: 'auto', label: 'auto', note: '跟随服务商默认思考策略，不额外下发参数' },
+  { id: 'off', label: 'off', note: '关闭深度思考直出结果（DeepSeek 下发 thinking.disabled，Gemini 用最低 128 预算）' },
+  { id: 'low', label: 'low', note: '快速响应、简洁直断' },
+  { id: 'medium', label: 'medium', note: '均衡推理；DeepSeek 按官方映射下发 high' },
+  { id: 'high', label: 'high', note: '充分推演动变、飞伏与应期' },
+  { id: 'max', label: 'max', note: '最深度思考（DeepSeek 原样透传；Gemini 用最高预算；其余 OpenAI 兼容端点降为 high）' }
 ];
 
 export const PROVIDER_PRESETS = {
@@ -26,12 +27,12 @@ export const PROVIDER_PRESETS = {
     name: 'DeepSeek',
     protocol: 'openai',
     baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-reasoner',
-    recommendedModels: ['deepseek-reasoner', 'deepseek-chat'],
-    defaultContextWindow: 131072,
+    defaultModel: 'deepseek-flash',
+    recommendedModels: ['deepseek-flash', 'deepseek-v4-pro'],
+    defaultContextWindow: 1048576,
     defaultReasoningEffort: 'auto',
     requiresApiKey: true,
-    description: 'DeepSeek 官方 API（OpenAI 兼容协议，支持推理与通用模型）'
+    description: 'DeepSeek 官方 API（OpenAI 兼容协议，deepseek-flash / deepseek-v4-pro，1M 上下文，思考默认开启）'
   },
   openai: {
     id: 'openai',
@@ -143,8 +144,9 @@ export const PROVIDER_PRESETS = {
   }
 };
 
-const VALID_REASONING_EFFORTS = new Set(['auto', 'low', 'medium', 'high', 'off']);
-const GEMINI_THINKING_BUDGET = { off: 0, low: 1024, medium: 4096, high: 16384 };
+const VALID_REASONING_EFFORTS = new Set(['auto', 'off', 'low', 'medium', 'high', 'max']);
+// gemini-2.5-pro 不接受 thinkingBudget 0（下限 128），off 统一用最低预算避免 400
+const GEMINI_THINKING_BUDGET = { off: 128, low: 1024, medium: 4096, high: 16384, max: 24576 };
 
 /**
  * 将原始配置按服务商预设补齐协议类型、默认地址与现代化模型参数（上下文窗口、思考深度）。
@@ -347,9 +349,17 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
     messages: fullMessages
   };
   let sentReasoningControl = false;
-  if (!omitReasoningEffort && (reasoningEffort === 'low' || reasoningEffort === 'medium' || reasoningEffort === 'high')) {
-    body.reasoning_effort = reasoningEffort;
-    sentReasoningControl = true;
+  if (!omitReasoningEffort && reasoningEffort !== 'auto') {
+    if (runtimeConfig.provider === 'deepseek') {
+      // DeepSeek V4 把开关和强度分开控制：thinking.type 控制是否思考，reasoning_effort 只取 low|high|max
+      body.thinking = { type: reasoningEffort === 'off' ? 'disabled' : 'enabled' };
+      sentReasoningControl = true;
+      if (reasoningEffort !== 'off') body.reasoning_effort = reasoningEffort === 'medium' ? 'high' : reasoningEffort;
+    } else if (reasoningEffort !== 'off') {
+      // 其余 OpenAI 兼容端点只认 low|medium|high，max 降级为 high、off 只能省略参数
+      body.reasoning_effort = reasoningEffort === 'max' ? 'high' : reasoningEffort;
+      sentReasoningControl = true;
+    }
   }
   if (stream) body.stream = true;
   if (responseFormatJson && !stream) {
@@ -394,7 +404,7 @@ function parseCompletionJson(protocol, data, fallbackModel) {
  * @param {object} options 调用参数
  * @param {string} [options.systemPrompt] 系统提示词
  * @param {Array<{ role: string, content: string }>} options.messages 对话消息数组
- * @param {string} [options.reasoningEffort] 思考深度（auto / low / medium / high / off）
+ * @param {string} [options.reasoningEffort] 思考深度（auto / off / low / medium / high / max）
  * @param {boolean} [options.responseFormatJson] 是否要求输出 JSON 对象
  * @param {AbortSignal} [options.signal] 外部中止信号
  * @param {number} [options.timeoutMs=90000] 超时毫秒数
@@ -470,7 +480,7 @@ export async function callAiCompletion(config, options) {
  * @param {object} options 调用参数
  * @param {string} [options.systemPrompt] 系统提示词
  * @param {Array<{ role: string, content: string }>} options.messages 对话消息数组
- * @param {string} [options.reasoningEffort] 思考深度（auto / low / medium / high / off）
+ * @param {string} [options.reasoningEffort] 思考深度（auto / off / low / medium / high / max）
  * @param {(delta: string) => void} [options.onDelta] 增量文本回调
  * @param {AbortSignal} [options.signal] 外部中止信号（用于停止生成）
  * @param {number} [options.timeoutMs=120000] 超时毫秒数
