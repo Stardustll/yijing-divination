@@ -1,6 +1,15 @@
 # Changelog
 
-版本号遵循 [Semantic Versioning](https://semver.org/)。这里记录每个版本的改动，格式参考 Keep a Changelog。
+版本号遵循 [Semantic Versioning](https://semver.org/)。这里记录每个版本的改动，格式参考 Keep a Changelog。未发布的改动先放在 `Unreleased`，正式发布时再归入对应版本。
+
+---
+
+## [Unreleased]
+
+### 文档
+
+- 对齐 README、使用与部署、发布规则、验收、安全策略和贡献指南的描述，补充 Release 草稿、自动生成的 GitHub 更新摘要，以及正式发布后触发 Docker 镜像推送的流程。
+- 修正密码门槛、容器默认权限、桌面数据目录和 Android 纯离线发行的说明。
 
 ---
 

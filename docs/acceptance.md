@@ -1,18 +1,18 @@
 # 发布验收：容器、桌面安装包、Android 真机
 
-验收针对候选发布包和隔离数据库。记录 Git 版本（含未提交改动）、安装包 SHA-256、设备或操作系统版本及实测结果。能打包、能安装、能同步是三项不同的结论。
+验收针对候选发布包和隔离数据库。记录 tag、commit、安装包 SHA-256、设备或操作系统版本及实测结果。能打包、能安装、能同步是三项不同的结论。
 
 | 平台 | 通过条件 | 自动化位置 |
 | --- | --- | --- |
 | Docker Compose | 实际容器就绪；注册并写入一条卦录；重建容器后能按原 ID 读回 | [CI 的 compose-smoke](../.github/workflows/ci.yml) |
 | Windows NSIS | 在干净 Windows 用户中安装；从安装目录启动原生窗口；内嵌 Node 提供就绪接口；退出后 sidecar 不残留；卸载后主程序消失 | [Windows 发布作业](../.github/workflows/release.yml)、[载荷检查脚本](../packaging/scripts/check-windows-payload.ps1) |
-| Android | 物理设备安装指定包；离线可排盘，重启可读；联网后同一账号的卦录可在独立 Web 客户端读到 | 真机验收，不能用桌面 Chrome 或 APK 签名验证代替 |
+| Android | 物理设备安装指定包；离线可排盘，重启可读；联网发行还要确认同一账号的卦录能在独立 Web 客户端读到，纯离线发行不做同步项验收 | 真机验收，不能用桌面 Chrome 或 APK 签名验证代替 |
 
 ## 正式签名与放行
 
 发布工作流只收集 release 变体。仓库 Actions Secrets 需配置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`；在 Actions Variables 设置 **`ANDROID_RELEASE_CERT_SHA256`**，取自独立留存的发行签名证书，而不是本次候选 APK。指纹可带冒号，不是 APK 文件的 SHA-256。不要在仓库、工单或联调记录中保存私钥或口令。
 
-流程验证 APK 签名、证书指纹、应用 ID、版本及不可调试标志，不用 debug 包替代。所有产物先进入 GitHub Release 草稿。放行人应下载草稿中的原件，核对 `SHA256SUMS.txt`，并记录 Windows 安装/启动/卸载、Android 真机离线重启与跨端同步结果；全部通过后才发布草稿。不重打包、不更换签名。同版本候选包如有替换，重新核对摘要和验收记录。
+流程验证 APK 签名、证书指纹、应用 ID、版本及不可调试标志，不用 debug 包替代。所有产物先进入 GitHub Release 草稿。放行人应下载草稿中的原件，核对 `SHA256SUMS.txt`，并记录 Windows 安装/启动/卸载、Android 真机离线重启与跨端同步结果；验收通过后再把草稿发布为正式 Release。不重打包、不更换签名。同版本候选包如有替换，重新核对摘要和验收记录。
 
 ## Android 真机联调（测试包）
 
@@ -28,8 +28,9 @@
 3. 在临时数据库上启动服务（下例为 Bash），保持该终端打开：
 
    ```sh
-   export YIJING_ADMIN_PASSWORD="$(node -p 'crypto.randomUUID()')"
-   export YIJING_MASTER_KEY="$(node -p 'crypto.randomUUID()')"
+   export YIJING_ADMIN_PASSWORD="$(node -p "require('node:crypto').randomUUID()")"
+   # :memory: 数据库没有可保存的宿主密钥文件，测试时显式提供临时主密钥
+   export YIJING_MASTER_KEY="$(node -p "require('node:crypto').randomUUID()")"
    npm start -- --mode cloud-server --host 127.0.0.1 --port 3864 --db :memory:
    ```
 
@@ -43,7 +44,7 @@
    & $adb -s $device shell am start -W -n com.yijing.divination.debug/com.yijing.divination.MainActivity
    ```
 
-5. 撤销转发（`adb -s SERIAL reverse --remove tcp:3864`），创建一条有唯一标题的访客卦录，关掉应用再打开，确认能读回。恢复转发，注册测试账号并登录（自动合并本机访客记录）；同账号的桌面浏览器应能读到该标题，另一个测试账号不得读到。结束后仅移除本次转发。安装记录、截图和服务端读回结果均不应含令牌或密码。
+5. 撤销转发（`adb -s SERIAL reverse --remove tcp:3864`），创建一条有唯一标题的访客卦录，关掉应用再打开，确认能读回。联网发行再恢复转发，注册测试账号并登录（自动合并本机访客记录）；同账号的桌面浏览器应能读到该标题，另一个测试账号不得读到。纯离线发行到这里即可结束。结束后仅移除本次转发。安装记录、截图和服务端读回结果均不应含令牌或密码。
 
 ## Windows 验收边界
 
