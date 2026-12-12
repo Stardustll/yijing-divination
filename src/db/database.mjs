@@ -1467,7 +1467,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
   const importAccountBundle = (userId, bundle = {}) => runInTransaction(() => {
     const owner = userId || DEFAULT_OWNER;
     ensureOwnerBaselineStrategy(owner);
-    const src = (bundle?.readings || bundle?.verifications || bundle?.interpretations || bundle?.strategies)
+    const src = (bundle?.readings || bundle?.verifications || bundle?.interpretations || bundle?.strategies || bundle?.aiConfigs)
       ? bundle
       : (bundle?.bundle || bundle?.data || {});
     const now = nextTimestamp();
@@ -1523,15 +1523,27 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     for (const item of Array.isArray(src.readings) ? src.readings : []) {
       const chart = item?.chart && item.chart.chartId ? item.chart : (item?.chartId && item?.hexagrams ? item : null);
       if (!chart) continue;
-      const existing = sqlite.prepare('SELECT owner_id FROM readings WHERE chart_id = ?').get(chart.chartId);
+      const existing = sqlite.prepare('SELECT owner_id, updated_at FROM readings WHERE chart_id = ?').get(chart.chartId);
       if (existing && existing.owner_id !== owner) continue;
+      const incomingUpdatedAt = item.updatedAt || item.updated_at || item.createdAt || item.created_at || '';
+      if (existing && String(existing.updated_at || '') > String(incomingUpdatedAt)) continue;
       const mappedSid = (item.strategyVersionId !== undefined && stratIdMap.get(Number(item.strategyVersionId)))
         || (item.strategyVersion !== undefined && stratVerMap.get(Number(item.strategyVersion)))
         || Number(baseline.id);
       saveReading(chart, mappedSid, owner);
+      // 保留备份里的更新时间，避免旧备份被标成“刚更新”后在同步中压掉别的设备
+      if (incomingUpdatedAt) {
+        sqlite.prepare('UPDATE readings SET updated_at = ? WHERE chart_id = ? AND owner_id = ?')
+          .run(String(incomingUpdatedAt), chart.chartId, owner);
+      }
       importedReadings++;
       if (item.verification && typeof item.verification === 'object') {
         upsertVerification(chart.chartId, item.verification, owner);
+        const verifyUpdatedAt = item.verification.updatedAt || item.verification.updated_at || incomingUpdatedAt;
+        if (verifyUpdatedAt) {
+          sqlite.prepare('UPDATE verifications SET updated_at = ? WHERE chart_id = ? AND owner_id = ?')
+            .run(String(verifyUpdatedAt), chart.chartId, owner);
+        }
         verifiedChartIds.add(chart.chartId);
         importedVerifications++;
       }
@@ -1542,7 +1554,14 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       if (!chartId) continue;
       const exists = sqlite.prepare('SELECT chart_id FROM readings WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL').get(chartId, owner);
       if (!exists) continue;
+      const incomingVerUpdatedAt = v.updatedAt || v.updated_at || '';
+      const existingVer = sqlite.prepare('SELECT updated_at FROM verifications WHERE chart_id = ? AND owner_id = ?').get(chartId, owner);
+      if (existingVer && String(existingVer.updated_at || '') > String(incomingVerUpdatedAt)) continue;
       upsertVerification(chartId, v, owner);
+      if (incomingVerUpdatedAt) {
+        sqlite.prepare('UPDATE verifications SET updated_at = ? WHERE chart_id = ? AND owner_id = ?')
+          .run(String(incomingVerUpdatedAt), chartId, owner);
+      }
       if (!verifiedChartIds.has(chartId)) {
         verifiedChartIds.add(chartId);
         importedVerifications++;
@@ -1588,11 +1607,49 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       importedInterpretations++;
     }
 
+    let importedAiConfigs = 0;
+    // 含软删除行，避免旧备份把已删除的同名配置复活
+    const existingAiConfigs = new Map(
+      sqlite.prepare('SELECT name, updated_at, deleted_at FROM ai_configs WHERE owner_id = ?').all(owner)
+        .map((row) => [row.name, row])
+    );
+    for (const cfg of Array.isArray(src.aiConfigs) ? src.aiConfigs : []) {
+      const name = String(cfg?.name || '').trim();
+      const provider = String(cfg?.provider || '').trim();
+      if (!name || !provider) continue;
+      const incomingUpdatedAt = cfg.updatedAt || cfg.updated_at || '';
+      const local = existingAiConfigs.get(name);
+      if (local && incomingUpdatedAt && String(local.updated_at || '') > String(incomingUpdatedAt)) continue;
+      if (local && local.deleted_at && (!incomingUpdatedAt || String(incomingUpdatedAt) <= String(local.updated_at || ''))) continue;
+      // 备份里的 apiKey 是掩码或空值，upsertAiConfig 会保留本机已有密钥；
+      // 不传 isActive，避免空 Key 配置抢占并停用本机现有激活模型
+      upsertAiConfig({
+        name,
+        provider,
+        baseUrl: cfg.baseUrl ?? cfg.base_url ?? '',
+        apiKey: cfg.apiKey ?? '',
+        model: cfg.model ?? '',
+        contextWindow: cfg.contextWindow ?? cfg.context_window,
+        reasoningEffort: cfg.reasoningEffort ?? cfg.reasoning_effort
+      }, owner);
+      if (incomingUpdatedAt) {
+        sqlite.prepare('UPDATE ai_configs SET updated_at = ? WHERE owner_id = ? AND name = ?')
+          .run(String(incomingUpdatedAt), owner, name);
+      }
+      importedAiConfigs += 1;
+    }
+
+    // 本机库恢复后清掉增量游标，下次同步按全量快照推送，避免旧 createdAt 的解卦被游标过滤
+    if (owner === DEFAULT_OWNER) {
+      sqlite.prepare("UPDATE sync_state SET last_synced_at = '', ai_configs_synced_at = '' WHERE id = 1").run();
+    }
+
     return {
       readings: importedReadings,
       verifications: importedVerifications,
       interpretations: importedInterpretations,
-      strategies: importedStrategies
+      strategies: importedStrategies,
+      aiConfigs: importedAiConfigs
     };
   });
 
@@ -2607,6 +2664,9 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       WHERE owner_id = ? AND deleted_at IS NULL
       ORDER BY created_at DESC
     `).all(owner);
+    const strategies = listStrategies(owner);
+    // 带上策略版本号，换设备恢复时可按版本重新映射 strategy_version_id
+    const versionById = new Map(strategies.map((s) => [Number(s.id), Number(s.version)]));
     const readings = readingRows.map((row) => ({
       chartId: row.chart_id,
       createdAt: row.created_at,
@@ -2620,6 +2680,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       bianName: row.bian_name,
       ruleSummary: row.rule_summary,
       strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id),
+      strategyVersion: row.strategy_version_id === null ? null : (versionById.get(Number(row.strategy_version_id)) ?? null),
       chart: JSON.parse(row.chart_json)
     }));
 
@@ -2635,9 +2696,14 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       JOIN readings r ON r.chart_id = ai.chart_id AND r.owner_id = ai.owner_id
       WHERE ai.owner_id = ? AND r.deleted_at IS NULL
       ORDER BY ai.id ASC
-    `).all(owner).map(formatInterpretationRow);
+    `).all(owner).map((row) => {
+      const item = formatInterpretationRow(row);
+      return {
+        ...item,
+        strategyVersion: item.strategyVersionId === null ? null : (versionById.get(Number(item.strategyVersionId)) ?? null)
+      };
+    });
 
-    const strategies = listStrategies(owner);
     const aiConfigs = listAiConfigs(owner);
 
     return {

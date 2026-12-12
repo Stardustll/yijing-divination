@@ -443,6 +443,19 @@ export function createAppServer(options = {}) {
         return;
       }
     }
+    // 本机库备份属于免登录的高权限接口，只允许桌面/本地运行版的回环同源请求
+    if ((pathname === '/api/account/local-export' || pathname === '/api/account/local-import') && runtimeMode !== 'cloud-server') {
+      const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+      const host = String(req.headers.host || '').toLowerCase();
+      const origin = req.headers.origin;
+      if (!supportsLocalHarnessInstall || !['127.0.0.1', '::1'].includes(remote)
+          || !LOOPBACK_ORIGIN_RE.test(`http://${host}`)
+          || (origin && origin !== `http://${host}` && origin !== `https://${host}`)
+          || req.headers['sec-fetch-site'] === 'cross-site') {
+        replyJson(403, { error: '本机数据备份仅允许桌面或本地运行版的回环同源请求' });
+        return;
+      }
+    }
     const changingServer = isServerSettings && method === 'PUT';
     const mutating = supportsLocalHarnessInstall && !isServerSettings && pathname.startsWith('/api/') && !['GET', 'HEAD'].includes(method);
     if ((changingServer || mutating) && switchingServer) {
@@ -930,6 +943,16 @@ export function createAppServer(options = {}) {
           detail: imported
         });
         replyJson(200, { ok: true, imported });
+        return;
+      }
+      // 桌面端本地库免登录备份：云端模式必须走带鉴权的 /api/account/export|import
+      if (method === 'GET' && pathname === '/api/account/local-export' && runtimeMode !== 'cloud-server') {
+        replyJson(200, db.exportAccountBundle(ownerId), { 'Cache-Control': 'no-store' });
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/account/local-import' && runtimeMode !== 'cloud-server') {
+        const body = await parseJsonBody();
+        replyJson(200, { ok: true, imported: db.importAccountBundle(ownerId, body) }, { 'Cache-Control': 'no-store' });
         return;
       }
       if (method === 'POST' && pathname === '/api/account/clear-data') {

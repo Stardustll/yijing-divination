@@ -844,7 +844,7 @@
         </div>
       </section>
 
-      <!-- 视图六：设置（外观 / AI / 关于） -->
+      <!-- 视图六：设置（外观 / AI / 数据 / 关于） -->
       <section id="view-settings" class="view-panel" role="tabpanel" aria-label="设置">
         <div class="settings-page">
           <div class="settings-head folio-box">
@@ -852,7 +852,7 @@
               <h2 class="box-title">设置</h2>
               <span id="settings-runtime-label" class="rule-tag tone-info">离线</span>
             </div>
-            <p class="box-hint">在这里调整界面主题和 AI 配置。账号资料与数据管理请从右上角账号入口进入。</p>
+            <p class="box-hint">在这里调整界面主题、AI 配置，并导出或恢复自己的数据。账号资料与会话管理请从右上角账号入口进入。</p>
           </div>
 
           <div class="settings-grid">
@@ -878,6 +878,20 @@
                 <button type="button" id="settings-ai-open" class="btn-outline btn-xs">配置模型</button>
               </div>
               <div id="settings-ai-summary" class="settings-summary"></div>
+            </section>
+
+            <section class="settings-card folio-box settings-card-wide" aria-labelledby="settings-data-title">
+              <div class="box-header compact-header">
+                <h2 class="box-title" id="settings-data-title">数据</h2>
+                <span class="box-hint">备份文件不含明文密码与 API Key</span>
+              </div>
+              <div id="settings-data-summary" class="settings-summary"></div>
+              <div class="settings-actions">
+                <button type="button" id="btn-settings-export-data" class="btn-outline" title="导出卦录、验卦、AI 解卦与策略配置 JSON">导出全部数据</button>
+                <button type="button" id="btn-settings-import-data" class="btn-outline" title="从 JSON 备份安全合并恢复，不会清空已有数据">导入备份 JSON</button>
+                <input type="file" id="settings-import-file" accept=".json,application/json" class="is-hidden">
+              </div>
+              <p class="settings-helper">导入按较新记录合并，同一条记录以更新时间为准；API Key 不随备份恢复，需要重新填写。</p>
             </section>
 
             <section class="settings-card folio-box settings-card-wide" aria-labelledby="settings-about-title">

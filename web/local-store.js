@@ -1095,14 +1095,20 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     }
 
     const existingInterps = await getAll('interpretations');
-    const seenKeys = new Set(existingInterps.map((it) => it.clientUid || `${it.chartId}|${it.role}|${it.createdAt}`));
+    const interpKey = (it) => `${it.chartId}|${it.role}|${it.createdAt}`;
+    const seenKeys = new Set();
+    for (const it of existingInterps) {
+      if (it.clientUid) seenKeys.add(it.clientUid);
+      seenKeys.add(interpKey(it));
+    }
     const incomingInterps = Array.isArray(changes.interpretations) ? changes.interpretations : [];
     for (const it of incomingInterps) {
       const chartId = it.chartId || it.chart_id;
       const createdAt = it.createdAt || it.created_at || '';
       const uid = it.clientUid || it.client_uid || `${chartId}|${it.role}|${createdAt}`;
-      if (!chartId || clearedIds.has(chartId) || seenKeys.has(uid)) continue;
+      if (!chartId || clearedIds.has(chartId) || seenKeys.has(uid) || seenKeys.has(`${chartId}|${it.role}|${createdAt}`)) continue;
       seenKeys.add(uid);
+      seenKeys.add(`${chartId}|${it.role}|${createdAt}`);
       await addRecord('interpretations', {
         chartId,
         role: it.role,
@@ -1161,13 +1167,21 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
       getAll('strategies'),
       getAll('aiConfigs')
     ]);
+    const versionById = new Map(strategies.map((s) => [Number(s.id), Number(s.version)]));
     return {
       exportedAt: new Date().toISOString(),
       version: '1.0.0',
       source: 'local-indexeddb',
-      readings: readings.filter((r) => !r.deletedAt),
+      // 带上策略版本号，换设备恢复时可按版本重新映射本地 strategyVersionId
+      readings: readings.filter((r) => !r.deletedAt).map((r) => ({
+        ...r,
+        strategyVersion: versionById.get(Number(r.strategyVersionId)) ?? null
+      })),
       verifications: verifications.filter((v) => !v.deletedAt),
-      interpretations,
+      interpretations: interpretations.map((it) => ({
+        ...it,
+        strategyVersion: versionById.get(Number(it.strategyVersionId)) ?? null
+      })),
       strategies: strategies.sort((a, b) => Number(a.version) - Number(b.version)),
       aiConfigs: aiConfigs.filter((c) => !c.deletedAt).map((c) => formatAiConfig(c, false))
     };

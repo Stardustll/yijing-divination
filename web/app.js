@@ -45,7 +45,7 @@ const VIEW_META = {
   library: { title: '六十四卦典籍', sub: '《周易》本经十翼 · 八宫世应 · 静态纳甲' },
   ledger: { title: '卦簿与验卦', sub: '历史卦录归档 · 结构化验卦复盘' },
   strategy: { title: '策略演进', sub: '验卦洞察 · 手动微调 · 提案搜索撤回' },
-  settings: { title: '设置', sub: '外观 · AI 配置 · 关于' },
+  settings: { title: '设置', sub: '外观 · AI 配置 · 数据 · 关于' },
   admin: { title: '管理后台', sub: '多用户治理 · 数据稽核 · 选定样本定向决策更新' }
 };
 
@@ -2958,7 +2958,7 @@ export async function handleProfileUpdate(evt) {
 }
 
 /**
- * 导入并安全合并个人 JSON 备份数据（对接 `POST /api/account/import`，自动忽略明文密码/密钥）。
+ * 导入并安全合并个人 JSON 备份数据（按运行态对接账号导入、桌面本机库导入或 IndexedDB 整包合并，自动忽略明文密码/密钥）。
  * @param {File} file - 用户选择的 JSON 备份文件。
  * @returns {Promise<void>}
  */
@@ -2967,21 +2967,50 @@ export async function handleImportAccountData(file) {
   try {
     const parsed = JSON.parse(await file.text());
     const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
-    if (getActiveUser() && (state.backendAvailable || base) && state.connection.online) {
-      const res = await apiJson(`${base}/api/account/import`, parsed, 'POST', { token: state.storagePrefs.token });
-      const imp = res.imported || {};
-      showToast(`导入合并成功：卦录 ${imp.readings ?? 0} 条 / 验卦 ${imp.verifications ?? 0} 条 / 解卦 ${imp.interpretations ?? 0} 条`);
+    if (getActiveUser() && (state.backendAvailable || base) && state.connection.online && (state.storagePrefs.token || !state.backendAvailable)) {
+      if (Array.isArray(parsed)) {
+        // 旧版/兼容格式：纯卦录数组走批量导入，账号导入接口只认 bundle
+        const res = await apiJson(`${base}/api/readings/import`, { items: parsed }, 'POST', { token: state.storagePrefs.token });
+        showToast(`导入成功：入库 ${res.imported ?? 0} 条，跳过 ${res.skipped ?? 0} 条`);
+      } else {
+        const res = await apiJson(`${base}/api/account/import`, parsed, 'POST', { token: state.storagePrefs.token });
+        const imp = res.imported || {};
+        showToast(`导入合并成功：卦录 ${imp.readings ?? 0} 条 / 验卦 ${imp.verifications ?? 0} 条 / 解卦 ${imp.interpretations ?? 0} 条 / AI 配置 ${imp.aiConfigs ?? 0} 条`);
+      }
       const meRes = await apiJson(`${base}/api/auth/me`, undefined, 'GET', { token: state.storagePrefs.token, skipAuthReset: true }).catch(() => null);
       if (meRes?.stats) {
         state.accountStats = meRes.stats;
         renderAccountOverviewPanel();
       }
       scheduleAutoSync('account-import');
+    } else if (!isBrowserStorageMode() && state.backendAvailable) {
+      // 桌面端未登录：导入写本机 SQLite，而不是空的浏览器暂存
+      if (Array.isArray(parsed)) {
+        const res = await apiJson('/api/readings/import', { items: parsed }, 'POST', {});
+        showToast(`导入成功：入库 ${res.imported ?? 0} 条，跳过 ${res.skipped ?? 0} 条`);
+      } else {
+        const res = await apiJson('/api/account/local-import', parsed, 'POST', {});
+        const imp = res.imported || {};
+        showToast(`导入合并成功：卦录 ${imp.readings ?? 0} 条 / 验卦 ${imp.verifications ?? 0} 条 / 解卦 ${imp.interpretations ?? 0} 条 / AI 配置 ${imp.aiConfigs ?? 0} 条`);
+      }
+      if (getActiveUser()) scheduleAutoSync('account-import');
     } else {
-      const items = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.readings) ? parsed.readings : []);
-      const res = await state.localClient.importReadings(items);
-      showToast(`已导入至本机暂存：${res.imported ?? 0} 条`);
+      const isBundle = parsed && !Array.isArray(parsed)
+        && ['readings', 'verifications', 'interpretations', 'strategies', 'aiConfigs'].some((key) => Array.isArray(parsed[key]));
+      if (isBundle) {
+        // 完整备份恢复：五类数据按更新时间合并，掩码 Key 不覆盖本机已有密钥
+        const res = await state.localClient.applyRemoteSyncChanges(parsed, { persistApiKeys: false });
+        showToast(`已恢复至本机：合并 ${res.pulled ?? 0} 条记录`);
+      } else {
+        const items = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.readings) ? parsed.readings : []);
+        const res = await state.localClient.importReadings(items);
+        showToast(`已导入至本机暂存：${res.imported ?? 0} 条`);
+      }
+      if (getActiveUser()) scheduleAutoSync('account-import');
     }
+    state.aiConfigsLoaded = false;
+    await loadAiConfigs().catch(() => {});
+    if (state.activeView === 'settings') renderSettingsView();
     if (state.activeView === 'ledger') await loadLedgerReadings();
     else if (state.activeView === 'strategy') await strategyCtrl.loadStrategyCenter();
   } catch (err) {
@@ -3300,7 +3329,7 @@ export async function handleRevokeOtherSessions() {
 }
 
 /**
- * 导出当前账号或本机全部数据（已登录优先调 `GET /api/account/export`，未登录或离线导出本机 IndexedDB 脱敏完整备份）。
+ * 导出当前账号或本机全部数据（已登录调 `GET /api/account/export`；桌面端未登录调本机数据库导出；浏览器离线导出 IndexedDB 脱敏备份）。
  * @returns {Promise<void>}
  */
 export async function handleExportAccountData() {
@@ -3312,7 +3341,7 @@ export async function handleExportAccountData() {
     let jsonText = '';
     let sourceLabel = '本机完整备份';
 
-    if (activeUser && (state.backendAvailable || base) && state.connection.online) {
+    if (activeUser && (state.backendAvailable || base) && state.connection.online && (state.storagePrefs.token || !state.backendAvailable)) {
       const headers = { Accept: 'application/json' };
       if (state.storagePrefs.token && !state.serverSyncState?.connected && new URL(base || window.location.origin).origin === new URL(state.storagePrefs.accountServer || window.location.origin).origin) {
         headers.Authorization = `Bearer ${state.storagePrefs.token}`;
@@ -3331,10 +3360,18 @@ export async function handleExportAccountData() {
         showToast(notifyRateLimit(sec));
         return;
       }
-      if (res.ok) {
-        jsonText = await res.text();
-        sourceLabel = '云端账号全量备份';
+      if (!res.ok) throw new Error(`账号数据导出失败（HTTP ${res.status}）`);
+      if (!(res.headers.get('content-type') || '').includes('application/json')) {
+        throw new Error('账号数据导出返回了非 JSON 响应');
       }
+      jsonText = await res.text();
+      sourceLabel = '云端账号全量备份';
+    } else if (!isBrowserStorageMode() && state.backendAvailable) {
+      // 桌面端未登录：数据在本机 SQLite，不能退回空的 IndexedDB 快照
+      const res = await fetch('/api/account/local-export', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`本机数据库导出失败（HTTP ${res.status}）`);
+      jsonText = await res.text();
+      sourceLabel = '本机数据库全量备份';
     }
 
     if (!jsonText) {
@@ -5346,12 +5383,17 @@ function renderSettingsView() {
     runtimeLabel.textContent = labels[state.runtimeMode] || state.runtimeMode;
   }
 
+  const dataSummary = document.getElementById('settings-data-summary');
+  if (dataSummary) {
+    dataSummary.innerHTML = `<div class="settings-kv"><span>数据存储</span><strong>${escapeHtml(getStorageLabel())}</strong></div>`
+      + '<div class="settings-kv"><span>备份范围</span><strong>卦录 · 验卦 · AI 解卦 · 策略 · AI 配置</strong></div>';
+  }
+
   const about = document.getElementById('settings-about-body');
   if (about) {
     const version = state.meta?.serverVersion || '离线版';
     about.innerHTML = `<div class="settings-kv"><span>版本</span><strong>${escapeHtml(version)}</strong></div>`
-      + `<div class="settings-kv"><span>运行模式</span><strong>${escapeHtml(state.runtimeMode)}</strong></div>`
-      + `<div class="settings-kv"><span>数据存储</span><strong>${escapeHtml(getStorageLabel())}</strong></div>`;
+      + `<div class="settings-kv"><span>运行模式</span><strong>${escapeHtml(state.runtimeMode)}</strong></div>`;
   }
 }
 
@@ -5567,6 +5609,14 @@ export async function initApp() {
     btn.addEventListener('click', () => applyThemePreference(btn.dataset.themeChoice));
   });
   document.getElementById('settings-ai-open').addEventListener('click', () => openAiDrawer());
+  document.getElementById('btn-settings-export-data').addEventListener('click', () => handleExportAccountData());
+  const settingsImportFile = document.getElementById('settings-import-file');
+  document.getElementById('btn-settings-import-data').addEventListener('click', () => settingsImportFile.click());
+  settingsImportFile.addEventListener('change', async () => {
+    const file = settingsImportFile.files[0];
+    settingsImportFile.value = '';
+    if (file) await handleImportAccountData(file);
+  });
   document.getElementById('active-chart-pill').addEventListener('click', () => switchView('workbench'));
   document.getElementById('btn-go-cast').addEventListener('click', () => switchView('cast'));
   document.getElementById('btn-recast').addEventListener('click', () => switchView('cast'));
