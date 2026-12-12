@@ -244,7 +244,7 @@ node src/cli.mjs --uninstall-skill claude-code
 | `PORT` | `3864` | Compose 宿主机发布端口；容器内端口固定 `3864` |
 | `YIJING_TRUST_PROXY` | `0` | 在可信反向代理后设 `1`，按 `X-Forwarded-For` 取客户端 IP；直连保持 `0` |
 | `YIJING_MASTER_KEY` | 自动生成 | 正常不用配；迁移/恢复旧库时临时加到 compose 的 `environment`，启动一次后写回密钥环 |
-| `YIJING_ADMIN_PASSWORD` | 必填 | 初始管理员密码，至少 12 位；cloud-server 每次启动都会校验，初始化后不要删。本地/桌面不设则不会自动建管理员 |
+| `YIJING_ADMIN_PASSWORD` | cloud-server 必填 | 空库首次启动时创建管理员；cloud-server 每次启动校验至少 12 位，但不会重置已有管理员密码。本地/桌面不设置时不会自动创建管理员 |
 
 镜像固定 `cloud-server` 模式，数据库路径 `/data/yijing.db`。同源部署不需要配 CORS。以下变量都有默认值，一般不用动，需要时在 Compose 的 `environment` 里显式添加：
 
@@ -271,6 +271,15 @@ node src/cli.mjs --uninstall-skill claude-code
 - Docker、本地 Web 与桌面新库首次启动都会生成宿主密钥；备份时必须同时保留数据库和 `.yijing-keyring.key`，或保留 `YIJING_KEY_FILE` 指定的文件；
 - 数据库记录和宿主密钥不匹配时服务会拒绝启动，不会静默换钥；
 - 迁移或恢复旧库时可以设置原来的 `YIJING_MASTER_KEY` 启动一次，之后再改回密钥环文件方式。
+
+### 备份与恢复
+
+项目里有两种 JSON 备份，作用不同：
+
+- **个人数据备份**：设置页按范围导出卦录、验卦、AI 解卦、策略版本和 AI 配置。默认导出加密备份，也可以明确选择明文 JSON；只有同时勾选 AI 配置时才会把明文 API Key 放进备份。登录账号后走 `/api/account/export`，桌面或本地运行版未登录时走仅限回环同源的 `/api/account/local-export`。导入会按更新时间合并数据，不是覆盖整个 SQLite 文件。
+- **管理员全站备份**：`GET /api/admin/backup` 和 `node src/cli.mjs --backup` 导出用户、邀请、卦录、验卦、解卦、策略、全局 AI 配置和最近审计日志；不包含密码哈希、会话令牌或用户私有 AI 配置，也不能单独恢复密钥环。
+
+如果要做完整的实例迁移或灾备，先停服务，再同时复制 SQLite 数据库和宿主密钥文件；只复制 JSON 备份或只复制数据库，都不足以恢复已加密的 AI Key。
 
 ### HTTP API
 
@@ -334,7 +343,7 @@ docker compose pull
 docker compose up -d
 ```
 
-推送镜像不会自动更新正在运行的服务器，升级时保留数据卷。原本设置过 `YIJING_MASTER_KEY` 的部署，保留启动一次后系统会把它写进密钥环，之后可以删掉这个变量。
+推送镜像不会自动更新正在运行的服务器，升级时保留数据卷。使用 `YIJING_MASTER_KEY` 恢复旧库时，确认密钥环记录已写入并完成验证后，再从长期运行配置中移除这个变量；不要在未知原密钥的情况下覆盖已有密钥环。
 
 ---
 

@@ -26,7 +26,7 @@
 ## 2. AI 密钥加密（密钥环）
 
 - 首次启动自动生成 32 字节主密钥；也可以用 `YIJING_MASTER_KEY` 指定，此时会校验密钥指纹，不一致直接拒绝启动。
-- 主密钥用数据库同目录的 0600 宿主密钥（Docker 为 `/data/.yijing-keyring.key`）包装后，存入 `system_settings`。
+- 主密钥用 0600 宿主密钥包装后存入 `system_settings`；默认宿主密钥与数据库同目录，Docker 中是 `/data/.yijing-keyring.key`，也可以用 `YIJING_KEY_FILE` 指定其他路径。
 - `ai_configs.api_key` 用 `scrypt(masterKey, ...)` 派生 256 位密钥，配合每条记录独立的 12 字节 IV 做 AES-256-GCM 加密，格式为 `enc:v1:<ivHex>:<tagHex>:<cipherHex>`。
 - 服务端只在需要时解密 Key：列表、默认个人导出、管理员全站备份在内存中解密后立即掩码化；只有用户在设置页显式确认导出明文 Key 时才返回明文——账号导出要求 Bearer 令牌，桌面本机库导出仅允许回环同源请求，响应均带 `Cache-Control: no-store`。
 - 历史明文记录在密钥环就绪后自动迁移成密文。库里有 `enc:v1:` 数据但没有可用密钥时，拒绝生成新密钥，防止静默丢数据。
@@ -55,7 +55,7 @@
 ## 生产部署检查清单
 
 1. `YIJING_ADMIN_PASSWORD` 至少 12 位，别和别的服务复用。本机 Web 和桌面的默认配置不是生产凭据。
-2. 数据库和 `/data/.yijing-keyring.key` 一起备份。只备份数据库，加密的 AI Key 恢复不了。
+2. 数据库和宿主密钥文件一起备份。默认是数据库同目录的 `.yijing-keyring.key`，Docker 中为 `/data/.yijing-keyring.key`；配置 `YIJING_KEY_FILE` 后按该变量指定的路径备份。只备份数据库，加密的 AI Key 恢复不了。
 3. 前面挂 Nginx / Caddy / Traefik 终结 TLS，应用只监听 `127.0.0.1`，并设 `YIJING_TRUST_PROXY=1`。
 4. 需要跨域时把 `YIJING_CORS_ORIGINS` 收紧到实际域名。
 5. 使用仓库自带的 Dockerfile 和 Compose。容器以 UID 1001 的非 root 用户运行，只把持久化数据挂载到 `/data`；复用旧卷或 bind mount 前，确认宿主目录允许 UID 1001 写入。
