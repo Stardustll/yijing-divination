@@ -39,6 +39,7 @@ packaging/tauri/src-tauri/gen/
 # 本地任务与临时工作目录
 temp/
 task-*/
+.claude/
 
 # 系统与编辑器缓存
 .DS_Store
