@@ -158,7 +158,7 @@ cd yijing-divination
 npm start
 ```
 
-启动后打开 `http://127.0.0.1:3864`，可以直接起卦、查经和保存本机卦录；AI 解卦需要先在设置中添加服务商和 API Key。需要登录、多设备同步或远程访问时，再按[部署说明](docs/usage.md#deployment)配置云端服务。Compose 默认只向本机发布端口；需要局域网访问时，把 `.env` 中的 `HOST` 改为 `0.0.0.0`，然后执行 `docker compose up -d --force-recreate`。
+启动后打开 `http://127.0.0.1:3864`，可以直接起卦、查经和保存本机卦录；AI 解卦需要先在设置中添加服务商和 API Key。Windows PowerShell 如遇到 `npm.ps1` 的 `StandardOutputEncoding` 报错，改用 `npm.cmd start`，服务日志会留在当前终端。需要登录、多设备同步或远程访问时，再按[部署说明](docs/usage.md#deployment)配置云端服务。Compose 默认只向本机发布端口；需要局域网访问时，把 `.env` 中的 `HOST` 改为 `0.0.0.0`，然后执行 `docker compose up -d --force-recreate`。
 
 环境变量、数据目录、备份方式和同步限制统一写在 [docs/usage.md](docs/usage.md#env)。
 
