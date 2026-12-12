@@ -57,6 +57,12 @@ export function validatePasswordStrength(password) {
   return '';
 }
 
+/**
+ * 计算认证 Token 的 SHA-256 摘要，用于会话落库与比对。
+ *
+ * @param {string} token 明文 Token
+ * @returns {string} 十六进制摘要
+ */
 export function hashToken(token) {
   return createHash('sha256').update(String(token || '')).digest('hex');
 }
