@@ -602,7 +602,7 @@ test('门禁1E：企业级部署配置文件与开源合规文档完备性校验
     { rel: 'deploy/nginx.conf.example', mustInclude: ['proxy_buffering', 'off;', '/api/ai/interpret', 'Strict-Transport-Security', 'client_max_body_size 2m'] },
     { rel: 'LICENSE', mustInclude: ['MIT License', 'Permission is hereby granted, free of charge'] },
     { rel: 'SECURITY.md', mustInclude: ['AES-256-GCM', 'YIJING_MASTER_KEY', 'scrypt', 'audit_logs', '429'] },
-    { rel: 'CHANGELOG.md', mustInclude: ['[0.0.4]', 'crypto-vault.mjs', 'rate-limiter.mjs', 'audit_logs'] },
+    { rel: 'CHANGELOG.md', mustInclude: ['[1.0.0]', 'crypto-vault.mjs', 'rate-limiter.mjs', 'audit_logs'] },
     { rel: 'CONTRIBUTING.md', mustInclude: ['npm test', 'npm run selfcheck', 'JSDoc', 'backdrop-filter', 'window.confirm'] }
   ];
 
