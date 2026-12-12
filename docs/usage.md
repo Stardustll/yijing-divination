@@ -107,11 +107,13 @@ services:
   yijing-divination:
     image: stardustll/yijing-divination:latest
     container_name: yijing-divination
+# 用管理员身份 user: "0:0" 省事，但风险较大，自行斟酌
     user: "1001:1001"
     ports:
-      - "127.0.0.1:3864:3864"
+      - "3864:3864"
     environment:
       YIJING_ADMIN_PASSWORD: "替换成至少 12 位的密码"
+# 使用反向代理将此项改为1
       YIJING_TRUST_PROXY: "0"
     volumes:
       - yijing_data:/data
@@ -125,8 +127,6 @@ docker compose pull
 docker compose up -d
 curl -fsS http://127.0.0.1:3864/api/ready
 ```
-
-`YIJING_ADMIN_PASSWORD` 只在空库首次启动时用来创建管理员，之后不要从环境里删掉，每次启动都会校验。需要局域网直接访问时把端口改成 `"3864:3864"`，或在外层放反向代理。
 
 容器以 uid 1001 写 `/data`。复用了 root 属主的旧卷或 bind mount 时，先修一次权限，否则会报 `unable to open database file`：
 
@@ -310,38 +310,11 @@ node src/cli.mjs --uninstall-skill claude-code
 5. **最小权限**：直接用仓库里的 Dockerfile 和 Compose，不要改成 root 运行或放开根文件系统写权限。
 6. **审计**：定期看 `audit_logs`，关注高频 `auth.login_failed`；用 `GET /api/admin/backup` 或 `node src/cli.mjs --backup` 归档快照。
 
-### Docker Hub 自动发布
 
-GitHub Release 正式发布后，`docker-publish.yml` 会自动构建 amd64 + arm64 镜像并推送。
-
-1. 在 Docker Hub 建仓库 `stardustll/yijing-divination`。Public 可匿名拉取；Private 需要服务器用只读令牌登录。
-2. 仓库 **Settings → Secrets and variables → Actions** 添加 Secret `DOCKERHUB_TOKEN`：Docker Hub 账号 `stardustll` 的 Access Token，权限 Read & Write。
-3. 按 [release.yml](../.github/workflows/release.yml) 打 tag 并等 CI 完成。发布正式 Release 后自动推送：
-   - 稳定版：`stardustll/yijing-divination:版本号` 和 `:latest`；
-   - 预发行版：只推版本号，不动 `latest`。
-
-服务器直接用上面的单文件 Compose 拉取：
-
-```yaml
-image: stardustll/yijing-divination:latest
-```
-
-```bash
-docker compose pull
-docker compose up -d
-```
-
-推送镜像不会自动更新正在运行的服务器，升级时保留数据卷。原本设置过 `YIJING_MASTER_KEY` 的部署，保留启动一次后系统会把它写进密钥环，之后可以删掉这个变量。
-
----
-
-<a id="downloads"></a>
 ## 发行包
 
 两个工作流：
 
-- [ci.yml](../.github/workflows/ci.yml)：PR 时 Linux 跑全量测试、Windows/macOS 跑平台子集；main 和 release 三平台跑全量。另外执行 `selfcheck`、便携 Skill 校验、`web-offline` 构建、Tauri Rust 测试、Android debug 构建，以及相关文件改动时的 Compose 冒烟检查。
-- [release.yml](../.github/workflows/release.yml)：推送与 `package.json` 版本一致的 `v*.*.*` tag，或手动选择已有 tag 触发。流程会按仓库内置的 SHA-256 校验值下载便携 Node 24，构建各平台安装包和 Android APK，打包便携 Skill，生成 `SHA256SUMS.txt`。产物先进入草稿，按[发布验收](acceptance.md)核对后再人工发布。标签和签名规则见[发布规则](release-policy.md)。
 
 | 平台 | 产物 |
 | :--- | :--- |
