@@ -139,9 +139,10 @@ function createTarGzArchive(parentDir, entryName, outTarGzPath) {
  * 生成纯浏览器静态离线包 `dist/web-offline/`（复制 web/ 全部静态文件、src/data/*.json 到 data/，并写入 app-config.json）。
  *
  * @param {string} [cloudUrl=''] 可选部署方预配置的云端同步服务器基址
+ * @param {string} [version=readPackageVersion()] 发行版本号，写入 app-config.json 供离线端展示版本
  * @returns {string} 生成的离线包目录绝对路径
  */
-export function buildWebOffline(cloudUrl = '') {
+export function buildWebOffline(cloudUrl = '', version = readPackageVersion()) {
   const outDir = join(DIST_DIR, 'web-offline');
   const webDir = join(PROJECT_ROOT, 'web');
   const dataDir = join(PROJECT_ROOT, 'src', 'data');
@@ -158,7 +159,7 @@ export function buildWebOffline(cloudUrl = '') {
   }
   writeFileSync(
     join(outDir, 'app-config.json'),
-    `${JSON.stringify({ cloudServerUrl: normalizedCloudUrl }, null, 2)}\n`,
+    `${JSON.stringify({ cloudServerUrl: normalizedCloudUrl, appVersion: version }, null, 2)}\n`,
     'utf8'
   );
 
@@ -170,10 +171,11 @@ export function buildWebOffline(cloudUrl = '') {
  * 构建静态离线资源并同步至 Android APK 工程目录 `packaging/android/app/src/main/assets/www/`。
  *
  * @param {string} [cloudUrl=''] 可选部署方预配置的云端同步服务器基址
+ * @param {string} [version=readPackageVersion()] 发行版本号，随离线资源写入 app-config.json
  * @returns {string} Android WebView 资源目录绝对路径
  */
-export function buildAndroidAssets(cloudUrl = '') {
-  const offlineDir = buildWebOffline(cloudUrl);
+export function buildAndroidAssets(cloudUrl = '', version = readPackageVersion()) {
+  const offlineDir = buildWebOffline(cloudUrl, version);
   const androidWwwDir = join(PROJECT_ROOT, 'packaging', 'android', 'app', 'src', 'main', 'assets', 'www');
   rmSync(androidWwwDir, { recursive: true, force: true });
   mkdirSync(dirname(androidWwwDir), { recursive: true });
@@ -582,9 +584,9 @@ export function runBuildTarget(options) {
 
   switch (options.target) {
     case 'web-offline':
-      return buildWebOffline(cloudUrl);
+      return buildWebOffline(cloudUrl, version);
     case 'android-assets':
-      return buildAndroidAssets(cloudUrl);
+      return buildAndroidAssets(cloudUrl, version);
     case 'skill':
       return buildSkillRelease(version);
     case 'win-x64':

@@ -594,42 +594,44 @@ function buildLiuyaoDiagnosis(ctx) {
     }
   }
 
-  // 1.5 主用神与世爻生合冲克及世爻承用根基（非世爻为主用且用神不持世时）
+  // 1.5 主用神与世爻生合冲克及世爻承用根基（非世爻为主用且用神不持世时；若主用神为应爻则由第4节世应主客统一计分）
   if (!useShiAsPrimary && !yongshenFromFushen && primaryLine.position !== shiLineObj.position) {
-    const yongToShi = elementAction(primaryElement, shiLineObj.element);
-    const yongHeShi = LIUHE_MAP[primaryLine.branch] === shiLineObj.branch;
-    const yongChongShi = LIUCHONG_MAP[primaryLine.branch] === shiLineObj.branch;
-    if (yongToShi === '生' || yongHeShi) {
-      posSignals += 1.2 * lw.shiYingWeight;
-      pushFavorable(`用神${primaryLiuqin}${primaryLine.branch}${yongToShi === '生' ? '生世' : ''}${yongHeShi ? '合世' : ''}，事来就我、易于得手`, Math.round(735 * lw.shiYingWeight));
-      pushEvidence({
-        title: `用神生合世爻：第${primaryLine.position}爻就世第${shiLineObj.position}爻`,
-        detail: `主用神${primaryLiuqin}${primaryLine.branch}${primaryElement}对世爻${shiLineObj.liuqin}${shiLineObj.branch}${shiLineObj.element}呈${yongToShi === '生' ? '相生' : ''}${yongHeShi ? '六合' : ''}，主所求之事倾向就我。`,
-        source: '《增删卜易·世应章》',
-        impact: 'positive',
-        highlightLines: [primaryLine.position, shiLineObj.position]
-      }, Math.round(725 * lw.shiYingWeight));
-    } else if (yongToShi === '克' || yongChongShi) {
-      if (categoryId === 'missing') {
-        posSignals += 1.0 * lw.shiYingWeight;
-        pushFavorable(`用神克冲世爻（${primaryLiuqin}${primaryLine.branch}克/冲世），《行人章》主其人/物必归`, Math.round(735 * lw.shiYingWeight));
+    if (!useYingAsPrimary) {
+      const yongToShi = elementAction(primaryElement, shiLineObj.element);
+      const yongHeShi = LIUHE_MAP[primaryLine.branch] === shiLineObj.branch;
+      const yongChongShi = LIUCHONG_MAP[primaryLine.branch] === shiLineObj.branch;
+      if (yongToShi === '生' || yongHeShi) {
+        posSignals += 1.2 * lw.shiYingWeight;
+        pushFavorable(`用神${primaryLiuqin}${primaryLine.branch}${yongToShi === '生' ? '生世' : ''}${yongHeShi ? '合世' : ''}，事来就我、易于得手`, Math.round(735 * lw.shiYingWeight));
         pushEvidence({
-          title: '用爻克世主必归（行人/失物特例）',
-          detail: `《增删卜易·行人章》云「世克用兮人未动，用爻克世必然归」，第${primaryLine.position}爻用神${yongToShi === '克' ? '克' : '冲'}世爻为归回吉兆。`,
-          source: '《增删卜易·行人章》',
+          title: `用神生合世爻：第${primaryLine.position}爻就世第${shiLineObj.position}爻`,
+          detail: `主用神${primaryLiuqin}${primaryLine.branch}${primaryElement}对世爻${shiLineObj.liuqin}${shiLineObj.branch}${shiLineObj.element}呈${yongToShi === '生' ? '相生' : ''}${yongHeShi ? '六合' : ''}，主所求之事倾向就我。`,
+          source: '《增删卜易·世应章》',
           impact: 'positive',
           highlightLines: [primaryLine.position, shiLineObj.position]
-        }, Math.round(730 * lw.shiYingWeight));
-      } else {
-        negSignals += 1.0 * lw.shiYingWeight;
-        pushRisk(`用神${primaryLiuqin}${primaryLine.branch}${yongToShi === '克' ? '克' : '冲'}世爻，恐难为我用或因之受累`, Math.round(735 * lw.shiYingWeight));
-        pushEvidence({
-          title: `用神克冲世爻：第${primaryLine.position}爻制世第${shiLineObj.position}爻`,
-          detail: `主用神反${yongToShi === '克' ? '克制' : '相冲'}世爻，主物虽存而难合己意，或得之反招压力羁绊。`,
-          source: '《增删卜易·用神章》',
-          impact: 'negative',
-          highlightLines: [primaryLine.position, shiLineObj.position]
-        }, Math.round(720 * lw.shiYingWeight));
+        }, Math.round(725 * lw.shiYingWeight));
+      } else if (yongToShi === '克' || yongChongShi) {
+        if (categoryId === 'missing') {
+          posSignals += 1.0 * lw.shiYingWeight;
+          pushFavorable(`用神克冲世爻（${primaryLiuqin}${primaryLine.branch}克/冲世），《行人章》主其人/物必归`, Math.round(735 * lw.shiYingWeight));
+          pushEvidence({
+            title: '用爻克世主必归（行人/失物特例）',
+            detail: `《增删卜易·行人章》云「世克用兮人未动，用爻克世必然归」，第${primaryLine.position}爻用神${yongToShi === '克' ? '克' : '冲'}世爻为归回吉兆。`,
+            source: '《增删卜易·行人章》',
+            impact: 'positive',
+            highlightLines: [primaryLine.position, shiLineObj.position]
+          }, Math.round(730 * lw.shiYingWeight));
+        } else {
+          negSignals += 1.0 * lw.shiYingWeight;
+          pushRisk(`用神${primaryLiuqin}${primaryLine.branch}${yongToShi === '克' ? '克' : '冲'}世爻，恐难为我用或因之受累`, Math.round(735 * lw.shiYingWeight));
+          pushEvidence({
+            title: `用神克冲世爻：第${primaryLine.position}爻制世第${shiLineObj.position}爻`,
+            detail: `主用神反${yongToShi === '克' ? '克制' : '相冲'}世爻，主物虽存而难合己意，或得之反招压力羁绊。`,
+            source: '《增删卜易·用神章》',
+            impact: 'negative',
+            highlightLines: [primaryLine.position, shiLineObj.position]
+          }, Math.round(720 * lw.shiYingWeight));
+        }
       }
     }
     if (shiLineObj.isYuepo || shiLineObj.isRipo || shiLineObj.xunkongType === '真空' || (!shiLineObj.isStrong && shiLineObj.isXunkong)) {
@@ -822,6 +824,13 @@ function buildLiuyaoDiagnosis(ctx) {
   const shiYingText = `世爻第${shiLineObj.position}爻（${shiLineObj.liuqin}${shiLineObj.ganzhi}${shiLineObj.element}）与应爻第${yingLineObj.position}爻（${yingLineObj.liuqin}${yingLineObj.ganzhi}${yingLineObj.element}）：应${yingToShi}世${shiYingHe ? '且世应六合' : ''}${shiYingChong ? '且世应六冲' : ''}`;
   if (shiYingHe || yingToShi === '生') posSignals += 1 * lw.shiYingWeight;
   if (shiYingChong || yingToShi === '克') negSignals += 1 * lw.shiYingWeight;
+  if (useYingAsPrimary) {
+    if (shiYingHe || yingToShi === '生') {
+      pushFavorable(`主用神应爻${yingLineObj.branch}${yingToShi === '生' ? '生世' : ''}${shiYingHe ? '合世' : ''}，对方就我、主客相投`, Math.round(720 * lw.shiYingWeight));
+    } else if (shiYingChong || yingToShi === '克') {
+      pushRisk(`主用神应爻${yingLineObj.branch}${yingToShi === '克' ? '克' : '冲'}世爻，对方抵牾或难以合拍`, Math.round(720 * lw.shiYingWeight));
+    }
+  }
   pushEvidence({
     title: '世应主客关系',
     detail: `${shiYingText}。`,

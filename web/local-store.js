@@ -16,7 +16,11 @@ export const IDB_NAME = 'yijing_divination_local_v1';
 export const IDB_VERSION = 1;
 export const STORAGE_PREFS_KEY = 'yijing_storage_prefs_v1';
 
-const POSITIVE_ONLY_TAGS = new Set(['用神准确', '应期准确', '细节精准']);
+const POSITIVE_ONLY_TAGS = new Set([
+  '用神准确', '应期准确', '细节精准',
+  '体用准确', '外应吻合', '类象精准',
+  '象辞切事', '时位精准'
+]);
 const DEFAULT_PREFS = {
   token: '',
   user: null,

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveClientRuntimeDisplay } from '../web/client-server.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
@@ -50,4 +51,89 @@ test('设置视图：账号登录与中心保持独立，设置只展示应用�
   assert.match(appJs, /btn-settings-import-data'\)\.addEventListener\('click'/, '导入按钮应打开文件选择');
   assert.match(sw, /CACHE_PREFIX \+ 'v17'/, '静态资源改动需更新 Service Worker 缓存版本');
   assert.match(sw, /'\.\/backup-crypto\.js'/, '备份加密模块必须进入离线缓存');
+
+  assert.match(appJs, /resolveClientRuntimeDisplay\(/, '设置页关于信息应通过 resolveClientRuntimeDisplay 实时同步连接态');
+  assert.match(appJs, /const settingsAboutBody = document\.getElementById\('settings-about-body'\)/, 'updateConnectionStatusUi 应实时刷新关于卡片的版本与运行模式');
+  assert.match(appJs, /if \(res\.data\.runtimeMode\) state\.runtimeMode = res\.data\.runtimeMode/, '同源重连恢复时应同步服务端 runtimeMode');
+  assert.match(appJs, /\(!isAndroidApk && \/\^https\?:\$\/i\.test\(window\.location\.protocol\)\)/, '纯离线 Android APK 不得因 appassets HTTPS 误判同源服务端可达');
+
+  const buildReleaseSrc = readFileSync(join(ROOT, 'packaging', 'scripts', 'build-release.mjs'), 'utf8');
+  assert.match(buildReleaseSrc, /cloudServerUrl:\s*normalizedCloudUrl,\s*appVersion:\s*version/, '离线与 Android 构建产物必须在 app-config.json 中写入 appVersion');
+});
+
+test('设置页关于信息：全客户端（Android / 桌面端 / Web / 纯离线）版本与运行模式展示准确', () => {
+  assert.deepEqual(
+    resolveClientRuntimeDisplay({
+      platform: 'android-apk',
+      runtimeMode: 'offline',
+      serverHealthy: true,
+      cloudServerUrl: 'https://yijing.example',
+      appVersion: '1.2.0',
+      healthData: { version: '1.2.0', runtimeMode: 'cloud-server' }
+    }),
+    { versionText: 'v1.2.0', modeLabel: 'Android 客户端（已连接服务器）', serverUrl: 'https://yijing.example' }
+  );
+
+  assert.deepEqual(
+    resolveClientRuntimeDisplay({
+      platform: 'android-apk',
+      runtimeMode: 'offline',
+      serverHealthy: true,
+      cloudServerUrl: 'https://yijing.example',
+      appVersion: '1.2.0',
+      healthData: { version: '1.3.0', runtimeMode: 'cloud-server' }
+    }),
+    { versionText: 'v1.2.0（服务端 v1.3.0）', modeLabel: 'Android 客户端（已连接服务器）', serverUrl: 'https://yijing.example' }
+  );
+
+  assert.equal(
+    resolveClientRuntimeDisplay({ platform: 'android-apk', probing: true, cloudServerUrl: 'https://yijing.example' }).modeLabel,
+    'Android 客户端（正在连接服务器…）'
+  );
+  assert.equal(
+    resolveClientRuntimeDisplay({ platform: 'android-apk', serverHealthy: false, cloudServerUrl: 'https://yijing.example' }).modeLabel,
+    'Android 客户端（离线暂存 · 服务器未连通）'
+  );
+  assert.deepEqual(
+    resolveClientRuntimeDisplay({ platform: 'android-apk', serverHealthy: false, cloudServerUrl: '', appVersion: '1.2.0' }),
+    { versionText: 'v1.2.0', modeLabel: 'Android 客户端（纯离线模式）', serverUrl: '' }
+  );
+
+  assert.deepEqual(
+    resolveClientRuntimeDisplay({
+      runtimeMode: 'desktop',
+      backendAvailable: true,
+      serverHealthy: true,
+      cloudServerUrl: 'https://yijing.example',
+      syncConnected: true,
+      serverVersion: '1.2.0'
+    }),
+    { versionText: 'v1.2.0', modeLabel: '桌面客户端（已连接云端同步）', serverUrl: 'https://yijing.example' }
+  );
+  assert.equal(
+    resolveClientRuntimeDisplay({ runtimeMode: 'desktop', backendAvailable: true, serverHealthy: true, cloudServerUrl: '' }).modeLabel,
+    '桌面客户端（本机离线运行）'
+  );
+
+  assert.deepEqual(
+    resolveClientRuntimeDisplay({ runtimeMode: 'cloud-server', backendAvailable: true, serverHealthy: true, serverVersion: '1.2.0' }),
+    { versionText: 'v1.2.0', modeLabel: '云端 Web 服务', serverUrl: '' }
+  );
+  assert.equal(
+    resolveClientRuntimeDisplay({ runtimeMode: 'web-server', backendAvailable: true, serverHealthy: false, probing: false }).modeLabel,
+    '本地 Web 服务（离线暂存）'
+  );
+
+  assert.deepEqual(
+    resolveClientRuntimeDisplay({
+      runtimeMode: 'offline',
+      serverHealthy: true,
+      healthData: { version: '1.2.0', runtimeMode: 'cloud-server' }
+    }),
+    { versionText: 'v1.2.0', modeLabel: '云端 Web 服务', serverUrl: '' }
+  );
+  assert.deepEqual(
+    resolveClientRuntimeDisplay({ runtimeMode: 'offline', appVersion: '1.2.0', serverHealthy: false }),
+    { versionText: 'v1.2.0', modeLabel: '纯浏览器离线模式', serverUrl: '' }
+  );
 });

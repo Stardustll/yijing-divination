@@ -53,3 +53,72 @@ export function saveClientServerOverride(serverUrl, storage = globalThis.localSt
   storage.setItem(CLIENT_SERVER_KEY, JSON.stringify({ serverUrl: normalized }));
   return normalized;
 }
+
+/**
+ * 解析设置页「关于」区域展示的版本号、运行模式说明与当前服务器地址（覆盖 Android、桌面端、Web/云端服务与纯离线包）。
+ * @param {object} [options] 运行环境、健康探测态与版本信息。
+ * @returns {{ versionText: string, modeLabel: string, serverUrl: string }} 结构化展示文本。
+ */
+export function resolveClientRuntimeDisplay({
+  platform = '',
+  runtimeMode = 'offline',
+  backendAvailable = false,
+  serverHealthy = false,
+  probing = false,
+  cloudServerUrl = '',
+  syncConnected = false,
+  appVersion = '',
+  serverVersion = '',
+  healthData = null
+} = {}) {
+  const formatVer = (raw) => {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    return text.startsWith('v') ? text : `v${text}`;
+  };
+  const clientVer = formatVer(appVersion);
+  const remoteVer = formatVer(serverVersion || healthData?.version);
+  const versionText = clientVer && remoteVer && clientVer !== remoteVer
+    ? `${clientVer}（服务端 ${remoteVer}）`
+    : (clientVer || remoteVer || '离线版');
+
+  const configuredServer = String(cloudServerUrl || '').trim();
+  const effectiveMode = (runtimeMode === 'offline' && serverHealthy && healthData?.runtimeMode)
+    ? healthData.runtimeMode
+    : runtimeMode;
+
+  let modeLabel = '纯浏览器离线模式';
+  let serverUrl = '';
+
+  if (platform === 'android-apk') {
+    serverUrl = configuredServer;
+    if (configuredServer && serverHealthy) {
+      modeLabel = 'Android 客户端（已连接服务器）';
+    } else if (configuredServer && probing) {
+      modeLabel = 'Android 客户端（正在连接服务器…）';
+    } else if (configuredServer) {
+      modeLabel = 'Android 客户端（离线暂存 · 服务器未连通）';
+    } else {
+      modeLabel = 'Android 客户端（纯离线模式）';
+    }
+  } else if (effectiveMode === 'desktop' || effectiveMode === 'local-app') {
+    const baseName = effectiveMode === 'desktop' ? '桌面客户端' : '本机应用服务';
+    serverUrl = configuredServer;
+    if (syncConnected) {
+      modeLabel = `${baseName}（已连接云端同步）`;
+    } else if (configuredServer) {
+      modeLabel = `${baseName}（本机服务 · 已配云端）`;
+    } else {
+      modeLabel = `${baseName}（本机离线运行）`;
+    }
+  } else if (effectiveMode === 'cloud-server') {
+    modeLabel = (backendAvailable && !serverHealthy && !probing) ? '云端 Web 服务（离线暂存）' : '云端 Web 服务';
+  } else if (effectiveMode === 'web-server') {
+    modeLabel = (backendAvailable && !serverHealthy && !probing) ? '本地 Web 服务（离线暂存）' : '本地 Web 服务';
+  } else if (configuredServer && serverHealthy) {
+    serverUrl = configuredServer;
+    modeLabel = 'Web 客户端（已连接服务器）';
+  }
+
+  return { versionText, modeLabel, serverUrl };
+}

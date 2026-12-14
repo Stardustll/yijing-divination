@@ -38,7 +38,7 @@ import {
 } from './offline-engine.js';
 import { createStrategyController } from './strategy-view.js';
 import { createAdminController } from './admin-view.js';
-import { resolveClientServerSettings, saveClientServerOverride, validateClientServerUrl } from './client-server.mjs';
+import { resolveClientRuntimeDisplay, resolveClientServerSettings, saveClientServerOverride, validateClientServerUrl } from './client-server.mjs';
 import { decryptBackup, encryptBackup, isEncryptedBackup } from './backup-crypto.js';
 
 const LEGACY_LEDGER_STORAGE_KEY = 'yijing_divination_ledger_v1';
@@ -266,11 +266,11 @@ const ENUM_LABELS = {
 
 const POSITIVE_FEEDBACK_TAGS = new Set(['用神准确', '应期准确', '细节精准', '体用准确', '外应吻合', '类象精准', '象辞切事', '时位精准']);
 
-const DEFAULT_FEEDBACK_TAGS = [
-  '用神准确', '用神偏差', '应期准确', '应期偏早', '应期偏晚',
-  '忽视空破', '忽视进退神', '忽视飞伏', '断语含糊', '过于乐观',
-  '过于悲观', '流派不合', '细节精准'
-];
+const DEFAULT_FEEDBACK_TAGS = [...new Set([
+  ...FEEDBACK_TAGS_BY_MODE.liuyao,
+  ...FEEDBACK_TAGS_BY_MODE.meihua,
+  ...FEEDBACK_TAGS_BY_MODE.zhouyi
+])];
 
 const DEFAULT_AI_PRESETS = {
   contextWindows: [
@@ -395,6 +395,7 @@ const state = {
   localClient: createLocalDataClient(),
   backendAvailable: false,
   runtimeMode: 'offline',
+  appVersion: '',
   cloudServerUrl: '',
   clientServer: { editable: false, defaultServerUrl: '', serverUrl: '', customServerUrl: null, usesDefault: true },
   serverSettingsBusy: false,
@@ -604,7 +605,9 @@ export function isBrowserStorageMode() {
  * @returns {string} 存储位置标签。
  */
 export function getStorageLabel() {
-  if (isBrowserStorageMode()) return '本机暂存';
+  if (isBrowserStorageMode()) {
+    return state.storagePrefs.user && state.cloudServerUrl ? '本机暂存（云端同步）' : '本机暂存';
+  }
   if (state.storagePrefs.user || state.serverSyncState?.connected) return '云端账号';
   return '本机数据库';
 }
@@ -1293,8 +1296,8 @@ export function refreshHeaderStatus() {
 }
 
 /**
- * 根据当前激活策略的占类流派推荐，在「诚心起卦」页渲染非强制策略提示条。
- * @returns {void}
+ * 解析当前生效的起卦分类 ID（当处于自动识别模式时，根据占问文本确定性分类结果返回）。
+ * @returns {string} 占问分类 ID。
  */
 function resolveEffectiveCastCategory() {
   if (state.category !== 'auto') return state.category;
@@ -1304,6 +1307,10 @@ function resolveEffectiveCastCategory() {
   return (cls.confidence === 'high' || cls.confidence === 'medium') ? cls.categoryId : 'general';
 }
 
+/**
+ * 根据当前激活策略的占类流派推荐，在「诚心起卦」页渲染非强制策略提示条。
+ * @returns {void}
+ */
 export function updateCastStrategyHint() {
   const hintEl = document.getElementById('cast-strategy-hint');
   if (!hintEl) return;
@@ -1487,13 +1494,33 @@ export function updateConnectionStatusUi() {
   const liveDotEl = document.getElementById('account-live-sync-dot');
   const liveTextEl = document.getElementById('account-live-sync-text');
   const settingsRuntimeLabel = document.getElementById('settings-runtime-label');
+  const isProbing = state.connection.online && state.connection.latencyMs === null;
   if (settingsRuntimeLabel) {
-    const isProbing = state.connection.online && state.connection.latencyMs === null;
     settingsRuntimeLabel.textContent = state.connection.serverHealthy ? '在线' : (isProbing ? '检测中' : '离线');
     settingsRuntimeLabel.classList.toggle('tone-good', state.connection.serverHealthy);
     settingsRuntimeLabel.classList.toggle('tone-warn', isProbing);
     settingsRuntimeLabel.classList.toggle('tone-danger', !state.connection.serverHealthy && !isProbing);
     settingsRuntimeLabel.classList.toggle('tone-info', false);
+  }
+  const settingsAboutBody = document.getElementById('settings-about-body');
+  if (settingsAboutBody) {
+    const aboutInfo = resolveClientRuntimeDisplay({
+      platform: window.__YIJING_PLATFORM__,
+      runtimeMode: state.runtimeMode,
+      backendAvailable: state.backendAvailable,
+      serverHealthy: state.connection.serverHealthy,
+      probing: isProbing,
+      cloudServerUrl: state.cloudServerUrl,
+      syncConnected: Boolean(state.serverSyncState?.connected),
+      appVersion: state.appVersion,
+      serverVersion: state.meta?.serverVersion || '',
+      healthData: state.connection.healthData
+    });
+    settingsAboutBody.innerHTML = `<div class="settings-kv"><span>版本</span><strong>${escapeHtml(aboutInfo.versionText)}</strong></div>`
+      + `<div class="settings-kv"><span>运行模式</span><strong>${escapeHtml(aboutInfo.modeLabel)}</strong></div>`
+      + (aboutInfo.serverUrl
+        ? `<div class="settings-kv"><span>当前服务器</span><strong>${escapeHtml(aboutInfo.serverUrl)}</strong></div>`
+        : '');
   }
   if (!cardEl || !dotEl || !textEl) return;
 
@@ -1679,9 +1706,12 @@ export async function runHealthProbe({ silent = true, autoSyncOnRecover = false 
   const onlineHint = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
   state.connection.online = onlineHint;
 
-  const canReachServer = state.backendAvailable || Boolean(state.cloudServerUrl) || /^https?:$/i.test(window.location.protocol);
+  const isAndroidApk = window.__YIJING_PLATFORM__ === 'android-apk';
+  const canReachServer = state.backendAvailable || Boolean(state.cloudServerUrl) || (!isAndroidApk && /^https?:$/i.test(window.location.protocol));
   if (!canReachServer) {
     state.connection.serverHealthy = false;
+    state.connection.latencyMs = 0;
+    state.connection.healthData = null;
     updateConnectionStatusUi();
     if (!silent) showToast('当前为纯单机离线本机暂存模式');
     return { ok: false, latencyMs: 0 };
@@ -1695,7 +1725,13 @@ export async function runHealthProbe({ silent = true, autoSyncOnRecover = false 
   state.connection.latencyMs = res.ok ? res.latencyMs : 0;
   if (res.ok && res.data) {
     state.connection.healthData = res.data;
-    if (!state.backendAvailable && !base) state.backendAvailable = true;
+    if (!state.backendAvailable && !base) {
+      state.backendAvailable = true;
+      if (res.data.runtimeMode) state.runtimeMode = res.data.runtimeMode;
+      if (res.data.version && state.meta) state.meta.serverVersion = res.data.version;
+    }
+  } else {
+    state.connection.healthData = null;
   }
   updateConnectionStatusUi();
 
@@ -6024,13 +6060,6 @@ function renderSettingsView() {
   if (dataSummary) {
     dataSummary.innerHTML = `<div class="settings-kv"><span>数据存储</span><strong>${escapeHtml(getStorageLabel())}</strong></div>`;
   }
-
-  const about = document.getElementById('settings-about-body');
-  if (about) {
-    const version = state.meta?.serverVersion || '离线版';
-    about.innerHTML = `<div class="settings-kv"><span>版本</span><strong>${escapeHtml(version)}</strong></div>`
-      + `<div class="settings-kv"><span>运行模式</span><strong>${escapeHtml(state.runtimeMode)}</strong></div>`;
-  }
 }
 
 /**
@@ -7051,12 +7080,17 @@ export async function initApp() {
       state.supportsLocalHarnessInstall = false;
       meta = await getOfflineMeta();
       let defaultServerUrl = '';
-      if (window.__YIJING_PLATFORM__ === 'android-apk') {
+      try {
         const cfgRes = await fetch('./app-config.json', { cache: 'no-store' });
         if (cfgRes.ok) {
           const appCfg = await cfgRes.json();
-          defaultServerUrl = normalizeServerUrl(appCfg?.cloudServerUrl || '');
+          if (appCfg?.appVersion) state.appVersion = String(appCfg.appVersion).trim();
+          if (window.__YIJING_PLATFORM__ === 'android-apk') {
+            defaultServerUrl = normalizeServerUrl(appCfg?.cloudServerUrl || '');
+          }
         }
+      } catch {
+        // 纯本地环境无 app-config.json 时忽略
       }
       state.clientServer = resolveClientServerSettings({
         platform: window.__YIJING_PLATFORM__, runtimeMode: state.runtimeMode,

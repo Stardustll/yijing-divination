@@ -42,7 +42,7 @@ test('门禁5A：HTTP API 全端点契约与离线卷宗导出校验', async (t)
   const metaRes = await fetch(`${BASE_URL}/api/meta`);
   assert.equal(metaRes.status, 200);
   const meta = await metaRes.json();
-  assert.equal(meta.categories.length, 10, '应返回 10 大占问类别');
+  assert.equal(meta.categories.length, 15, '应返回 15 大占问类别');
   assert.equal(meta.trigrams.length, 8, '应返回 8 经卦');
   assert.equal(meta.hexagramsSummary.length, 64, '应返回 64 卦摘要');
   assert.ok(Array.isArray(meta.classics) && meta.classics.length > 0, '应返回典籍书目');

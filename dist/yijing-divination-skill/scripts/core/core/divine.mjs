@@ -429,19 +429,18 @@ const CATEGORY_SCORING_RULES = [
   },
   {
     id: 'marriage_male',
-    primary: [/(男占.*(婚|恋|缘|复合|桃花|感情)|娶妻|找女友|女朋友|老婆|妻子.*(感情|婚姻))/g],
+    primary: [/(男占.*(婚|恋|缘|复合|桃花|感情|分手|挽回|相亲|脱单)|娶妻|找女友|(?:女朋友|老婆|妻子).*(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚)|(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚).*(?:女朋友|老婆|妻子))/g],
     secondary: [/(女方家|媳妇)/g]
   },
   {
     id: 'marriage_female',
-    primary: [/(女占.*(婚|恋|缘|复合|桃花|感情)|嫁人|找男友|男朋友|老公|丈夫.*(感情|婚姻))/g],
+    primary: [/(女占.*(婚|恋|缘|复合|桃花|感情|分手|挽回|相亲|脱单)|嫁人|找男友|(?:男朋友|老公|丈夫).*(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚)|(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚).*(?:男朋友|老公|丈夫))/g],
     secondary: [/(男方家|婆家)/g]
   },
   {
     id: 'relationship',
     primary: [/(感情走势|恋爱|脱单|相亲|复合|分手|挽回|暗恋|暧昧|姻缘|婚姻|桃花)/g],
-    secondary: [/(双方感情|对方心意|亲密关系)/g],
-    exclude: [/(男占|娶妻|找女友|女朋友|老婆|妻子|女占|嫁人|找男友|男朋友|老公|丈夫)/g]
+    secondary: [/(双方感情|对方心意|亲密关系)/g]
   }
 ];
 
@@ -481,19 +480,21 @@ export function classifyQuestion(question) {
     }
   }
 
-  scored.sort((a, b) => b.score - a.score);
-  const best = scored[0];
+  const hasGenderedMarriage = scored.some((s) => s.id === 'marriage_male' || s.id === 'marriage_female');
+  const filtered = hasGenderedMarriage ? scored.filter((s) => s.id !== 'relationship') : scored;
+  filtered.sort((a, b) => b.score - a.score);
+  const best = filtered[0];
   if (!best || best.score < 2) {
-    return { categoryId: 'general', categoryName: '综合占问', confidence: 'low', score: best?.score || 0, candidates: scored.slice(0, 3) };
+    return { categoryId: 'general', categoryName: '综合占问', confidence: 'low', score: best?.score || 0, candidates: filtered.slice(0, 3) };
   }
-  const secondScore = scored[1]?.score || 0;
+  const secondScore = filtered[1]?.score || 0;
   const confidence = best.score >= 3 && (best.score - secondScore >= 1.5 || secondScore === 0) ? 'high' : 'medium';
   return {
     categoryId: best.id,
     categoryName: best.name,
     confidence,
     score: best.score,
-    candidates: scored.slice(0, 3)
+    candidates: filtered.slice(0, 3)
   };
 }
 
@@ -513,12 +514,14 @@ export function inspectQuestionClarity(question) {
 
   const multiConnector = /(顺便|另外再|还有一件事|同时问|再帮我看看)/.test(q);
   const { candidates } = classifyQuestion(q);
-  const strongTopics = candidates.filter((c) => c.score >= 3);
-  const hasMultipleTopics = multiConnector || strongTopics.length >= 2;
+  const hasCompetingTopic = candidates.length >= 2
+    && candidates[1].score >= 3
+    && candidates[0].score < candidates[1].score * 2;
+  const hasMultipleTopics = multiConnector || hasCompetingTopic;
   if (multiConnector) {
     reasons.push('检测到问句疑似包含多件独立事项，依古礼「一事不二占」，建议拆分为一问一卦以保取用专一。');
-  } else if (strongTopics.length >= 2) {
-    reasons.push(`问句同时涉及「${strongTopics[0].name}」与「${strongTopics[1].name}」，请确认最核心主诉以便精准取用神。`);
+  } else if (hasCompetingTopic) {
+    reasons.push(`问句同时涉及「${candidates[0].name}」与「${candidates[1].name}」，请确认最核心主诉以便精准取用神。`);
   }
 
   return { needsClarification: reasons.length > 0, isTooVague, hasMultipleTopics, reasons };

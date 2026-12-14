@@ -466,12 +466,35 @@ test('策略精度-6：新增5类用神、确定性分类防撞、全类代占�
 
   const compChart = divine({ mode: 'liuyao', method: 'manual', lines: [7, 7, 8, 7, 8, 7], category: 'competition', question: '本次竞标胜算如何' });
   assert.equal(compChart.category.id, 'competition');
-  assert.equal(compChart.liuyao.diagnosis.yongshen.primaryRole, '世爻');
+  assert.equal(compChart.liuyao.diagnosis.yongshen.primaryPosition, compChart.liuyao.shiLine);
+  assert.ok(compChart.liuyao.diagnosis.summary.includes('世爻('), '竞赛类默认以世爻为主用神');
 
   // 2. 确定性分类防跨类误撞与一事一问清晰度检查（服务端与离线端同源）
   const maleRel = classifyQuestion('男占恋爱复合走势');
   assert.equal(maleRel.categoryId, 'marriage_male');
   assert.equal(inspectQuestionClarity('男占恋爱复合走势').hasMultipleTopics, false, '男占恋爱不应触发与通用感情的假多事项冲突');
+
+  const maleRelDual = classifyQuestion('男占感情走势与婚姻');
+  assert.equal(maleRelDual.categoryId, 'marriage_male');
+  assert.equal(maleRelDual.confidence, 'high');
+  assert.equal(inspectQuestionClarity('男占感情走势与婚姻').hasMultipleTopics, false);
+
+  for (const q of ['老婆发烧了', '男朋友最近生病住院了']) {
+    const res = classifyQuestion(q);
+    assert.equal(res.categoryId, 'health', `${q} 应识别为健康/疾病`);
+    assert.equal(res.confidence, 'high');
+    assert.equal(inspectQuestionClarity(q).hasMultipleTopics, false, `${q} 不应误报多事项`);
+    const offRes = classifyQuestionOffline(q);
+    assert.equal(offRes.categoryId, 'health');
+    assert.equal(inspectQuestionClarityOffline(q).hasMultipleTopics, false);
+  }
+  assert.equal(inspectQuestionClarity('与朋友合伙开展新项目，近期求财收益与风险如何？').hasMultipleTopics, false);
+  assert.equal(inspectQuestionClarityOffline('与朋友合伙开展新项目，近期求财收益与风险如何？').hasMultipleTopics, false);
+
+  const coopChart = divine({ mode: 'liuyao', method: 'manual', lines: [8, 7, 7, 7, 8, 7], category: 'cooperation', ganzhiOverride: { monthBranch: '申', dayGanZhi: '戊午' } });
+  const coopTitles = coopChart.liuyao.diagnosis.evidenceChain.map((e) => e.title);
+  assert.ok(coopTitles.includes('世应主客关系'), '应爻为主用神时应保留世应主客关系证据');
+  assert.ok(!coopTitles.some((title) => title.startsWith('用神克冲世爻') || title.startsWith('用神生合世爻')), '应爻为主用神时不应重复生成用神生克世爻证据');
 
   const childExam = classifyQuestion('替孩子问今年高考成绩');
   assert.equal(childExam.categoryId, 'exam');
@@ -522,6 +545,27 @@ test('策略精度-6：新增5类用神、确定性分类防撞、全类代占�
   assert.ok(mhRevert.proposedConfig.meihuaWeights.outcomeWeight < 2.2, '高准确率下偏高梅花结局权重应温和回正');
   assert.ok(mhRevert.proposedConfig.meihuaWeights.seasonalQiWeight < 1.8, '高准确率下偏高梅花卦气权重应温和回正');
   assert.ok(mhRevert.proposedConfig.meihuaWeights.processWeight < 1.6, '高准确率下偏高梅花互卦权重应温和回正');
+
+  const mhOfflineRevert = computeOfflineStatisticalProposal(
+    {
+      version: 4,
+      config: {
+        ...DEFAULT_STRATEGY_CONFIG,
+        meihuaWeights: { ...DEFAULT_STRATEGY_CONFIG.meihuaWeights, outcomeWeight: 2.2, seasonalQiWeight: 1.8, processWeight: 1.6 },
+        liuyaoWeights: { ...DEFAULT_STRATEGY_CONFIG.liuyaoWeights, shiYingWeight: 1.5 }
+      }
+    },
+    { totalReadings: 6, verifiedCount: 6, accuracyRate: 0.9 },
+    [
+      { chartId: 'MH-1', mode: 'meihua', outcome: 'accurate', timingMatch: 'exact', feedbackTags: ['体用准确'] },
+      { chartId: 'MH-2', mode: 'meihua', outcome: 'accurate', timingMatch: 'exact', feedbackTags: ['类象精准'] }
+    ]
+  );
+  assert.ok(mhOfflineRevert.proposedConfig.meihuaWeights.outcomeWeight < 2.2);
+  assert.ok(mhOfflineRevert.proposedConfig.liuyaoWeights.shiYingWeight < 1.5);
+
+  const localStoreSrc = readFileSync(new URL('../web/local-store.js', import.meta.url), 'utf8');
+  assert.ok(localStoreSrc.includes('体用准确') && localStoreSrc.includes('象辞切事'), 'web/local-store.js POSITIVE_ONLY_TAGS 应包含梅花与周易正向标签');
 
   // 6. POST /api/classify 接口验证
   const app = createAppServer({ dbPath: ':memory:' });

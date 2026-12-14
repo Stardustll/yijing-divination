@@ -8128,9 +8128,9 @@ html[data-theme="dark"] .site-ann-banner {
 .cast-classify-bar {
   margin-top: 8px;
   padding: 8px 10px;
-  border: 1px dashed var(--border-strong, #cbbca5);
+  border: 1px dashed var(--border-strong);
   border-radius: 8px;
-  background: var(--surface-subtle, rgba(246, 241, 231, 0.72));
+  background: var(--bg-elevated);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -8154,48 +8154,48 @@ html[data-theme="dark"] .site-ann-banner {
 }
 
 .classify-badge.is-high {
-  background: rgba(30, 107, 58, 0.12);
-  color: #1e6b3a;
-  border: 1px solid rgba(30, 107, 58, 0.28);
+  background: var(--jade-soft);
+  color: var(--jade);
+  border: 1px solid var(--jade);
 }
 
 .classify-badge.is-medium {
-  background: rgba(46, 82, 102, 0.12);
-  color: #2e5266;
-  border: 1px solid rgba(46, 82, 102, 0.28);
+  background: var(--indigo-soft);
+  color: var(--indigo);
+  border: 1px solid var(--indigo-border);
 }
 
 .classify-badge.is-low {
-  background: rgba(154, 99, 22, 0.12);
-  color: #9a6316;
-  border: 1px solid rgba(154, 99, 22, 0.28);
+  background: var(--ochre-soft);
+  color: var(--ochre);
+  border: 1px solid var(--ochre);
 }
 
 .classify-candidate-btn {
-  border: 1px solid var(--border-strong, #cbbca5);
-  background: var(--surface-card, #fffdf8);
-  color: var(--ink-main, #1f1e1c);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--ink-primary);
   border-radius: 999px;
   padding: 2px 9px;
   font-size: 12px;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .classify-candidate-btn:hover {
-  border-color: var(--accent-vermilion, #a93226);
-  color: var(--accent-vermilion, #a93226);
+  border-color: var(--cinnabar);
+  color: var(--cinnabar);
 }
 
 .classify-tip-row {
-  color: var(--ink-muted, #5d554a);
+  color: var(--ink-secondary);
 }
 
 .classify-warn-list {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  color: #9a6316;
+  color: var(--ochre);
 }
 
 .classify-warn-item {
@@ -8206,9 +8206,9 @@ html[data-theme="dark"] .site-ann-banner {
 .cast-liuyao-context {
   margin-top: 8px;
   padding: 9px 10px;
-  border: 1px solid var(--border-soft, #dfd4c2);
+  border: 1px solid var(--border-line);
   border-radius: 8px;
-  background: var(--surface-subtle, rgba(246, 241, 231, 0.55));
+  background: var(--bg-elevated);
 }
 
 .cast-context-row {
@@ -8219,23 +8219,23 @@ html[data-theme="dark"] .site-ann-banner {
 
 .verify-guide-details {
   margin-top: 8px;
-  border: 1px dashed var(--border-strong, #cbbca5);
+  border: 1px dashed var(--border-strong);
   border-radius: 8px;
   padding: 6px 10px;
-  background: var(--surface-subtle, rgba(246, 241, 231, 0.55));
+  background: var(--bg-elevated);
   font-size: 12.5px;
 }
 
 .verify-guide-details > summary {
   cursor: pointer;
   font-weight: 600;
-  color: var(--accent-indigo, #2e5266);
+  color: var(--indigo);
   user-select: none;
 }
 
 .verify-guide-body {
   margin-top: 8px;
-  color: var(--ink-muted, #4a443c);
+  color: var(--ink-secondary);
   line-height: 1.65;
 }
 
@@ -8252,9 +8252,9 @@ html[data-theme="dark"] .site-ann-banner {
 }
 
 .tag-toggle-chip.is-positive.is-selected {
-  background: rgba(30, 107, 58, 0.14);
-  border-color: #1e6b3a;
-  color: #1e6b3a;
+  background: var(--jade-soft);
+  border-color: var(--jade);
+  color: var(--jade);
 }
 
 @media (max-width: 640px) {

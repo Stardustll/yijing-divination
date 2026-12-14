@@ -231,6 +231,7 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
 
   // 7. 分占类跨流派胜率比较 → categoryPreferredMode
   for (const cat of analytics.byCategory || []) {
+    if (!cat.categoryId || cat.categoryId === 'custom') continue;
     const modeEntries = Object.entries(cat.byMode || {})
       .map(([mode, stat]) => ({ mode, ...stat }))
       .filter((m) => m.verified > 0);

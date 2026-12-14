@@ -1266,19 +1266,21 @@ function analyzeLiuyaoOffline(lineValues, calendar, categoryId, strategyConfig, 
   }
 
   if (!useShi && !fromFushen && pLine.position !== shiLine.position) {
-    const y2s = elAct(pEl, shiLine.element);
-    const yh = heMap[pLine.branch] === shiLine.branch;
-    const yc = chongMap[pLine.branch] === shiLine.branch;
-    if (y2s === '生' || yh) {
-      score += 1.2 * lw.shiYingWeight;
-      favorableFactors.push(`用神${primaryLiuqin}${pLine.branch}${y2s === '生' ? '生世' : ''}${yh ? '合世' : ''}，事来就我`);
-    } else if (y2s === '克' || yc) {
-      if (categoryId === 'missing') {
-        score += 1.0 * lw.shiYingWeight;
-        favorableFactors.push('用神克冲世爻，《行人章》主必归');
-      } else {
-        score -= 1.0 * lw.shiYingWeight;
-        riskFactors.push(`用神${primaryLiuqin}${pLine.branch}克冲世爻，恐难为我用`);
+    if (!useYing) {
+      const y2s = elAct(pEl, shiLine.element);
+      const yh = heMap[pLine.branch] === shiLine.branch;
+      const yc = chongMap[pLine.branch] === shiLine.branch;
+      if (y2s === '生' || yh) {
+        score += 1.2 * lw.shiYingWeight;
+        favorableFactors.push(`用神${primaryLiuqin}${pLine.branch}${y2s === '生' ? '生世' : ''}${yh ? '合世' : ''}，事来就我`);
+      } else if (y2s === '克' || yc) {
+        if (categoryId === 'missing') {
+          score += 1.0 * lw.shiYingWeight;
+          favorableFactors.push('用神克冲世爻，《行人章》主必归');
+        } else {
+          score -= 1.0 * lw.shiYingWeight;
+          riskFactors.push(`用神${primaryLiuqin}${pLine.branch}克冲世爻，恐难为我用`);
+        }
       }
     }
     if (shiLine.isYuepo || shiLine.isRipo || shiLine.xunkongType === '真空' || (!shiLine.isStrong && shiLine.isXunkong)) {
@@ -1336,7 +1338,18 @@ function analyzeLiuyaoOffline(lineValues, calendar, categoryId, strategyConfig, 
   if (isGuaFuyin) { score -= 1.0; riskFactors.push('全卦伏吟：忧郁停滞、久拖难展'); }
 
   const yingToShi = elAct(yingLine.element, shiLine.element);
-  const shiYingText = `世爻第${shiLine.position}爻（${shiLine.liuqin}${shiLine.ganzhi}${shiLine.element}）与应爻第${yingLine.position}爻（${yingLine.liuqin}${yingLine.ganzhi}${yingLine.element}）：应${yingToShi}世${heMap[shiLine.branch] === yingLine.branch ? '且世应六合' : ''}${chongMap[shiLine.branch] === yingLine.branch ? '且世应六冲' : ''}`;
+  const shiYingHe = heMap[shiLine.branch] === yingLine.branch;
+  const shiYingChong = chongMap[shiLine.branch] === yingLine.branch;
+  if (shiYingHe || yingToShi === '生') score += 1 * lw.shiYingWeight;
+  if (shiYingChong || yingToShi === '克') score -= 1 * lw.shiYingWeight;
+  if (useYing) {
+    if (shiYingHe || yingToShi === '生') {
+      favorableFactors.push(`主用神应爻${yingLine.branch}${yingToShi === '生' ? '生世' : ''}${shiYingHe ? '合世' : ''}，对方就我、主客相投`);
+    } else if (shiYingChong || yingToShi === '克') {
+      riskFactors.push(`主用神应爻${yingLine.branch}${yingToShi === '克' ? '克' : '冲'}世爻，对方抵牾或难以合拍`);
+    }
+  }
+  const shiYingText = `世爻第${shiLine.position}爻（${shiLine.liuqin}${shiLine.ganzhi}${shiLine.element}）与应爻第${yingLine.position}爻（${yingLine.liuqin}${yingLine.ganzhi}${yingLine.element}）：应${yingToShi}世${shiYingHe ? '且世应六合' : ''}${shiYingChong ? '且世应六冲' : ''}`;
   evidenceChain.push({ title: '世应主客关系', detail: `${shiYingText}。`, source: '《黄金策·总断千金赋》', highlightLines: [shiLine.position, yingLine.position] });
 
   const resolvedCategory = cat
@@ -1345,7 +1358,8 @@ function analyzeLiuyaoOffline(lineValues, calendar, categoryId, strategyConfig, 
       ? { id: 'custom', name: rawCustomName ? `自定义：${rawCustomName}` : '其他/自定义', ...(rawCustomName ? { customName: rawCustomName } : {}) }
       : { id: 'general', name: '综合占问' });
   const trend = score >= 3 ? '顺势偏吉·有力可成' : score >= 1 ? '偏吉有辅·待时推进' : score <= -3 ? '克阻偏重·宜守慎防' : score <= -1 ? '阻滞较多·先化解症结' : '吉凶交织·成败系于关键节点';
-  const summary = `【${resolvedCategory.name}】本卦《${benHex.fullName}》${bianHex ? `之《${bianHex.fullName}》` : '（六静卦）'}，属${benHex.palace}宫（${benHex.palaceElement}·${benHex.palaceRank}），主用神取「${primaryLiuqin}」。${favorableFactors[0] ? `有利处：${favorableFactors[0]}。` : ''}${riskFactors[0] ? `症结在：${riskFactors[0]}。` : ''}`;
+  const primaryRoleLabel = useYing ? `应爻(${primaryLiuqin})` : (useShi ? `世爻(${primaryLiuqin})` : primaryLiuqin);
+  const summary = `【${resolvedCategory.name}】本卦《${benHex.fullName}》${bianHex ? `之《${bianHex.fullName}》` : '（六静卦）'}，属${benHex.palace}宫（${benHex.palaceElement}·${benHex.palaceRank}），主用神取「${primaryRoleLabel}」。${favorableFactors[0] ? `有利处：${favorableFactors[0]}。` : ''}${riskFactors[0] ? `症结在：${riskFactors[0]}。` : ''}`;
   const appliedGuidelines = (strategyConfig?.aiReadingStyle?.customGuidelines || []).filter((g) => g && g.rule && (!g.scope || g.scope === 'all' || g.scope === 'liuyao'));
 
   let chongHeTransition = null;
@@ -1687,9 +1701,9 @@ const OFFLINE_CATEGORY_RULES = [
   { id: 'wealth', primary: [/(求财|财运|赚钱|发财|收益|盈利|生意|投资|理财|股票|基金|经商|借贷|欠款|回款|涨薪|加薪)/g], secondary: [/(资金|报酬|收入|赚钱吗|合作求财)/g], exclude: [/(不问求财|不为赚钱|不谈钱|不问财运)/g] },
   { id: 'cooperation', primary: [/(合伙|商务合作|合作洽谈|签约合作|团队协作|人际关系|谈判|贵人相助)/g], secondary: [/(伙伴|搭档|对接|客户|共事|人脉)/g] },
   { id: 'career', primary: [/(事业|仕途|求职|找工作|升职|升迁|跳槽|辞职|官运|调岗|工作变动|提拔|入职)/g], secondary: [/(工作|职场|领导|晋升|前程|发展)/g], exclude: [/(不问工作|不问事业)/g] },
-  { id: 'marriage_male', primary: [/(男占.*(婚|恋|缘|复合|桃花|感情)|娶妻|找女友|女朋友|老婆|妻子.*(感情|婚姻))/g], secondary: [/(女方家|媳妇)/g] },
-  { id: 'marriage_female', primary: [/(女占.*(婚|恋|缘|复合|桃花|感情)|嫁人|找男友|男朋友|老公|丈夫.*(感情|婚姻))/g], secondary: [/(男方家|婆家)/g] },
-  { id: 'relationship', primary: [/(感情走势|恋爱|脱单|相亲|复合|分手|挽回|暗恋|暧昧|姻缘|婚姻|桃花)/g], secondary: [/(双方感情|对方心意|亲密关系)/g], exclude: [/(男占|娶妻|找女友|女朋友|老婆|妻子|女占|嫁人|找男友|男朋友|老公|丈夫)/g] }
+  { id: 'marriage_male', primary: [/(男占.*(婚|恋|缘|复合|桃花|感情|分手|挽回|相亲|脱单)|娶妻|找女友|(?:女朋友|老婆|妻子).*(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚)|(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚).*(?:女朋友|老婆|妻子))/g], secondary: [/(女方家|媳妇)/g] },
+  { id: 'marriage_female', primary: [/(女占.*(婚|恋|缘|复合|桃花|感情|分手|挽回|相亲|脱单)|嫁人|找男友|(?:男朋友|老公|丈夫).*(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚)|(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚).*(?:男朋友|老公|丈夫))/g], secondary: [/(男方家|婆家)/g] },
+  { id: 'relationship', primary: [/(感情走势|恋爱|脱单|相亲|复合|分手|挽回|暗恋|暧昧|姻缘|婚姻|桃花)/g], secondary: [/(双方感情|对方心意|亲密关系)/g] }
 ];
 
 /**
@@ -1716,12 +1730,14 @@ export function classifyQuestionOffline(question) {
     }
     if (score > 0) scored.push({ id: rule.id, name: CATEGORY_LABELS[rule.id] || rule.id, score: Math.round(score * 10) / 10 });
   }
-  scored.sort((a, b) => b.score - a.score);
-  const best = scored[0];
-  if (!best || best.score < 2) return { categoryId: 'general', categoryName: '综合占问', confidence: 'low', score: best?.score || 0, candidates: scored.slice(0, 3) };
-  const secondScore = scored[1]?.score || 0;
+  const hasGenderedMarriage = scored.some((s) => s.id === 'marriage_male' || s.id === 'marriage_female');
+  const filtered = hasGenderedMarriage ? scored.filter((s) => s.id !== 'relationship') : scored;
+  filtered.sort((a, b) => b.score - a.score);
+  const best = filtered[0];
+  if (!best || best.score < 2) return { categoryId: 'general', categoryName: '综合占问', confidence: 'low', score: best?.score || 0, candidates: filtered.slice(0, 3) };
+  const secondScore = filtered[1]?.score || 0;
   const confidence = best.score >= 3 && (best.score - secondScore >= 1.5 || secondScore === 0) ? 'high' : 'medium';
-  return { categoryId: best.id, categoryName: best.name, confidence, score: best.score, candidates: scored.slice(0, 3) };
+  return { categoryId: best.id, categoryName: best.name, confidence, score: best.score, candidates: filtered.slice(0, 3) };
 }
 
 /**
@@ -1736,10 +1752,12 @@ export function inspectQuestionClarityOffline(question) {
   if (isTooVague) reasons.push('问事偏宽泛，建议补明具体事项、主体（自占/代占）与大致时间窗口。');
   const multiConnector = /(顺便|另外再|还有一件事|同时问|再帮我看看)/.test(q);
   const { candidates } = classifyQuestionOffline(q);
-  const strongTopics = candidates.filter((c) => c.score >= 3);
-  const hasMultipleTopics = multiConnector || strongTopics.length >= 2;
+  const hasCompetingTopic = candidates.length >= 2
+    && candidates[1].score >= 3
+    && candidates[0].score < candidates[1].score * 2;
+  const hasMultipleTopics = multiConnector || hasCompetingTopic;
   if (multiConnector) reasons.push('检测到疑似包含多件独立事项，依古礼「一事不二占」，建议拆分为一问一卦。');
-  else if (strongTopics.length >= 2) reasons.push(`问句同时涉及「${strongTopics[0].name}」与「${strongTopics[1].name}」，请确认核心主诉以便精准取用。`);
+  else if (hasCompetingTopic) reasons.push(`问句同时涉及「${candidates[0].name}」与「${candidates[1].name}」，请确认核心主诉以便精准取用。`);
   return { needsClarification: reasons.length > 0, isTooVague, hasMultipleTopics, reasons };
 }
 
@@ -2172,7 +2190,6 @@ export function computeOfflineStatisticalProposal(currentStrategy, analytics, ve
   const curCfg = currentStrategy?.config || DEFAULT_STRATEGY_CONFIG;
   const curLy = curCfg.liuyaoWeights || DEFAULT_STRATEGY_CONFIG.liuyaoWeights;
   const curMh = curCfg.meihuaWeights || DEFAULT_STRATEGY_CONFIG.meihuaWeights;
-  const curZy = curCfg.zhouyiStrategy || DEFAULT_STRATEGY_CONFIG.zhouyiStrategy;
   const curStyle = curCfg.aiReadingStyle || DEFAULT_STRATEGY_CONFIG.aiReadingStyle;
   const patch = { castingStrategy: { categoryPreferredMode: {} }, liuyaoWeights: {}, meihuaWeights: {}, zhouyiStrategy: {}, aiReadingStyle: {} };
   const emphasisSet = new Set(curStyle.structureEmphasis || []);
@@ -2190,6 +2207,7 @@ export function computeOfflineStatisticalProposal(currentStrategy, analytics, ve
   const early = collect((c) => c.timingMatch === 'early' || c.feedbackTags?.includes('应期偏早'));
   const kongpo = collect((c) => c.feedbackTags?.includes('忽视空破'));
   const jintui = collect((c) => c.feedbackTags?.includes('忽视进退神'));
+  const yongshen = collect((c) => c.feedbackTags?.includes('用神偏差'));
   const vague = collect((c) => c.feedbackTags?.includes('断语含糊'));
   const opti = collect((c) => c.feedbackTags?.includes('过于乐观'));
   const mhQi = collect((c) => c.feedbackTags?.includes('忽视旺衰'));
@@ -2220,6 +2238,14 @@ export function computeOfflineStatisticalProposal(currentStrategy, analytics, ve
     jintui.forEach((id) => evidenceIds.add(id));
     targetedIssues.push(`高频反馈「忽视进退神」（${jintui.length} 例），上调动变权重`);
   }
+  if (sig(yongshen)) {
+    patch.liuyaoWeights.shiYingWeight = Math.min(2.0, round2(curLy.shiYingWeight + adaptStep(yongshen, 0.15, 0.2)));
+    patch.castingStrategy.requireQuestionClarification = true;
+    emphasisSet.add('主用神与世应双重核验');
+    yongshen.forEach((id) => evidenceIds.add(id));
+    guideMap.set('stat-yongshen', { id: 'stat-yongshen', scope: 'liuyao', rule: '下断前须二次确认自占/代占主用神与世应对应，防止误取用神导致主线失准。', evidenceChartIds: yongshen });
+    targetedIssues.push(`高频反馈「用神偏差」（${yongshen.length} 例），强化世应权重与问事澄清`);
+  }
   if (sig(vague)) {
     patch.aiReadingStyle.directness = 'decisive';
     vague.forEach((id) => evidenceIds.add(id));
@@ -2233,17 +2259,20 @@ export function computeOfflineStatisticalProposal(currentStrategy, analytics, ve
   if (sig(mhQi)) {
     patch.meihuaWeights.seasonalQiWeight = Math.min(2.0, round2(curMh.seasonalQiWeight + adaptStep(mhQi, 0.15, 0.25)));
     mhQi.forEach((id) => evidenceIds.add(id));
+    guideMap.set('stat-meihua-seasonal', { id: 'stat-meihua-seasonal', scope: 'meihua', rule: '梅花断卦须逐一核查当前节气月令下体卦与变用之旺相休囚（体旺用衰可抗克，体衰用旺忌克泄）。', evidenceChartIds: mhQi });
     targetedIssues.push(`高频反馈「忽视旺衰」（${mhQi.length} 例），上调梅花四季卦气权重`);
   }
   if (sig(mhParty)) {
     patch.meihuaWeights.processWeight = Math.min(2.0, round2(curMh.processWeight + adaptStep(mhParty, 0.15, 0.25)));
     mhParty.forEach((id) => evidenceIds.add(id));
+    guideMap.set('stat-meihua-party', { id: 'stat-meihua-party', scope: 'meihua', rule: '梅花定断须综合本用、上下互卦与变用四象之体党/用党众寡，避免孤看变卦忽略多数党势。', evidenceChartIds: mhParty });
     targetedIssues.push(`高频反馈「忽视体党用党」（${mhParty.length} 例），上调互卦过程权重`);
   }
   if (sig(zyPos)) {
     patch.zhouyiStrategy.emphasizeXiangzhuan = true;
-    patch.zhouyiStrategy.includeMutualAndOpposite = !curZy.includeMutualAndOpposite ? true : true;
+    patch.zhouyiStrategy.includeMutualAndOpposite = true;
     zyPos.forEach((id) => evidenceIds.add(id));
+    guideMap.set('stat-zhouyi-position', { id: 'stat-zhouyi-position', scope: 'zhouyi', rule: '周易古筮解主占爻辞时，必须紧扣该爻是否当位、得中、与对应位正应敌应及柔乘刚风险。', evidenceChartIds: zyPos });
     targetedIssues.push(`高频反馈「忽视当位承乘」（${zyPos.length} 例），强化周易位象与象传核查`);
   }
 

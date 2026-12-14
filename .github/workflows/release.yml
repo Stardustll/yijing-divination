@@ -395,11 +395,12 @@ jobs:
         shell: bash
         env:
           CLOUD_URL: ${{ needs.verify.outputs.cloud_url }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
           if [ -n "$CLOUD_URL" ]; then
-            node packaging/scripts/build-release.mjs --target android-assets --cloud-url "$CLOUD_URL"
+            node packaging/scripts/build-release.mjs --target android-assets --version "$RELEASE_VERSION" --cloud-url "$CLOUD_URL"
           else
-            node packaging/scripts/build-release.mjs --target android-assets
+            node packaging/scripts/build-release.mjs --target android-assets --version "$RELEASE_VERSION"
           fi
 
       - name: Build and verify signed Android release APK
