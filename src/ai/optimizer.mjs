@@ -544,7 +544,7 @@ async function buildDualEngineProposal(aiConfig, currentStrategy, analytics, ver
         const validated = validateAndClampStrategyPatch(currentStrategy.config, aiPatch);
         const diff = computeStrategyDiff(currentStrategy.config, validated.config);
 
-        if (diff.length > 0 || validated.warnings.length > 0) {
+        if (diff.length > 0) {
           let diagnosisMarkdown = String(parsed.diagnosisMarkdown || '').trim()
             || `## AI 策略诊断报告（基线：v${currentStrategy.version}）\n\n${parsed.rationale || ''}`;
           if (validated.warnings.length > 0) {

@@ -56,7 +56,8 @@ import {
   REASONING_EFFORT_PRESETS,
   fetchProviderModels,
   resolveActiveAiConfig,
-  testAiConnection
+  testAiConnection,
+  validateAiUpstreamUrl
 } from './ai/provider.mjs';
 import { interpretReading } from './ai/interpreter.mjs';
 import {
@@ -215,9 +216,13 @@ function buildCorsHeaders(req, corsWhitelist = []) {
     return { Vary: 'Origin' };
   }
 
+  const allowCredentials = isSameHost
+    || BUILTIN_TRUSTED_ORIGINS.has(origin)
+    || corsWhitelist.includes(origin);
+
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Credentials': 'true',
+    ...(allowCredentials ? { 'Access-Control-Allow-Credentials': 'true' } : {}),
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Request-Id',
     'Access-Control-Expose-Headers': 'X-Request-Id, Retry-After, X-RateLimit-Remaining, X-RateLimit-Reset, Content-Disposition',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
@@ -522,28 +527,32 @@ export function createAppServer(options = {}) {
   const accountLockMax = Math.max(1, Number(rlOpt?.accountLockMax ?? process.env.YIJING_LOGIN_LOCK_MAX) || 10);
   const accountLockWindowMs = Number(rlOpt?.accountLockWindowMs ?? process.env.YIJING_LOGIN_LOCK_WINDOW_MS) || 15 * 60 * 1000;
   const loginFailures = new Map();
+  const inFlightManagedCalls = new Map();
 
-  const checkAccountLoginLock = (keys) => {
+  const checkAccountLoginLock = (keys, clientIp = '') => {
     if (rateLimitDisabled) return { locked: false, retryAfterSec: 0 };
     const now = Date.now();
+    const ipSuffix = String(clientIp || '').trim();
     for (const rawKey of keys) {
       const k = String(rawKey || '').trim().toLowerCase();
       if (!k) continue;
-      const entry = loginFailures.get(k);
+      const scopedKey = ipSuffix ? `${k}@${ipSuffix}` : k;
+      const entry = loginFailures.get(scopedKey);
       if (!entry) continue;
       if (entry.lockedUntil && entry.lockedUntil > now) {
         return { locked: true, retryAfterSec: Math.max(1, Math.ceil((entry.lockedUntil - now) / 1000)) };
       }
       if (now - entry.firstAt > accountLockWindowMs) {
-        loginFailures.delete(k);
+        loginFailures.delete(scopedKey);
       }
     }
     return { locked: false, retryAfterSec: 0 };
   };
 
-  const recordAccountLoginFailure = (keys) => {
+  const recordAccountLoginFailure = (keys, clientIp = '') => {
     if (rateLimitDisabled) return;
     const now = Date.now();
+    const ipSuffix = String(clientIp || '').trim();
     if (loginFailures.size > 4096) {
       for (const [k, v] of loginFailures.entries()) {
         if ((!v.lockedUntil || v.lockedUntil <= now) && now - v.firstAt > accountLockWindowMs) {
@@ -554,7 +563,7 @@ export function createAppServer(options = {}) {
     const uniqueKeys = new Set();
     for (const rawKey of keys) {
       const k = String(rawKey || '').trim().toLowerCase();
-      if (k) uniqueKeys.add(k);
+      if (k) uniqueKeys.add(ipSuffix ? `${k}@${ipSuffix}` : k);
     }
     for (const k of uniqueKeys) {
       const cur = loginFailures.get(k);
@@ -569,13 +578,24 @@ export function createAppServer(options = {}) {
     }
   };
 
-  const clearAccountLoginFailures = (userOrKeys) => {
+  const clearAccountLoginFailures = (userOrKeys, clientIp = null) => {
     const keys = Array.isArray(userOrKeys)
       ? userOrKeys
       : [userOrKeys?.id, userOrKeys?.username, userOrKeys?.email];
+    const ipSuffix = String(clientIp || '').trim();
     for (const rawKey of keys) {
       const k = String(rawKey || '').trim().toLowerCase();
-      if (k) loginFailures.delete(k);
+      if (!k) continue;
+      if (ipSuffix) {
+        loginFailures.delete(`${k}@${ipSuffix}`);
+        loginFailures.delete(k);
+      } else {
+        loginFailures.delete(k);
+        const prefix = `${k}@`;
+        for (const existingKey of loginFailures.keys()) {
+          if (existingKey.startsWith(prefix)) loginFailures.delete(existingKey);
+        }
+      }
     }
   };
 
@@ -606,12 +626,13 @@ export function createAppServer(options = {}) {
       return;
     }
 
-    const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+    let url;
     let pathname;
     try {
+      url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
       pathname = decodeURIComponent(url.pathname);
     } catch {
-      sendJson(res, 400, { error: '请求路径包含非法 URL 编码' }, baseHeaders);
+      sendJson(res, 400, { error: '请求地址或 Host 头格式非法' }, baseHeaders);
       return;
     }
 
@@ -680,13 +701,29 @@ export function createAppServer(options = {}) {
       replyJson(409, { error: '服务器正在切换，请稍后重试', code: 'SERVER_BUSY' });
       return;
     }
-    if (changingServer) switchingServer = true;
-    if (mutating) activeMutations++;
-    const db = activeDb;
-    const authToken = extractAuthToken(req);
-    const authUser = authToken ? db.getSessionUser(authToken) : null;
-    const ownerId = authUser ? authUser.id : 'local';
-    const scopedDb = db.forOwner(ownerId, authUser?.role);
+    let trackedChangingServer = false;
+    let trackedMutating = false;
+    try {
+      if (changingServer) {
+        switchingServer = true;
+        trackedChangingServer = true;
+      }
+      if (mutating) {
+        activeMutations++;
+        trackedMutating = true;
+      }
+      const db = activeDb;
+      const authToken = extractAuthToken(req);
+      const authUser = authToken ? db.getSessionUser(authToken) : null;
+      const ownerId = authUser ? authUser.id : 'local';
+      const scopedDb = db.forOwner(ownerId, authUser?.role);
+      const allowPrivateAiUrl = runtimeMode !== 'cloud-server'
+        || authUser?.role === 'admin'
+        || process.env.YIJING_ALLOW_PRIVATE_AI_URLS === '1';
+      const assertAllowedAiUrl = async (rawUrl, { requireDnsResolution = true } = {}) => {
+        if (!String(rawUrl || '').trim()) return;
+        await validateAiUpstreamUrl(rawUrl, { allowPrivate: allowPrivateAiUrl, requireDnsResolution });
+      };
 
     const writeAudit = ({
       action,
@@ -773,7 +810,6 @@ export function createAppServer(options = {}) {
       }
     };
 
-    try {
       // 1. 生产探针、能力协商元数据与静态卦辞查询
       if (method === 'GET' && pathname === '/api/health') {
         const dbOk = db.ping();
@@ -1054,7 +1090,7 @@ export function createAppServer(options = {}) {
         const password = String(body.password || '');
         const found = db.findUserByAccount(account);
         const lockKeys = found ? [found.id, found.username, found.email, account] : [account];
-        const lockStatus = checkAccountLoginLock(lockKeys);
+        const lockStatus = checkAccountLoginLock(lockKeys, clientIp);
         if (lockStatus.locked) {
           writeAudit({
             action: 'auth.login_locked',
@@ -1075,7 +1111,7 @@ export function createAppServer(options = {}) {
         // 不管账号是否存在都执行一次 scrypt 校验，消除用户名探测时序侧信道
         const passwordMatched = verifyPassword(password, found ? found.passwordHash : DUMMY_PASSWORD_HASH);
         if (!found || !passwordMatched) {
-          recordAccountLoginFailure(lockKeys);
+          recordAccountLoginFailure(lockKeys, clientIp);
           writeAudit({
             action: 'auth.login_failed',
             actorId: found?.id || null,
@@ -1088,7 +1124,7 @@ export function createAppServer(options = {}) {
           replyJson(401, { error: '账号或密码错误' });
           return;
         }
-        clearAccountLoginFailures(lockKeys);
+        clearAccountLoginFailures(lockKeys, clientIp);
         if (found.status !== 'active') {
           const reasonMap = {
             pending: {
@@ -1785,6 +1821,9 @@ export function createAppServer(options = {}) {
         }
         const body = await parseJsonBody();
         delete body.ownerId;
+        if (body?.provider !== 'local-rule' && body?.baseUrl) {
+          await assertAllowedAiUrl(body.baseUrl, { requireDnsResolution: false });
+        }
         const config = scopedDb.upsertAiConfig(body);
         replyJson(200, await buildUserAiResponse({ config }));
         return;
@@ -1858,6 +1897,9 @@ export function createAppServer(options = {}) {
           replyJson(403, { error: '统一托管 AI 通道不支持普通用户拉取上游模型列表' });
           return;
         }
+        if (targetConfig && targetConfig.provider !== 'local-rule' && targetConfig.baseUrl) {
+          await assertAllowedAiUrl(targetConfig.baseUrl, { requireDnsResolution: true });
+        }
         const result = await fetchProviderModels(targetConfig);
         replyJson(200, result);
         return;
@@ -1899,6 +1941,9 @@ export function createAppServer(options = {}) {
           ? (refId ? (body.provider || body.baseUrl || body.model ? { ...body, id: refId } : refId) : body)
           : undefined;
         const targetConfig = resolveActiveAiConfig(scopedDb, overrideTarget);
+        if (targetConfig && !targetConfig.isManaged && !targetConfig.isGlobal && targetConfig.provider !== 'local-rule' && targetConfig.baseUrl) {
+          await assertAllowedAiUrl(targetConfig.baseUrl, { requireDnsResolution: true });
+        }
         const result = await testAiConnection(targetConfig);
         replyJson(200, result);
         return;
@@ -2079,17 +2124,31 @@ export function createAppServer(options = {}) {
           && (resolvedTarget.isManaged || resolvedTarget.isGlobal || resolvedTarget.source === 'managed')
           && resolvedTarget.provider !== 'local-rule'
         );
+        if (!isManagedCall && resolvedTarget && resolvedTarget.provider !== 'local-rule' && resolvedTarget.baseUrl) {
+          await assertAllowedAiUrl(resolvedTarget.baseUrl, { requireDnsResolution: true });
+        }
         const aiPolicy = db.getAiPolicy();
+        let reservedManagedSlot = false;
+        const releaseManagedSlot = () => {
+          if (!reservedManagedSlot) return;
+          reservedManagedSlot = false;
+          const next = (inFlightManagedCalls.get(ownerId) || 0) - 1;
+          if (next > 0) inFlightManagedCalls.set(ownerId, next);
+          else inFlightManagedCalls.delete(ownerId);
+        };
         if (isManagedCall && authUser?.role !== 'admin' && aiPolicy.dailyLimitPerUser > 0) {
           const quota = scopedDb.getManagedAiQuotaStatus();
-          if (quota.remaining !== null && quota.remaining <= 0) {
+          const inFlight = inFlightManagedCalls.get(ownerId) || 0;
+          if (quota.dailyLimit > 0 && (quota.usedToday + inFlight) >= quota.dailyLimit) {
             replyJson(429, {
               code: 'MANAGED_AI_QUOTA_EXCEEDED',
-              quota,
+              quota: { ...quota, remaining: Math.max(0, quota.dailyLimit - quota.usedToday) },
               error: `今日统一托管 AI 额度已用完（${quota.usedToday}/${quota.dailyLimit}），请明日再试`
             });
             return;
           }
+          inFlightManagedCalls.set(ownerId, inFlight + 1);
+          reservedManagedSlot = true;
         }
 
         const usageAction = String(body.followUpQuestion || '').trim() ? 'followup' : 'interpret';
@@ -2191,6 +2250,7 @@ export function createAppServer(options = {}) {
               sendSseEvent(res, 'error', { error: sanitizeSecretText(err.message || 'AI 流式解卦失败') });
             }
           } finally {
+            releaseManagedSlot();
             activeStreams.delete(streamEntry);
             req.off('aborted', handleClientAbort);
             res.off('close', handleClientAbort);
@@ -2214,6 +2274,8 @@ export function createAppServer(options = {}) {
           logInterpretError(startedMs, err);
           err.message = sanitizeSecretText(err.message || 'AI 解卦失败');
           throw err;
+        } finally {
+          releaseManagedSlot();
         }
         replyJson(200, formatInterpretResult(result));
         return;
@@ -2347,6 +2409,12 @@ export function createAppServer(options = {}) {
         if (scopedDb.isForceManaged() && body.aiConfig && typeof body.aiConfig === 'object') {
           replyJson(403, { error: '管理员当前已启用统一托管模式，暂不允许传入自定义 AI 配置', code: 'CUSTOM_AI_DISABLED' });
           return;
+        }
+        if (body.preferAi !== false) {
+          const optTarget = resolveActiveAiConfig(scopedDb, body.aiConfigId ?? body.aiConfig);
+          if (optTarget && !optTarget.isManaged && !optTarget.isGlobal && optTarget.provider !== 'local-rule' && optTarget.baseUrl) {
+            await assertAllowedAiUrl(optTarget.baseUrl, { requireDnsResolution: true });
+          }
         }
         const result = await runStrategyOptimization(scopedDb, {
           triggerType: body.triggerType || 'manual',
@@ -3211,9 +3279,15 @@ export function createAppServer(options = {}) {
           const ext = extname(fullPath).toLowerCase();
           const mime = MIME_TYPES[ext] || 'application/octet-stream';
           const cacheHeaders = relPath === 'sw.js' ? { 'Cache-Control': 'no-cache' } : {};
+          const cspHeaders = ext === '.html'
+            ? {
+                'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+              }
+            : {};
           res.writeHead(200, {
             ...baseHeaders,
             ...cacheHeaders,
+            ...cspHeaders,
             'Content-Type': mime,
             'Content-Length': content.length
           });
@@ -3246,8 +3320,8 @@ export function createAppServer(options = {}) {
         res.end();
       }
     } finally {
-      if (mutating) activeMutations--;
-      if (changingServer) switchingServer = false;
+      if (trackedMutating) activeMutations--;
+      if (trackedChangingServer) switchingServer = false;
     }
   });
 
@@ -3259,6 +3333,7 @@ export function createAppServer(options = {}) {
     authLimiter?.clear();
     apiLimiter?.clear();
     loginFailures.clear();
+    inFlightManagedCalls.clear();
     for (const streamEntry of activeStreams) {
       streamEntry.abortController.abort();
       if (!streamEntry.res.writableEnded) streamEntry.res.end();

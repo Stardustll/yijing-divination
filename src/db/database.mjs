@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { PROVIDER_PRESETS } from '../ai/provider.mjs';
-import { encryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-vault.mjs';
+import { decryptSecret, encryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-vault.mjs';
 import { initializeKeyring, resetKeyringStatus } from '../server/keyring.mjs';
 import {
   aggregateVerificationRows,
@@ -68,14 +68,26 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
   let txDepth = 0;
   const runInTransaction = (fn) => {
     const isOuter = txDepth === 0;
-    if (isOuter) sqlite.exec('BEGIN');
+    const savepointName = isOuter ? '' : `sp_${txDepth}`;
+    if (isOuter) sqlite.exec('BEGIN IMMEDIATE');
+    else sqlite.exec(`SAVEPOINT ${savepointName}`);
     txDepth += 1;
     try {
       const result = fn();
       if (isOuter) sqlite.exec('COMMIT');
+      else sqlite.exec(`RELEASE SAVEPOINT ${savepointName}`);
       return result;
     } catch (err) {
-      if (isOuter) sqlite.exec('ROLLBACK');
+      try {
+        if (isOuter) {
+          sqlite.exec('ROLLBACK');
+        } else {
+          sqlite.exec(`ROLLBACK TO SAVEPOINT ${savepointName}`);
+          sqlite.exec(`RELEASE SAVEPOINT ${savepointName}`);
+        }
+      } catch {
+        // 保留原始异常，避免掩盖内层失败原因
+      }
       throw err;
     } finally {
       txDepth -= 1;
@@ -83,28 +95,40 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
   };
 
   let legacyTempNotNull;
+  let dbMasterKey;
   try {
     ({ legacyTempNotNull } = initDatabaseSchema(sqlite, runInTransaction));
     const keyringEnabled = options.keyring !== false;
     if (keyringEnabled) {
-      initializeKeyring({ sqlite, runInTransaction, nextTimestamp, dbPath: targetPath });
+      const keyringInfo = initializeKeyring({ sqlite, runInTransaction, nextTimestamp, dbPath: targetPath });
+      dbMasterKey = keyringInfo?.masterKey || undefined;
     } else {
       resetKeyringStatus();
     }
-    // 把历史明文 Key 收敛为密文；未配置主密钥时保持原样
-    const legacyAiKeys = hasVaultKey()
+    const encryptValue = (plaintext) => encryptSecret(plaintext, dbMasterKey);
+    // 把历史明文 Key 与 sync_state.auth_token 收敛为密文；未配置主密钥时保持原样
+    const hasKey = hasVaultKey(dbMasterKey);
+    const legacyAiKeys = hasKey
       ? sqlite.prepare("SELECT id, api_key FROM ai_configs WHERE api_key <> '' AND api_key NOT LIKE 'enc:v1:%'").all()
       : [];
-    if (legacyAiKeys.length > 0) {
+    const legacySyncState = hasKey
+      ? sqlite.prepare("SELECT id, auth_token FROM sync_state WHERE auth_token IS NOT NULL AND auth_token <> '' AND auth_token NOT LIKE 'enc:v1:%'").get()
+      : null;
+    if (legacyAiKeys.length > 0 || legacySyncState) {
       const updateAiKey = sqlite.prepare('UPDATE ai_configs SET api_key = ? WHERE id = ?');
       runInTransaction(() => {
-        for (const row of legacyAiKeys) updateAiKey.run(encryptSecret(row.api_key), row.id);
+        for (const row of legacyAiKeys) updateAiKey.run(encryptValue(row.api_key), row.id);
+        if (legacySyncState) {
+          sqlite.prepare('UPDATE sync_state SET auth_token = ? WHERE id = ?').run(encryptValue(legacySyncState.auth_token), legacySyncState.id);
+        }
       });
     }
   } catch (err) {
     sqlite.close();
     throw err;
   }
+  const encryptValue = (plaintext) => encryptSecret(plaintext, dbMasterKey);
+  const decryptValue = (stored) => decryptSecret(stored, dbMasterKey);
   const {
     ensureGlobalDefaultStrategy,
     getGlobalDefaultStrategy,
@@ -135,10 +159,6 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     if (!chartId) {
       throw new Error('排盘数据缺少 chartId，无法存入数据库');
     }
-    const existing = sqlite.prepare('SELECT owner_id FROM readings WHERE chart_id = ?').get(chartId);
-    if (existing && existing.owner_id !== owner) {
-      throw new Error('无权修改其他用户的卦盘记录');
-    }
 
     const now = nextTimestamp();
     const createdAt = chart.createdAt || now;
@@ -158,7 +178,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
         category_id, category_name, ben_name, bian_name,
         chart_json, rule_summary, strategy_version_id
       ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(chart_id) DO UPDATE SET
+      ON CONFLICT(owner_id, chart_id) DO UPDATE SET
         updated_at = excluded.updated_at,
         deleted_at = NULL,
         mode = excluded.mode,
@@ -283,8 +303,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
         chart_id, owner_id, outcome, accuracy_score, timing_match,
         actual_event, feedback_tags_json, user_notes, created_at, updated_at, deleted_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-      ON CONFLICT(chart_id) DO UPDATE SET
-        owner_id = excluded.owner_id,
+      ON CONFLICT(owner_id, chart_id) DO UPDATE SET
         outcome = excluded.outcome,
         accuracy_score = excluded.accuracy_score,
         timing_match = excluded.timing_match,
@@ -613,12 +632,12 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
   const listAiConfigs = (ownerId = DEFAULT_OWNER, { includeSecret = false } = {}) => {
     const owner = ownerId || DEFAULT_OWNER;
     const rows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(owner);
-    return rows.map((r) => formatAiConfigRow(r, Boolean(includeSecret)));
+    return rows.map((r) => formatAiConfigRow(r, Boolean(includeSecret), dbMasterKey));
   };
 
   const listGlobalAiConfigs = () => {
     const rows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(GLOBAL_AI_OWNER);
-    const formatted = rows.map((r) => formatAiConfigRow(r, false));
+    const formatted = rows.map((r) => formatAiConfigRow(r, false, dbMasterKey));
     const allTargetIds = [...new Set(formatted.flatMap((c) => c.targetUserIds || []))];
     const userMap = new Map();
     if (allTargetIds.length > 0) {
@@ -663,7 +682,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     const owner = ownerId || DEFAULT_OWNER;
     const role = resolveUserRole(owner, userRole);
     const aiPolicy = getAiPolicy();
-    const forceManaged = role !== 'admin' && !aiPolicy.allowUserCustomAi;
+    const forceManaged = role !== 'admin' && Boolean(aiPolicy.enabled) && !aiPolicy.allowUserCustomAi;
     const personalRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(owner);
     const activePersonal = forceManaged ? null : (personalRows.find((r) => Number(r.is_active) === 1) || null);
     const globalRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(GLOBAL_AI_OWNER);
@@ -671,7 +690,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     const effectiveManaged = activePersonal ? null : pickEffectiveManagedRow(accessibleManaged, owner);
 
     const personalItems = personalRows.map((r) => ({
-      ...formatAiConfigRow(r, false),
+      ...formatAiConfigRow(r, false, dbMasterKey),
       isActive: Boolean(activePersonal && Number(r.id) === Number(activePersonal.id)),
       isGlobal: false,
       isManaged: false,
@@ -687,15 +706,15 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     const owner = ownerId || DEFAULT_OWNER;
     if (owner === GLOBAL_AI_OWNER) {
       const row = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND enabled = 1 AND is_active = 1 ORDER BY id DESC LIMIT 1').get(GLOBAL_AI_OWNER);
-      return row ? { ...formatAiConfigRow(row, includeSecret), source: 'managed', isGlobal: true, isManaged: true, readOnly: true } : null;
+      return row ? { ...formatAiConfigRow(row, includeSecret, dbMasterKey), source: 'managed', isGlobal: true, isManaged: true, readOnly: true } : null;
     }
     const role = resolveUserRole(owner, userRole);
     const aiPolicy = getAiPolicy();
-    const forceManaged = role !== 'admin' && !aiPolicy.allowUserCustomAi;
+    const forceManaged = role !== 'admin' && Boolean(aiPolicy.enabled) && !aiPolicy.allowUserCustomAi;
     if (!forceManaged) {
       const row = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1 ORDER BY id DESC LIMIT 1').get(owner);
       if (row) {
-        return { ...formatAiConfigRow(row, includeSecret), source: 'personal', isGlobal: false, isManaged: false, readOnly: false };
+        return { ...formatAiConfigRow(row, includeSecret, dbMasterKey), source: 'personal', isGlobal: false, isManaged: false, readOnly: false };
       }
     }
     const globalRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(GLOBAL_AI_OWNER);
@@ -704,7 +723,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     if (!managedRow) return null;
     if (includeSecret) {
       return {
-        ...formatAiConfigRow(managedRow, true),
+        ...formatAiConfigRow(managedRow, true, dbMasterKey),
         source: 'managed',
         isGlobal: true,
         isManaged: true,
@@ -720,12 +739,12 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
   const getAiConfigById = (id, { includeSecret = false, ownerId = null, userRole } = {}) => {
     if (ownerId === GLOBAL_AI_OWNER) {
       const row = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), GLOBAL_AI_OWNER);
-      return row ? { ...formatAiConfigRow(row, includeSecret), source: 'managed', isGlobal: true, isManaged: true, readOnly: true } : null;
+      return row ? { ...formatAiConfigRow(row, includeSecret, dbMasterKey), source: 'managed', isGlobal: true, isManaged: true, readOnly: true } : null;
     }
     if (ownerId) {
       const personalRow = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), ownerId);
       if (personalRow) {
-        return { ...formatAiConfigRow(personalRow, includeSecret), source: 'personal', isGlobal: false, isManaged: false, readOnly: false };
+        return { ...formatAiConfigRow(personalRow, includeSecret, dbMasterKey), source: 'personal', isGlobal: false, isManaged: false, readOnly: false };
       }
       const globalRow = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), GLOBAL_AI_OWNER);
       if (!globalRow) return null;
@@ -733,7 +752,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       if (!isManagedAiAccessibleToUser(globalRow, ownerId, role, getAiPolicy())) return null;
       if (includeSecret) {
         return {
-          ...formatAiConfigRow(globalRow, true),
+          ...formatAiConfigRow(globalRow, true, dbMasterKey),
           source: 'managed',
           isGlobal: true,
           isManaged: true,
@@ -746,7 +765,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     const row = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND deleted_at IS NULL').get(Number(id));
     if (!row) return null;
     const isGlobal = row.owner_id === GLOBAL_AI_OWNER;
-    return { ...formatAiConfigRow(row, includeSecret), source: isGlobal ? 'managed' : 'personal', isGlobal, isManaged: isGlobal, readOnly: isGlobal };
+    return { ...formatAiConfigRow(row, includeSecret, dbMasterKey), source: isGlobal ? 'managed' : 'personal', isGlobal, isManaged: isGlobal, readOnly: isGlobal };
   };
 
   const upsertAiConfig = (data, ownerId = DEFAULT_OWNER) => runInTransaction(() => {
@@ -792,7 +811,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     const isMaskedOrEmpty = !incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey);
     const finalApiKey = existing && isMaskedOrEmpty
       ? existing.api_key
-      : (isMaskedOrEmpty ? '' : encryptSecret(incomingKey));
+      : (isMaskedOrEmpty ? '' : encryptValue(incomingKey));
 
     const totalCount = Number(sqlite.prepare('SELECT COUNT(*) AS cnt FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL').get(owner).cnt);
     const nextEnabled = data.isActive === true
@@ -919,7 +938,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     const aiPolicy = getAiPolicy();
     const personalTarget = sqlite.prepare('SELECT id FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(numericId, owner);
     if (personalTarget) {
-      if (role !== 'admin' && !aiPolicy.allowUserCustomAi) {
+      if (role !== 'admin' && Boolean(aiPolicy.enabled) && !aiPolicy.allowUserCustomAi) {
         const err = new Error('管理员当前已启用统一托管模式，暂不允许激活个人 AI 配置');
         err.statusCode = 403;
         err.code = 'CUSTOM_AI_DISABLED';
@@ -1432,8 +1451,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     for (const item of Array.isArray(src.readings) ? src.readings : []) {
       const chart = item?.chart && item.chart.chartId ? item.chart : (item?.chartId && item?.hexagrams ? item : null);
       if (!chart) continue;
-      const existing = sqlite.prepare('SELECT owner_id, updated_at FROM readings WHERE chart_id = ?').get(chart.chartId);
-      if (existing && existing.owner_id !== owner) continue;
+      const existing = sqlite.prepare('SELECT updated_at FROM readings WHERE chart_id = ? AND owner_id = ?').get(chart.chartId, owner);
       const incomingUpdatedAt = item.updatedAt || item.updated_at || item.createdAt || item.created_at || '';
       if (existing && String(existing.updated_at || '') > String(incomingUpdatedAt)) continue;
       const mappedSid = (item.strategyVersionId !== undefined && stratIdMap.get(Number(item.strategyVersionId)))
@@ -1634,6 +1652,16 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     let claimedInterpretations = 0;
 
     for (const lr of localReadings) {
+      const alreadyOwned = sqlite.prepare('SELECT 1 FROM readings WHERE chart_id = ? AND owner_id = ?').get(lr.chart_id, userId);
+      if (alreadyOwned) continue;
+
+      const localVerCount = Number(
+        sqlite.prepare('SELECT COUNT(*) AS cnt FROM verifications WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL').get(lr.chart_id, DEFAULT_OWNER).cnt
+      );
+      const localInterpCount = Number(
+        sqlite.prepare('SELECT COUNT(*) AS cnt FROM ai_interpretations WHERE chart_id = ? AND owner_id = ?').get(lr.chart_id, DEFAULT_OWNER).cnt
+      );
+
       const mappedSid = stratIdMap.get(Number(lr.strategy_version_id)) ?? Number(userBaseline.id);
       const rRes = sqlite.prepare(`
         UPDATE readings SET owner_id = ?, strategy_version_id = ?, updated_at = ?
@@ -1641,17 +1669,21 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       `).run(userId, mappedSid, now, lr.chart_id, DEFAULT_OWNER);
       claimedReadings += Number(rRes.changes);
 
-      const vRes = sqlite.prepare(`
-        UPDATE verifications SET owner_id = ?, updated_at = ?
-        WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL
-      `).run(userId, now, lr.chart_id, DEFAULT_OWNER);
-      claimedVerifications += Number(vRes.changes);
+      if (localVerCount > 0) {
+        sqlite.prepare(`
+          UPDATE verifications SET updated_at = ?
+          WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL
+        `).run(now, lr.chart_id, userId);
+        claimedVerifications += localVerCount;
+      }
 
-      const iRes = sqlite.prepare(`
-        UPDATE ai_interpretations SET owner_id = ?, strategy_version_id = ?
-        WHERE chart_id = ? AND owner_id = ?
-      `).run(userId, mappedSid, lr.chart_id, DEFAULT_OWNER);
-      claimedInterpretations += Number(iRes.changes);
+      if (localInterpCount > 0) {
+        sqlite.prepare(`
+          UPDATE ai_interpretations SET strategy_version_id = ?
+          WHERE chart_id = ? AND owner_id = ?
+        `).run(mappedSid, lr.chart_id, userId);
+        claimedInterpretations += localInterpCount;
+      }
     }
 
     sqlite.prepare("UPDATE optimization_runs SET owner_id = ? WHERE owner_id = ? AND scope_type = 'self'").run(userId, DEFAULT_OWNER);
@@ -1677,7 +1709,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
         cfg.name,
         cfg.provider,
         cfg.base_url,
-        isEncryptedSecret(cfg.api_key || '') ? cfg.api_key : encryptSecret(cfg.api_key || ''),
+        isEncryptedSecret(cfg.api_key || '') ? cfg.api_key : encryptValue(cfg.api_key || ''),
         cfg.model,
         cfg.temperature,
         cfg.max_tokens,
@@ -1718,7 +1750,9 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     ensureOwnerBaselineStrategy,
     getActiveStrategy,
     getStrategyDeployment,
-    encryptSecret
+    encryptSecret: encryptValue,
+    decryptSecret: decryptValue,
+    masterKey: dbMasterKey
   });
 
   // ==================== 管理员后台：跨用户卦录稽核、验卦修正与批量导出 ====================
@@ -2121,7 +2155,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
 
     const aiConfigs = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY id ASC')
       .all(GLOBAL_AI_OWNER)
-      .map((row) => ({ ...formatAiConfigRow(row, false), isGlobal: true }));
+      .map((row) => ({ ...formatAiConfigRow(row, false, dbMasterKey), isGlobal: true }));
 
     return {
       exportedAt: new Date().toISOString(),
@@ -2303,7 +2337,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       ...baseDb,
       ownerId: owner,
       userRole: resolvedRole,
-      isForceManaged: () => resolvedRole !== 'admin' && !getAiPolicy().allowUserCustomAi,
+      isForceManaged: () => resolvedRole !== 'admin' && Boolean(getAiPolicy().enabled) && !getAiPolicy().allowUserCustomAi,
       saveReading: (chart, strategyVersionId) => saveReading(chart, strategyVersionId, owner),
       listReadings: (opts = {}) => listReadings({ ...opts, ownerId: owner }),
       getReading: (chartId) => getReading(chartId, owner),

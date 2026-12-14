@@ -248,8 +248,12 @@ export async function syncLocalDbWithRemote(localDb, { conflictPolicy, conflictK
 
   const retryLimit = Math.max(0, Math.min(5, Math.floor(Number(maxRetries) || 0)));
   const delayBase = Math.max(50, Number(baseDelayMs) || 300);
-  let data, attempts = 0, pulled = 0, pushed = 0;
-  for (const bodyJson of batches) {
+  let data, attempts = 0, pulled = 0, pushed = 0, batchSince = state.lastSyncedAt;
+  for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
+    const rawBatchJson = batches[batchIdx];
+    const bodyJson = batchIdx === 0 || !batchSince
+      ? rawBatchJson
+      : JSON.stringify({ ...JSON.parse(rawBatchJson), since: batchSince });
     let res = null;
 
 
@@ -324,6 +328,7 @@ export async function syncLocalDbWithRemote(localDb, { conflictPolicy, conflictK
     });
     pulled += localApply.acceptedCount;
     pushed += data.stats.pushed;
+    batchSince = data.serverTime;
   }
   const syncedAt = data.serverTime;
   const configMarker = (localSnapshot.aiConfigs || []).reduce((max, cfg) => {

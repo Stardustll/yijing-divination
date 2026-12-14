@@ -23,6 +23,22 @@ const UNIX_EPOCH_JD = 2440587.5;
 
 const YEAR_TERMS_CACHE = new Map();
 const LUNAR_YEAR_CACHE = new Map();
+const MAX_CALENDAR_CACHE = 128;
+
+/**
+ * 写入有界历法缓存（超出上限时淘汰最早条目，防止长期运行内存无限增长）。
+ *
+ * @param {Map<any, any>} cache 目标 Map
+ * @param {any} key 缓存键
+ * @param {any} value 缓存值
+ */
+function setBoundedCache(cache, key, value) {
+  if (!cache.has(key) && cache.size >= MAX_CALENDAR_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
 
 /**
  * 将角度规范化至 [0, 360) 区间。
@@ -264,7 +280,7 @@ export function getSolarTermsOfYear(year) {
     };
   });
 
-  YEAR_TERMS_CACHE.set(year, result);
+  setBoundedCache(YEAR_TERMS_CACHE, year, result);
   return result;
 }
 
@@ -441,7 +457,7 @@ function getSuiMonths(winterSolsticeYear) {
     }
   }
 
-  LUNAR_YEAR_CACHE.set(winterSolsticeYear, months);
+  setBoundedCache(LUNAR_YEAR_CACHE, winterSolsticeYear, months);
   return months;
 }
 
@@ -538,14 +554,24 @@ function parseInputDatetime(datetime, defaultOffsetMinutes = 480) {
   const normalized = str.replace(' ', 'T');
   const m = normalized.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:T(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
   if (!m) throw new Error(`无效时间格式: ${datetime}`);
-  const utcAsLocal = Date.UTC(
-    Number(m[1]),
-    Number(m[2]) - 1,
-    Number(m[3]),
-    Number(m[4] ?? 12),
-    Number(m[5] ?? 0),
-    Number(m[6] ?? 0)
-  );
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4] ?? 12);
+  const minute = Number(m[5] ?? 0);
+  const second = Number(m[6] ?? 0);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    throw new Error(`无效日期或时间越界: ${datetime}`);
+  }
+  const utcAsLocal = Date.UTC(year, month - 1, day, hour, minute, second);
+  const check = new Date(utcAsLocal);
+  if (
+    check.getUTCFullYear() !== year
+    || check.getUTCMonth() !== month - 1
+    || check.getUTCDate() !== day
+  ) {
+    throw new Error(`无效公历日期（不存在该月日数）: ${datetime}`);
+  }
   return { utcMs: utcAsLocal - defaultOffsetMinutes * 60000, offsetMinutes: defaultOffsetMinutes };
 }
 
@@ -680,17 +706,20 @@ export function buildCalendarInfo(options = {}) {
     const ov = options.ganzhiOverride;
     if (ov.yearGanZhi && ov.yearGanZhi.length === 2) {
       const yb = ov.yearGanZhi[1];
+      const yMeta = BRANCH_MAP.get(yb);
+      if (!yMeta) throw new Error(`无效的年建地支: ${ov.yearGanZhi}`);
       pillars.year = {
         ganzhi: ov.yearGanZhi,
         stem: ov.yearGanZhi[0],
         branch: yb,
-        element: BRANCH_MAP.get(yb).element,
+        element: yMeta.element,
         branchNumber: BRANCHES.indexOf(yb) + 1
       };
     }
     const ovMonthBranch = ov.monthBranch || (ov.monthGanZhi && ov.monthGanZhi.length === 2 ? ov.monthGanZhi[1] : null);
     if (ovMonthBranch) {
       const mMeta = BRANCH_MAP.get(ovMonthBranch);
+      if (!mMeta) throw new Error(`无效的月建地支: ${ovMonthBranch}`);
       pillars.month = {
         ganzhi: ov.monthGanZhi || `${ovMonthBranch}月`,
         stem: ov.monthGanZhi && ov.monthGanZhi.length === 2 ? ov.monthGanZhi[0] : '',
@@ -701,6 +730,7 @@ export function buildCalendarInfo(options = {}) {
     }
     if (ov.dayGanZhi) {
       const dCycle = CYCLE_MAP.get(ov.dayGanZhi);
+      if (!dCycle) throw new Error(`无效的日干支: ${ov.dayGanZhi}`);
       pillars.day = {
         ganzhi: dCycle.ganzhi,
         stem: dCycle.stem,
@@ -715,11 +745,13 @@ export function buildCalendarInfo(options = {}) {
     }
     if (ov.hourGanZhi && ov.hourGanZhi.length === 2) {
       const hb = ov.hourGanZhi[1];
+      const hMeta = BRANCH_MAP.get(hb);
+      if (!hMeta) throw new Error(`无效的时辰地支: ${ov.hourGanZhi}`);
       pillars.hour = {
         ganzhi: ov.hourGanZhi,
         stem: ov.hourGanZhi[0],
         branch: hb,
-        element: BRANCH_MAP.get(hb).element,
+        element: hMeta.element,
         branchNumber: BRANCHES.indexOf(hb) + 1
       };
     }

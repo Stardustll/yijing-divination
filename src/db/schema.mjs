@@ -6,7 +6,7 @@ import { decryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-
 export const DEFAULT_OWNER = 'local';
 
 /** 当前数据库 schema 版本；修改表结构时递增并补对应迁移。 */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 export const GLOBAL_STRATEGY_OWNER = '__global_default__';
 export const GLOBAL_AI_OWNER = '__global_ai__';
 export const VALID_ROLES = new Set(['user', 'admin']);
@@ -713,20 +713,21 @@ export function enrichVerifiedCasesWithSnapshots(sqlite, cases) {
  *
  * @param {object|undefined} row SQLite 查询行
  * @param {boolean} [includeSecret=false] 是否返回明文 API Key（仅内部服务端调用使用）
+ * @param {string|undefined} [masterKey] 可选显式主密钥（用于多数据库隔离解密）
  * @returns {object|null} AI 服务配置对象
  */
-export function formatAiConfigRow(row, includeSecret = false) {
+export function formatAiConfigRow(row, includeSecret = false, masterKey = undefined) {
   if (!row) return null;
   const storedKey = row.api_key || '';
   const encrypted = isEncryptedSecret(storedKey);
   let apiKeyValue = '';
   if (includeSecret) {
-    apiKeyValue = decryptSecret(storedKey);
+    apiKeyValue = decryptSecret(storedKey, masterKey);
   } else if (storedKey) {
     if (encrypted) {
-      if (hasVaultKey()) {
+      if (hasVaultKey(masterKey)) {
         try {
-          apiKeyValue = maskApiKey(decryptSecret(storedKey));
+          apiKeyValue = maskApiKey(decryptSecret(storedKey, masterKey));
         } catch {
           apiKeyValue = 'enc****(vault)';
         }
@@ -978,6 +979,114 @@ function migrateLegacySchema(sqlite, runInTransaction) {
 }
 
 /**
+ * 将 readings、verifications 与 ai_interpretations 迁移为 (owner_id, chart_id) 联合主键与联合外键。
+ *
+ * @param {import('node:sqlite').DatabaseSync} sqlite 原生 SQLite 连接实例
+ * @param {(fn: () => any) => any} runInTransaction 事务执行器
+ */
+function migrateReadingsCompositeKey(sqlite, runInTransaction) {
+  const readingPks = sqlite.prepare('PRAGMA table_info(readings)').all().filter((c) => c.pk > 0);
+  const verPks = sqlite.prepare('PRAGMA table_info(verifications)').all().filter((c) => c.pk > 0);
+  if (readingPks.length >= 2 && verPks.length >= 2) return;
+
+  sqlite.exec('PRAGMA foreign_keys = OFF');
+  try {
+    runInTransaction(() => {
+      sqlite.exec(`
+        ALTER TABLE ai_interpretations RENAME TO ai_interpretations_old;
+        ALTER TABLE verifications RENAME TO verifications_old;
+        ALTER TABLE readings RENAME TO readings_old;
+
+        CREATE TABLE readings (
+          chart_id TEXT NOT NULL,
+          owner_id TEXT NOT NULL DEFAULT 'local',
+          created_at TEXT NOT NULL,
+          updated_at TEXT,
+          deleted_at TEXT,
+          mode TEXT NOT NULL,
+          method TEXT NOT NULL,
+          question TEXT NOT NULL DEFAULT '',
+          category_id TEXT NOT NULL DEFAULT 'general',
+          category_name TEXT NOT NULL DEFAULT '综合占问',
+          ben_name TEXT NOT NULL DEFAULT '',
+          bian_name TEXT NOT NULL DEFAULT '',
+          chart_json TEXT NOT NULL,
+          rule_summary TEXT NOT NULL DEFAULT '',
+          strategy_version_id INTEGER,
+          PRIMARY KEY (owner_id, chart_id)
+        );
+        INSERT INTO readings (
+          chart_id, owner_id, created_at, updated_at, deleted_at, mode, method,
+          question, category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id
+        )
+        SELECT
+          chart_id, COALESCE(NULLIF(owner_id, ''), 'local'), created_at, updated_at, deleted_at, mode, method,
+          question, category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id
+        FROM readings_old;
+
+        CREATE TABLE verifications (
+          chart_id TEXT NOT NULL,
+          owner_id TEXT NOT NULL DEFAULT 'local',
+          outcome TEXT NOT NULL DEFAULT 'pending',
+          accuracy_score INTEGER,
+          timing_match TEXT NOT NULL DEFAULT 'na',
+          actual_event TEXT NOT NULL DEFAULT '',
+          feedback_tags_json TEXT NOT NULL DEFAULT '[]',
+          user_notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          deleted_at TEXT,
+          PRIMARY KEY (owner_id, chart_id),
+          FOREIGN KEY (owner_id, chart_id) REFERENCES readings(owner_id, chart_id) ON UPDATE CASCADE ON DELETE CASCADE
+        );
+        INSERT INTO verifications (
+          chart_id, owner_id, outcome, accuracy_score, timing_match, actual_event,
+          feedback_tags_json, user_notes, created_at, updated_at, deleted_at
+        )
+        SELECT
+          v.chart_id, COALESCE(NULLIF(v.owner_id, ''), r.owner_id, 'local'), v.outcome, v.accuracy_score, v.timing_match, v.actual_event,
+          v.feedback_tags_json, v.user_notes, v.created_at, v.updated_at, v.deleted_at
+        FROM verifications_old v
+        INNER JOIN readings r ON r.chart_id = v.chart_id
+          AND COALESCE(NULLIF(v.owner_id, ''), r.owner_id, 'local') = r.owner_id;
+
+        CREATE TABLE ai_interpretations (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          owner_id TEXT NOT NULL DEFAULT 'local',
+          client_uid TEXT,
+          chart_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          provider_name TEXT NOT NULL DEFAULT '',
+          model TEXT NOT NULL DEFAULT '',
+          strategy_version_id INTEGER,
+          prompt_snapshot TEXT,
+          usage_json TEXT,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (owner_id, chart_id) REFERENCES readings(owner_id, chart_id) ON UPDATE CASCADE ON DELETE CASCADE
+        );
+        INSERT INTO ai_interpretations (
+          id, owner_id, client_uid, chart_id, role, content, provider_name,
+          model, strategy_version_id, prompt_snapshot, usage_json, created_at
+        )
+        SELECT
+          a.id, COALESCE(NULLIF(a.owner_id, ''), r.owner_id, 'local'), a.client_uid, a.chart_id, a.role, a.content, a.provider_name,
+          a.model, a.strategy_version_id, a.prompt_snapshot, a.usage_json, a.created_at
+        FROM ai_interpretations_old a
+        INNER JOIN readings r ON r.chart_id = a.chart_id
+          AND COALESCE(NULLIF(a.owner_id, ''), r.owner_id, 'local') = r.owner_id;
+
+        DROP TABLE ai_interpretations_old;
+        DROP TABLE verifications_old;
+        DROP TABLE readings_old;
+      `);
+    });
+  } finally {
+    sqlite.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+/**
  * 初始化 SQLite 全部核心表结构、幂等旧库迁移及复合索引。
  *
  * @param {import('node:sqlite').DatabaseSync} sqlite 原生 SQLite 连接实例
@@ -992,6 +1101,7 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
 
   sqlite.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
     PRAGMA foreign_keys = ON;
 
     -- Older versions discarded the previous identity on disconnect.
@@ -1105,7 +1215,7 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
     );
 
     CREATE TABLE IF NOT EXISTS readings (
-      chart_id TEXT PRIMARY KEY,
+      chart_id TEXT NOT NULL,
       owner_id TEXT NOT NULL DEFAULT 'local',
       created_at TEXT NOT NULL,
       updated_at TEXT,
@@ -1119,14 +1229,15 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
       bian_name TEXT NOT NULL DEFAULT '',
       chart_json TEXT NOT NULL,
       rule_summary TEXT NOT NULL DEFAULT '',
-      strategy_version_id INTEGER
+      strategy_version_id INTEGER,
+      PRIMARY KEY (owner_id, chart_id)
     );
 
     CREATE TABLE IF NOT EXISTS ai_interpretations (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       owner_id TEXT NOT NULL DEFAULT 'local',
       client_uid TEXT,
-      chart_id TEXT NOT NULL REFERENCES readings(chart_id) ON DELETE CASCADE,
+      chart_id TEXT NOT NULL,
       role TEXT NOT NULL,
       content TEXT NOT NULL,
       provider_name TEXT NOT NULL DEFAULT '',
@@ -1134,11 +1245,12 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
       strategy_version_id INTEGER,
       prompt_snapshot TEXT,
       usage_json TEXT,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (owner_id, chart_id) REFERENCES readings(owner_id, chart_id) ON UPDATE CASCADE ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS verifications (
-      chart_id TEXT PRIMARY KEY REFERENCES readings(chart_id) ON DELETE CASCADE,
+      chart_id TEXT NOT NULL,
       owner_id TEXT NOT NULL DEFAULT 'local',
       outcome TEXT NOT NULL DEFAULT 'pending',
       accuracy_score INTEGER,
@@ -1148,7 +1260,9 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
       user_notes TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
-      deleted_at TEXT
+      deleted_at TEXT,
+      PRIMARY KEY (owner_id, chart_id),
+      FOREIGN KEY (owner_id, chart_id) REFERENCES readings(owner_id, chart_id) ON UPDATE CASCADE ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS strategy_profiles (
@@ -1282,6 +1396,9 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
     if (!aiCols.has('last_test_latency_ms')) sqlite.exec('ALTER TABLE ai_configs ADD COLUMN last_test_latency_ms INTEGER');
     if (!aiCols.has('last_test_error')) sqlite.exec("ALTER TABLE ai_configs ADD COLUMN last_test_error TEXT NOT NULL DEFAULT ''");
   }
+  if (currentVersion < 3) {
+    migrateReadingsCompositeKey(sqlite, runInTransaction);
+  }
   if (currentVersion < SCHEMA_VERSION) {
     sqlite.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
@@ -1289,6 +1406,7 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
   sqlite.exec(`
     CREATE INDEX IF NOT EXISTS idx_readings_created ON readings(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_readings_owner_created ON readings(owner_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_readings_owner_active_created ON readings(owner_id, deleted_at, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_readings_owner_updated ON readings(owner_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_readings_mode_cat ON readings(mode, category_id);
     CREATE INDEX IF NOT EXISTS idx_ai_interp_chart ON ai_interpretations(chart_id, id);
@@ -1306,6 +1424,8 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
     CREATE INDEX IF NOT EXISTS idx_users_role_status ON users(role, status);
     CREATE INDEX IF NOT EXISTS idx_users_status_created ON users(status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_users_invited_by ON users(invited_by);
+    CREATE INDEX IF NOT EXISTS idx_users_lower_username ON users(LOWER(username));
+    CREATE INDEX IF NOT EXISTS idx_users_lower_email ON users(LOWER(email));
     CREATE INDEX IF NOT EXISTS idx_invitations_created_by ON invitations(created_by, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_invitations_status ON invitations(status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_invitation_usages_inv ON invitation_usages(invitation_id, id DESC);

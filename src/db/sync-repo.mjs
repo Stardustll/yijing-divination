@@ -33,7 +33,9 @@ export function createSyncRepo({
   ensureOwnerBaselineStrategy,
   getActiveStrategy,
   getStrategyDeployment,
-  encryptSecret
+  encryptSecret,
+  decryptSecret = (val) => val,
+  masterKey = undefined
 }) {
   const getSyncState = ({ includeToken = false } = {}) => {
     const row = sqlite.prepare('SELECT * FROM sync_state WHERE id = 1').get();
@@ -67,7 +69,13 @@ export function createSyncRepo({
       aiConfigsSyncedAt: row.ai_configs_synced_at || '',
       updatedAt: row.updated_at || null
     };
-    if (includeToken) state.authToken = row.auth_token || '';
+    if (includeToken) {
+      try {
+        state.authToken = row.auth_token ? decryptSecret(row.auth_token) : '';
+      } catch {
+        state.authToken = '';
+      }
+    }
     return state;
   };
 
@@ -124,7 +132,7 @@ export function createSyncRepo({
         key_backfill_done = excluded.key_backfill_done,
         ai_configs_synced_at = excluded.ai_configs_synced_at,
         updated_at = excluded.updated_at
-    `).run(remoteUrl, user ? JSON.stringify(user) : null, authToken, lastSyncedAt, autoSync, syncAiKeys, keyBackfillDone, aiConfigsSyncedAt || null, now);
+    `).run(remoteUrl, user ? JSON.stringify(user) : null, encryptSecret(authToken), lastSyncedAt, autoSync, syncAiKeys, keyBackfillDone, aiConfigsSyncedAt || null, now);
 
     return getSyncState({ includeToken: false });
   });
@@ -244,7 +252,7 @@ export function createSyncRepo({
         base.apiKey = '';
       } else {
         try {
-          base.apiKey = formatAiConfigRow(row, true)?.apiKey || '';
+          base.apiKey = formatAiConfigRow(row, true, masterKey)?.apiKey || '';
         } catch {
           delete base.apiKey;
         }
@@ -368,8 +376,7 @@ export function createSyncRepo({
       }
       const incomingUpdated = forced('readings', chartId) ? now : (item.updatedAt || item.deletedAt || item.createdAt || now);
       const incomingDeleted = item.deletedAt || null;
-      const existing = sqlite.prepare('SELECT * FROM readings WHERE chart_id = ?').get(chartId);
-      if (existing && existing.owner_id !== owner) continue;
+      const existing = sqlite.prepare('SELECT * FROM readings WHERE chart_id = ? AND owner_id = ?').get(chartId, owner);
 
       const chartObj = item.chart && typeof item.chart === 'object' ? item.chart : null;
       const mode = item.mode || chartObj?.mode || existing?.mode || 'liuyao';
@@ -652,7 +659,7 @@ export function createSyncRepo({
           } else {
             let existingPlain = '';
             try {
-              existingPlain = formatAiConfigRow(existing, true)?.apiKey || '';
+              existingPlain = formatAiConfigRow(existing, true, masterKey)?.apiKey || '';
             } catch {
               existingPlain = '';
             }

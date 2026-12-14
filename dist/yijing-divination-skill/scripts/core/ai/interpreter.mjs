@@ -360,21 +360,25 @@ export function buildDirectReadingMessages(chart, strategyProfile, {
     .filter((item) => item.role === 'user' || item.role === 'assistant')
     .slice(-(maxHistoryRounds * 2));
 
+  const appendTurn = (role, content) => {
+    const text = String(content || '');
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === role) {
+      prev.content = `${prev.content}\n\n${text}`;
+    } else {
+      messages.push({ role, content: text });
+    }
+  };
+
   for (const item of recentHistory) {
-    messages.push({ role: item.role, content: item.content });
+    appendTurn(item.role, item.content);
   }
 
   const trimmedFollowUp = String(followUpQuestion || '').trim();
   if (trimmedFollowUp) {
-    messages.push({
-      role: 'user',
-      content: `【针对同一原盘 ${chart.chartId} 的同盘追问（严守一事不二占，不另起新卦）】\n${trimmedFollowUp}`
-    });
+    appendTurn('user', `【针对同一原盘 ${chart.chartId} 的同盘追问（严守一事不二占，不另起新卦）】\n${trimmedFollowUp}`);
   } else if (messages[messages.length - 1].role === 'assistant') {
-    messages.push({
-      role: 'user',
-      content: `请基于同一原盘 ${chart.chartId} 与当前激活策略（v${strategyProfile?.version ?? 1}）重新梳理并输出完整深度解卦。`
-    });
+    appendTurn('user', `请基于同一原盘 ${chart.chartId} 与当前激活策略（v${strategyProfile?.version ?? 1}）重新梳理并输出完整深度解卦。`);
   }
 
   return {

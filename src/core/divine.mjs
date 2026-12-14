@@ -644,7 +644,7 @@ export function divine(options = {}) {
   const dateTag = `${calendar.civilTime.year}${String(calendar.civilTime.month).padStart(2, '0')}${String(calendar.civilTime.day).padStart(2, '0')}`;
   const entropy = options.seed !== undefined && options.seed !== null && options.seed !== ''
     ? createHash('sha256').update(`${mode}:${method}:${options.seed}:${benBinary}:${lineValues.join('')}`).digest('hex').slice(0, 6).toUpperCase()
-    : randomBytes(3).toString('hex').toUpperCase();
+    : randomBytes(6).toString('hex').toUpperCase();
   const chartId = `YJ-${dateTag}-${entropy}`;
 
   const activeDiagnosis = (liuyao || meihua || zhouyi).diagnosis;

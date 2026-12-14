@@ -225,7 +225,7 @@ export function initializeKeyring({ sqlite, runInTransaction, nextTimestamp, dbP
 
   setRuntimeMasterKey(masterKey);
   currentStatus = { active: true, source };
-  return { ...currentStatus };
+  return { ...currentStatus, masterKey };
 }
 
 /**

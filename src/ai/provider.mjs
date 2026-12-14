@@ -2,7 +2,131 @@
  * 多服务商现代化 AI 调用层：支持 OpenAI 兼容、Anthropic、Gemini 三大协议的同步补全、SSE 流式输出、在线模型拉取与连通探测。
  * 遵循现代推理与旗舰模型规范：默认不发送过时的 temperature 与人工输出截断限制，以 contextWindow / reasoningEffort 与 AbortSignal 为核心控制面。
  */
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { sanitizeSecretText } from '../db/schema.mjs';
+
+const BLOCKED_METADATA_HOSTS = new Set([
+  'metadata.google.internal',
+  'metadata.goog',
+  '169.254.169.254',
+  '169.254.170.2',
+  '100.100.100.200',
+  'fd00:ec2::254'
+]);
+
+/**
+ * 判断 IP 地址是否属于云元数据服务、内网保留段、回环或链路本地地址。
+ *
+ * @param {string} rawIp IPv4 或 IPv6 字符串
+ * @returns {{ metadata: boolean, privateOrLoopback: boolean }} 分类结果
+ */
+function classifyIpAddress(rawIp) {
+  const ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  if (ip === '169.254.169.254' || ip === '169.254.170.2' || ip === '100.100.100.200' || ip === 'fd00:ec2::254') {
+    return { metadata: true, privateOrLoopback: true };
+  }
+  const v = isIP(ip);
+  if (v === 4) {
+    const [a, b] = ip.split('.').map(Number);
+    const privateOrLoopback = a === 0 || a === 10 || a === 127
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 198 && (b === 18 || b === 19))
+      || a >= 224;
+    return { metadata: false, privateOrLoopback };
+  }
+  if (v === 6) {
+    if (ip.startsWith('::ffff:')) {
+      return classifyIpAddress(ip.slice(7));
+    }
+    const privateOrLoopback = ip === '::' || ip === '::1'
+      || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')
+      || ip.startsWith('ff');
+    return { metadata: false, privateOrLoopback };
+  }
+  return { metadata: false, privateOrLoopback: false };
+}
+
+/**
+ * 校验 AI 上游 Base URL 的协议合法性与网络安全边界（拦截云元数据及公网模式下的内网 SSRF）。
+ *
+ * @param {string} rawUrl 待校验 URL
+ * @param {{ allowPrivate?: boolean, requireDnsResolution?: boolean }} [options] 校验选项
+ * @returns {Promise<URL>} 解析后的安全 URL
+ */
+export async function validateAiUpstreamUrl(rawUrl, { allowPrivate = true, requireDnsResolution = true } = {}) {
+  const input = String(rawUrl || '').trim();
+  if (!input) {
+    throw new Error('AI 服务配置缺少 Base URL');
+  }
+  let parsed;
+  try {
+    parsed = new URL(input);
+  } catch {
+    throw new Error(`AI 服务 Base URL 格式无效: ${input}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('AI 服务 Base URL 不允许包含用户名或密码');
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error(`不支持的 AI 上游协议: ${parsed.protocol}`);
+  }
+  if (!allowPrivate && parsed.protocol !== 'https:') {
+    const err = new Error('公网云端模式仅允许 HTTPS 协议的自定义 AI 上游地址');
+    err.statusCode = 400;
+    throw err;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (BLOCKED_METADATA_HOSTS.has(host)) {
+    const err = new Error('出于安全限制，禁止访问云元数据服务地址');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (isIP(host)) {
+    const info = classifyIpAddress(host);
+    if (info.metadata) {
+      const err = new Error('出于安全限制，禁止访问云元数据 IP 地址');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!allowPrivate && info.privateOrLoopback) {
+      const err = new Error('公网云端模式禁止普通用户将 AI 上游指向内网或本机回环地址');
+      err.statusCode = 400;
+      throw err;
+    }
+    return parsed;
+  }
+  if (!allowPrivate && (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal'))) {
+    const err = new Error('公网云端模式禁止普通用户将 AI 上游指向本机或内网域名');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!allowPrivate) {
+    let records = [];
+    try {
+      records = await lookup(host, { all: true });
+    } catch {
+      if (requireDnsResolution) {
+        const err = new Error(`无法解析自定义 AI 上游域名: ${host}`);
+        err.statusCode = 400;
+        throw err;
+      }
+      return parsed;
+    }
+    for (const rec of records) {
+      const info = classifyIpAddress(rec.address);
+      if (info.metadata || info.privateOrLoopback) {
+        const err = new Error(`自定义 AI 上游域名解析到受限内网或元数据地址 (${host})，已拦截`);
+        err.statusCode = 400;
+        throw err;
+      }
+    }
+  }
+  return parsed;
+}
 
 export const CONTEXT_WINDOW_PRESETS = [
   { id: '1m', label: '1M', tokens: 1048576, note: '超长上下文（DeepSeek / Gemini / GPT-4.1+ / Qwen-Long 等）' },
@@ -310,6 +434,7 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
     messages = [],
     responseFormatJson = false,
     omitReasoningEffort = false,
+    omitStreamOptions = false,
     _internalProbeLimit
   } = options;
   const effortCandidate = String(options.reasoningEffort || runtimeConfig.reasoningEffort || 'auto').trim().toLowerCase();
@@ -317,7 +442,9 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
   const cleanBase = runtimeConfig.baseUrl.replace(/\/+$/, '');
 
   if (runtimeConfig.protocol === 'anthropic') {
-    const url = /\/messages$/.test(cleanBase) ? cleanBase : `${cleanBase}/v1/messages`;
+    const url = /\/messages$/.test(cleanBase)
+      ? cleanBase
+      : (/\/v1$/i.test(cleanBase) ? `${cleanBase}/messages` : `${cleanBase}/v1/messages`);
     const headers = {
       'Content-Type': 'application/json',
       'anthropic-version': '2023-06-01'
@@ -330,7 +457,12 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
       messages: messages.map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') }))
     };
     if (systemPrompt) body.system = systemPrompt;
-    if (stream) body.stream = true;
+    if (stream) {
+    body.stream = true;
+    if (!omitStreamOptions) {
+      body.stream_options = { include_usage: true };
+    }
+  }
     return { url, headers, body, sentReasoningControl: false };
   }
 
@@ -364,7 +496,9 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
   }
 
   // OpenAI 兼容协议：省略 temperature 与 max_tokens，按需透传 reasoning_effort
-  const url = /\/chat\/completions$/.test(cleanBase) ? cleanBase : `${cleanBase}/chat/completions`;
+  const url = /\/chat\/completions$/.test(cleanBase)
+    ? cleanBase
+    : (/^https?:\/\/[^/]+$/i.test(cleanBase) ? `${cleanBase}/v1/chat/completions` : `${cleanBase}/chat/completions`);
   const headers = { 'Content-Type': 'application/json' };
   if (runtimeConfig.apiKey) headers.Authorization = `Bearer ${runtimeConfig.apiKey}`;
   const fullMessages = [];
@@ -389,7 +523,12 @@ function buildProtocolRequest(runtimeConfig, options, stream) {
       sentReasoningControl = true;
     }
   }
-  if (stream) body.stream = true;
+  if (stream) {
+    body.stream = true;
+    if (!omitStreamOptions) {
+      body.stream_options = { include_usage: true };
+    }
+  }
   if (responseFormatJson && !stream) {
     body.response_format = { type: 'json_object' };
   }
@@ -446,6 +585,7 @@ export async function callAiCompletion(config, options) {
   if (!runtimeConfig.baseUrl) {
     throw new Error('AI 服务配置缺少 Base URL');
   }
+  await validateAiUpstreamUrl(runtimeConfig.baseUrl, { allowPrivate: options.allowPrivate ?? true });
 
   const timeoutMs = options.timeoutMs ?? 90000;
   let useJsonFormat = Boolean(options.responseFormatJson);
@@ -461,6 +601,7 @@ export async function callAiCompletion(config, options) {
       method: 'POST',
       headers: reqSpec.headers,
       body: JSON.stringify(reqSpec.body),
+      redirect: 'error',
       signal
     });
     rawText = await res.text();
@@ -522,28 +663,39 @@ export async function streamAiCompletion(config, options) {
   if (!runtimeConfig.baseUrl) {
     throw new Error('AI 服务配置缺少 Base URL');
   }
+  await validateAiUpstreamUrl(runtimeConfig.baseUrl, { allowPrivate: options.allowPrivate ?? true });
 
   const timeoutMs = options.timeoutMs ?? 120000;
   let omitReasoningEffort = false;
+  let omitStreamOptions = false;
   let res;
   let errText = '';
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const reqSpec = buildProtocolRequest(runtimeConfig, { ...options, omitReasoningEffort }, true);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const reqSpec = buildProtocolRequest(runtimeConfig, { ...options, omitReasoningEffort, omitStreamOptions }, true);
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const signal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
     res = await fetch(reqSpec.url, {
       method: 'POST',
       headers: reqSpec.headers,
       body: JSON.stringify(reqSpec.body),
+      redirect: 'error',
       signal
     });
     if (res.ok) break;
     errText = await res.text();
-    if (res.status === 400 && reqSpec.sentReasoningControl && !omitReasoningEffort) {
+    let retried = false;
+    if (res.status === 400 && !omitStreamOptions && /stream_options/i.test(errText)) {
+      omitStreamOptions = true;
+      retried = true;
+    } else if (res.status === 400 && reqSpec.sentReasoningControl && !omitReasoningEffort) {
       omitReasoningEffort = true;
-      continue;
+      retried = true;
+    } else if (res.status === 400 && !omitStreamOptions && runtimeConfig.protocol === 'openai') {
+      omitStreamOptions = true;
+      retried = true;
     }
+    if (retried) continue;
     break;
   }
 
@@ -588,6 +740,11 @@ export async function streamAiCompletion(config, options) {
       chunk = JSON.parse(payload);
     } catch {
       return;
+    }
+
+    if (chunk.error || chunk.type === 'error') {
+      const errDetail = chunk.error?.message || chunk.error || chunk.message || 'AI 流式上游返回错误';
+      throw new Error(sanitizeSecretText(typeof errDetail === 'string' ? errDetail : JSON.stringify(errDetail)).slice(0, 300));
     }
 
     if (chunk.model) resolvedModel = chunk.model;
@@ -641,6 +798,10 @@ export async function streamAiCompletion(config, options) {
     options.signal?.removeEventListener('abort', onExternalAbort);
   }
 
+  if (!fullText.trim()) {
+    throw new Error('AI 流式响应未返回有效内容');
+  }
+
   return {
     text: fullText,
     usage,
@@ -675,9 +836,10 @@ export async function fetchProviderModels(config) {
   const dedupeModels = (list) => [...new Set(list.map((m) => String(m || '').trim()).filter(Boolean))];
 
   try {
+    await validateAiUpstreamUrl(cleanBase, { allowPrivate: true });
     if (runtimeConfig.protocol === 'gemini') {
       const keyQuery = runtimeConfig.apiKey ? `?key=${encodeURIComponent(runtimeConfig.apiKey)}` : '';
-      const res = await fetch(`${cleanBase}/models${keyQuery}`, { signal: AbortSignal.timeout(12000) });
+      const res = await fetch(`${cleanBase}/models${keyQuery}`, { redirect: 'error', signal: AbortSignal.timeout(12000) });
       if (!res.ok) {
         const text = await res.text();
         return { ok: false, models: fallbackModels, source: 'preset', error: `Gemini 模型拉取失败 (HTTP ${res.status}): ${sanitizeSecretText(text).slice(0, 180)}` };
@@ -703,6 +865,7 @@ export async function fetchProviderModels(config) {
           'x-api-key': runtimeConfig.apiKey,
           'anthropic-version': '2023-06-01'
         },
+        redirect: 'error',
         signal: AbortSignal.timeout(12000)
       });
       if (!res.ok) {
@@ -722,7 +885,7 @@ export async function fetchProviderModels(config) {
     let lastError = '';
 
     try {
-      const res = await fetch(`${apiBase}/models`, { headers, signal: AbortSignal.timeout(12000) });
+      const res = await fetch(`${apiBase}/models`, { headers, redirect: 'error', signal: AbortSignal.timeout(12000) });
       if (res.ok) {
         const data = await res.json();
         const rawItems = Array.isArray(data.data) ? data.data : (Array.isArray(data.models) ? data.models : []);
@@ -740,7 +903,7 @@ export async function fetchProviderModels(config) {
 
     if (runtimeConfig.provider === 'ollama') {
       const ollamaRoot = apiBase.replace(/\/v1$/, '');
-      const tagRes = await fetch(`${ollamaRoot}/api/tags`, { signal: AbortSignal.timeout(10000) });
+      const tagRes = await fetch(`${ollamaRoot}/api/tags`, { redirect: 'error', signal: AbortSignal.timeout(10000) });
       if (tagRes.ok) {
         const tagData = await tagRes.json();
         const models = dedupeModels((Array.isArray(tagData.models) ? tagData.models : []).map((m) => m.name || m.model));

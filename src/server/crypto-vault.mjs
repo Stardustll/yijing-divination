@@ -5,8 +5,8 @@ const VAULT_SALT = 'yijing-vault-v1';
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
 
-let cachedMasterKeyInput = '';
-let cachedDerivedKey = null;
+const DERIVED_KEY_CACHE = new Map();
+const MAX_DERIVED_KEY_CACHE = 16;
 let runtimeMasterKey = null;
 
 /**
@@ -16,36 +16,39 @@ let runtimeMasterKey = null;
  */
 export function setRuntimeMasterKey(key) {
   runtimeMasterKey = key === null || key === undefined ? null : String(key).trim();
-  cachedMasterKeyInput = '';
-  cachedDerivedKey = null;
 }
 
 /**
- * 判断当前进程是否具备可用的主密钥（运行时密钥环优先，其次环境变量）。
+ * 判断当前进程或给定显式主密钥是否具备可用的主密钥（显式主密钥优先，其次运行时密钥环或环境变量）。
  *
+ * @param {string|undefined} [masterKey] 可选显式主密钥
  * @returns {boolean} 是否存在可用主密钥
  */
-export function hasVaultKey() {
-  return Boolean(runtimeMasterKey || String(process.env.YIJING_MASTER_KEY || '').trim());
+export function hasVaultKey(masterKey) {
+  const explicit = masterKey !== undefined ? String(masterKey || '').trim() : '';
+  return Boolean(explicit || runtimeMasterKey || String(process.env.YIJING_MASTER_KEY || '').trim());
 }
 
 /**
- * 校验并派生 AES-256-GCM 静态加密使用的 32 字节密钥（带单槽缓存以避免高频加解密重复执行 scrypt）。
+ * 校验并派生 AES-256-GCM 静态加密使用的 32 字节密钥（多实例有界缓存以避免高频加解密重复执行 scrypt）。
  *
  * @param {string|undefined} masterKey 可选显式主密钥（为空时回退运行时密钥或 process.env.YIJING_MASTER_KEY）
  * @returns {Buffer|null} 派生后的 32 字节密钥缓冲区；未配置主密钥时返回 null
  */
 function resolveDerivedKey(masterKey) {
-  const raw = masterKey !== undefined
-    ? String(masterKey || '').trim()
-    : (runtimeMasterKey || String(process.env.YIJING_MASTER_KEY || '').trim());
+  const explicit = masterKey !== undefined ? String(masterKey || '').trim() : '';
+  const raw = explicit || runtimeMasterKey || String(process.env.YIJING_MASTER_KEY || '').trim();
   if (!raw) return null;
-  if (cachedDerivedKey && cachedMasterKeyInput === raw) {
-    return cachedDerivedKey;
+  if (DERIVED_KEY_CACHE.has(raw)) {
+    return DERIVED_KEY_CACHE.get(raw);
   }
-  cachedDerivedKey = scryptSync(raw, VAULT_SALT, KEY_BYTES);
-  cachedMasterKeyInput = raw;
-  return cachedDerivedKey;
+  const derived = scryptSync(raw, VAULT_SALT, KEY_BYTES);
+  if (DERIVED_KEY_CACHE.size >= MAX_DERIVED_KEY_CACHE) {
+    const oldest = DERIVED_KEY_CACHE.keys().next().value;
+    if (oldest !== undefined) DERIVED_KEY_CACHE.delete(oldest);
+  }
+  DERIVED_KEY_CACHE.set(raw, derived);
+  return derived;
 }
 
 /**
