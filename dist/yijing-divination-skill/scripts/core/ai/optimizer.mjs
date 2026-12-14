@@ -89,6 +89,9 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
   const optimisticCharts = collectBy((c) => c.feedbackTags?.includes('过于乐观'));
   const pessimisticCharts = collectBy((c) => c.feedbackTags?.includes('过于悲观'));
   const mismatchCharts = collectBy((c) => c.feedbackTags?.includes('流派不合'));
+  const meihuaQiCharts = collectBy((c) => c.feedbackTags?.includes('忽视旺衰'));
+  const meihuaPartyCharts = collectBy((c) => c.feedbackTags?.includes('忽视体党用党'));
+  const zhouyiPosCharts = collectBy((c) => c.feedbackTags?.includes('忽视当位承乘'));
 
   const totalCases = verifiedCases.length;
   const isSignificant = (arr) => (arr.length >= 2 && (totalCases === 0 || arr.length / totalCases >= 0.2))
@@ -254,7 +257,7 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
     }
   }
 
-  // 8. 梅花/周易单流派表现欠佳或「流派不合」微调
+  // 8. 梅花/周易单流派表现欠佳、专属标签或「流派不合」微调
   const meihuaStat = (analytics.byMode || []).find((m) => m.mode === 'meihua');
   if (meihuaStat && meihuaStat.verified >= 2 && meihuaStat.accuracyRate < 0.6) {
     patch.meihuaWeights.outcomeWeight = Math.min(2.5, round2(curMh.outcomeWeight + 0.15));
@@ -267,6 +270,42 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
       mhIds
     );
     targetedIssues.push(`梅花易数近期准确率偏低（${Math.round(meihuaStat.accuracyRate * 100)}%），提升结局与四季卦气权重`);
+  }
+  if (isSignificant(meihuaQiCharts)) {
+    const step = adaptStep(meihuaQiCharts, 0.15, 0.25);
+    patch.meihuaWeights.seasonalQiWeight = Math.min(2.0, round2((patch.meihuaWeights.seasonalQiWeight ?? curMh.seasonalQiWeight) + step));
+    emphasisSet.add('梅花体卦与变用四季卦气校验');
+    upsertGuideline(
+      'stat-meihua-seasonal',
+      'meihua',
+      '梅花断卦须逐一核查当前节气月令下体卦与变用之旺相休囚（体旺用衰可抗克，体衰用旺忌克泄）。',
+      meihuaQiCharts
+    );
+    targetedIssues.push(`高频反馈「忽视旺衰」（${meihuaQiCharts.length} 例），上调梅花四季卦气权重至 ${patch.meihuaWeights.seasonalQiWeight}`);
+  }
+  if (isSignificant(meihuaPartyCharts)) {
+    const step = adaptStep(meihuaPartyCharts, 0.15, 0.25);
+    patch.meihuaWeights.processWeight = Math.min(2.0, round2(curMh.processWeight + step));
+    emphasisSet.add('梅花体党/用党众寡合力核验');
+    upsertGuideline(
+      'stat-meihua-party',
+      'meihua',
+      '梅花定断须综合本用、上下互卦与变用四象之体党/用党众寡，避免孤看变卦忽略多数党势。',
+      meihuaPartyCharts
+    );
+    targetedIssues.push(`高频反馈「忽视体党用党」（${meihuaPartyCharts.length} 例），上调互卦过程权重至 ${patch.meihuaWeights.processWeight}`);
+  }
+  if (isSignificant(zhouyiPosCharts)) {
+    patch.zhouyiStrategy.emphasizeXiangzhuan = true;
+    patch.zhouyiStrategy.includeMutualAndOpposite = true;
+    emphasisSet.add('周易主占爻当位得中与正应承乘');
+    upsertGuideline(
+      'stat-zhouyi-position',
+      'zhouyi',
+      '周易古筮解主占爻辞时，必须紧扣该爻是否当位、得中、与对应位正应敌应及柔乘刚风险。',
+      zhouyiPosCharts
+    );
+    targetedIssues.push(`高频反馈「忽视当位承乘」（${zhouyiPosCharts.length} 例），强化周易象传与互错综位象核查`);
   }
 
   if (isSignificant(mismatchCharts)) {
@@ -283,17 +322,20 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
   // 9. 高准确率下的偏离权重温和回正（防多轮迭代单向锁定天花板）
   if ((analytics.verifiedCount || 0) >= 4 && (analytics.accuracyRate || 0) >= 0.75) {
     const revertChecks = [
-      ['xunkongPenalty', 1.25, 1.0, kongpoCharts.length === 0, '旬空警示权重'],
-      ['yuepoPenalty', 1.25, 1.0, kongpoCharts.length === 0, '月破折损权重'],
-      ['movingLineWeight', 1.5, 1.2, jintuiCharts.length === 0, '动变权重'],
-      ['shiYingWeight', 1.25, 1.0, yongshenCharts.length === 0, '世应权重']
+      ['liuyaoWeights', curLy, 'xunkongPenalty', 1.25, 1.0, kongpoCharts.length === 0, '旬空警示权重'],
+      ['liuyaoWeights', curLy, 'yuepoPenalty', 1.25, 1.0, kongpoCharts.length === 0, '月破折损权重'],
+      ['liuyaoWeights', curLy, 'movingLineWeight', 1.5, 1.2, jintuiCharts.length === 0, '动变权重'],
+      ['liuyaoWeights', curLy, 'shiYingWeight', 1.25, 1.0, yongshenCharts.length === 0, '世应权重'],
+      ['meihuaWeights', curMh, 'outcomeWeight', 1.85, 1.6, !(meihuaStat && meihuaStat.accuracyRate < 0.6), '梅花变卦结局权重'],
+      ['meihuaWeights', curMh, 'seasonalQiWeight', 1.45, 1.2, meihuaQiCharts.length === 0, '梅花四季卦气权重'],
+      ['meihuaWeights', curMh, 'processWeight', 1.25, 1.0, meihuaPartyCharts.length === 0, '梅花互卦过程权重']
     ];
-    for (const [key, thresh, floorVal, noNegFeed, label] of revertChecks) {
-      if (noNegFeed && Number(curLy[key]) > thresh && patch.liuyaoWeights[key] === undefined) {
-        const nextVal = Math.max(floorVal, round2(Number(curLy[key]) - 0.1));
-        patch.liuyaoWeights[key] = nextVal;
+    for (const [section, curObj, key, thresh, floorVal, noNegFeed, label] of revertChecks) {
+      if (noNegFeed && Number(curObj[key]) > thresh && patch[section][key] === undefined) {
+        const nextVal = Math.max(floorVal, round2(Number(curObj[key]) - 0.1));
+        patch[section][key] = nextVal;
         targetedIssues.push(`近期准确率 ${Math.round((analytics.accuracyRate || 0) * 100)}% 且无对应偏差反馈，温和回调「${label}」至 ${nextVal}`);
-        rationaleParts.push(`高准确率下对偏高权重 ${key} 做防漂移回正（${curLy[key]} → ${nextVal}）`);
+        rationaleParts.push(`高准确率下对偏高权重 ${section}.${key} 做防漂移回正（${curObj[key]} → ${nextVal}）`);
       }
     }
   }

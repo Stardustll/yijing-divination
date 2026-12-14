@@ -322,17 +322,20 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
   // 9. 高准确率下的偏离权重温和回正（防多轮迭代单向锁定天花板）
   if ((analytics.verifiedCount || 0) >= 4 && (analytics.accuracyRate || 0) >= 0.75) {
     const revertChecks = [
-      ['xunkongPenalty', 1.25, 1.0, kongpoCharts.length === 0, '旬空警示权重'],
-      ['yuepoPenalty', 1.25, 1.0, kongpoCharts.length === 0, '月破折损权重'],
-      ['movingLineWeight', 1.5, 1.2, jintuiCharts.length === 0, '动变权重'],
-      ['shiYingWeight', 1.25, 1.0, yongshenCharts.length === 0, '世应权重']
+      ['liuyaoWeights', curLy, 'xunkongPenalty', 1.25, 1.0, kongpoCharts.length === 0, '旬空警示权重'],
+      ['liuyaoWeights', curLy, 'yuepoPenalty', 1.25, 1.0, kongpoCharts.length === 0, '月破折损权重'],
+      ['liuyaoWeights', curLy, 'movingLineWeight', 1.5, 1.2, jintuiCharts.length === 0, '动变权重'],
+      ['liuyaoWeights', curLy, 'shiYingWeight', 1.25, 1.0, yongshenCharts.length === 0, '世应权重'],
+      ['meihuaWeights', curMh, 'outcomeWeight', 1.85, 1.6, !(meihuaStat && meihuaStat.accuracyRate < 0.6), '梅花变卦结局权重'],
+      ['meihuaWeights', curMh, 'seasonalQiWeight', 1.45, 1.2, meihuaQiCharts.length === 0, '梅花四季卦气权重'],
+      ['meihuaWeights', curMh, 'processWeight', 1.25, 1.0, meihuaPartyCharts.length === 0, '梅花互卦过程权重']
     ];
-    for (const [key, thresh, floorVal, noNegFeed, label] of revertChecks) {
-      if (noNegFeed && Number(curLy[key]) > thresh && patch.liuyaoWeights[key] === undefined) {
-        const nextVal = Math.max(floorVal, round2(Number(curLy[key]) - 0.1));
-        patch.liuyaoWeights[key] = nextVal;
+    for (const [section, curObj, key, thresh, floorVal, noNegFeed, label] of revertChecks) {
+      if (noNegFeed && Number(curObj[key]) > thresh && patch[section][key] === undefined) {
+        const nextVal = Math.max(floorVal, round2(Number(curObj[key]) - 0.1));
+        patch[section][key] = nextVal;
         targetedIssues.push(`近期准确率 ${Math.round((analytics.accuracyRate || 0) * 100)}% 且无对应偏差反馈，温和回调「${label}」至 ${nextVal}`);
-        rationaleParts.push(`高准确率下对偏高权重 ${key} 做防漂移回正（${curLy[key]} → ${nextVal}）`);
+        rationaleParts.push(`高准确率下对偏高权重 ${section}.${key} 做防漂移回正（${curObj[key]} → ${nextVal}）`);
       }
     }
   }

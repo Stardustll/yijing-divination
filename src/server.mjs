@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { castSingleStep } from './core/casting.mjs';
-import { divine, exportChartHtml, getHexagramDetail, getMeta } from './core/divine.mjs';
+import { classifyQuestion, divine, exportChartHtml, getHexagramDetail, getMeta, inspectQuestionClarity } from './core/divine.mjs';
 import { createDatabase, getDefaultDbPath } from './db/database.mjs';
 import { sanitizeSecretText } from './db/schema.mjs';
 import {
@@ -935,6 +935,15 @@ export function createAppServer(options = {}) {
       if (method === 'POST' && pathname === '/api/cast-step') {
         const body = await parseJsonBody();
         replyJson(200, castSingleStep(body.method || 'coins', body.linePosition ?? 1, body.seed));
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/classify') {
+        const body = await parseJsonBody();
+        const question = String(body.question || '').trim();
+        replyJson(200, {
+          classification: classifyQuestion(question),
+          clarity: inspectQuestionClarity(question)
+        });
         return;
       }
 

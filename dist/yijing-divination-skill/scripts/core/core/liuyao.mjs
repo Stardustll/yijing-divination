@@ -255,6 +255,7 @@ const PROXY_LIUQIN_MAP = {
   sibling: '兄弟'
 };
 
+const VALID_CUSTOM_YONGSHEN = new Set(['世爻', '应爻', '父母', '兄弟', '官鬼', '妻财', '子孙']);
 const VALID_SUBJECT_ROLES = new Set(['self', 'parent', 'spouse_wife', 'spouse_husband', 'child', 'sibling', 'other']);
 
 /**
@@ -270,7 +271,12 @@ function resolveSubjectContext(categoryId, extraOptions = {}) {
   let subjectRole = VALID_SUBJECT_ROLES.has(explicitRole) ? explicitRole : '';
   let autoDetectedProxy = false;
 
-  if (!subjectRole && (categoryId === 'health' || categoryId === 'missing') && question && !/(自占|我自己|自己|本人)/.test(question)) {
+  const isEscapedServant = /逃仆/.test(question);
+  const isExplicitSelf = /(自占|我自己|自己|本人)/.test(question);
+  const hasExplicitProxyCue = /(替|帮|为|给|代).{0,3}(父|母|爸爸|妈妈|老爸|老妈|父母|爷爷|奶奶|外公|外婆|长辈|儿子|女儿|孩子|小孩|宝宝|娃|丈夫|老公|妻子|老婆|哥哥|弟弟|姐姐|妹妹|朋友|同事)|占(父|母|子|女|夫|妻|兄|弟|姐|妹)/.test(question);
+  const isImplicitProxyCategory = categoryId === 'health' || categoryId === 'missing';
+
+  if (!subjectRole && !isEscapedServant && !isExplicitSelf && question && (isImplicitProxyCategory || hasExplicitProxyCue)) {
     if (/(占父|占母|父亲|母亲|爸爸|妈妈|老爸|老妈|父母|爷爷|奶奶|外公|外婆|长辈)/.test(question)) subjectRole = 'parent';
     else if (/(占子|占女|儿子|女儿|孩子|小孩|宝宝|娃)/.test(question)) subjectRole = 'child';
     else if (/(占夫|丈夫|老公|男友|男朋友)/.test(question)) subjectRole = 'spouse_husband';
@@ -313,19 +319,32 @@ function buildLiuyaoDiagnosis(ctx) {
   const shiLineObj = lines[benHex.shiLine - 1];
   const yingLineObj = lines[benHex.yingLine - 1];
   const { subjectRole, autoDetectedProxy, illnessDuration } = resolveSubjectContext(categoryId, extraOptions);
+  const rawCustomYongshen = String(extraOptions.customPrimaryYongshen || '').trim();
+  const customPrimaryYongshen = VALID_CUSTOM_YONGSHEN.has(rawCustomYongshen) ? rawCustomYongshen : null;
+  const rawCustomName = String(extraOptions.customCategoryName || '').trim().slice(0, 24);
 
-  // 决定主用神六亲（支持代占长辈/配偶/子女/平辈/他人与常规分类取用）
-  const proxyLiuqin = PROXY_LIUQIN_MAP[subjectRole];
-  const useOtherAsPrimary = subjectRole === 'other';
-  const useShiAsPrimary = !proxyLiuqin && !useOtherAsPrimary && (!cat || cat.primaryYongshen === '世爻');
-  const primaryLiuqin = useOtherAsPrimary
+  // 决定主用神六亲（优先级：显式自定义主用神 > 亲属代占 > 他人/应爻分类 > 分类默认用神）
+  const proxyLiuqin = customPrimaryYongshen ? null : PROXY_LIUQIN_MAP[subjectRole];
+  const useYingAsPrimary = Boolean(
+    !proxyLiuqin && (
+      customPrimaryYongshen === '应爻'
+      || (!customPrimaryYongshen && (subjectRole === 'other' || cat?.primaryYongshen === '应爻'))
+    )
+  );
+  const useShiAsPrimary = Boolean(
+    !proxyLiuqin && !useYingAsPrimary && (
+      customPrimaryYongshen === '世爻'
+      || (!customPrimaryYongshen && (!cat || cat.primaryYongshen === '世爻'))
+    )
+  );
+  const primaryLiuqin = useYingAsPrimary
     ? yingLineObj.liuqin
-    : (proxyLiuqin || (useShiAsPrimary ? shiLineObj.liuqin : cat.primaryYongshen));
+    : (useShiAsPrimary ? shiLineObj.liuqin : (customPrimaryYongshen || proxyLiuqin || cat.primaryYongshen));
 
   // 选定主用神爻位（支持飞伏神与多现择旺/择动/择持世）
   let yongshenLines = [];
   let yongshenFromFushen = false;
-  if (useOtherAsPrimary) {
+  if (useYingAsPrimary) {
     yongshenLines = [yingLineObj];
   } else if (useShiAsPrimary) {
     yongshenLines = [shiLineObj];
@@ -946,9 +965,17 @@ function buildLiuyaoDiagnosis(ctx) {
   else if (delta <= lowNeg) trend = '阻滞较多·先化解症结';
   else trend = '吉凶交织·成败系于关键节点';
 
-  const catLabel = cat ? cat.name : '综合占问';
+  const resolvedCategory = cat
+    ? { id: cat.id, name: cat.name }
+    : (categoryId === 'custom'
+      ? { id: 'custom', name: rawCustomName ? `自定义：${rawCustomName}` : '其他/自定义', ...(rawCustomName ? { customName: rawCustomName } : {}) }
+      : { id: 'general', name: '综合占问' });
+  const catLabel = resolvedCategory.name;
+  const primaryRoleLabel = customPrimaryYongshen === '应爻' || (!customPrimaryYongshen && (subjectRole === 'other' || cat?.primaryYongshen === '应爻'))
+    ? `应爻(${primaryLiuqin})`
+    : (customPrimaryYongshen === '世爻' || useShiAsPrimary ? `世爻(${primaryLiuqin})` : primaryLiuqin);
   const summaryParts = [
-    `【${catLabel}】本卦《${benHex.fullName}》${bianHex ? `之《${bianHex.fullName}》` : '（六静卦）'}，属${benHex.palace}宫（${benHex.palaceElement}·${benHex.palaceRank}），主用神取「${primaryLiuqin}」${yongshenFromFushen ? `（伏藏于第${primaryLine.position}爻下）` : `（第${primaryLine.position}爻${primaryLine.ganzhi}${primaryLine.element}）`}。`,
+    `【${catLabel}】本卦《${benHex.fullName}》${bianHex ? `之《${bianHex.fullName}》` : '（六静卦）'}，属${benHex.palace}宫（${benHex.palaceElement}·${benHex.palaceRank}），主用神取「${primaryRoleLabel}」${yongshenFromFushen ? `（伏藏于第${primaryLine.position}爻下）` : `（第${primaryLine.position}爻${primaryLine.ganzhi}${primaryLine.element}）`}。`,
     favorableFactors[0] ? `主要有利处：${favorableFactors[0]}。` : '盘面显性生扶助力有限，宜借时运与稳健蓄势。',
     riskFactors[0] ? `关键症结在：${riskFactors[0]}。` : '全卦无明显回头克破与强忌直冲，格局相对平稳。',
     yingqiCandidates[0] ? `核心应期线索可优先留意「${yingqiCandidates[0].branch}」对应之年月日时（${yingqiCandidates[0].timingRule}${lw.yingqiBias !== 'balanced' ? `；${lw.yingqiBias === 'near_term' ? '近期快应口径' : '保守周期口径'}` : ''}）。` : ''
@@ -990,7 +1017,7 @@ function buildLiuyaoDiagnosis(ctx) {
         : '【文化研习与理性边界】本断卦严格按《增删卜易》《卜筮正宗》逻辑推导，仅供传统易学研习与多视角思考，重大现实决策请结合客观事实独立判断。';
 
   return {
-    category: cat ? { id: cat.id, name: cat.name } : { id: 'general', name: '综合占问' },
+    category: resolvedCategory,
     yongshen: {
       primaryRole: primaryLiuqin,
       fromFushen: yongshenFromFushen,
@@ -999,6 +1026,7 @@ function buildLiuyaoDiagnosis(ctx) {
       subjectRole,
       autoDetectedProxy,
       illnessDuration,
+      customPrimaryYongshen,
       yuanshen: { liuqin: yuanshenLiuqin, positions: yuanshenLines.map((l) => l.position) },
       jishen: { liuqin: jishenLiuqin, positions: jishenLines.map((l) => l.position) },
       choushen: { liuqin: choushenLiuqin, positions: choushenLines.map((l) => l.position) },

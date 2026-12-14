@@ -45,7 +45,16 @@ export const LEGACY_STATUS_MAP = {
 
 export const VALID_OUTCOMES = new Set(['pending', 'accurate', 'partial', 'inaccurate']);
 export const VALID_TIMING = new Set(['early', 'exact', 'late', 'missed', 'na']);
-export const POSITIVE_ONLY_TAGS = new Set(['用神准确', '应期准确', '细节精准']);
+export const POSITIVE_ONLY_TAGS = new Set([
+  '用神准确',
+  '应期准确',
+  '细节精准',
+  '体用准确',
+  '外应吻合',
+  '类象精准',
+  '象辞切事',
+  '时位精准'
+]);
 export const VALID_REASONING_EFFORTS = new Set(['auto', 'off', 'low', 'medium', 'high', 'max']);
 
 /**

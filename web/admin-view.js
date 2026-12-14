@@ -1363,7 +1363,7 @@ export function createAdminController(ctx) {
         + `</div>`
         + `</div>`
         + (verifyOpen
-          ? `<div class="admin-verify-editor">${buildVerifyFormHtml(cid, v, ownerId || 'local')}</div>`
+          ? `<div class="admin-verify-editor">${buildVerifyFormHtml(cid, v, ownerId || 'local', item.mode || '')}</div>`
           : '')
         + `</article>`;
     }).join('');

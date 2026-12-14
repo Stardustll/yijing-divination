@@ -370,7 +370,8 @@ const CATEGORY_SCORING_RULES = [
   {
     id: 'document',
     primary: [/(签合同|合同|协议|签证|护照|审批|批复|办证|证件|执照|论文|版权|著作权)/g],
-    secondary: [/(文书|申请材料|盖章|备案|资质申报)/g]
+    secondary: [/(文书|申请材料|盖章|备案|资质申报)/g],
+    exclude: [/(不问合同|不算签约)/g]
   },
   {
     id: 'competition',
@@ -380,7 +381,8 @@ const CATEGORY_SCORING_RULES = [
   {
     id: 'fertility',
     primary: [/(求子|备孕|怀孕|孕产|产检|生娃|胎象|宠物|小猫|小狗|猫狗)/g],
-    secondary: [/(孩子成长|宝宝|生育|养宠)/g]
+    secondary: [/(孩子成长|宝宝|生育|养宠)/g],
+    exclude: [/(考试|高考|中考|考研|生病|看病|住院|发烧|病情|走失|丢了)/g]
   },
   {
     id: 'missing',
@@ -390,7 +392,8 @@ const CATEGORY_SCORING_RULES = [
   {
     id: 'health',
     primary: [/(占病|看病|生病|健康|疾病|住院|手术|康复|吃药|医药|体检|近病|久病|发烧|病情)/g],
-    secondary: [/(身体状况|症状|医院|检查结果|恢复|治疗)/g]
+    secondary: [/(身体状况|症状|医院|检查结果|恢复|治疗)/g],
+    exclude: [/(不问健康|不算病)/g]
   },
   {
     id: 'exam',
@@ -421,22 +424,24 @@ const CATEGORY_SCORING_RULES = [
   {
     id: 'career',
     primary: [/(事业|仕途|求职|找工作|升职|升迁|跳槽|辞职|官运|调岗|工作变动|提拔|入职)/g],
-    secondary: [/(工作|职场|领导|晋升|前程|发展)/g]
+    secondary: [/(工作|职场|领导|晋升|前程|发展)/g],
+    exclude: [/(不问工作|不问事业)/g]
   },
   {
     id: 'marriage_male',
-    primary: [/(男占.*(婚|恋|缘|复合|桃花)|娶妻|找女友|女朋友|老婆|妻子.*(感情|婚姻))/g],
+    primary: [/(男占.*(婚|恋|缘|复合|桃花|感情)|娶妻|找女友|女朋友|老婆|妻子.*(感情|婚姻))/g],
     secondary: [/(女方家|媳妇)/g]
   },
   {
     id: 'marriage_female',
-    primary: [/(女占.*(婚|恋|缘|复合|桃花)|嫁人|找男友|男朋友|老公|丈夫.*(感情|婚姻))/g],
+    primary: [/(女占.*(婚|恋|缘|复合|桃花|感情)|嫁人|找男友|男朋友|老公|丈夫.*(感情|婚姻))/g],
     secondary: [/(男方家|婆家)/g]
   },
   {
     id: 'relationship',
     primary: [/(感情走势|恋爱|脱单|相亲|复合|分手|挽回|暗恋|暧昧|姻缘|婚姻|桃花)/g],
-    secondary: [/(双方感情|对方心意|亲密关系)/g]
+    secondary: [/(双方感情|对方心意|亲密关系)/g],
+    exclude: [/(男占|娶妻|找女友|女朋友|老婆|妻子|女占|嫁人|找男友|男朋友|老公|丈夫)/g]
   }
 ];
 

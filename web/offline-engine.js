@@ -1169,7 +1169,10 @@ function analyzeLiuyaoOffline(lineValues, calendar, categoryId, strategyConfig, 
   const proxyMap = { parent: '父母', spouse_wife: '妻财', spouse_husband: '官鬼', child: '子孙', sibling: '兄弟' };
   let subjectRole = ['self', 'parent', 'spouse_wife', 'spouse_husband', 'child', 'sibling', 'other'].includes(extraOptions.subjectRole) ? extraOptions.subjectRole : '';
   let autoDetectedProxy = false;
-  if (!subjectRole && (categoryId === 'health' || categoryId === 'missing') && qStr && !/(自占|我自己|自己|本人)/.test(qStr)) {
+  const isEscapedServant = /逃仆/.test(qStr);
+  const isExplicitSelf = /(自占|我自己|自己|本人)/.test(qStr);
+  const hasExplicitProxyCue = /(替|帮|为|给|代).{0,3}(父|母|爸爸|妈妈|老爸|老妈|父母|爷爷|奶奶|外公|外婆|长辈|儿子|女儿|孩子|小孩|宝宝|娃|丈夫|老公|妻子|老婆|哥哥|弟弟|姐姐|妹妹|朋友|同事)|占(父|母|子|女|夫|妻|兄|弟|姐|妹)/.test(qStr);
+  if (!subjectRole && !isEscapedServant && !isExplicitSelf && qStr && (categoryId === 'health' || categoryId === 'missing' || hasExplicitProxyCue)) {
     if (/(占父|占母|父亲|母亲|爸爸|妈妈|老爸|老妈|父母|爷爷|奶奶|外公|外婆|长辈)/.test(qStr)) subjectRole = 'parent';
     else if (/(占子|占女|儿子|女儿|孩子|小孩|宝宝|娃)/.test(qStr)) subjectRole = 'child';
     else if (/(占夫|丈夫|老公|男友|男朋友)/.test(qStr)) subjectRole = 'spouse_husband';
@@ -1673,20 +1676,20 @@ function analyzeZhouyiOffline(lineValues, strategyConfig, data) {
 
 const OFFLINE_CATEGORY_RULES = [
   { id: 'lawsuit', primary: [/(官司|诉讼|词讼|起诉|仲裁|法院|判决|法律纠纷|官非|开庭)/g], secondary: [/(律师|维权|赔偿|被告|原告|纠纷)/g] },
-  { id: 'document', primary: [/(签合同|合同|协议|签证|护照|审批|批复|办证|证件|执照|论文|版权|著作权)/g], secondary: [/(文书|申请材料|盖章|备案|资质申报)/g] },
+  { id: 'document', primary: [/(签合同|合同|协议|签证|护照|审批|批复|办证|证件|执照|论文|版权|著作权)/g], secondary: [/(文书|申请材料|盖章|备案|资质申报)/g], exclude: [/(不问合同|不算签约)/g] },
   { id: 'competition', primary: [/(比赛|竞赛|竞标|招投标|投标|评比|选拔|竞技|决赛|夺冠)/g], secondary: [/(胜负|名次|对手|胜算|中标|竞争名额)/g] },
-  { id: 'fertility', primary: [/(求子|备孕|怀孕|孕产|产检|生娃|胎象|宠物|小猫|小狗|猫狗)/g], secondary: [/(孩子成长|宝宝|生育|养宠)/g] },
+  { id: 'fertility', primary: [/(求子|备孕|怀孕|孕产|产检|生娃|胎象|宠物|小猫|小狗|猫狗)/g], secondary: [/(孩子成长|宝宝|生育|养宠)/g], exclude: [/(考试|高考|中考|考研|生病|看病|住院|发烧|病情|走失|丢了)/g] },
   { id: 'missing', primary: [/(失物|丢了|丢失|遗失|找回|寻人|走失|逃仆|行人归期|失窃|被盗|下落)/g], secondary: [/(找不到|归来|什么时候回来|偷了|丢掉)/g] },
-  { id: 'health', primary: [/(占病|看病|生病|健康|疾病|住院|手术|康复|吃药|医药|体检|近病|久病|发烧|病情)/g], secondary: [/(身体状况|症状|医院|检查结果|恢复|治疗)/g] },
+  { id: 'health', primary: [/(占病|看病|生病|健康|疾病|住院|手术|康复|吃药|医药|体检|近病|久病|发烧|病情)/g], secondary: [/(身体状况|症状|医院|检查结果|恢复|治疗)/g], exclude: [/(不问健康|不算病)/g] },
   { id: 'exam', primary: [/(考试|高考|中考|考研|考公|公务员|笔试|面试|复试|考核|考证|录取|金榜)/g], secondary: [/(成绩|分数|学业|升学|职称|评审|上岸)/g] },
   { id: 'house', primary: [/(买房|置业|租房|房产|房屋|家宅|搬家|迁居|装修|阳宅|看房|卖房)/g], secondary: [/(房子|住房|房东|小区|风水|入宅)/g] },
   { id: 'travel', primary: [/(出行|出差|旅游|出国|远行|自驾|航班|高铁|航程|交通平安)/g], secondary: [/(出发|路途|旅途|途中)/g] },
   { id: 'wealth', primary: [/(求财|财运|赚钱|发财|收益|盈利|生意|投资|理财|股票|基金|经商|借贷|欠款|回款|涨薪|加薪)/g], secondary: [/(资金|报酬|收入|赚钱吗|合作求财)/g], exclude: [/(不问求财|不为赚钱|不谈钱|不问财运)/g] },
   { id: 'cooperation', primary: [/(合伙|商务合作|合作洽谈|签约合作|团队协作|人际关系|谈判|贵人相助)/g], secondary: [/(伙伴|搭档|对接|客户|共事|人脉)/g] },
-  { id: 'career', primary: [/(事业|仕途|求职|找工作|升职|升迁|跳槽|辞职|官运|调岗|工作变动|提拔|入职)/g], secondary: [/(工作|职场|领导|晋升|前程|发展)/g] },
-  { id: 'marriage_male', primary: [/(男占.*(婚|恋|缘|复合|桃花)|娶妻|找女友|女朋友|老婆|妻子.*(感情|婚姻))/g], secondary: [/(女方家|媳妇)/g] },
-  { id: 'marriage_female', primary: [/(女占.*(婚|恋|缘|复合|桃花)|嫁人|找男友|男朋友|老公|丈夫.*(感情|婚姻))/g], secondary: [/(男方家|婆家)/g] },
-  { id: 'relationship', primary: [/(感情走势|恋爱|脱单|相亲|复合|分手|挽回|暗恋|暧昧|姻缘|婚姻|桃花)/g], secondary: [/(双方感情|对方心意|亲密关系)/g] }
+  { id: 'career', primary: [/(事业|仕途|求职|找工作|升职|升迁|跳槽|辞职|官运|调岗|工作变动|提拔|入职)/g], secondary: [/(工作|职场|领导|晋升|前程|发展)/g], exclude: [/(不问工作|不问事业)/g] },
+  { id: 'marriage_male', primary: [/(男占.*(婚|恋|缘|复合|桃花|感情)|娶妻|找女友|女朋友|老婆|妻子.*(感情|婚姻))/g], secondary: [/(女方家|媳妇)/g] },
+  { id: 'marriage_female', primary: [/(女占.*(婚|恋|缘|复合|桃花|感情)|嫁人|找男友|男朋友|老公|丈夫.*(感情|婚姻))/g], secondary: [/(男方家|婆家)/g] },
+  { id: 'relationship', primary: [/(感情走势|恋爱|脱单|相亲|复合|分手|挽回|暗恋|暧昧|姻缘|婚姻|桃花)/g], secondary: [/(双方感情|对方心意|亲密关系)/g], exclude: [/(男占|娶妻|找女友|女朋友|老婆|妻子|女占|嫁人|找男友|男朋友|老公|丈夫)/g] }
 ];
 
 /**
@@ -2245,13 +2248,20 @@ export function computeOfflineStatisticalProposal(currentStrategy, analytics, ve
   }
 
   if ((analytics.verifiedCount || 0) >= 4 && (analytics.accuracyRate || 0) >= 0.75) {
-    if (!kongpo.length && Number(curLy.xunkongPenalty) > 1.25 && patch.liuyaoWeights.xunkongPenalty === undefined) {
-      patch.liuyaoWeights.xunkongPenalty = Math.max(1.0, round2(curLy.xunkongPenalty - 0.1));
-      targetedIssues.push(`高准确率下温和回调旬空警示权重至 ${patch.liuyaoWeights.xunkongPenalty}`);
-    }
-    if (!jintui.length && Number(curLy.movingLineWeight) > 1.5 && patch.liuyaoWeights.movingLineWeight === undefined) {
-      patch.liuyaoWeights.movingLineWeight = Math.max(1.2, round2(curLy.movingLineWeight - 0.1));
-      targetedIssues.push(`高准确率下温和回调动变权重至 ${patch.liuyaoWeights.movingLineWeight}`);
+    const revertChecks = [
+      ['liuyaoWeights', curLy, 'xunkongPenalty', 1.25, 1.0, !kongpo.length, '旬空警示权重'],
+      ['liuyaoWeights', curLy, 'yuepoPenalty', 1.25, 1.0, !kongpo.length, '月破折损权重'],
+      ['liuyaoWeights', curLy, 'movingLineWeight', 1.5, 1.2, !jintui.length, '动变权重'],
+      ['liuyaoWeights', curLy, 'shiYingWeight', 1.25, 1.0, !yongshen.length, '世应权重'],
+      ['meihuaWeights', curMh, 'outcomeWeight', 1.85, 1.6, true, '梅花变卦结局权重'],
+      ['meihuaWeights', curMh, 'seasonalQiWeight', 1.45, 1.2, !mhQi.length, '梅花四季卦气权重'],
+      ['meihuaWeights', curMh, 'processWeight', 1.25, 1.0, !mhParty.length, '梅花互卦过程权重']
+    ];
+    for (const [section, curObj, key, thresh, floorVal, noNegFeed, label] of revertChecks) {
+      if (noNegFeed && Number(curObj[key]) > thresh && patch[section][key] === undefined) {
+        patch[section][key] = Math.max(floorVal, round2(Number(curObj[key]) - 0.1));
+        targetedIssues.push(`高准确率下温和回调${label}至 ${patch[section][key]}`);
+      }
     }
   }
 

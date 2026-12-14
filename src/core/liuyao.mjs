@@ -271,7 +271,12 @@ function resolveSubjectContext(categoryId, extraOptions = {}) {
   let subjectRole = VALID_SUBJECT_ROLES.has(explicitRole) ? explicitRole : '';
   let autoDetectedProxy = false;
 
-  if (!subjectRole && (categoryId === 'health' || categoryId === 'missing') && question && !/(自占|我自己|自己|本人)/.test(question)) {
+  const isEscapedServant = /逃仆/.test(question);
+  const isExplicitSelf = /(自占|我自己|自己|本人)/.test(question);
+  const hasExplicitProxyCue = /(替|帮|为|给|代).{0,3}(父|母|爸爸|妈妈|老爸|老妈|父母|爷爷|奶奶|外公|外婆|长辈|儿子|女儿|孩子|小孩|宝宝|娃|丈夫|老公|妻子|老婆|哥哥|弟弟|姐姐|妹妹|朋友|同事)|占(父|母|子|女|夫|妻|兄|弟|姐|妹)/.test(question);
+  const isImplicitProxyCategory = categoryId === 'health' || categoryId === 'missing';
+
+  if (!subjectRole && !isEscapedServant && !isExplicitSelf && question && (isImplicitProxyCategory || hasExplicitProxyCue)) {
     if (/(占父|占母|父亲|母亲|爸爸|妈妈|老爸|老妈|父母|爷爷|奶奶|外公|外婆|长辈)/.test(question)) subjectRole = 'parent';
     else if (/(占子|占女|儿子|女儿|孩子|小孩|宝宝|娃)/.test(question)) subjectRole = 'child';
     else if (/(占夫|丈夫|老公|男友|男朋友)/.test(question)) subjectRole = 'spouse_husband';

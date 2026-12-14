@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { buildCalendarInfo, buildTimingCalendarAnchors, matchYingqiToAnchors } from '../src/core/calendar.mjs';
-import { divine, inferCategoryFromQuestion } from '../src/core/divine.mjs';
+import { classifyQuestion, divine, getMeta, inferCategoryFromQuestion, inspectQuestionClarity } from '../src/core/divine.mjs';
 import { buildDirectReadingMessages } from '../src/ai/interpreter.mjs';
 import { computeStatisticalProposal, runStrategyOptimization } from '../src/ai/optimizer.mjs';
 import { DEFAULT_STRATEGY_CONFIG } from '../src/ai/strategy-schema.mjs';
 import { createDatabase } from '../src/db/database.mjs';
 import { createAppServer } from '../src/server.mjs';
-import { divineOffline, computeOfflineStatisticalProposal } from '../web/offline-engine.js';
+import { classifyQuestionOffline, computeOfflineStatisticalProposal, divineOffline, inspectQuestionClarityOffline } from '../web/offline-engine.js';
 
 /**
  * 构造指定二进制卦象与动爻位的 6 爻数值数组（index 0 = 初爻）。
@@ -442,4 +442,105 @@ test('策略精度-5：公历干支应期锚点、AI提示词完整事实、防�
   const divJson = await divRes.json();
   assert.equal(divJson.liuyao.diagnosis.yongshen.subjectRole, 'parent');
   assert.equal(divJson.liuyao.diagnosis.yongshen.illnessDuration, 'acute');
+});
+
+test('策略精度-6：新增5类用神、确定性分类防撞、全类代占、自定义分类、梅花回正与Skill同步校验', async (t) => {
+  // 1. 补齐全部 15 类用神配置（含 relationship / cooperation / document / fertility / competition）
+  const meta = getMeta();
+  const catIds = new Set(meta.categories.map((c) => c.id));
+  for (const id of ['relationship', 'cooperation', 'document', 'fertility', 'competition']) {
+    assert.ok(catIds.has(id), `yongshen-categories.json 必须包含分类 ${id}`);
+  }
+  assert.ok(meta.feedbackTagsByMode?.meihua?.includes('体用准确'), 'meta 应透传分流派验卦标签');
+  assert.ok(meta.feedbackTagGuide?.['用神准确'], 'meta 应透传验卦标签释义');
+  assert.ok(meta.customYongshenOptions?.length >= 7, 'meta 应透传自定义主用神选项');
+
+  const docChart = divine({ mode: 'liuyao', method: 'manual', lines: [7, 7, 8, 7, 8, 7], category: 'document', question: '签合同审批能否顺利' });
+  assert.equal(docChart.category.id, 'document');
+  assert.equal(docChart.category.name, '文书/签约/审批');
+  assert.equal(docChart.liuyao.diagnosis.yongshen.primaryRole, '父母');
+
+  const fertChart = divine({ mode: 'liuyao', method: 'manual', lines: [7, 7, 8, 7, 8, 7], category: 'fertility', question: '今年备孕是否顺利' });
+  assert.equal(fertChart.category.id, 'fertility');
+  assert.equal(fertChart.liuyao.diagnosis.yongshen.primaryRole, '子孙');
+
+  const compChart = divine({ mode: 'liuyao', method: 'manual', lines: [7, 7, 8, 7, 8, 7], category: 'competition', question: '本次竞标胜算如何' });
+  assert.equal(compChart.category.id, 'competition');
+  assert.equal(compChart.liuyao.diagnosis.yongshen.primaryRole, '世爻');
+
+  // 2. 确定性分类防跨类误撞与一事一问清晰度检查（服务端与离线端同源）
+  const maleRel = classifyQuestion('男占恋爱复合走势');
+  assert.equal(maleRel.categoryId, 'marriage_male');
+  assert.equal(inspectQuestionClarity('男占恋爱复合走势').hasMultipleTopics, false, '男占恋爱不应触发与通用感情的假多事项冲突');
+
+  const childExam = classifyQuestion('替孩子问今年高考成绩');
+  assert.equal(childExam.categoryId, 'exam');
+  assert.equal(classifyQuestionOffline('替孩子问今年高考成绩').categoryId, 'exam');
+  assert.equal(inspectQuestionClarity('帮我算一卦').isTooVague, true);
+  assert.equal(inspectQuestionClarityOffline('顺便问问买房和跳槽').hasMultipleTopics, true);
+
+  // 3. 扩展全分类显式代占自动识别（保护逃仆与普通合伙不误触发）
+  const proxyExam = divine({ mode: 'liuyao', method: 'manual', lines: [7, 7, 8, 7, 8, 7], question: '替孩子问今年高考成绩' });
+  assert.equal(proxyExam.category.id, 'exam');
+  assert.equal(proxyExam.liuyao.diagnosis.yongshen.subjectRole, 'child');
+  assert.equal(proxyExam.liuyao.diagnosis.yongshen.primaryRole, '子孙');
+
+  const normalPartner = divine({ mode: 'liuyao', method: 'manual', lines: [7, 7, 8, 7, 8, 7], question: '与朋友合伙求财收益如何' });
+  assert.equal(normalPartner.liuyao.diagnosis.yongshen.subjectRole, 'self', '与朋友合伙求财属自占合作，不应误判为代占兄弟');
+
+  // 4. 自定义分类与自定义主用神
+  const customChart = divine({
+    mode: 'liuyao',
+    method: 'manual',
+    lines: [7, 7, 8, 7, 8, 7],
+    question: '申诉复议结果如何',
+    category: 'custom',
+    customCategoryName: '行政申诉',
+    customPrimaryYongshen: '父母'
+  });
+  assert.equal(customChart.category.id, 'custom');
+  assert.equal(customChart.category.name, '自定义：行政申诉');
+  assert.equal(customChart.liuyao.diagnosis.yongshen.primaryRole, '父母');
+
+  // 5. 梅花高准确率对称回正
+  const mhRevert = computeStatisticalProposal(
+    {
+      version: 4,
+      config: {
+        ...DEFAULT_STRATEGY_CONFIG,
+        meihuaWeights: { ...DEFAULT_STRATEGY_CONFIG.meihuaWeights, outcomeWeight: 2.2, seasonalQiWeight: 1.8, processWeight: 1.6 }
+      }
+    },
+    { totalReadings: 6, verifiedCount: 6, accuracyRate: 0.9, timingDistribution: { early: 0, exact: 6, late: 0, missed: 0 }, feedbackTagCounts: [], byCategory: [], byMode: [{ mode: 'meihua', verified: 6, accuracyRate: 0.9 }] },
+    [
+      { chartId: 'MH-1', mode: 'meihua', outcome: 'accurate', timingMatch: 'exact', feedbackTags: ['体用准确'] },
+      { chartId: 'MH-2', mode: 'meihua', outcome: 'accurate', timingMatch: 'exact', feedbackTags: ['类象精准'] },
+      { chartId: 'MH-3', mode: 'meihua', outcome: 'accurate', timingMatch: 'exact', feedbackTags: ['体用准确'] },
+      { chartId: 'MH-4', mode: 'meihua', outcome: 'accurate', timingMatch: 'exact', feedbackTags: ['细节精准'] }
+    ]
+  );
+  assert.ok(mhRevert.proposedConfig.meihuaWeights.outcomeWeight < 2.2, '高准确率下偏高梅花结局权重应温和回正');
+  assert.ok(mhRevert.proposedConfig.meihuaWeights.seasonalQiWeight < 1.8, '高准确率下偏高梅花卦气权重应温和回正');
+  assert.ok(mhRevert.proposedConfig.meihuaWeights.processWeight < 1.6, '高准确率下偏高梅花互卦权重应温和回正');
+
+  // 6. POST /api/classify 接口验证
+  const app = createAppServer({ dbPath: ':memory:' });
+  t.after(() => new Promise((resolve) => app.close(resolve)));
+  await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+  const clsRes = await fetch(`http://127.0.0.1:${app.address().port}/api/classify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question: '本次竞标项目胜算如何' })
+  });
+  assert.equal(clsRes.status, 200);
+  const clsJson = await clsRes.json();
+  assert.equal(clsJson.classification.categoryId, 'competition');
+  assert.equal(clsJson.clarity.needsClarification, false);
+
+  // 7. 便携 Skill 包与 src 核心源码一致性校验
+  for (const rel of ['data/yongshen-categories.json', 'core/divine.mjs', 'core/liuyao.mjs', 'ai/optimizer.mjs', 'ai/strategy-schema.mjs']) {
+    const srcText = readFileSync(new URL(`../src/${rel}`, import.meta.url), 'utf8');
+    const distText = readFileSync(new URL(`../dist/yijing-divination-skill/scripts/core/${rel}`, import.meta.url), 'utf8');
+    assert.equal(distText, srcText, `便携 Skill 包文件 ${rel} 必须与 src/${rel} 严格同源`);
+  }
 });

@@ -23,10 +23,15 @@ import { bumpAllSyncRecords, bumpSyncSnapshot, filterSyncSnapshot, findSyncConfl
 import {
   buildOfflineLocalInterpretation,
   castOfflineSingleStep,
+  classifyQuestionOffline,
+  CUSTOM_YONGSHEN_OPTIONS,
   divineOffline,
   exportOfflineChartHtml,
+  FEEDBACK_TAG_GUIDE,
+  FEEDBACK_TAGS_BY_MODE,
   getOfflineHexagramDetail,
   getOfflineMeta,
+  inspectQuestionClarityOffline,
   OFFLINE_PROVIDER_PRESETS,
   probeBrowserDirectAi,
   streamBrowserDirectAi
@@ -259,7 +264,7 @@ const ENUM_LABELS = {
   deep: '深度古注'
 };
 
-const POSITIVE_FEEDBACK_TAGS = new Set(['用神准确', '应期准确', '细节精准']);
+const POSITIVE_FEEDBACK_TAGS = new Set(['用神准确', '应期准确', '细节精准', '体用准确', '外应吻合', '类象精准', '象辞切事', '时位精准']);
 
 const DEFAULT_FEEDBACK_TAGS = [
   '用神准确', '用神偏差', '应期准确', '应期偏早', '应期偏晚',
@@ -305,6 +310,9 @@ const state = {
     hexagramsSummary: [],
     classics: [],
     feedbackTags: DEFAULT_FEEDBACK_TAGS,
+    feedbackTagsByMode: FEEDBACK_TAGS_BY_MODE,
+    feedbackTagGuide: FEEDBACK_TAG_GUIDE,
+    customYongshenOptions: CUSTOM_YONGSHEN_OPTIONS,
     providerPresets: FALLBACK_PROVIDER_PRESETS,
     aiPresets: DEFAULT_AI_PRESETS,
     immutableLaws: []
@@ -351,7 +359,11 @@ const state = {
   analytics: null,
   mode: 'liuyao',
   method: 'coins',
-  category: 'wealth',
+  category: 'auto',
+  customCategoryName: '',
+  customPrimaryYongshen: '世爻',
+  subjectRole: 'self',
+  illnessDuration: '',
   userTouchedSchool: false,
   userTouchedCalendar: false,
   stepLines: [],
@@ -1284,10 +1296,20 @@ export function refreshHeaderStatus() {
  * 根据当前激活策略的占类流派推荐，在「诚心起卦」页渲染非强制策略提示条。
  * @returns {void}
  */
+function resolveEffectiveCastCategory() {
+  if (state.category !== 'auto') return state.category;
+  const q = document.getElementById('question-input')?.value?.trim() || '';
+  if (!q) return 'general';
+  const cls = classifyQuestionOffline(q);
+  return (cls.confidence === 'high' || cls.confidence === 'medium') ? cls.categoryId : 'general';
+}
+
 export function updateCastStrategyHint() {
   const hintEl = document.getElementById('cast-strategy-hint');
+  if (!hintEl) return;
+  const effectiveCat = resolveEffectiveCastCategory();
   const preferredMap = state.activeStrategy?.config?.castingStrategy?.categoryPreferredMode;
-  const recommendedMode = preferredMap ? preferredMap[state.category] : null;
+  const recommendedMode = preferredMap ? preferredMap[effectiveCat] : null;
 
   if (!recommendedMode || !SCHOOL_CONFIG[recommendedMode]) {
     hintEl.classList.add('is-hidden');
@@ -1295,8 +1317,8 @@ export function updateCastStrategyHint() {
     return;
   }
 
-  const catObj = state.meta.categories.find((c) => c.id === state.category);
-  const catLabel = catObj ? catObj.name : state.category;
+  const catObj = state.meta.categories.find((c) => c.id === effectiveCat);
+  const catLabel = catObj ? catObj.name : (effectiveCat === 'custom' ? '其他/自定义' : (effectiveCat === 'general' ? '综合占问' : effectiveCat));
   const schoolName = SCHOOL_CONFIG[recommendedMode].name;
   const ver = state.activeStrategy.version || 1;
 
@@ -1307,6 +1329,74 @@ export function updateCastStrategyHint() {
     hintEl.innerHTML =
       `<span><strong>策略 v${ver} 推荐：</strong>历史验卦显示「${escapeHtml(catLabel)}」更契合<strong>${escapeHtml(schoolName)}</strong>。</span>`
       + `<button type="button" class="btn-outline btn-xs" data-apply-rec-mode="${escapeHtml(recommendedMode)}">切换至${escapeHtml(SCHOOL_CONFIG[recommendedMode].shortName)}</button>`;
+  }
+}
+
+/**
+ * 根据当前占问文本、占类选择与流派，实时刷新确定性分类提示条、一事一问清晰度提醒、自定义用神区与六爻代占/病程区。
+ * @returns {void}
+ */
+export function updateCastInquiryHelpers() {
+  const q = document.getElementById('question-input')?.value?.trim() || '';
+  const clsBar = document.getElementById('cast-classify-bar');
+  const customPanel = document.getElementById('cast-custom-panel');
+  const liuyaoCtx = document.getElementById('cast-liuyao-context');
+  const illnessWrap = document.getElementById('cast-illness-wrap');
+
+  const cls = q ? classifyQuestionOffline(q) : null;
+  const clarity = q ? inspectQuestionClarityOffline(q) : null;
+  const effectiveCat = resolveEffectiveCastCategory();
+
+  if (customPanel) customPanel.classList.toggle('is-hidden', state.category !== 'custom');
+  if (liuyaoCtx) liuyaoCtx.classList.toggle('is-hidden', state.mode !== 'liuyao');
+  if (illnessWrap) illnessWrap.classList.toggle('is-hidden', !(state.mode === 'liuyao' && effectiveCat === 'health'));
+
+  if (!clsBar) return;
+  const parts = [];
+
+  if (q && cls && state.category === 'auto') {
+    const confMap = { high: '高置信', medium: '中置信', low: '未明确归类' };
+    const confLabel = confMap[cls.confidence] || cls.confidence;
+    const candBtns = (cls.candidates || [])
+      .filter((c) => c.id !== cls.categoryId)
+      .slice(0, 2)
+      .map((c) => `<button type="button" class="classify-candidate-btn" data-apply-cat="${escapeHtml(c.id)}">改选：${escapeHtml(c.name)}</button>`)
+      .join('');
+    const fallbackBtn = cls.confidence === 'low'
+      ? '<button type="button" class="classify-candidate-btn" data-apply-cat="custom">自定义事项与用神</button>'
+      : `<button type="button" class="classify-candidate-btn" data-apply-cat="${escapeHtml(cls.categoryId)}">锁定此分类</button>`;
+    parts.push(
+      '<div class="classify-row">'
+      + `<span class="classify-badge is-${escapeHtml(cls.confidence)}">自动识别：${escapeHtml(cls.categoryName)}（${escapeHtml(confLabel)}）</span>`
+      + `${fallbackBtn}${candBtns}`
+      + '</div>'
+    );
+  }
+
+  if (state.mode === 'liuyao' && effectiveCat === 'relationship') {
+    parts.push(
+      '<div class="classify-row classify-tip-row">'
+      + '<span>六爻占感情：若需按性别精细取用，可选</span>'
+      + '<button type="button" class="classify-candidate-btn" data-apply-cat="marriage_male">男占（妻财为用）</button>'
+      + '<button type="button" class="classify-candidate-btn" data-apply-cat="marriage_female">女占（官鬼为用）</button>'
+      + '</div>'
+    );
+  }
+
+  if (clarity && clarity.needsClarification) {
+    parts.push(
+      '<div class="classify-warn-list">'
+      + clarity.reasons.map((r) => `<div class="classify-warn-item">提示：${escapeHtml(r)}</div>`).join('')
+      + '</div>'
+    );
+  }
+
+  if (parts.length > 0) {
+    clsBar.classList.remove('is-hidden');
+    clsBar.innerHTML = parts.join('');
+  } else {
+    clsBar.classList.add('is-hidden');
+    clsBar.innerHTML = '';
   }
 }
 
@@ -4129,6 +4219,7 @@ export function selectSchool(mode) {
       ? stratDefaultMethod
       : cfg.methods[0].id;
   selectMethod(preferredMethod);
+  updateCastInquiryHelpers();
   updateCastStrategyHint();
 }
 
@@ -4344,12 +4435,19 @@ export async function submitDivine(extra = {}) {
   const lonVal = Number.parseFloat(document.getElementById('cal-longitude').value);
   const boundaryEl = document.querySelector('input[name="dayBoundary"]:checked');
   const question = document.getElementById('question-input').value.trim();
+  const customCategoryName = document.getElementById('custom-category-name')?.value?.trim() || state.customCategoryName || '';
+  const customPrimaryYongshen = document.getElementById('custom-primary-yongshen')?.value || state.customPrimaryYongshen || '';
+  const subjectRole = document.getElementById('cast-subject-role')?.value || state.subjectRole || 'self';
+  const illnessDuration = document.getElementById('cast-illness-duration')?.value || state.illnessDuration || '';
 
   const body = {
     mode: state.mode,
     method: extra.method || state.method,
     question: question || '综合运势与事态研判',
-    category: state.category,
+    category: state.category === 'auto' ? '' : state.category,
+    ...(state.category === 'custom' ? { customCategoryName, customPrimaryYongshen } : {}),
+    ...(state.mode === 'liuyao' && subjectRole && subjectRole !== 'self' ? { subjectRole } : {}),
+    ...(state.mode === 'liuyao' && illnessDuration ? { illnessDuration } : {}),
     datetime: dtInput ? `${dtInput}:00+08:00` : undefined,
     longitude: Number.isFinite(lonVal) ? lonVal : 120,
     useTrueSolarTime: document.getElementById('cal-use-tst').checked,
@@ -4887,27 +4985,41 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
  * @param {string} chartId - 对应卦盘唯一编号。
  * @param {object|null} verification - 已有验卦反馈对象。
  * @param {string} [adminOwnerId=''] - 若非空则表示管理员代编辑目标用户卦录。
+ * @param {string} [mode=''] - 当前卦盘所属流派（liuyao / meihua / zhouyi），用于按流派筛选专属验卦标签。
  * @returns {string} 验卦表单 HTML 字符串。
  */
-export function buildVerifyFormHtml(chartId, verification, adminOwnerId = '') {
+export function buildVerifyFormHtml(chartId, verification, adminOwnerId = '', mode = '') {
   const v = verification || {};
   const outcome = v.outcome || 'pending';
   const score = Number(v.accuracyScore) || 0;
   const timingMatch = v.timingMatch || 'na';
   const selectedTags = new Set(Array.isArray(v.feedbackTags) ? v.feedbackTags : []);
-  const allTags = state.meta.feedbackTags.length ? state.meta.feedbackTags : DEFAULT_FEEDBACK_TAGS;
+  const modeTagsMap = state.meta.feedbackTagsByMode || FEEDBACK_TAGS_BY_MODE;
+  const baseTags = (mode && Array.isArray(modeTagsMap[mode]) && modeTagsMap[mode].length)
+    ? modeTagsMap[mode]
+    : (state.meta.feedbackTags.length ? state.meta.feedbackTags : DEFAULT_FEEDBACK_TAGS);
+  const allTags = [...baseTags, ...[...selectedTags].filter((t) => !baseTags.includes(t))];
+  const tagGuide = state.meta.feedbackTagGuide || FEEDBACK_TAG_GUIDE;
+  const modeLabel = SCHOOL_CONFIG[mode]?.shortName || '通用';
 
   const starsHtml = [1, 2, 3, 4, 5].map((n) => (
     `<button type="button" class="star-btn${n <= score ? ' is-filled' : ''}" data-star-val="${n}" aria-label="${n} 星">★</button>`
   )).join('');
 
-  const tagsHtml = allTags.map((tag) => (
-    `<button type="button" class="tag-toggle-chip${selectedTags.has(tag) ? ' is-selected' : ''}" data-feedback-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`
-  )).join('');
+  const tagsHtml = allTags.map((tag) => {
+    const tip = tagGuide[tag] || '';
+    const toneCls = POSITIVE_FEEDBACK_TAGS.has(tag) ? ' is-positive' : ' is-issue';
+    return `<button type="button" class="tag-toggle-chip${toneCls}${selectedTags.has(tag) ? ' is-selected' : ''}" data-feedback-tag="${escapeHtml(tag)}"${tip ? ` title="${escapeHtml(tip)}"` : ''}>${escapeHtml(tag)}</button>`;
+  }).join('');
+
+  const tagGuideItemsHtml = allTags
+    .filter((tag) => tagGuide[tag])
+    .map((tag) => `<li><strong>${escapeHtml(tag)}</strong>：${escapeHtml(tagGuide[tag])}</li>`)
+    .join('');
 
   const ownerAttr = adminOwnerId ? ` data-verify-owner="${escapeHtml(adminOwnerId)}"` : '';
 
-  return `<div class="verify-form-box" data-verify-chart="${escapeHtml(chartId)}"${ownerAttr} data-star-score="${score}">`
+  return `<div class="verify-form-box" data-verify-chart="${escapeHtml(chartId)}"${ownerAttr} data-verify-mode="${escapeHtml(mode)}" data-star-score="${score}">`
     + `<div class="verify-row-top">`
     + `<div class="field-group" style="margin:0;">`
     + `<label class="field-label">应验结论</label>`
@@ -4927,8 +5039,17 @@ export function buildVerifyFormHtml(chartId, verification, adminOwnerId = '') {
     + `</div>`
     + `</div>`
     + `<div class="field-group" style="margin-bottom:8px;">`
-    + `<span class="field-label">偏差与亮点标签（多选，用于 AI 策略定向校准）</span>`
+    + `<span class="field-label">偏差与亮点标签（${escapeHtml(modeLabel)}专属 · 悬停可看释义，用于 AI 策略定向校准）</span>`
     + `<div class="feedback-tag-grid">${tagsHtml}</div>`
+    + `<details class="verify-guide-details">`
+    + `<summary>验卦指南与标签说明</summary>`
+    + `<div class="verify-guide-body">`
+    + `<p><strong>结论与星级标尺：</strong>准确应验（建议 4-5★，核心成败与主线吻合）；部分应验（建议 3★，方向对但过程或细节有出入）；存在偏差（建议 1-2★，主线失准）；待验证（尚未出结果，不计入准确率统计）。</p>`
+    + `<p><strong>应期对照口径：</strong>吻合＝落在预测窗口内；偏早/偏晚＝实际节点快于或慢于预测；未应验＝事件未按预测发生；不适用＝非时间类占问。</p>`
+    + `<p><strong>填写建议：</strong>「实际发生事实」写客观时间线与结果（如“10月12日获批，比预期晚一周”）；「用户复盘」写给优化器的改进线索（如“忽视了月破合绊”）。</p>`
+    + (tagGuideItemsHtml ? `<ul class="verify-tag-guide-list">${tagGuideItemsHtml}</ul>` : '')
+    + `</div>`
+    + `</details>`
     + `</div>`
     + `<div class="verify-text-grid">`
     + `<div class="field-group" style="margin:0;">`
@@ -4968,7 +5089,7 @@ export function renderQuickVerifyPanel() {
   tabPill.className = `subtab-badge is-${outcome}`;
   tabPill.textContent = outcome === 'pending' ? '待验' : (v?.accuracyScore ? `${v.accuracyScore}★` : OUTCOME_LABELS[outcome]);
 
-  document.getElementById('quick-verify-body').innerHTML = buildVerifyFormHtml(state.currentChart.chartId, v);
+  document.getElementById('quick-verify-body').innerHTML = buildVerifyFormHtml(state.currentChart.chartId, v, '', state.currentChart.mode || '');
 }
 
 /**
@@ -4985,6 +5106,24 @@ export async function submitVerificationForm(formBox, chartId) {
   const feedbackTags = [...formBox.querySelectorAll('.tag-toggle-chip.is-selected')].map((el) => el.dataset.feedbackTag);
   const actualEvent = formBox.querySelector('.vf-actual').value.trim();
   const userNotes = formBox.querySelector('.vf-notes').value.trim();
+
+  const consistencyWarnings = [];
+  if (outcome === 'pending' && (accuracyScore || feedbackTags.length > 0)) {
+    consistencyWarnings.push('当前结论为「待验证」（不会计入准确率统计），但您已勾选星级或反馈标签。');
+  } else if (outcome === 'accurate' && accuracyScore && accuracyScore < 3) {
+    consistencyWarnings.push(`当前结论为「准确应验」，但准确度星级仅为 ${accuracyScore}★，可能与统计口径冲突。`);
+  } else if (outcome === 'inaccurate' && accuracyScore && accuracyScore >= 4) {
+    consistencyWarnings.push(`当前结论为「存在偏差」，但准确度星级高达 ${accuracyScore}★，可能与统计口径冲突。`);
+  }
+  if (consistencyWarnings.length > 0) {
+    const proceed = await showAppConfirm({
+      title: '验卦口径一致性提醒',
+      message: `${consistencyWarnings.join('\n')}\n是否仍按当前填写直接保存？`,
+      confirmText: '仍要保存',
+      cancelText: '返回调整'
+    });
+    if (!proceed) return;
+  }
 
   saveBtn.disabled = true;
   saveBtn.textContent = '保存中…';
@@ -5672,7 +5811,7 @@ export function renderLedgerDetail(chartId) {
     + `</div>`
     + `</div>`
     + (item.ruleSummary ? `<div class="ledger-summary-excerpt">${escapeHtml(item.ruleSummary)}</div>` : '')
-    + buildVerifyFormHtml(item.chartId, item.verification);
+    + buildVerifyFormHtml(item.chartId, item.verification, '', item.mode || '');
 }
 
 /**
@@ -6179,14 +6318,42 @@ export async function initApp() {
       selectSchool(btn.dataset.mode);
     });
   });
+  const applyCastCategory = (catId) => {
+    state.category = catId;
+    document.querySelectorAll('.cat-chip').forEach((el) => el.classList.toggle('is-active', el.dataset.cat === catId));
+    updateCastInquiryHelpers();
+    updateCastStrategyHint();
+  };
+  document.getElementById('question-input').addEventListener('input', () => {
+    updateCastInquiryHelpers();
+    updateCastStrategyHint();
+  });
+  document.getElementById('cast-classify-bar')?.addEventListener('click', (evt) => {
+    const btn = evt.target.closest('[data-apply-cat]');
+    if (!btn) return;
+    applyCastCategory(btn.dataset.applyCat);
+  });
+  document.getElementById('custom-category-name')?.addEventListener('input', (evt) => {
+    state.customCategoryName = evt.target.value.trim();
+  });
+  document.getElementById('custom-primary-yongshen')?.addEventListener('change', (evt) => {
+    state.customPrimaryYongshen = evt.target.value;
+  });
+  document.getElementById('cast-subject-role')?.addEventListener('change', (evt) => {
+    state.subjectRole = evt.target.value;
+  });
+  document.getElementById('cast-illness-duration')?.addEventListener('change', (evt) => {
+    state.illnessDuration = evt.target.value;
+  });
   document.getElementById('example-scenarios').addEventListener('click', (evt) => {
     const chip = evt.target.closest('[data-scenario-q]');
     if (!chip) return;
     document.getElementById('question-input').value = chip.dataset.scenarioQ;
     const catId = chip.dataset.scenarioCat;
-    if (catId && state.meta.categories.some((c) => c.id === catId)) {
-      state.category = catId;
-      document.querySelectorAll('.cat-chip').forEach((el) => el.classList.toggle('is-active', el.dataset.cat === catId));
+    if (catId && (catId === 'auto' || catId === 'general' || catId === 'custom' || state.meta.categories.some((c) => c.id === catId))) {
+      applyCastCategory(catId);
+    } else {
+      updateCastInquiryHelpers();
       updateCastStrategyHint();
     }
     showToast(`已载入示例场景：${chip.textContent}`);
@@ -6194,9 +6361,7 @@ export async function initApp() {
   document.getElementById('category-grid').addEventListener('click', (evt) => {
     const chip = evt.target.closest('[data-cat]');
     if (!chip) return;
-    state.category = chip.dataset.cat;
-    document.querySelectorAll('.cat-chip').forEach((el) => el.classList.toggle('is-active', el === chip));
-    updateCastStrategyHint();
+    applyCastCategory(chip.dataset.cat);
   });
   document.getElementById('cast-strategy-hint').addEventListener('click', (evt) => {
     const recBtn = evt.target.closest('[data-apply-rec-mode]');
@@ -6919,6 +7084,9 @@ export async function initApp() {
       ...state.meta,
       ...meta,
       feedbackTags: Array.isArray(meta.feedbackTags) && meta.feedbackTags.length ? meta.feedbackTags : DEFAULT_FEEDBACK_TAGS,
+      feedbackTagsByMode: meta.feedbackTagsByMode && typeof meta.feedbackTagsByMode === 'object' ? meta.feedbackTagsByMode : FEEDBACK_TAGS_BY_MODE,
+      feedbackTagGuide: meta.feedbackTagGuide && typeof meta.feedbackTagGuide === 'object' ? meta.feedbackTagGuide : FEEDBACK_TAG_GUIDE,
+      customYongshenOptions: Array.isArray(meta.customYongshenOptions) && meta.customYongshenOptions.length ? meta.customYongshenOptions : CUSTOM_YONGSHEN_OPTIONS,
       providerPresets: presetsList.length ? presetsList : FALLBACK_PROVIDER_PRESETS,
       aiPresets: {
         contextWindows: meta.aiPresets?.contextWindows?.length ? meta.aiPresets.contextWindows : DEFAULT_AI_PRESETS.contextWindows,
@@ -6940,13 +7108,28 @@ export async function initApp() {
       syncCastDefaultsFromStrategy({ applyMode: true });
     }
 
-    const categories = state.meta.categories || [];
-    if (categories.length && !categories.some((c) => c.id === state.category)) {
-      state.category = categories[0].id;
+    const customYsEl = document.getElementById('custom-primary-yongshen');
+    if (customYsEl) {
+      customYsEl.innerHTML = (state.meta.customYongshenOptions || CUSTOM_YONGSHEN_OPTIONS)
+        .map((opt) => `<option value="${escapeHtml(opt.id)}"${opt.id === state.customPrimaryYongshen ? ' selected' : ''}>${escapeHtml(opt.label)}</option>`)
+        .join('');
     }
-    document.getElementById('category-grid').innerHTML = categories
+
+    const categories = state.meta.categories || [];
+    const fullCategoryChips = [
+      { id: 'auto', name: '自动识别' },
+      ...categories,
+      { id: 'general', name: '综合占问' },
+      { id: 'custom', name: '其他/自定义' }
+    ];
+    if (!fullCategoryChips.some((c) => c.id === state.category)) {
+      state.category = 'auto';
+    }
+    document.getElementById('category-grid').innerHTML = fullCategoryChips
       .map((c) => `<button type="button" class="cat-chip${c.id === state.category ? ' is-active' : ''}" data-cat="${escapeHtml(c.id)}">${escapeHtml(c.name)}</button>`)
       .join('');
+    updateCastInquiryHelpers();
+    updateCastStrategyHint();
 
     if (Array.isArray(state.meta.classics) && state.meta.classics.length) {
       document.getElementById('classics-summary-count').textContent = `${state.meta.classics.length} 部正统文献`;
