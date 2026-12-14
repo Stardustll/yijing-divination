@@ -8,6 +8,25 @@
 
 ---
 
+## [1.3.0] - 2026-12-14
+
+### 安全与后端加固
+
+- **多数据库隔离与静态加密**：将 `crypto-vault` 升级为多密钥有界缓存并为各数据库实例传入独立 `masterKey`；`sync_state.auth_token` 纳入静态 AES-256-GCM 加密迁移与读写加解密。
+- **多租户联合主键（Schema v3）与事务隔离**：`readings`、`verifications`、`ai_interpretations` 升级为 `(owner_id, chart_id)` 联合主键及 `ON UPDATE CASCADE ON DELETE CASCADE` 联合外键；启用 `PRAGMA busy_timeout = 5000`、`BEGIN IMMEDIATE` 与嵌套 `SAVEPOINT`；提升 `chartId` 至 12 位十六进制随机熵。
+- **SSRF / CORS / CSP / 防爆破与配额守卫**：新增 `validateAiUpstreamUrl` 拦截云元数据与 `cloud-server` 非管理员内网 SSRF（所有上游请求启用 `redirect: 'error'`）；增加托管 AI 在途并发槽位守卫（`inFlightManagedCalls`）；登录锁定收口为 `${account}@${clientIp}`；收窄跨域凭证头并下发 HTML CSP；修复 `isForceManaged` 在托管关闭时的误锁问题，完善协议 URL 拼接、SSE 错误/空流拒收及历法越界日期/干支覆盖校验。
+
+### 离线与全端对齐
+
+- **离线引擎对齐**：`web/offline-engine.js` 补齐六爻加权用神选定、完整三合局（初三/四六动变与「虚一待用」）、梅花三段权重/体党用党、周易互错综与《高岛易断》视角、跨流派分类胜率优化及直连 SSE 容错。
+- **客户端体验与 Android 原生能力**：修复增量静默同步游标与登录后访客库清理；补齐模态/抽屉 `Tab` 焦点循环；Android WebView 补齐 `onShowFileChooser`、`saveFile` 原生 SAF 导出桥接、禁用 `android:allowBackup` 与返回键浮层联动；Service Worker 升级至 `v18`（Tauri 下跳过注册），深浅色 `--ink-muted` 对齐 WCAG AA 对比度。
+
+### 工程化与测试
+
+- 清理未跟踪产物并固定 CI `actions/cache` SHA；新增 7 组安全加固、离线对齐与发行契约回归测试（累计 109 项测试全部通过）。
+
+---
+
 ## [1.2.0] - 2026-12-14
 
 ### 新增
