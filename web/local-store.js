@@ -26,6 +26,7 @@ const DEFAULT_PREFS = {
   user: null,
   accountServer: '',
   lastSyncedAt: '',
+  lastLocalSyncedAt: '',
   syncAiKeys: true,
   keyBackfillDone: false,
   aiConfigsSyncedAt: '',
@@ -51,16 +52,22 @@ export function maskLocalApiKey(key) {
 export function loadStoragePrefs() {
   const raw = localStorage.getItem(STORAGE_PREFS_KEY);
   if (!raw) return { ...DEFAULT_PREFS };
-  const parsed = JSON.parse(raw);
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
   return {
-    token: String(parsed.token || ''),
-    user: parsed.user || null,
-    accountServer: String(parsed.accountServer || ''),
-    lastSyncedAt: String(parsed.lastSyncedAt || ''),
-    syncAiKeys: Boolean(parsed.syncAiKeys),
-    keyBackfillDone: Boolean(parsed.keyBackfillDone),
-    aiConfigsSyncedAt: String(parsed.aiConfigsSyncedAt || ''),
-    pendingSyncCount: Math.max(0, Number(parsed.pendingSyncCount || 0))
+    token: String(parsed?.token || ''),
+    user: parsed?.user || null,
+    accountServer: String(parsed?.accountServer || ''),
+    lastSyncedAt: String(parsed?.lastSyncedAt || ''),
+    lastLocalSyncedAt: String(parsed?.lastLocalSyncedAt || ''),
+    syncAiKeys: Boolean(parsed?.syncAiKeys),
+    keyBackfillDone: Boolean(parsed?.keyBackfillDone),
+    aiConfigsSyncedAt: String(parsed?.aiConfigsSyncedAt || ''),
+    pendingSyncCount: Math.max(0, Number(parsed?.pendingSyncCount || 0))
   };
 }
 
@@ -1196,6 +1203,21 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     };
   };
 
+  const clearAllData = async () => {
+    const db = await getDb();
+    const stores = ['readings', 'verifications', 'interpretations', 'strategies', 'optimizations', 'aiConfigs', 'meta'];
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(stores, 'readwrite');
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+      for (const s of stores) tx.objectStore(s).clear();
+    });
+    db.close();
+    dbPromise = null;
+    return { cleared: true };
+  };
+
   return {
     listReadings,
     getReading,
@@ -1226,7 +1248,8 @@ export function createLocalDataClient(serverUrl = '', userId = '') {
     rejectLocalOptimization,
     exportAllForSync,
     applyRemoteSyncChanges,
-    exportAccountBundle
+    exportAccountBundle,
+    clearAllData
   };
 }
 
@@ -1340,9 +1363,13 @@ export async function syncWithAccountServer({
     ...(conflictPolicy ? { conflictPolicy, conflictKeys } : {})
   });
 
-  let attempts = 0, data;
+  let attempts = 0, data, batchSince = pullSince;
   const stats = { pushed: 0, pulled: 0, merged: 0 };
-  for (const body of batches) {
+  for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
+    const rawBody = batches[batchIdx];
+    const body = batchIdx === 0 || !batchSince
+      ? rawBody
+      : JSON.stringify({ ...JSON.parse(rawBody), since: batchSince });
     let lastError = null;
     data = null;
 
@@ -1399,6 +1426,7 @@ export async function syncWithAccountServer({
       forceKeys: conflictPolicy === 'cloud' ? conflictKeys : null
     });
     for (const key of Object.keys(stats)) stats[key] += data.stats[key];
+    batchSince = data.serverTime;
   }
   const serverTime = data.serverTime;
   const configMarker = (items.aiConfigs || []).reduce((max, cfg) => {

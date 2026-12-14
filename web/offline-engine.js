@@ -1143,14 +1143,35 @@ function analyzeLiuyaoOffline(lineValues, calendar, categoryId, strategyConfig, 
   const activeLines = lines.filter((l) => l.isMoving || l.isAndong);
   const sanhe = [];
   for (const grp of data.ganzhi.branchRelations.sanhe) {
-    const hits = grp.branches.map((br) => activeLines.find((l) => l.branch === br)).filter(Boolean);
+    const needed = grp.branches;
+    const hits = needed.map((br) => activeLines.find((l) => l.branch === br)).filter(Boolean);
     const lq = wx.matrix[benHex.palaceElement][grp.resultElement].liuqin;
     if (hits.length === 3) {
-      sanhe.push({ type: '三动成局', complete: true, branches: grp.branches, resultElement: grp.resultElement, element: grp.resultElement, liuqin: lq, positions: hits.map((l) => l.position), note: `第${hits.map((l) => l.position).join('、')}爻同动成${grp.branches.join('')}三合${grp.resultElement}局（${lq}局）` });
-    } else if (hits.length === 2) {
-      const miss = grp.branches.find((br) => !hits.some((l) => l.branch === br));
-      if (calendar.monthBranch === miss || calendar.dayBranch === miss) {
-        sanhe.push({ type: '两动合日月成局', complete: true, branches: grp.branches, resultElement: grp.resultElement, element: grp.resultElement, liuqin: lq, positions: hits.map((l) => l.position), note: `第${hits.map((l) => l.position).join('、')}爻发动合日月${miss}成${grp.branches.join('')}三合${grp.resultElement}局（${lq}局）` });
+      sanhe.push({ type: '三动成局', complete: true, branches: needed, resultElement: grp.resultElement, element: grp.resultElement, liuqin: lq, positions: hits.map((l) => l.position), note: `第${hits.map((l) => l.position).join('、')}爻同动成${needed.join('')}三合${grp.resultElement}局（${lq}局）` });
+      continue;
+    }
+    for (const [p1, p2, scope] of [[1, 3, '内卦初三'], [4, 6, '外卦四六']]) {
+      const l1 = lines[p1 - 1];
+      const l2 = lines[p2 - 1];
+      if (l1.isMoving && l2.isMoving && l1.changed && l2.changed) {
+        const pool = [l1.branch, l2.branch, l1.changed.branch, l2.changed.branch];
+        if (needed.every((br) => pool.includes(br))) {
+          sanhe.push({ type: `${scope}动变成局`, complete: true, branches: needed, resultElement: grp.resultElement, element: grp.resultElement, liuqin: lq, positions: [p1, p2], note: `${scope}两爻同动连同变爻凑齐${needed.join('')}三合${grp.resultElement}局（${lq}局）` });
+          break;
+        }
+      }
+    }
+    if (sanhe.some((r) => r.branches === needed)) continue;
+    if (hits.length === 2) {
+      const miss = needed.find((br) => !hits.some((l) => l.branch === br));
+      const matched = [];
+      if (calendar.monthBranch === miss) matched.push(`月建${miss}`);
+      if (calendar.dayBranch === miss) matched.push(`日辰${miss}`);
+      const staticLine = lines.find((l) => !l.isMoving && !l.isAndong && l.branch === miss);
+      if (matched.length > 0) {
+        sanhe.push({ type: '两动合日月成局', complete: true, branches: needed, resultElement: grp.resultElement, element: grp.resultElement, liuqin: lq, positions: hits.map((l) => l.position), note: `第${hits.map((l) => l.position).join('、')}爻发动合${matched.join('与')}成${needed.join('')}三合${grp.resultElement}局（${lq}局）` });
+      } else if (staticLine) {
+        sanhe.push({ type: '虚一待用', complete: false, branches: needed, resultElement: grp.resultElement, element: grp.resultElement, liuqin: lq, positions: [...hits.map((l) => l.position), staticLine.position], missingBranch: miss, note: `第${hits.map((l) => l.position).join('、')}爻动而第${staticLine.position}爻${miss}静，虚一待用，待冲起或值${miss}之时成${grp.resultElement}局（${lq}局）` });
       }
     }
   }
@@ -1194,6 +1215,20 @@ function analyzeLiuyaoOffline(lineValues, calendar, categoryId, strategyConfig, 
   const useShi = Boolean(!proxyLq && !useYing && (customPrimaryYongshen === '世爻' || (!customPrimaryYongshen && (!cat || cat.primaryYongshen === '世爻'))));
   const primaryLiuqin = useYing ? yingLine.liuqin : (useShi ? shiLine.liuqin : (customPrimaryYongshen || proxyLq || cat.primaryYongshen));
   let ysLines = useYing ? [yingLine] : (useShi ? [shiLine] : lines.filter((l) => l.liuqin === primaryLiuqin));
+  if (!useYing && !useShi && ysLines.length > 1) {
+    const rankLine = (l) => (
+      (l.isMoving ? 14 * lw.movingLineWeight : 0)
+      + (l.isAndong ? 14 * lw.andongBonus : 0)
+      + (l.isLinYue ? 8 * lw.monthWeight : 0)
+      + (l.isLinRi ? 8 * lw.dayWeight : 0)
+      + (l.isShi ? 4 * lw.shiYingWeight : 0)
+      + (l.isStrong ? 2 * ((lw.monthWeight + lw.dayWeight) / 2) : 0)
+      - (l.isYuepo ? 3 * lw.yuepoPenalty : 0)
+      - (l.isRipo ? 3 * lw.dayWeight : 0)
+      - (l.isXunkong && lw.xunkongPenalty > 1.0 ? (l.xunkongType === '真空' ? 2.5 : 1.0) * (lw.xunkongPenalty - 1.0) : 0)
+    );
+    ysLines = [...ysLines].sort((a, b) => rankLine(b) - rankLine(a));
+  }
   let fromFushen = false;
   if (!ysLines.length) {
     const host = lines.find((l) => l.fushen && l.fushen.liuqin === primaryLiuqin);
@@ -1214,6 +1249,8 @@ function analyzeLiuyaoOffline(lineValues, calendar, categoryId, strategyConfig, 
   const yingqiCandidates = [];
   let score = 0;
 
+  const rootScale = (lw.monthWeight + lw.dayWeight) / 2;
+  const moveScale = lw.movingLineWeight / 1.2;
   if (fromFushen) {
     evidenceChain.push({ title: `用神${primaryLiuqin}伏藏于第${pLine.position}爻下`, detail: `伏神${pLine.fushen.liuqin}${pLine.fushen.ganzhi}${pLine.fushen.element}，${pLine.fushen.relationToFei}。`, source: '《卜筮正宗·飞伏神章》', highlightLines: [pLine.position] });
     if (pLine.fushen.usable) score += 1;
@@ -1221,7 +1258,7 @@ function analyzeLiuyaoOffline(lineValues, calendar, categoryId, strategyConfig, 
     yingqiCandidates.push({ branch: chongMap[pLine.branch], timingRule: '冲飞提伏', explanation: `逢${chongMap[pLine.branch]}冲开飞神提伏`, source: '《增删卜易·飞伏神章》' });
   } else {
     const goodRoot = pLine.isStrong && !pLine.isYuepo && !pLine.isRipo && pLine.xunkongType !== '真空';
-    score += goodRoot ? 2 : -1;
+    score += (goodRoot ? 2 : -1) * rootScale;
     if (goodRoot) favorableFactors.push(`主用神第${pLine.position}爻${pLine.liuqin}${pLine.ganzhi}${pLine.element}得时有气（${calendar.monthBranch}月${pLine.monthStrength}）`);
     else riskFactors.push(`主用神第${pLine.position}爻${pLine.liuqin}${pLine.ganzhi}${pLine.element}根基偏弱或受损（${calendar.monthBranch}月${pLine.monthStrength}）`);
     evidenceChain.push({ title: `主用神定位：第${pLine.position}爻 ${pLine.liuqin}${pLine.ganzhi}${pLine.element}${pLine.isShi ? '（持世）' : ''}`, detail: `${calendar.monthBranch}月${pLine.monthStrength}（${pLine.monthRelation}），${calendar.dayGanZhi}日${pLine.dayRelation}，日建十二长生临「${pLine.dayChangsheng}」${pLine.isXunkong ? `，值旬空（${pLine.xunkongType}）` : ''}${pLine.isYuepo ? '，临月破' : ''}。`, source: '《增删卜易·用神章》', highlightLines: [pLine.position] });
@@ -1296,7 +1333,7 @@ function analyzeLiuyaoOffline(lineValues, calendar, categoryId, strategyConfig, 
     if (act.position === pLine.position && !fromFushen) continue;
     const rel = elAct(act.element, pEl);
     if (rel === '生') {
-      score += 1.5;
+      score += 1.5 * moveScale;
       favorableFactors.push(`原神第${act.position}爻${act.liuqin}${act.ganzhi}发动生扶用神`);
       evidenceChain.push({ title: `原神相生：第${act.position}爻${act.liuqin}${act.ganzhi}`, detail: `${act.liuqin}${act.branch}${act.element}发动生助主用神${pEl}。`, source: '《增删卜易·元神忌神衰旺章》', highlightLines: [act.position, pLine.position] });
     } else if (rel === '克') {
@@ -1305,23 +1342,41 @@ function analyzeLiuyaoOffline(lineValues, calendar, categoryId, strategyConfig, 
       const isBound = act.isMoving && act.relations.huahe;
       const isWeak = act.isYuepo || act.isRipo || (act.isMoving && (act.relations.huakong || act.relations.huapo || act.relations.huamu));
       if (bridgeY && !isRet && !act.isYuepo) {
-        score += 1.5;
+        score += 1.5 * moveScale;
         favorableFactors.push(`忌神第${act.position}爻贪生忘克，生原神第${bridgeY.position}爻通关转生用神`);
         evidenceChain.push({ title: `贪生忘克（通关）：第${act.position}爻生第${bridgeY.position}爻转生用神`, detail: '形成连续相生通关格局。', source: '《增删卜易·用神元神忌神仇神章》', highlightLines: [act.position, bridgeY.position, pLine.position] });
       } else if (isRet) {
-        score += 0.8;
+        score += 0.8 * moveScale;
         favorableFactors.push(`忌神第${act.position}爻${act.relations.huatui ? '化退神' : '化回头克'}，自顾不暇`);
       } else if (isBound) {
-        score -= 0.5;
+        score -= 0.5 * moveScale;
         riskFactors.push(`忌神第${act.position}爻动化合绊（贪合忘克），待冲开防复克`);
       } else if (isWeak) {
-        score -= 0.8;
+        score -= 0.8 * moveScale;
         riskFactors.push(`忌神第${act.position}爻空破墓，克害大减`);
       } else {
-        score -= 1.8;
+        score -= 1.8 * moveScale;
         riskFactors.push(`忌神第${act.position}爻${act.liuqin}${act.ganzhi}发动克伤用神`);
         evidenceChain.push({ title: `忌神克用：第${act.position}爻${act.liuqin}${act.ganzhi}`, detail: `${act.liuqin}${act.branch}${act.element}发动克制主用神${pEl}。`, source: '《增删卜易·用神元神忌神仇神章》', highlightLines: [act.position, pLine.position] });
       }
+    }
+  }
+  for (const sh of sanhe) {
+    const shAct = elAct(sh.element, pEl);
+    evidenceChain.push({
+      title: `三合局象${sh.complete === false ? '（虚一待用）' : ''}：${sh.branches.join('')}合${sh.element}局（${sh.liuqin}局）`,
+      detail: sh.note,
+      source: '《增删卜易·六合章》',
+      highlightLines: sh.positions
+    });
+    if (sh.complete === false && sh.missingBranch) {
+      yingqiCandidates.push({ branch: sh.missingBranch, timingRule: '三合虚一待用', explanation: `逢${sh.missingBranch}（补足${sh.branches.join('')}三合${sh.element}局所缺之支）`, source: '《增删卜易·六合章》' });
+    } else if (shAct === '生' || shAct === '扶') {
+      score += 1.5;
+      favorableFactors.push(`${sh.note}，助旺用神`);
+    } else if (shAct === '克') {
+      score -= 1.5;
+      riskFactors.push(`${sh.note}，合力克伤用神`);
     }
   }
 
@@ -1502,10 +1557,48 @@ function analyzeMeihuaOffline(lineValues, calendar, options, data) {
   const outcomeGood = bianRel.relation === '用生体' || bianRel.relation === '体用比和' || bianRel.relation === '体克用';
   const yqEl = outcomeGood && bianRel.relation === '体克用' ? tiTri.element : bianYong.element;
   const externalOmen = String(options.externalOmen || '').trim();
-  const trend = (bianRel.relation === '用生体' || bianRel.relation === '体用比和') ? '顺遂偏吉·终局得助'
-    : bianRel.relation === '体克用' ? '主动可成·劳有所获'
-      : bianRel.relation === '体生用' ? '耗泄偏多·宜控成本'
-        : tiIsProsperous ? '结局遇阻·体旺尚可周旋' : '外压克体·宜避锋守成';
+  const mw = { ...DEFAULT_STRATEGY_CONFIG.meihuaWeights, ...(options.strategyConfig?.meihuaWeights || {}) };
+  const directness = options.strategyConfig?.aiReadingStyle?.directness || 'balanced';
+  const relValence = { 用生体: 2, 体用比和: 1.5, 体克用: 0.6, 体生用: -1.1, 用克体: -2 };
+  const processAvg = ((relValence[huLowRel.relation] ?? 0) + (relValence[huUpRel.relation] ?? 0)) / 2;
+  const seasonalDelta = (tiIsProsperous ? 0.8 : ((tiStrength === '死' || tiStrength === '囚') ? -0.8 : 0)) * mw.seasonalQiWeight;
+  const bianModifier = bianRel.relation === '用克体' && !bianYongIsProsperous
+    ? 0.45 * mw.seasonalQiWeight
+    : (bianRel.relation === '用克体' && !tiIsProsperous && bianYongIsProsperous ? -0.45 * mw.seasonalQiWeight : 0);
+  const partyDelta = (tiPartyCount - yongPartyCount) * 0.35;
+  const stageBalance = (relValence[benRel.relation] ?? 0) * 0.8
+    + processAvg * mw.processWeight
+    + (relValence[bianRel.relation] ?? 0) * mw.outcomeWeight
+    + seasonalDelta
+    + bianModifier
+    + partyDelta;
+
+  let trend;
+  if (bianRel.relation === '用生体' || bianRel.relation === '体用比和') {
+    if (processAvg < -1.0 && mw.processWeight >= 1.4) {
+      trend = '中段多阻·终局仍得相助';
+    } else if (benRel.relation === '用克体' || benRel.relation === '体生用') {
+      trend = '先难后易·终局得助';
+    } else {
+      trend = '顺遂偏吉·归宿圆满';
+    }
+  } else if (bianRel.relation === '体克用') {
+    if (processAvg < -1.0 && mw.processWeight >= 1.4) {
+      trend = '中段波折·主动克阻方成';
+    } else if (directness === 'cautious' && stageBalance < 0.5) {
+      trend = '费力可成·须慎防中段耗阻';
+    } else {
+      trend = tiIsProsperous ? '主动可成·劳有所获' : '费力可成·须蓄势而为';
+    }
+  } else if (bianRel.relation === '体生用') {
+    trend = benRel.relation === '用生体' || benRel.relation === '体用比和'
+      ? '先顺后耗·慎防虎头蛇尾'
+      : '耗泄偏多·宜控成本止损';
+  } else if (tiIsProsperous && mw.seasonalQiWeight >= 1.5 && stageBalance > -1.0) {
+    trend = '体旺抗克·尚可周旋化解';
+  } else {
+    trend = tiIsProsperous ? '结局遇阻·体旺尚可周旋' : '外压克体·宜避锋守成';
+  }
   const appliedGuidelines = (options.strategyConfig?.aiReadingStyle?.customGuidelines || []).filter((g) => g && g.rule && (!g.scope || g.scope === 'all' || g.scope === 'meihua'));
 
   return {
@@ -1548,7 +1641,8 @@ function analyzeMeihuaOffline(lineValues, calendar, options, data) {
         { title: `体用确立：${tiPosition === 'upper' ? '上体下用' : '下体上用'}`, detail: `体卦「${tiTri.name}·${tiTri.element}」，本用「${benYong.name}·${benYong.element}」。`, source: '《梅花易数·体用总诀》', highlightLines: primaryMoving ? [primaryMoving] : [1, 2, 3, 4, 5, 6] },
         { title: `本卦（起始）：${benRel.relation} · ${benRel.level}`, detail: benRel.meaning, source: '《梅花易数·体用生克篇》', highlightLines: yongPosition === 'lower' ? [1, 2, 3] : [4, 5, 6] },
         { title: `互卦（中段）：《${huHex.fullName}》`, detail: `${huNote} 下互「${huLowRel.relation}」，上互「${huUpRel.relation}」。`, source: '《梅花易数·互卦起例》', highlightLines: [2, 3, 4, 5] },
-        { title: `变卦（终局）：${bianRel.relation} · ${bianRel.level}`, detail: bianRel.meaning, source: '《梅花易数·体用总诀》', highlightLines: primaryMoving ? [primaryMoving] : [1, 2, 3, 4, 5, 6] }
+        { title: `变卦（终局）：${bianRel.relation} · ${bianRel.level}`, detail: bianRel.meaning, source: '《梅花易数·体用总诀》', highlightLines: primaryMoving ? [primaryMoving] : [1, 2, 3, 4, 5, 6] },
+        { title: `体党/用党众寡校验：${partyBalance.verdict}`, detail: `${partyBalance.note} ${seasonalNote}`, source: '《梅花易数·体用生克篇》', highlightLines: [1, 2, 3, 4, 5, 6] }
       ],
       appliedGuidelines,
       classicalCitations: [
@@ -1659,6 +1753,44 @@ function analyzeZhouyiOffline(lineValues, strategyConfig, data) {
     return { position: pos, label: benHex.lines[idx].label, yinYang: isYang ? '阳' : '阴', dangwei, dezhong, zhengying, partnerPosition: partnerPos, chengCheng };
   });
   const appliedGuidelines = (strategyConfig?.aiReadingStyle?.customGuidelines || []).filter((g) => g && g.rule && (!g.scope || g.scope === 'all' || g.scope === 'zhouyi'));
+  const zs = { ...DEFAULT_STRATEGY_CONFIG.zhouyiStrategy, ...(strategyConfig?.zhouyiStrategy || {}) };
+  const huHex = data.hexByBinary.get(`${benBin.slice(1, 4)}${benBin.slice(2, 5)}`);
+  const cuoHex = data.hexByBinary.get([...benBin].map((b) => (b === '1' ? '0' : '1')).join(''));
+  const zongHex = data.hexByBinary.get([...benBin].reverse().join(''));
+  const zyEvidenceChain = [
+    { title: `朱熹变占法：${ruleName}`, detail: `${ruleExplanation} 原典：「${ruleQuote}」`, source: '《易学启蒙·考变占第四》', highlightLines: moving.length ? moving : [1, 2, 3, 4, 5, 6] },
+    {
+      title: `主占经文：${mainItem.label}`,
+      detail: zs.emphasizeXiangzhuan
+        ? `原文：「${mainItem.text}」 ${mainItem.xiaoxiang || mainItem.daxiang || ''}${mainItem.tuanzhuan ? ` ${mainItem.tuanzhuan}` : ''}`
+        : `原文：「${mainItem.text}」`,
+      source: `《周易·${mainItem.hexagramName}》`,
+      highlightLines: mainItem.position ? [mainItem.position] : [1, 2, 3, 4, 5, 6]
+    }
+  ];
+  if (zs.includeMutualAndOpposite && huHex && cuoHex && zongHex) {
+    zyEvidenceChain.push({
+      title: '互、错、综旁通视野',
+      detail: `中段过程观互卦《${huHex.fullName}》（${huHex.guaci}）；反向对立观错卦《${cuoHex.fullName}》；换位审视观综卦《${zongHex.fullName}》。`,
+      source: '《周易尚氏学》/《周易本义》',
+      highlightLines: [2, 3, 4, 5]
+    });
+  }
+  if (zs.gaodaoModernContext) {
+    zyEvidenceChain.push({
+      title: '《高岛易断》切事推演视角',
+      detail: `紧扣「${mainItem.label}」所处时位进退：先审当前局势是否得时当位，再对照${bianHex ? `之卦《${bianHex.fullName}》演化趋向` : '本卦守贞之道'}落实至现实决策节奏。`,
+      source: '《高岛易断》古筮切事范式',
+      highlightLines: moving.length ? moving : [1, 2, 3, 4, 5, 6]
+    });
+  }
+  const zyCitations = [
+    { text: ruleQuote, source: '《易学启蒙·考变占第四》' },
+    { text: mainItem.text, source: `《周易·${mainItem.label}》` }
+  ];
+  if (zs.emphasizeXiangzhuan) {
+    zyCitations.push({ text: benHex.daxiang, source: `《周易·${benHex.fullName}大象》` });
+  }
   return {
     ruleName,
     ruleQuote,
@@ -1673,16 +1805,9 @@ function analyzeZhouyiOffline(lineValues, strategyConfig, data) {
     diagnosis: {
       trend: `古筮象辞主断 · ${mainItem.label}`,
       summary: `本卦《${benHex.fullName}》${bianHex ? `之《${bianHex.fullName}》` : '（六爻皆静）'}，共 ${mc} 爻变动，依朱熹《易学启蒙》行「${ruleName}」。主占「${mainItem.label}」：「${mainItem.text}」。`,
-      evidenceChain: [
-        { title: `朱熹变占法：${ruleName}`, detail: `${ruleExplanation} 原典：「${ruleQuote}」`, source: '《易学启蒙·考变占第四》', highlightLines: moving.length ? moving : [1, 2, 3, 4, 5, 6] },
-        { title: `主占经文：${mainItem.label}`, detail: `原文：「${mainItem.text}」 ${mainItem.xiaoxiang || mainItem.daxiang || ''}`, source: `《周易·${mainItem.hexagramName}》`, highlightLines: mainItem.position ? [mainItem.position] : [1, 2, 3, 4, 5, 6] }
-      ],
+      evidenceChain: zyEvidenceChain,
       appliedGuidelines,
-      classicalCitations: [
-        { text: ruleQuote, source: '《易学启蒙·考变占第四》' },
-        { text: mainItem.text, source: `《周易·${mainItem.label}》` },
-        { text: benHex.daxiang, source: `《周易·${benHex.fullName}大象》` }
-      ],
+      classicalCitations: zyCitations,
       decisionBoundary: '【文化研习与理性边界】周易古筮贵在“观象玩辞、修德应时”，以古典义理启发理性思考，不构成宿命定论或医疗、法律、投资依据。'
     }
   };
@@ -1827,7 +1952,7 @@ export async function divineOffline(options = {}) {
   const huHex = data.hexByBinary.get(huBin);
   const huNote = meihua ? meihua.huNote : `取本卦二三四爻为下互、三四五爻为上互，得互卦《${huHex.fullName}》。`;
 
-  const randBytes = new Uint8Array(3);
+  const randBytes = new Uint8Array(6);
   globalThis.crypto.getRandomValues(randBytes);
   const hexTag = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
   const dateTag = `${calendar.civilTime.year}${String(calendar.civilTime.month).padStart(2, '0')}${String(calendar.civilTime.day).padStart(2, '0')}`;
@@ -2276,6 +2401,34 @@ export function computeOfflineStatisticalProposal(currentStrategy, analytics, ve
     targetedIssues.push(`高频反馈「忽视当位承乘」（${zyPos.length} 例），强化周易位象与象传核查`);
   }
 
+  for (const catStat of analytics.byCategory || []) {
+    if (!catStat.categoryId || catStat.categoryId === 'custom') continue;
+    const modeEntries = Object.entries(catStat.byMode || {})
+      .map(([m, s]) => ({ mode: m, ...s }))
+      .filter((m) => m.verified > 0);
+    const qualified = modeEntries
+      .filter((m) => m.verified >= 2)
+      .sort((a, b) => b.accuracyRate - a.accuracyRate || b.verified - a.verified);
+    if (qualified.length > 0) {
+      const best = qualified[0];
+      const worse = modeEntries.find((m) => m.mode !== best.mode && m.verified >= 1 && (best.accuracyRate - m.accuracyRate) >= 0.2);
+      if (worse && best.accuracyRate >= 0.65) {
+        patch.castingStrategy.categoryPreferredMode[catStat.categoryId] = best.mode;
+        collect((c) => c.categoryId === catStat.categoryId).forEach((id) => evidenceIds.add(id));
+        targetedIssues.push(`占类「${catStat.categoryName}」下 ${best.mode} 胜率领先，推荐优先使用该流派`);
+      }
+    }
+  }
+
+  const meihuaStat = (analytics.byMode || []).find((m) => m.mode === 'meihua');
+  if (meihuaStat && meihuaStat.verified >= 2 && meihuaStat.accuracyRate < 0.6) {
+    patch.meihuaWeights.outcomeWeight = Math.min(2.5, round2(curMh.outcomeWeight + 0.15));
+    patch.meihuaWeights.seasonalQiWeight = Math.min(2.0, round2((patch.meihuaWeights.seasonalQiWeight ?? curMh.seasonalQiWeight) + 0.15));
+    collect((c) => c.mode === 'meihua' && c.outcome !== 'accurate').forEach((id) => evidenceIds.add(id));
+    guideMap.set('stat-meihua-qi', { id: 'stat-meihua-qi', scope: 'meihua', rule: '梅花断卦须严守变卦结局为最高权重，并结合月令四季卦气旺衰校验体卦承克能力。', evidenceChartIds: evidenceIds.size ? [...evidenceIds] : [] });
+    targetedIssues.push(`梅花易数近期准确率偏低（${Math.round(meihuaStat.accuracyRate * 100)}%），提升结局与四季卦气权重`);
+  }
+
   if ((analytics.verifiedCount || 0) >= 4 && (analytics.accuracyRate || 0) >= 0.75) {
     const revertChecks = [
       ['liuyaoWeights', curLy, 'xunkongPenalty', 1.25, 1.0, !kongpo.length, '旬空警示权重'],
@@ -2340,6 +2493,9 @@ export async function streamBrowserDirectAi(aiConfig, chart, strategyProfile, {
 } = {}) {
   const preset = OFFLINE_PROVIDER_PRESETS.find((p) => p.id === aiConfig.provider) || OFFLINE_PROVIDER_PRESETS[OFFLINE_PROVIDER_PRESETS.length - 1];
   const protocol = aiConfig.protocol || preset.protocol || 'openai';
+  if (protocol === 'local-rule') {
+    throw new Error('local-rule 为本地离线规则引擎，请通过解卦器本地推演通道调用');
+  }
   const cleanBase = String(aiConfig.baseUrl || preset.baseUrl || '').replace(/\/+$/, '');
   const effortRaw = String(aiConfig.reasoningEffort || '').trim().toLowerCase();
   const effort = BROWSER_REASONING_EFFORTS.has(effortRaw) ? effortRaw : (preset.defaultReasoningEffort || 'auto');
@@ -2347,10 +2503,17 @@ export async function streamBrowserDirectAi(aiConfig, chart, strategyProfile, {
 
   const systemPrompt = `你是精通中国传统易学文献的严谨研究者，严守流派隔离与一事不二占（原盘 ${chart.chartId}），策略版本 v${strategyProfile?.version ?? 1}，严禁篡改排盘事实。`;
   const messages = [{ role: 'user', content: chart.aiPrompt }];
+  const pushTurn = (role, content) => {
+    const text = String(content || '');
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === role) prev.content = `${prev.content}\n\n${text}`;
+    else messages.push({ role, content: text });
+  };
   for (const item of history.slice(-12)) {
-    if (item.role === 'user' || item.role === 'assistant') messages.push({ role: item.role, content: item.content });
+    if (item.role === 'user' || item.role === 'assistant') pushTurn(item.role, item.content);
   }
-  if (followUpQuestion) messages.push({ role: 'user', content: `【同盘追问·${chart.chartId}】\n${followUpQuestion}` });
+  if (followUpQuestion) pushTurn('user', `【同盘追问·${chart.chartId}】\n${followUpQuestion}`);
+  else if (messages[messages.length - 1].role === 'assistant') pushTurn('user', `请基于同一原盘 ${chart.chartId} 重新梳理完整解卦。`);
 
   let url = '';
   const headers = { 'Content-Type': 'application/json' };
@@ -2369,13 +2532,13 @@ export async function streamBrowserDirectAi(aiConfig, chart, strategyProfile, {
       generationConfig
     };
   } else if (protocol === 'anthropic') {
-    url = /\/messages$/.test(cleanBase) ? cleanBase : `${cleanBase}/v1/messages`;
+    url = /\/messages$/.test(cleanBase) ? cleanBase : (/\/v1$/i.test(cleanBase) ? `${cleanBase}/messages` : `${cleanBase}/v1/messages`);
     headers['anthropic-version'] = '2023-06-01';
     headers['anthropic-dangerous-direct-browser-access'] = 'true';
     if (aiConfig.apiKey) headers['x-api-key'] = aiConfig.apiKey;
     body = { model: aiConfig.model, max_tokens: Number(aiConfig._internalProbeLimit || 16384), system: systemPrompt, messages, stream: true };
   } else {
-    url = /\/chat\/completions$/.test(cleanBase) ? cleanBase : `${cleanBase}/chat/completions`;
+    url = /\/chat\/completions$/.test(cleanBase) ? cleanBase : (/^https?:\/\/[^/]+$/i.test(cleanBase) ? `${cleanBase}/v1/chat/completions` : `${cleanBase}/chat/completions`);
     if (aiConfig.apiKey) headers.Authorization = `Bearer ${aiConfig.apiKey}`;
     body = { model: aiConfig.model, messages: [{ role: 'system', content: systemPrompt }, ...messages], stream: true };
     if (effort !== 'auto') {
@@ -2424,14 +2587,25 @@ export async function streamBrowserDirectAi(aiConfig, chart, strategyProfile, {
       if (line.startsWith('data:')) {
         const raw = line.slice(5).trim();
         if (raw && raw !== '[DONE]') {
-          const parsed = JSON.parse(raw);
+          let parsed;
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            parsed = null;
+          }
+          if (parsed && (parsed.error || parsed.type === 'error')) {
+            const errDetail = parsed.error?.message || parsed.error || parsed.message || 'AI 流式上游返回错误';
+            throw new Error(String(typeof errDetail === 'string' ? errDetail : JSON.stringify(errDetail)).replace(/(Bearer\s+|sk-|AIza|key=)[^\s"']+/gi, '$1***').slice(0, 300));
+          }
           let chunk = '';
-          if (protocol === 'gemini') {
-            chunk = (parsed.candidates?.[0]?.content?.parts || []).map((pt) => pt.text || '').join('');
-          } else if (protocol === 'anthropic') {
-            chunk = parsed.type === 'content_block_delta' ? (parsed.delta?.text || '') : '';
-          } else {
-            chunk = parsed.choices?.[0]?.delta?.content || '';
+          if (parsed) {
+            if (protocol === 'gemini') {
+              chunk = (parsed.candidates?.[0]?.content?.parts || []).map((pt) => pt.text || '').join('');
+            } else if (protocol === 'anthropic') {
+              chunk = parsed.type === 'content_block_delta' ? (parsed.delta?.text || '') : '';
+            } else {
+              chunk = parsed.choices?.[0]?.delta?.content || '';
+            }
           }
           if (chunk) {
             fullText += chunk;
@@ -2442,6 +2616,10 @@ export async function streamBrowserDirectAi(aiConfig, chart, strategyProfile, {
       nl = buffer.indexOf('\n');
     }
     if (done) break;
+  }
+
+  if (!fullText.trim()) {
+    throw new Error('AI 流式响应未返回有效内容');
   }
 
   return { text: fullText, model: aiConfig.model, provider: aiConfig.provider, latencyMs: Date.now() - startedAt };

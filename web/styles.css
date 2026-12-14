@@ -3,6 +3,7 @@
    ========================================================================== */
 
 :root {
+  color-scheme: light;
   --bg-paper: #F4EFE6;
   --bg-rail: #ECE4D5;
   --bg-card: #FFFDF8;
@@ -11,7 +12,7 @@
 
   --ink-primary: #1D1C1A;
   --ink-secondary: #504940;
-  --ink-muted: #787065;
+  --ink-muted: #625A50;
 
   --cinnabar: #A93226;
   --cinnabar-hover: #8D251B;
@@ -59,6 +60,7 @@
 }
 
 html[data-theme="dark"] {
+  color-scheme: dark;
   --bg-paper: #141311;
   --bg-rail: #191714;
   --bg-card: #1E1C19;
@@ -67,7 +69,7 @@ html[data-theme="dark"] {
 
   --ink-primary: #EAE2CE;
   --ink-secondary: #BBB19B;
-  --ink-muted: #887F6E;
+  --ink-muted: #A19888;
 
   --cinnabar: #E07060;
   --cinnabar-hover: #EB8374;

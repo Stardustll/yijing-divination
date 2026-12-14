@@ -3,7 +3,7 @@
  */
 
 const CACHE_PREFIX = `yijing-folio:${self.registration.scope}:static:`;
-const CACHE_NAME = CACHE_PREFIX + 'v17';
+const CACHE_NAME = CACHE_PREFIX + 'v18';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -49,8 +49,10 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  const key = req.mode === 'navigate' && url.pathname === new URL(self.registration.scope).pathname
-    ? self.registration.scope : req.url;
+  const scopeUrl = new URL(self.registration.scope);
+  const key = req.mode === 'navigate' && url.pathname === scopeUrl.pathname
+    ? self.registration.scope
+    : `${url.origin}${url.pathname}`;
   if (!cacheable.has(key)) return;
 
   event.respondWith(

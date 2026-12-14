@@ -847,6 +847,29 @@ export function buildInviteShareUrl(code) {
  * @param {string} [options.cancelText='取消'] - 取消按钮文案。
  * @param {boolean} [options.danger=false] - true 时启用朱砂危险确认态并默认聚焦取消按钮。
  * @param {object|null} [options.input=null] - 可选输入框配置 `{label, placeholder, type, defaultValue, required, minLength}`。
+/**
+ * 触发客户端文件导出下载（在 Android WebView 下优先走原生 SAF `saveFile` 桥接）。
+ * @param {string} filename - 下载文件名。
+ * @param {string} mimeType - 文件 MIME 类型。
+ * @param {string} content - 文本文件内容。
+ * @returns {void}
+ */
+function saveTextFile(filename, mimeType, content) {
+  if (typeof window !== 'undefined' && typeof window.YijingAndroid?.saveFile === 'function') {
+    window.YijingAndroid.saveFile(filename, mimeType, content);
+    return;
+  }
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * 打开应用内宣纸模态框，替代原生 confirm/alert/prompt。
  * @returns {Promise<boolean|{confirmed: boolean, value: string}>} 确认结果或含输入值的回执对象。
  */
 export function openConfirmDialog({
@@ -1626,13 +1649,14 @@ export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = 
       state.serverSyncState = { ...state.serverSyncState, lastSyncedAt: syncedAt };
       state.storagePrefs = saveStoragePrefs({ lastSyncedAt: syncedAt, pendingSyncCount: 0 });
     } else if (state.storagePrefs.token) {
+      const syncStartedLocalIso = new Date().toISOString();
       const base = state.backendAvailable ? '' : state.cloudServerUrl;
       const token = state.storagePrefs.token;
       const res = await syncWithAccountServer({
         localClient: state.localClient,
         serverUrl: base,
         token: state.storagePrefs.token,
-        since: '',
+        since: state.storagePrefs.lastLocalSyncedAt || '',
         pullSince: state.storagePrefs.lastSyncedAt,
         persistApiKeys: isBrowserStorageMode(),
         keyBackfill: !state.storagePrefs.keyBackfillDone,
@@ -1641,10 +1665,13 @@ export async function executeSilentAutoSync(reason = 'auto', { toastOnSuccess = 
       });
       stats = res.stats || stats;
       if (state.storagePrefs.token === token) {
-        state.storagePrefs.lastSyncedAt = res.serverTime;
-        state.storagePrefs.pendingSyncCount = 0;
-        state.storagePrefs.keyBackfillDone = true;
-        state.storagePrefs.aiConfigsSyncedAt = res.aiConfigsSyncedAt || state.storagePrefs.aiConfigsSyncedAt;
+        state.storagePrefs = saveStoragePrefs({
+          lastSyncedAt: res.serverTime,
+          lastLocalSyncedAt: syncStartedLocalIso,
+          pendingSyncCount: 0,
+          keyBackfillDone: true,
+          aiConfigsSyncedAt: res.aiConfigsSyncedAt || state.storagePrefs.aiConfigsSyncedAt
+        });
       }
     }
 
@@ -1723,10 +1750,12 @@ export async function runHealthProbe({ silent = true, autoSyncOnRecover = false 
   state.connection.online = onlineHint || res.ok;
   state.connection.serverHealthy = res.ok;
   state.connection.latencyMs = res.ok ? res.latencyMs : 0;
+  let recoveredSameOrigin = false;
   if (res.ok && res.data) {
     state.connection.healthData = res.data;
     if (!state.backendAvailable && !base) {
       state.backendAvailable = true;
+      recoveredSameOrigin = true;
       if (res.data.runtimeMode) state.runtimeMode = res.data.runtimeMode;
       if (res.data.version && state.meta) state.meta.serverVersion = res.data.version;
     }
@@ -1734,6 +1763,10 @@ export async function runHealthProbe({ silent = true, autoSyncOnRecover = false 
     state.connection.healthData = null;
   }
   updateConnectionStatusUi();
+  if (recoveredSameOrigin) {
+    refreshAccountStatus();
+    loadAiConfigs().catch(() => {});
+  }
 
   const activeUser = getActiveUser();
   const hasPending = Number(state.storagePrefs.pendingSyncCount || 0) > 0;
@@ -3165,10 +3198,11 @@ export async function handleAuthSubmit(evt) {
 
         let syncNote = '';
         if (!isDesktop) {
-          const guest = await createLocalDataClient().exportAllForSync({ fullAiConfigs: true });
+          const guestClient = createLocalDataClient();
+          const guest = await guestClient.exportAllForSync({ fullAiConfigs: true });
           const accountSnapshot = await state.localClient.exportAllForSync({ fullAiConfigs: true });
-          const hasLocalData = [guest, accountSnapshot]
-            .some((snapshot) => Object.values(snapshot).some((items) => Array.isArray(items) && items.length > 0));
+          const hasGuestData = Object.values(guest).some((items) => Array.isArray(items) && items.length > 0);
+          const hasLocalData = hasGuestData || Object.values(accountSnapshot).some((items) => Array.isArray(items) && items.length > 0);
           let syncConflictPolicy = null;
           let syncConflictKeys = null;
           if (hasLocalData) {
@@ -3199,11 +3233,12 @@ export async function handleAuthSubmit(evt) {
             }
             await state.localClient.applyRemoteSyncChanges(bumpGuestRecords ? bumpAllSyncRecords(guestMerge) : guestMerge);
           }
+          const syncStartedLocalIso = new Date().toISOString();
           const synced = await syncWithAccountServer({
             localClient: state.localClient,
             serverUrl: base,
             token,
-            since: state.storagePrefs.lastSyncedAt,
+            since: state.storagePrefs.lastLocalSyncedAt || '',
             pullSince: state.storagePrefs.lastSyncedAt,
             persistApiKeys: isBrowserStorageMode(),
             keyBackfill: !state.storagePrefs.keyBackfillDone,
@@ -3211,10 +3246,16 @@ export async function handleAuthSubmit(evt) {
             conflictPolicy: syncConflictPolicy,
             conflictKeys: syncConflictKeys
           });
+          if (hasGuestData) {
+            await guestClient.clearAllData().catch(() => {});
+          }
           if (state.storagePrefs.token === token) {
-            state.storagePrefs.lastSyncedAt = synced.serverTime;
-            state.storagePrefs.keyBackfillDone = true;
-            state.storagePrefs.aiConfigsSyncedAt = synced.aiConfigsSyncedAt || state.storagePrefs.aiConfigsSyncedAt;
+            state.storagePrefs = saveStoragePrefs({
+              lastSyncedAt: synced.serverTime,
+              lastLocalSyncedAt: syncStartedLocalIso,
+              keyBackfillDone: true,
+              aiConfigsSyncedAt: synced.aiConfigsSyncedAt || state.storagePrefs.aiConfigsSyncedAt
+            });
           }
           syncNote = synced.stats.pushed > 0 ? `，已合并 ${synced.stats.pushed} 条本机记录` : '';
         }
@@ -3963,13 +4004,7 @@ export async function handleExportAccountData(options = {}) {
     const jsonText = JSON.stringify(encrypted ? await encryptBackup(picked, password) : picked, null, 2);
     const fileSuffix = encrypted ? '-加密' : (wantKeys ? '-含Key' : '');
 
-    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `易道卷宗-个人数据备份-${dateTag}${fileSuffix}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
+    saveTextFile(`易道卷宗-个人数据备份-${dateTag}${fileSuffix}.json`, 'application/json;charset=utf-8', jsonText);
     showToast(encrypted
       ? `已导出${sourceLabel}加密备份`
       : `已导出${sourceLabel}明文备份（${wantKeys ? '含 API Key' : '密钥已脱敏'}）`);
@@ -6506,13 +6541,7 @@ export async function initApp() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         htmlText = await res.text();
       }
-      const blob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `易道卷宗-${state.currentChart.hexagrams.ben.fullName}-${state.currentChart.chartId}.html`;
-      link.click();
-      URL.revokeObjectURL(url);
+      saveTextFile(`易道卷宗-${state.currentChart.hexagrams.ben.fullName}-${state.currentChart.chartId}.html`, 'text/html;charset=utf-8', htmlText);
       const stratVer = state.currentChart.strategy?.version || state.activeStrategy?.version || 1;
       const aiCount = state.currentInterpretations.filter((m) => m.role === 'assistant').length;
       showToast(`已导出古典卷宗 HTML（策略 v${stratVer} · ${aiCount ? `含 ${aiCount} 段 AI 解卦` : '完整盘面与古籍证据链'}）`);
@@ -6576,13 +6605,42 @@ export async function initApp() {
     bindBidirectionalHighlight();
   });
 
-  // 4. 全局快捷键（Ctrl/Cmd+Enter 快捷起卦或发追问，Esc 关闭确认框/抽屉/浮窗）与验卦表单委托
+  // 4. 全局快捷键（Ctrl/Cmd+Enter 快捷起卦或发追问，Esc 关闭确认框/抽屉/浮窗，模态/抽屉 Tab 焦点循环）与验卦表单委托
+  window.__yijingCloseTopOverlay = () => {
+    if (state.confirmModalOpen) { closeConfirmDialog(false); return true; }
+    if (state.accountDrawerOpen) { closeAccountDrawer(); return true; }
+    if (state.aiDrawerOpen) { closeAiDrawer(); return true; }
+    const pop = document.getElementById('rule-popover');
+    if (pop && !pop.classList.contains('is-hidden')) { closeRulePopover(); return true; }
+    return false;
+  };
+
   document.addEventListener('keydown', (evt) => {
+    if (evt.key === 'Tab') {
+      const containerId = state.confirmModalOpen
+        ? 'app-confirm-modal'
+        : (state.accountDrawerOpen ? 'account-drawer' : (state.aiDrawerOpen ? 'ai-drawer' : ''));
+      const container = containerId ? document.getElementById(containerId) : null;
+      if (container) {
+        const focusables = [...container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+          .filter((el) => el.offsetParent !== null && !el.closest('.is-hidden'));
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (evt.shiftKey && (!container.contains(document.activeElement) || document.activeElement === first)) {
+            evt.preventDefault();
+            last.focus();
+          } else if (!evt.shiftKey && (!container.contains(document.activeElement) || document.activeElement === last)) {
+            evt.preventDefault();
+            first.focus();
+          }
+        }
+      }
+      return;
+    }
+
     if (evt.key === 'Escape') {
-      if (state.confirmModalOpen) closeConfirmDialog(false);
-      else if (state.accountDrawerOpen) closeAccountDrawer();
-      else if (state.aiDrawerOpen) closeAiDrawer();
-      else closeRulePopover();
+      window.__yijingCloseTopOverlay();
       return;
     }
 
@@ -6805,13 +6863,7 @@ export async function initApp() {
             : apiJson(`/api/readings/${encodeURIComponent(r.chartId)}`)
         ))
       );
-      const blob = new Blob([JSON.stringify(fullList.filter(Boolean), null, 2)], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `易道卷宗-卦簿备份-${new Date().toISOString().slice(0, 10)}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
+      saveTextFile(`易道卷宗-卦簿备份-${new Date().toISOString().slice(0, 10)}.json`, 'application/json;charset=utf-8', JSON.stringify(fullList.filter(Boolean), null, 2));
       showToast(`已导出 ${fullList.length} 条卦簿备份`);
     } catch (err) {
       showToast(`导出失败：${err.message}`);
@@ -7048,7 +7100,7 @@ export async function initApp() {
   updateCalendarSummary();
   renderModernAiControls();
 
-  if ('serviceWorker' in navigator && /^https?:$/i.test(window.location.protocol) && window.location.hostname !== 'appassets.androidplatform.net') {
+  if ('serviceWorker' in navigator && /^https?:$/i.test(window.location.protocol) && window.location.hostname !== 'appassets.androidplatform.net' && !window.__TAURI_INTERNALS__ && !window.__TAURI__) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 

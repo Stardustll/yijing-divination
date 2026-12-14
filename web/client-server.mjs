@@ -34,7 +34,15 @@ export function resolveClientServerSettings({ platform, runtimeMode, origin, def
     return { editable: false, defaultServerUrl: origin, serverUrl: origin, customServerUrl: null, usesDefault: true };
   }
   const raw = storage.getItem(CLIENT_SERVER_KEY);
-  const customServerUrl = raw === null ? null : validateClientServerUrl(JSON.parse(raw).serverUrl);
+  let customServerUrl = null;
+  if (raw !== null) {
+    try {
+      customServerUrl = validateClientServerUrl(JSON.parse(raw)?.serverUrl);
+    } catch {
+      storage.removeItem(CLIENT_SERVER_KEY);
+      customServerUrl = null;
+    }
+  }
   return { editable: true, defaultServerUrl, serverUrl: customServerUrl ?? defaultServerUrl, customServerUrl, usesDefault: customServerUrl === null };
 }
 
