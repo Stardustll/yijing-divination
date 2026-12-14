@@ -8,6 +8,14 @@
 
 ---
 
+## [1.3.1] - 2026-12-14
+
+### 修复
+
+- 修复 Windows CI 下 `node:test` 同测试内多个 `t.after()` 按 FIFO 先删临时目录后关闭 SQLite/HTTP 句柄导致的 `EBUSY` 报错与进程挂起，并补充测试服务器 `closeAllConnections?.()` 清理，确保 `Verify (windows-2025)` 稳定通过。
+
+---
+
 ## [1.3.0] - 2026-12-14
 
 ### 安全与后端加固
