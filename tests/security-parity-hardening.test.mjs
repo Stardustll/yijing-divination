@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -597,4 +598,62 @@ test('发行与桌面端契约-7：版本号 1.3.1 统一、Android 安全基线
   assert.match(releaseYml, /actions\/cache@[0-9a-f]{40}/);
   assert.match(styles, /color-scheme:\s*light/);
   assert.match(styles, /color-scheme:\s*dark/);
+});
+
+test('Android 签名校验脚本-8：优先选择稳定 build-tools、兼容 v3.1/多方案同证书并拦截篡改', { skip: process.platform === 'win32' }, (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'yijing-verify-apk-'));
+  t.after(() => rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  const fakeApk = join(workDir, 'app-release.apk');
+  writeFileSync(fakeApk, 'mock-apk');
+  const scriptPath = join(ROOT, 'packaging', 'scripts', 'verify-android-release.sh');
+  const expectedDigest = 'a32a43cd459f7ce6b82c552f5d876989d53e6af1c0b2d35fb677b51a1dc4f0e5';
+  const colonizedDigest = expectedDigest.toUpperCase().match(/.{2}/g).join(':');
+
+  const createMockTools = (sdkRoot, ver, reportText) => {
+    const dir = join(sdkRoot, 'build-tools', ver);
+    mkdirSync(dir, { recursive: true });
+    const signerPath = join(dir, 'apksigner');
+    const aaptPath = join(dir, 'aapt');
+    writeFileSync(signerPath, `#!/usr/bin/env bash\ncat <<'EOF'\n${reportText}\nEOF\n`);
+    writeFileSync(aaptPath, "#!/usr/bin/env bash\necho \"package: name='com.yijing.divination' versionCode='10301' versionName='1.3.1' platformBuildVersionName='15'\"\n");
+    chmodSync(signerPath, 0o755);
+    chmodSync(aaptPath, 0o755);
+  };
+
+  // 1. 当 34.0.0 与 37.0.0 并存时优先选用稳定版 34.0.0，且兼容带冒号大写期望指纹
+  const sdk1 = join(workDir, 'sdk1');
+  createMockTools(sdk1, '37.0.0', 'Signer #1 certificate SHA-256 digest: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+  createMockTools(sdk1, '34.0.0', `Signer #1 certificate SHA-256 digest: ${expectedDigest}`);
+  const out1 = execFileSync('bash', [scriptPath, fakeApk], {
+    encoding: 'utf8',
+    env: { ...process.env, ANDROID_HOME: sdk1, EXPECTED_CERT_SHA256: colonizedDigest, RELEASE_VERSION: '1.3.1', VERSION_CODE: '10301' }
+  });
+  assert.match(out1, /build-tools: 34\.0\.0/);
+
+  // 2. 兼容 v3.1 Signer (minSdkVersion=...) 多段同指纹输出
+  const sdk2 = join(workDir, 'sdk2');
+  createMockTools(
+    sdk2,
+    '36.1.0',
+    `Signer (minSdkVersion=33, maxSdkVersion=2147483647) certificate SHA-256 digest: ${expectedDigest}\nSigner (minSdkVersion=24, maxSdkVersion=32) certificate SHA-256 digest: ${expectedDigest}`
+  );
+  const out2 = execFileSync('bash', [scriptPath, fakeApk], {
+    encoding: 'utf8',
+    env: { ...process.env, ANDROID_HOME: sdk2, EXPECTED_CERT_SHA256: expectedDigest, RELEASE_VERSION: '1.3.1', VERSION_CODE: '10301' }
+  });
+  assert.match(out2, /build-tools: 36\.1\.0/);
+
+  // 3. 拦截多签名人或指纹不匹配并输出诊断详情
+  const sdkBad = join(workDir, 'sdkBad');
+  createMockTools(
+    sdkBad,
+    '35.0.1',
+    `Signer #1 certificate SHA-256 digest: ${expectedDigest}\nSigner #2 certificate SHA-256 digest: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff`
+  );
+  assert.throws(() => execFileSync('bash', [scriptPath, fakeApk], {
+    encoding: 'utf8',
+    stdio: 'pipe',
+    env: { ...process.env, ANDROID_HOME: sdkBad, EXPECTED_CERT_SHA256: expectedDigest, RELEASE_VERSION: '1.3.1', VERSION_CODE: '10301' }
+  }), /Unexpected signing certificate or signer count \(build-tools: 35\.0\.1\)/);
 });
