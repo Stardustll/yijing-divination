@@ -1,3 +1,4 @@
+import { buildTimingCalendarAnchors, matchYingqiToAnchors } from '../core/calendar.mjs';
 import { callAiCompletion, PROVIDER_PRESETS, resolveActiveAiConfig, streamAiCompletion } from './provider.mjs';
 import { DEFAULT_STRATEGY_CONFIG } from './strategy-schema.mjs';
 
@@ -26,17 +27,19 @@ const CLASSIC_PRIORITY_GUIDE = {
 };
 
 /**
- * 提取供大模型零幻觉推演使用的精简无损排盘事实 JSON，去除冗余大文本字段以节省上下文。
+ * 提取供大模型零幻觉推演使用的精简无损排盘事实 JSON，保留动变、伏神、位象、体党、神煞及公历应期对照表。
  *
  * @param {object} chart 完整排盘结果对象
+ * @param {object|null} [strategyConfig=null] 当前激活策略配置
  * @returns {object} 结构化排盘核心事实对象
  */
-function buildCompactChartFacts(chart) {
+function buildCompactChartFacts(chart, strategyConfig = null) {
   const ben = chart.hexagrams?.ben;
   const bian = chart.hexagrams?.bian;
   const hu = chart.hexagrams?.hu;
   const cuo = chart.hexagrams?.cuo;
   const zong = chart.hexagrams?.zong;
+  const timingAnchors = buildTimingCalendarAnchors(chart.calendar);
 
   const baseFacts = {
     chartId: chart.chartId,
@@ -58,11 +61,28 @@ function buildCompactChartFacts(chart) {
       },
       xunkong: chart.mode === 'liuyao' ? chart.calendar?.xunkong : undefined,
       yuepo: chart.mode === 'liuyao' ? chart.calendar?.yuepo : undefined,
-      seasonalStrength: chart.calendar?.seasonalStrength
+      seasonalStrength: chart.calendar?.seasonalStrength,
+      timingAnchors: timingAnchors || undefined
     },
     hexagrams: {
-      ben: ben ? { number: ben.number, fullName: ben.fullName, unicode: ben.unicode, guaci: ben.guaci, daxiang: ben.daxiang } : null,
-      bian: bian ? { number: bian.number, fullName: bian.fullName, unicode: bian.unicode, guaci: bian.guaci, daxiang: bian.daxiang } : null,
+      ben: ben ? {
+        number: ben.number,
+        fullName: ben.fullName,
+        unicode: ben.unicode,
+        guaci: ben.guaci,
+        tuanzhuan: ben.tuanzhuan,
+        daxiang: ben.daxiang,
+        guaciPlain: ben.guaciPlain
+      } : null,
+      bian: bian ? {
+        number: bian.number,
+        fullName: bian.fullName,
+        unicode: bian.unicode,
+        guaci: bian.guaci,
+        tuanzhuan: bian.tuanzhuan,
+        daxiang: bian.daxiang,
+        guaciPlain: bian.guaciPlain
+      } : null,
       hu: hu ? { number: hu.number, fullName: hu.fullName, unicode: hu.unicode } : null,
       cuo: cuo ? { number: cuo.number, fullName: cuo.fullName, unicode: cuo.unicode } : null,
       zong: zong ? { number: zong.number, fullName: zong.fullName, unicode: zong.unicode } : null,
@@ -71,6 +91,11 @@ function buildCompactChartFacts(chart) {
   };
 
   if (chart.mode === 'liuyao' && chart.liuyao) {
+    const lw = strategyConfig?.liuyaoWeights || DEFAULT_STRATEGY_CONFIG.liuyaoWeights;
+    const keyPositions = new Set([
+      chart.liuyao.shiLine,
+      ...(chart.liuyao.diagnosis?.yongshen?.candidatePositions || [])
+    ]);
     baseFacts.liuyao = {
       palace: chart.liuyao.palace,
       palaceElement: chart.liuyao.palaceElement,
@@ -91,16 +116,44 @@ function buildCompactChartFacts(chart) {
         isYing: l.isYing,
         isMoving: l.isMoving,
         monthStrength: l.monthStrength,
+        monthRelation: l.monthRelation,
+        dayRelation: l.dayRelation,
         dayChangsheng: l.dayChangsheng,
+        isLinYue: l.isLinYue,
+        isLinRi: l.isLinRi,
+        isYuehe: l.isYuehe,
+        isRihe: l.isRihe,
+        isRichong: l.isRichong,
+        dayChongNote: l.dayChongNote || undefined,
+        isStrong: l.isStrong,
         isXunkong: l.isXunkong,
         xunkongType: l.xunkongType,
         isYuepo: l.isYuepo,
         isAndong: l.isAndong,
         isRipo: l.isRipo,
+        yaoci: (l.isMoving || l.isAndong || keyPositions.has(l.position)) ? l.yaoci : undefined,
         changed: l.changed ? { liuqin: l.changed.liuqin, ganzhi: l.changed.ganzhi, element: l.changed.element } : null,
-        fushen: l.fushen ? { liuqin: l.fushen.liuqin, ganzhi: l.fushen.ganzhi, element: l.fushen.element, relationToFei: l.fushen.relationToFei } : null,
+        relations: l.relations || null,
+        fushen: l.fushen ? {
+          liuqin: l.fushen.liuqin,
+          ganzhi: l.fushen.ganzhi,
+          element: l.fushen.element,
+          monthStrength: l.fushen.monthStrength,
+          relationToFei: l.fushen.relationToFei,
+          usable: l.fushen.usable,
+          conditions: l.fushen.conditions,
+          blockers: l.fushen.blockers,
+          emergenceTrigger: l.fushen.emergenceTrigger
+        } : null,
         badges: l.badges.map((b) => b.label)
       })),
+      shensha: lw.includeShenshaInPrompt
+        ? (chart.liuyao.shensha || []).filter((s) => s.hitPositions?.length > 0).map((s) => ({
+          name: s.name,
+          hitPositions: s.hitPositions,
+          meaning: s.meaning
+        }))
+        : undefined,
       diagnosis: chart.liuyao.diagnosis
     };
   } else if (chart.mode === 'meihua' && chart.meihua) {
@@ -114,6 +167,7 @@ function buildCompactChartFacts(chart) {
       bianYongTrigram: chart.meihua.bianYongTrigram,
       stages: chart.meihua.stages,
       seasonalQi: chart.meihua.seasonalQi,
+      partyBalance: chart.meihua.partyBalance,
       yingqi: chart.meihua.yingqi,
       externalOmen: chart.meihua.externalOmen,
       diagnosis: chart.meihua.diagnosis
@@ -126,6 +180,7 @@ function buildCompactChartFacts(chart) {
       movingPositions: chart.zhouyi.movingPositions,
       primaryTexts: chart.zhouyi.primaryTexts,
       secondaryTexts: chart.zhouyi.secondaryTexts,
+      positionAnalysis: chart.zhouyi.positionAnalysis,
       diagnosis: chart.zhouyi.diagnosis
     };
   }
@@ -164,14 +219,26 @@ export function buildDirectReadingMessages(chart, strategyProfile, {
   const modeRules = [];
   if (chart.mode === 'liuyao') {
     const w = cfg.liuyaoWeights || DEFAULT_STRATEGY_CONFIG.liuyaoWeights;
+    const semanticFocus = [];
+    if (w.xunkongPenalty >= 1.15) semanticFocus.push(`须重点逐一核验真空/假空与出空填实条件（旬空警示=${w.xunkongPenalty}）`);
+    if (w.yuepoPenalty >= 1.15) semanticFocus.push(`须严格审验月破受损与是否得日合挽救（月破折损=${w.yuepoPenalty}）`);
+    if (w.movingLineWeight >= 1.35) semanticFocus.push(`须优先深挖动爻、化进退、回头生克与通关（动变=${w.movingLineWeight}）`);
+    if (w.shiYingWeight >= 1.15) semanticFocus.push(`须重点校核主用神与世应主客生合冲克（世应=${w.shiYingWeight}）`);
+    if (w.andongBonus >= 1.15) semanticFocus.push(`须紧盯暗动之爻隐秘速应信号（暗动=${w.andongBonus}）`);
+    if (w.monthWeight >= 1.15 || w.dayWeight >= 1.15) {
+      semanticFocus.push(`重权核查月日根基旺衰（月建=${w.monthWeight} / 日辰=${w.dayWeight}）`);
+    }
+    const focusClause = semanticFocus.length > 0
+      ? `核查优先级：${semanticFocus.join('；')}。`
+      : `当前权重侧重：月建 ${w.monthWeight} / 日辰 ${w.dayWeight} / 动变 ${w.movingLineWeight} / 旬空警示 ${w.xunkongPenalty} / 月破折损 ${w.yuepoPenalty} / 暗动 ${w.andongBonus} / 世应 ${w.shiYingWeight}。`;
     modeRules.push(
       '1. 严格遵循京房纳甲六爻体系，严禁混入梅花体用打分或八字紫微术语。',
       '2. 严禁重新计算干支、纳甲、六亲、伏神、旬空或篡改任何已排定事实；变爻六亲已按本卦本宫五行精确排定。',
       `3. ${CLASSIC_PRIORITY_GUIDE[w.strictClassicPriority] || CLASSIC_PRIORITY_GUIDE.zengshan}`,
       `4. ${YINGQI_BIAS_GUIDE[w.yingqiBias] || YINGQI_BIAS_GUIDE.balanced}`,
-      `5. 当前权重侧重：月建 ${w.monthWeight} / 日辰 ${w.dayWeight} / 动变 ${w.movingLineWeight} / 旬空警示 ${w.xunkongPenalty} / 月破折损 ${w.yuepoPenalty} / 暗动 ${w.andongBonus} / 世应 ${w.shiYingWeight}。权重较高项须作为主线重点辨析。`,
+      `5. ${focusClause}`,
       w.includeShenshaInPrompt
-        ? '6. 可结合盘面神煞作为辅助取象参考，但绝不可凌驾于用神旺衰生克之上。'
+        ? '6. 可结合盘面神煞（详见 liuyao.shensha）作为辅助取象参考，但绝不可凌驾于用神旺衰生克之上。'
         : '6. 遵《增删卜易》精简原则，聚焦用神生克冲合空破，不以神煞干扰主断。'
     );
   } else if (chart.mode === 'meihua') {
@@ -225,7 +292,7 @@ export function buildDirectReadingMessages(chart, strategyProfile, {
     });
   }
 
-  const compactFacts = buildCompactChartFacts(chart);
+  const compactFacts = buildCompactChartFacts(chart, cfg);
   const initialUserParts = [
     `请基于以下确定性排盘事实，为原盘编号 **${chart.chartId}** 提供深度解卦报告。`,
     '',
@@ -238,8 +305,29 @@ export function buildDirectReadingMessages(chart, strategyProfile, {
     '```'
   ];
 
+  const anchors = compactFacts.calendar.timingAnchors;
+  if (anchors) {
+    const anchorParts = [
+      '',
+      '【确定性公历—干支应期对照表（禁止自行心算推算公历日期，须严格查表引用）】',
+      `- 未来 12 日干支对照：${anchors.upcomingDays.map((d) => `${d.date}=${d.ganzhi}`).join(' ｜ ')}`,
+      `- 未来 12 节气月窗口：${anchors.upcomingMonths.map((m) => `${m.monthGanZhi}月(${m.jieName} ${m.startDate}~${m.endDate})`).join(' ｜ ')}`
+    ];
+    if (chart.mode === 'liuyao' && chart.liuyao?.diagnosis?.yingqiCandidates?.length) {
+      const candidateDates = chart.liuyao.diagnosis.yingqiCandidates.slice(0, 6).map((y) => {
+        const hit = matchYingqiToAnchors(y.branch, anchors);
+        return `${y.branch}[${y.timingRule}] → 最近日:${hit?.nextDay ? `${hit.nextDay.date}(${hit.nextDay.ganzhi})` : '—'} / 最近月:${hit?.nextMonth ? `${hit.nextMonth.monthGanZhi}(${hit.nextMonth.startDate}~${hit.nextMonth.endDate})` : '—'}`;
+      });
+      anchorParts.push(`- 本盘候选应期地支速查：${candidateDates.join('；')}`);
+    }
+    initialUserParts.push(...anchorParts);
+  }
+
   if (relatedCases.length > 0) {
     const caseLines = relatedCases.slice(0, maxRelatedCases).map((c) => {
+      const badge = c.outcome === 'accurate'
+        ? '✅ 应验参考'
+        : (c.outcome === 'inaccurate' ? '⚠️ 偏差警示（避免重犯）' : '📌 复盘参考');
       const tagStr = c.feedbackTags?.length ? `标签：[${c.feedbackTags.join('、')}]` : '';
       const timingStr = c.timingMatch && c.timingMatch !== 'na' ? `应期：${c.timingMatch}` : '';
       const detailParts = [c.actualEvent, c.userNotes].filter(Boolean);
@@ -247,7 +335,8 @@ export function buildDirectReadingMessages(chart, strategyProfile, {
         ? `${detailParts[0]}（${detailParts[1]}）`
         : (detailParts[0] || '');
       const noteStr = mergedNote ? `复盘：${mergedNote.slice(0, caseNoteLimit)}` : '';
-      return `- ${c.chartId}（${c.mode}/${c.categoryName}，${c.benName}${c.bianName ? '之' + c.bianName : ''}）：结果=${c.outcome} ${timingStr} ${tagStr} ${noteStr}`.trim();
+      const diagHint = c.diagnosisSummary ? `盘面要旨：${String(c.diagnosisSummary).slice(0, 120)}` : '';
+      return `- [${badge}] ${c.chartId}（${c.mode}/${c.categoryName}，${c.benName}${c.bianName ? '之' + c.bianName : ''}）：${timingStr} ${tagStr} ${noteStr} ${diagHint}`.trim();
     });
     initialUserParts.push(
       '',
@@ -481,12 +570,30 @@ export async function interpretReading(db, {
   const maxRelatedCases = contextWindow >= 262144 ? 8 : (contextWindow >= 131072 ? 5 : 3);
 
   const analytics = db.getVerificationAnalytics();
+  const activeTokens = [];
+  if (activeChart.mode === 'liuyao' && activeChart.liuyao) {
+    if (activeChart.liuyao.patterns?.isLiuchong) activeTokens.push('六冲');
+    if (activeChart.liuyao.patterns?.isLiuhe) activeTokens.push('六合');
+    if (activeChart.liuyao.patterns?.isStaticHexagram) activeTokens.push('静卦');
+    if (activeChart.liuyao.sanhe?.length > 0) activeTokens.push('三合');
+    if (activeChart.liuyao.diagnosis?.yongshen?.fromFushen) activeTokens.push('伏神');
+    if (activeChart.liuyao.lines.some((l) => l.isXunkong)) activeTokens.push('空');
+    if (activeChart.liuyao.lines.some((l) => l.isYuepo)) activeTokens.push('破');
+  }
   const relatedCases = analytics.recentVerifiedCases
-    .filter((c) => c.chartId !== activeChart.chartId && (c.categoryId === activeChart.category?.id || c.mode === activeChart.mode))
+    .filter((c) => c.chartId !== activeChart.chartId
+      && (c.outcome !== 'pending' || Boolean(c.actualEvent) || Boolean(c.userNotes) || (c.feedbackTags?.length > 0))
+      && (c.categoryId === activeChart.category?.id || c.mode === activeChart.mode))
     .sort((a, b) => {
-      const scoreA = (a.categoryId === activeChart.category?.id ? 2 : 0) + (a.mode === activeChart.mode ? 1 : 0);
-      const scoreB = (b.categoryId === activeChart.category?.id ? 2 : 0) + (b.mode === activeChart.mode ? 1 : 0);
-      return scoreB - scoreA;
+      const featureHits = (c) => {
+        const hay = `${c.ruleSummary || ''} ${c.diagnosisSummary || ''} ${c.userNotes || ''} ${(c.feedbackTags || []).join(' ')}`;
+        return activeTokens.reduce((acc, tok) => acc + (hay.includes(tok) ? 1 : 0), 0);
+      };
+      const score = (c) => (c.categoryId === activeChart.category?.id ? 3 : 0)
+        + (c.mode === activeChart.mode ? 2 : 0)
+        + featureHits(c)
+        + (c.actualEvent ? 1 : 0);
+      return score(b) - score(a);
     })
     .slice(0, maxRelatedCases);
 

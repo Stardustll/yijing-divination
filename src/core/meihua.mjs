@@ -159,14 +159,42 @@ export function analyzeMeihua(lineValues, calendarInfo, options = {}) {
   const benYongStrength = seasonalByElement[benYongTrigram.element];
   const bianYongStrength = seasonalByElement[bianYongTrigram.element];
   const tiIsProsperous = tiStrength === '旺' || tiStrength === '相';
+  const bianYongIsProsperous = bianYongStrength === '旺' || bianYongStrength === '相';
+
+  // 体党 / 用党众寡统计（本用 + 上下互 + 变用共 4 经卦中助体 vs 克泄体）
+  const stageRelations = [benRel, huLowerRel, huUpperRel, bianRel];
+  let tiPartyCount = 0;
+  let yongPartyCount = 0;
+  let controlCount = 0;
+  for (const rel of stageRelations) {
+    if (rel.relation === '用生体' || rel.relation === '体用比和') tiPartyCount += 1;
+    else if (rel.relation === '用克体' || rel.relation === '体生用') yongPartyCount += 1;
+    else controlCount += 1;
+  }
+  const partyVerdict = tiPartyCount > yongPartyCount
+    ? '体党占优'
+    : (yongPartyCount > tiPartyCount ? '用党偏重' : '体用均衡');
+  const partyBalance = {
+    tiPartyCount,
+    yongPartyCount,
+    controlCount,
+    verdict: partyVerdict,
+    note: `本用/下互/上互/变用四象中：助体（生比）${tiPartyCount} 象，耗克体（泄克）${yongPartyCount} 象，体克用 ${controlCount} 象 → ${partyVerdict}。`
+  };
 
   let seasonalModifierNote;
   if (tiIsProsperous && bianRel.relation === '用克体') {
-    seasonalModifierNote = `体卦${tiTrigram.name}（${tiTrigram.element}）当${calendarInfo.monthBranch}月处「${tiStrength}」位得令有力，虽见结局用克体，然“体旺宜克”，具抗衡转圜之能，凶力减轻。`;
+    seasonalModifierNote = bianYongIsProsperous
+      ? `体卦${tiTrigram.name}（${tiTrigram.element}·${tiStrength}）与变用${bianYongTrigram.name}（${bianYongTrigram.element}·${bianYongStrength}）均处旺相，体旺尚能抗衡，然用神亦旺，须防势均力敌之正面交锋。`
+      : `体卦${tiTrigram.name}（${tiTrigram.element}）当${calendarInfo.monthBranch}月处「${tiStrength}」位得令有力，而变用${bianYongTrigram.name}（${bianYongTrigram.element}）处「${bianYongStrength}」失令偏弱，正合“体旺用衰，虽克无妨”。`;
   } else if (!tiIsProsperous && (bianRel.relation === '用克体' || bianRel.relation === '体生用')) {
-    seasonalModifierNote = `体卦${tiTrigram.name}（${tiTrigram.element}）当${calendarInfo.monthBranch}月处「${tiStrength}」位失令偏弱，兼逢结局${bianRel.relation}，“体衰忌克泄”，宜守不宜强攻。`;
+    seasonalModifierNote = bianYongIsProsperous && bianRel.relation === '用克体'
+      ? `体卦${tiTrigram.name}（${tiTrigram.element}）处「${tiStrength}」位失令，而变用${bianYongTrigram.name}（${bianYongTrigram.element}）处「${bianYongStrength}」当令克体，“体衰用旺”凶势尤重，务必避锋退守。`
+      : `体卦${tiTrigram.name}（${tiTrigram.element}）当${calendarInfo.monthBranch}月处「${tiStrength}」位失令偏弱，兼逢结局${bianRel.relation}，“体衰忌克泄”，宜守不宜强攻。`;
   } else if (tiIsProsperous && (bianRel.relation === '用生体' || bianRel.relation === '体用比和')) {
-    seasonalModifierNote = `体卦${tiTrigram.name}（${tiTrigram.element}）值${calendarInfo.monthBranch}月「${tiStrength}」气，又得结局${bianRel.relation}，卦气充盈、顺势乘旺。`;
+    seasonalModifierNote = !bianYongIsProsperous && bianRel.relation === '用生体'
+      ? `体卦${tiTrigram.name}（${tiTrigram.element}）值${calendarInfo.monthBranch}月「${tiStrength}」气得令，惜变用${bianYongTrigram.name}（${bianYongStrength}）暂弱生扶略缓，待「${bianYongTrigram.element}」旺相之期得助更显。`
+      : `体卦${tiTrigram.name}（${tiTrigram.element}）值${calendarInfo.monthBranch}月「${tiStrength}」气，又得结局${bianRel.relation}，卦气充盈、顺势乘旺。`;
   } else {
     seasonalModifierNote = `当前节气月令为${calendarInfo.monthBranch}月（${calendarInfo.seasonalStrength.season}令），体卦${tiTrigram.name}（${tiTrigram.element}）处「${tiStrength}」，本用${benYongTrigram.name}（${benYongTrigram.element}）处「${benYongStrength}」，变用${bianYongTrigram.name}（${bianYongTrigram.element}）处「${bianYongStrength}」。`;
   }
@@ -195,15 +223,19 @@ export function analyzeMeihua(lineValues, calendarInfo, options = {}) {
     unitNote: '具体时间单位（时/日/月/年）依事体自然周期判定：急事论时日，缓事论年月。'
   };
 
-  // 7. 综合三段演变形成定性结论（受 meihuaWeights 调控，严禁百分比打分）
+  // 7. 综合三段演变形成定性结论（融合体党/用党众寡与变用旺衰修正，严禁百分比打分）
   const processAvg = (RELATION_VALENCE[huLowerRel.relation] + RELATION_VALENCE[huUpperRel.relation]) / 2;
-  const seasonalDelta = tiIsProsperous
-    ? 0.8 * mw.seasonalQiWeight
-    : ((tiStrength === '死' || tiStrength === '囚') ? -0.8 * mw.seasonalQiWeight : 0);
+  const seasonalDelta = (tiIsProsperous ? 0.8 : ((tiStrength === '死' || tiStrength === '囚') ? -0.8 : 0)) * mw.seasonalQiWeight;
+  const bianModifier = bianRel.relation === '用克体' && !bianYongIsProsperous
+    ? 0.45 * mw.seasonalQiWeight
+    : (bianRel.relation === '用克体' && !tiIsProsperous && bianYongIsProsperous ? -0.45 * mw.seasonalQiWeight : 0);
+  const partyDelta = (tiPartyCount - yongPartyCount) * 0.35;
   const stageBalance = RELATION_VALENCE[benRel.relation] * 0.8
     + processAvg * mw.processWeight
     + RELATION_VALENCE[bianRel.relation] * mw.outcomeWeight
-    + seasonalDelta;
+    + seasonalDelta
+    + bianModifier
+    + partyDelta;
 
   let trend;
   if (bianRel.relation === '用生体' || bianRel.relation === '体用比和') {
@@ -327,6 +359,18 @@ export function analyzeMeihua(lineValues, calendarInfo, options = {}) {
     });
   }
 
+  evidenceEntries.push({
+    priority: 660,
+    order: evidenceEntries.length,
+    item: {
+      title: `体党/用党众寡：${partyVerdict}（助体 ${tiPartyCount} : 耗克 ${yongPartyCount}）`,
+      detail: partyBalance.note,
+      source: '《梅花易数·体用总诀》',
+      impact: tiPartyCount > yongPartyCount ? 'positive' : (yongPartyCount > tiPartyCount ? 'negative' : 'neutral'),
+      highlightLines: [1, 2, 3, 4, 5, 6]
+    }
+  });
+
   const weightsCustomized = mw.outcomeWeight !== 1.6 || mw.processWeight !== 1.0 || mw.seasonalQiWeight !== 1.2;
   const evidenceChain = (weightsCustomized
     ? [...evidenceEntries].sort((a, b) => (b.priority - a.priority) || (a.order - b.order))
@@ -365,8 +409,10 @@ export function analyzeMeihua(lineValues, calendarInfo, options = {}) {
       benYongStrength,
       bianYongStrength,
       tiIsProsperous,
+      bianYongIsProsperous,
       note: seasonalModifierNote
     },
+    partyBalance,
     yingqi,
     externalOmen: externalOmen || null,
     externalOmenNote,

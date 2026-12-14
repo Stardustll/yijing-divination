@@ -9,6 +9,7 @@ import {
   aggregateVerificationRows,
   DEFAULT_OWNER,
   GLOBAL_AI_OWNER,
+  enrichVerifiedCasesWithSnapshots,
   escapeSqlLike,
   formatAiConfigRow,
   formatAnnouncementRow,
@@ -510,6 +511,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     `).all(owner);
 
     const agg = aggregateVerificationRows(rows, { includeOwner: false, caseLimit: 30 });
+    enrichVerifiedCasesWithSnapshots(sqlite, agg.recentVerifiedCases);
     const activeStrategy = getActiveStrategy(owner);
     return {
       ...agg,

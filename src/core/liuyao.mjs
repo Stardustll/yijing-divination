@@ -247,15 +247,63 @@ const DEFAULT_LIUYAO_WEIGHTS = {
   yingqiBias: 'balanced'
 };
 
+const PROXY_LIUQIN_MAP = {
+  parent: '父母',
+  spouse_wife: '妻财',
+  spouse_husband: '官鬼',
+  child: '子孙',
+  sibling: '兄弟'
+};
+
+const VALID_CUSTOM_YONGSHEN = new Set(['世爻', '应爻', '父母', '兄弟', '官鬼', '妻财', '子孙']);
+const VALID_SUBJECT_ROLES = new Set(['self', 'parent', 'spouse_wife', 'spouse_husband', 'child', 'sibling', 'other']);
+
+/**
+ * 解析六爻占问的代占身份（self/parent/spouse_wife/spouse_husband/child/sibling/other）与占病近久标记。
+ *
+ * @param {string} categoryId 占问分类 ID
+ * @param {object} extraOptions 附加选项（question, subjectRole, illnessDuration）
+ * @returns {{ subjectRole: string, autoDetectedProxy: boolean, illnessDuration: ('acute'|'chronic'|null) }} 解析结果
+ */
+function resolveSubjectContext(categoryId, extraOptions = {}) {
+  const question = String(extraOptions.question || '').trim();
+  const explicitRole = String(extraOptions.subjectRole || '').trim();
+  let subjectRole = VALID_SUBJECT_ROLES.has(explicitRole) ? explicitRole : '';
+  let autoDetectedProxy = false;
+
+  if (!subjectRole && (categoryId === 'health' || categoryId === 'missing') && question && !/(自占|我自己|自己|本人)/.test(question)) {
+    if (/(占父|占母|父亲|母亲|爸爸|妈妈|老爸|老妈|父母|爷爷|奶奶|外公|外婆|长辈)/.test(question)) subjectRole = 'parent';
+    else if (/(占子|占女|儿子|女儿|孩子|小孩|宝宝|娃)/.test(question)) subjectRole = 'child';
+    else if (/(占夫|丈夫|老公|男友|男朋友)/.test(question)) subjectRole = 'spouse_husband';
+    else if (/(占妻|妻子|老婆|女友|女朋友)/.test(question)) subjectRole = 'spouse_wife';
+    else if (/(占兄|占弟|占姐|占妹|哥哥|弟弟|姐姐|妹妹|朋友|同事)/.test(question)) subjectRole = 'sibling';
+    if (subjectRole) autoDetectedProxy = true;
+  }
+
+  let illnessDuration = null;
+  if (categoryId === 'health') {
+    const explicitIllness = String(extraOptions.illnessDuration || '').trim();
+    if (explicitIllness === 'acute' || explicitIllness === 'chronic') {
+      illnessDuration = explicitIllness;
+    } else if (/(近病|新病|突发|刚得|感冒|发烧|急性)/.test(question)) {
+      illnessDuration = 'acute';
+    } else if (/(久病|慢性|多年|长年|顽疾|重病|晚期|旧疾)/.test(question)) {
+      illnessDuration = 'chronic';
+    }
+  }
+
+  return { subjectRole: subjectRole || 'self', autoDetectedProxy, illnessDuration };
+}
+
 /**
  * 依据《增删卜易》原则定位主用神、原神、忌神、仇神，并结合 strategyConfig 生成结构化可审计断卦结论与应期候选。
  * 严禁使用机械百分比打分，每条断语附带盘面事实与古籍出处。
  *
- * @param {object} ctx 排盘上下文（lines, calendarInfo, benHex, bianHex, categoryId, sanhe, hexPatterns, shensha, strategyConfig）
+ * @param {object} ctx 排盘上下文（lines, calendarInfo, benHex, bianHex, categoryId, sanhe, hexPatterns, shensha, strategyConfig, extraOptions）
  * @returns {object} 分类用神定位与诊断结论对象
  */
 function buildLiuyaoDiagnosis(ctx) {
-  const { lines, calendarInfo, benHex, bianHex, categoryId, sanhe, hexPatterns, shensha = [], strategyConfig = null } = ctx;
+  const { lines, calendarInfo, benHex, bianHex, categoryId, sanhe, hexPatterns, shensha = [], strategyConfig = null, extraOptions = {} } = ctx;
   const lw = { ...DEFAULT_LIUYAO_WEIGHTS, ...(strategyConfig?.liuyaoWeights || {}) };
   const aiStyle = strategyConfig?.aiReadingStyle || {};
   const directness = aiStyle.directness || 'balanced';
@@ -265,15 +313,35 @@ function buildLiuyaoDiagnosis(ctx) {
   const cat = CATEGORY_MAP.get(categoryId) || null;
   const shiLineObj = lines[benHex.shiLine - 1];
   const yingLineObj = lines[benHex.yingLine - 1];
+  const { subjectRole, autoDetectedProxy, illnessDuration } = resolveSubjectContext(categoryId, extraOptions);
+  const rawCustomYongshen = String(extraOptions.customPrimaryYongshen || '').trim();
+  const customPrimaryYongshen = VALID_CUSTOM_YONGSHEN.has(rawCustomYongshen) ? rawCustomYongshen : null;
+  const rawCustomName = String(extraOptions.customCategoryName || '').trim().slice(0, 24);
 
-  // 决定主用神六亲（如健康/出行/官司以世爻为主，其余依分类六亲，未指定类别时以世爻为主）
-  const useShiAsPrimary = !cat || cat.primaryYongshen === '世爻';
-  const primaryLiuqin = useShiAsPrimary ? shiLineObj.liuqin : cat.primaryYongshen;
+  // 决定主用神六亲（优先级：显式自定义主用神 > 亲属代占 > 他人/应爻分类 > 分类默认用神）
+  const proxyLiuqin = customPrimaryYongshen ? null : PROXY_LIUQIN_MAP[subjectRole];
+  const useYingAsPrimary = Boolean(
+    !proxyLiuqin && (
+      customPrimaryYongshen === '应爻'
+      || (!customPrimaryYongshen && (subjectRole === 'other' || cat?.primaryYongshen === '应爻'))
+    )
+  );
+  const useShiAsPrimary = Boolean(
+    !proxyLiuqin && !useYingAsPrimary && (
+      customPrimaryYongshen === '世爻'
+      || (!customPrimaryYongshen && (!cat || cat.primaryYongshen === '世爻'))
+    )
+  );
+  const primaryLiuqin = useYingAsPrimary
+    ? yingLineObj.liuqin
+    : (useShiAsPrimary ? shiLineObj.liuqin : (customPrimaryYongshen || proxyLiuqin || cat.primaryYongshen));
 
   // 选定主用神爻位（支持飞伏神与多现择旺/择动/择持世）
   let yongshenLines = [];
   let yongshenFromFushen = false;
-  if (useShiAsPrimary) {
+  if (useYingAsPrimary) {
+    yongshenLines = [yingLineObj];
+  } else if (useShiAsPrimary) {
     yongshenLines = [shiLineObj];
   } else {
     const onHex = lines.filter((l) => l.liuqin === primaryLiuqin);
@@ -391,10 +459,15 @@ function buildLiuyaoDiagnosis(ctx) {
         negSignals += 2 * lw.xunkongPenalty;
         pushRisk(`用神${p.branch}值真空（休囚死绝且无生扶），恐难落实`, Math.round(820 * lw.xunkongPenalty));
       } else {
-        if (lw.xunkongPenalty > 1.0) {
+        if (illnessDuration !== 'acute' && lw.xunkongPenalty > 1.0) {
           negSignals += 0.6 * (lw.xunkongPenalty - 1.0);
         }
-        pushRisk(`用神${p.branch}旬空（${p.xunkongType}），目下未实，须待出空或冲空`, Math.round(720 * lw.xunkongPenalty));
+        if (illnessDuration === 'acute') {
+          posSignals += 0.5;
+          pushFavorable(`近病用神${p.branch}逢假空（${p.xunkongType}），依古法「近病逢空即愈」待出空/冲空见好`, Math.round(740 * lw.xunkongPenalty));
+        } else {
+          pushRisk(`用神${p.branch}旬空（${p.xunkongType}），目下未实，须待出空或冲空`, Math.round(720 * lw.xunkongPenalty));
+        }
         addYingqi(p.branch, '出空填实', `逢${p.branch}（用神出空填实之期）`, '《增删卜易·旬空章》', 'delayed');
         addYingqi(LIUCHONG_MAP[p.branch], '冲空则实', `逢${LIUCHONG_MAP[p.branch]}（冲起旬空用神${p.branch}）`, '《增删卜易·旬空章》', 'immediate');
       }
@@ -409,8 +482,21 @@ function buildLiuyaoDiagnosis(ctx) {
       }
     }
     if (p.isYuepo) {
-      negSignals += 2 * lw.yuepoPenalty;
-      pushRisk(`用神${p.branch}遭月建${calendarInfo.monthBranch}冲破，目下受损无力`, Math.round(810 * lw.yuepoPenalty));
+      if (p.isRihe) {
+        negSignals += 1.2 * lw.yuepoPenalty;
+        pushRisk(`用神${p.branch}虽遭月破但得日辰${calendarInfo.dayBranch}六合（破而逢合有救），暂缓待合实`, Math.round(770 * lw.yuepoPenalty));
+        pushEvidence({
+          title: `月破逢日合：第${p.position}爻${p.branch}破而逢合`,
+          detail: `第${p.position}爻${p.branch}临月破，然得日辰${calendarInfo.dayBranch}六合相挽，减凶待补，出月或填实日可挽回。`,
+          source: '《增删卜易·月破章》',
+          impact: 'timing',
+          highlightLines: [p.position]
+        }, Math.round(785 * lw.yuepoPenalty));
+      } else {
+        const yuepoMult = illnessDuration === 'chronic' ? 2.6 : 2.0;
+        negSignals += yuepoMult * lw.yuepoPenalty;
+        pushRisk(`用神${p.branch}遭月建${calendarInfo.monthBranch}冲破${illnessDuration === 'chronic' ? '（久病逢月破尤忌）' : ''}，目下受损无力`, Math.round(810 * lw.yuepoPenalty));
+      }
       if (lw.yuepoPenalty >= 1.15) {
         pushEvidence({
           title: `月破专项警示（策略加权 ${lw.yuepoPenalty.toFixed(2)}）：第${p.position}爻${p.branch}月破`,
@@ -423,9 +509,39 @@ function buildLiuyaoDiagnosis(ctx) {
       addYingqi(p.branch, '实破出月', `逢${p.branch}或出${calendarInfo.monthBranch}月（填实月破）`, '《增删卜易·月破章》', 'delayed');
       addYingqi(LIUHE_MAP[p.branch], '合破补救', `逢${LIUHE_MAP[p.branch]}（六合补破）`, '《增删卜易·月破章》', 'delayed');
     }
+    if (p.dayChangsheng === '墓') {
+      pushEvidence({
+        title: `用神入日墓：第${p.position}爻${p.branch}${p.element}墓于${calendarInfo.dayBranch}日`,
+        detail: `用神于日建十二长生临「墓」，主当前受困、蔽塞或暂难施展，待冲开日墓或用神旺相之期而出。`,
+        source: '《增删卜易·生旺墓绝章》',
+        impact: 'timing',
+        highlightLines: [p.position]
+      }, Math.round(725 * lw.dayWeight));
+      addYingqi(LIUCHONG_MAP[calendarInfo.dayBranch], '冲开日墓', `逢${LIUCHONG_MAP[calendarInfo.dayBranch]}（冲开日辰墓库${calendarInfo.dayBranch}，提用神出墓）`, '《增删卜易·生旺墓绝章》', 'immediate');
+    } else if (!p.isStrong && p.dayChangsheng === '绝' && !(p.element === '土' && calendarInfo.dayBranch === '巳')) {
+      negSignals += 1.0 * lw.dayWeight;
+      pushRisk(`用神${p.branch}${p.element}休囚无气兼临日绝（${calendarInfo.dayBranch}日），根基枯竭`, Math.round(750 * lw.dayWeight));
+      pushEvidence({
+        title: `用神休囚临日绝：第${p.position}爻${p.branch}绝于${calendarInfo.dayBranch}日`,
+        detail: `休囚无扶之用神兼在日建十二长生落「绝」位，力微难振，须得强力生扶或旺月救起。`,
+        source: '《增删卜易·生旺墓绝章》',
+        impact: 'negative',
+        highlightLines: [p.position]
+      }, Math.round(745 * lw.dayWeight));
+    }
     if (p.isMoving) {
       const r = p.relations;
       const cb = p.changed.branch;
+      if (p.isRihe || p.isYuehe) {
+        pushEvidence({
+          title: `用神动而逢${p.isRihe ? '日合' : '月合'}：第${p.position}爻${p.branch}`,
+          detail: `用神发动却与${p.isRihe ? `日辰${calendarInfo.dayBranch}` : `月建${calendarInfo.monthBranch}`}六合，暂呈绊住之象，须待冲开合绊之期方能畅行发力。`,
+          source: '《增删卜易·六合章》',
+          impact: 'timing',
+          highlightLines: [p.position]
+        }, Math.round(730 * moveScale));
+        addYingqi(LIUCHONG_MAP[p.branch], '冲开合绊', `逢${LIUCHONG_MAP[p.branch]}（冲去日月合神，解开用神${p.branch}动合羁绊）`, '《增删卜易·六合章》', 'immediate');
+      }
       if (r.huitousheng || r.huajin) {
         posSignals += 2 * moveScale;
         const tag = [r.huitousheng && '回头生', r.huajin && '化进神'].filter(Boolean).join('、');
@@ -473,8 +589,67 @@ function buildLiuyaoDiagnosis(ctx) {
     }
   }
 
-  // 2. 扫描全卦动爻、暗动爻对主用神及世爻的生克作用（原神/忌神/化合羁绊/变出用神化空）
+  // 1.5 主用神与世爻生合冲克及世爻承用根基（非世爻为主用且用神不持世时）
+  if (!useShiAsPrimary && !yongshenFromFushen && primaryLine.position !== shiLineObj.position) {
+    const yongToShi = elementAction(primaryElement, shiLineObj.element);
+    const yongHeShi = LIUHE_MAP[primaryLine.branch] === shiLineObj.branch;
+    const yongChongShi = LIUCHONG_MAP[primaryLine.branch] === shiLineObj.branch;
+    if (yongToShi === '生' || yongHeShi) {
+      posSignals += 1.2 * lw.shiYingWeight;
+      pushFavorable(`用神${primaryLiuqin}${primaryLine.branch}${yongToShi === '生' ? '生世' : ''}${yongHeShi ? '合世' : ''}，事来就我、易于得手`, Math.round(735 * lw.shiYingWeight));
+      pushEvidence({
+        title: `用神生合世爻：第${primaryLine.position}爻就世第${shiLineObj.position}爻`,
+        detail: `主用神${primaryLiuqin}${primaryLine.branch}${primaryElement}对世爻${shiLineObj.liuqin}${shiLineObj.branch}${shiLineObj.element}呈${yongToShi === '生' ? '相生' : ''}${yongHeShi ? '六合' : ''}，主所求之事倾向就我。`,
+        source: '《增删卜易·世应章》',
+        impact: 'positive',
+        highlightLines: [primaryLine.position, shiLineObj.position]
+      }, Math.round(725 * lw.shiYingWeight));
+    } else if (yongToShi === '克' || yongChongShi) {
+      if (categoryId === 'missing') {
+        posSignals += 1.0 * lw.shiYingWeight;
+        pushFavorable(`用神克冲世爻（${primaryLiuqin}${primaryLine.branch}克/冲世），《行人章》主其人/物必归`, Math.round(735 * lw.shiYingWeight));
+        pushEvidence({
+          title: '用爻克世主必归（行人/失物特例）',
+          detail: `《增删卜易·行人章》云「世克用兮人未动，用爻克世必然归」，第${primaryLine.position}爻用神${yongToShi === '克' ? '克' : '冲'}世爻为归回吉兆。`,
+          source: '《增删卜易·行人章》',
+          impact: 'positive',
+          highlightLines: [primaryLine.position, shiLineObj.position]
+        }, Math.round(730 * lw.shiYingWeight));
+      } else {
+        negSignals += 1.0 * lw.shiYingWeight;
+        pushRisk(`用神${primaryLiuqin}${primaryLine.branch}${yongToShi === '克' ? '克' : '冲'}世爻，恐难为我用或因之受累`, Math.round(735 * lw.shiYingWeight));
+        pushEvidence({
+          title: `用神克冲世爻：第${primaryLine.position}爻制世第${shiLineObj.position}爻`,
+          detail: `主用神反${yongToShi === '克' ? '克制' : '相冲'}世爻，主物虽存而难合己意，或得之反招压力羁绊。`,
+          source: '《增删卜易·用神章》',
+          impact: 'negative',
+          highlightLines: [primaryLine.position, shiLineObj.position]
+        }, Math.round(720 * lw.shiYingWeight));
+      }
+    }
+    if (shiLineObj.isYuepo || shiLineObj.isRipo || shiLineObj.xunkongType === '真空' || (!shiLineObj.isStrong && shiLineObj.isXunkong)) {
+      negSignals += 1.0 * lw.shiYingWeight;
+      pushRisk(`世爻第${shiLineObj.position}爻${shiLineObj.liuqin}${shiLineObj.branch}衰弱或空破，恐难承受主用神`, Math.round(745 * lw.shiYingWeight));
+      pushEvidence({
+        title: `世衰难胜用神：世爻第${shiLineObj.position}爻${shiLineObj.branch}失基`,
+        detail: `世爻代表求谋者自身，今逢${shiLineObj.isYuepo ? '月破' : shiLineObj.isRipo ? '日破' : '衰空'}，纵用神得时亦恐自身条件受限而难承接。`,
+        source: '《增删卜易·总论》',
+        impact: 'negative',
+        highlightLines: [shiLineObj.position]
+      }, Math.round(735 * lw.shiYingWeight));
+    }
+  }
+
+  // 2. 扫描全卦动爻、暗动爻对主用神及世爻的生克作用（含贪生忘克通关、失效忌神、化合羁绊、变出用神化空）
   const activeLines = lines.filter((l) => l.isMoving || l.isAndong);
+  const effectiveActiveYuanshen = activeLines.filter((l) => {
+    if (l.position === primaryLine.position && !yongshenFromFushen) return false;
+    if (elementAction(l.element, primaryElement) !== '生') return false;
+    if (l.isYuepo) return false;
+    if (l.isMoving && (l.relations.huahe || l.relations.huitouke || l.relations.huatui || l.relations.huapo)) return false;
+    return true;
+  });
+
   for (const act of activeLines) {
     if (act.position === primaryLine.position && !yongshenFromFushen) continue;
     const actToYong = elementAction(act.element, primaryElement);
@@ -534,7 +709,26 @@ function buildLiuyaoDiagnosis(ctx) {
       }
     } else if (actToYong === '克') {
       const isRetreating = act.isMoving && (act.relations.huatui || act.relations.huitouke);
-      if (isRetreating) {
+      const isBound = act.isMoving && act.relations.huahe;
+      const isWeakened = act.isYuepo || act.isRipo || (act.isMoving && (
+        act.relations.huakong
+        || act.relations.huapo
+        || act.relations.huamu
+        || (act.relations.huajue && !(act.element === '土' && act.changed.branch === '巳'))
+      ));
+      const bridgeYuanshen = effectiveActiveYuanshen.find((y) => GENERATES[act.element] === y.element);
+
+      if (bridgeYuanshen && !isRetreating && !act.isYuepo) {
+        posSignals += 1.5 * actScale;
+        pushFavorable(`忌神第${act.position}爻${act.liuqin}${act.branch}${actMode}与原神第${bridgeYuanshen.position}爻${bridgeYuanshen.liuqin}${bridgeYuanshen.branch}连续相生，贪生忘克成通关之吉`, Math.round(805 * actScale));
+        pushEvidence({
+          title: `贪生忘克（通关）：第${act.position}爻${act.element}生第${bridgeYuanshen.position}爻${bridgeYuanshen.element}转生用神`,
+          detail: `本为克用之忌神第${act.position}爻与原神第${bridgeYuanshen.position}爻同动，形成「${act.liuqin}(${act.element}) → ${bridgeYuanshen.liuqin}(${bridgeYuanshen.element}) → 用神(${primaryElement})」连续相生通关，忌神贪生忘克，反助用神源远流长。`,
+          source: '《增删卜易·用神元神忌神仇神章》',
+          impact: 'positive',
+          highlightLines: [act.position, bridgeYuanshen.position, primaryLine.position]
+        }, Math.round(805 * actScale));
+      } else if (isRetreating) {
         posSignals += 1 * actScale;
         pushFavorable(`忌神第${act.position}爻${act.liuqin}${act.ganzhi}虽动，但${act.relations.huatui ? '化退神' : '化回头克'}，自顾不暇`, Math.round(720 * actScale));
         pushEvidence({
@@ -544,38 +738,76 @@ function buildLiuyaoDiagnosis(ctx) {
           impact: 'positive',
           highlightLines: [act.position, primaryLine.position]
         }, Math.round(720 * actScale));
-      } else {
-        negSignals += 2 * actScale;
-        pushRisk(`忌神第${act.position}爻${act.liuqin}${act.ganzhi}${actMode}直克用神`, Math.round(800 * actScale));
+      } else if (isBound) {
+        negSignals += 0.5 * actScale;
+        pushRisk(`忌神第${act.position}爻${act.liuqin}${act.branch}动化${act.changed.branch}六合羁绊（贪合忘克），暂缓凶威，防冲开之期复克`, Math.round(740 * actScale));
         pushEvidence({
-          title: `忌神发动克用：第${act.position}爻${act.liuqin}${act.ganzhi}${actMode}`,
-          detail: `${act.liuqin}${act.branch}${act.element}${actMode}克伤用神${primaryElement}，构成直接阻滞或损耗。`,
+          title: `忌神贪合忘克：第${act.position}爻${act.branch}化${act.changed.branch}合绊`,
+          detail: `忌神虽动，因与变爻${act.changed.branch}六合牵制而暂忘克用；但日后逢${LIUCHONG_MAP[act.changed.branch]}冲开合绊时仍须留心。`,
+          source: '《增删卜易·六合章》',
+          impact: 'timing',
+          highlightLines: [act.position, primaryLine.position]
+        }, Math.round(740 * actScale));
+        addYingqi(LIUCHONG_MAP[act.changed.branch], '防冲开忌神合绊', `逢${LIUCHONG_MAP[act.changed.branch]}（冲去${act.changed.branch}解开忌神合绊，谨防阻滞显应）`, '《增删卜易·六合章》', 'immediate');
+      } else if (isWeakened) {
+        negSignals += 0.8 * actScale;
+        const weakReasons = [
+          act.isYuepo && '自身月破',
+          act.isRipo && '自身日破',
+          act.relations?.huakong && `变爻${act.changed.branch}旬空`,
+          act.relations?.huapo && '变爻月破',
+          act.relations?.huamu && '动化入墓',
+          act.relations?.huajue && !(act.element === '土' && act.changed.branch === '巳') && '动化绝地'
+        ].filter(Boolean).join('、');
+        pushRisk(`忌神第${act.position}爻${act.liuqin}${act.ganzhi}${actMode}因${weakReasons}而克害大减`, Math.round(730 * actScale));
+        pushEvidence({
+          title: `失效减力忌神：第${act.position}爻${act.liuqin}${act.branch}（${weakReasons}）`,
+          detail: `忌神虽动欲克用神，但因${weakReasons}而目下无力伤用，构不成强力直接凶害。`,
+          source: '《增删卜易·元神忌神衰旺章》',
+          impact: 'neutral',
+          highlightLines: [act.position, primaryLine.position]
+        }, Math.round(730 * actScale));
+        if (act.isMoving && act.relations?.huakong) {
+          addYingqi(act.changed.branch, '防忌神变爻出空', `逢${act.changed.branch}（忌神变爻出空填实之期，宜提前防范）`, '《增删卜易·旬空章》', 'delayed');
+        }
+      } else {
+        const strongJishen = act.isMoving && (act.relations.huajin || act.relations.huitousheng);
+        negSignals += (strongJishen ? 2.5 : 2.0) * actScale;
+        const jTag = strongJishen ? `（${[act.relations.huajin && '化进神', act.relations.huitousheng && '回头生'].filter(Boolean).join('、')}，克害尤重）` : '';
+        pushRisk(`忌神第${act.position}爻${act.liuqin}${act.ganzhi}${actMode}直克用神${jTag}`, Math.round((strongJishen ? 830 : 800) * actScale));
+        pushEvidence({
+          title: `忌神发动克用：第${act.position}爻${act.liuqin}${act.ganzhi}${actMode}${strongJishen ? '·助克' : ''}`,
+          detail: `${act.liuqin}${act.branch}${act.element}${actMode}${jTag}克伤用神${primaryElement}，构成直接阻滞或损耗。`,
           source: '《增删卜易·用神元神忌神仇神章》',
           impact: 'negative',
           highlightLines: [act.position, primaryLine.position]
-        }, Math.round(780 * actScale));
+        }, Math.round((strongJishen ? 820 : 780) * actScale));
       }
     }
   }
 
-  // 3. 三合局效应
+  // 3. 三合局效应（区分已成三合局与虚一待用）
   for (const sh of sanhe) {
     const shToYong = elementAction(sh.element, primaryElement);
     const isGoodSh = shToYong === '生' || shToYong === '扶' || sh.feedsShi;
+    const shWeight = (sh.complete === false ? 1.0 : 2.0) * moveScale;
     if (isGoodSh) {
-      posSignals += 2 * moveScale;
-      pushFavorable(`${sh.note}，汇成生扶大势`, Math.round(770 * moveScale));
+      posSignals += shWeight;
+      pushFavorable(`${sh.note}，${sh.complete === false ? '待补齐后汇成生扶之势' : '汇成生扶大势'}`, Math.round((sh.complete === false ? 710 : 770) * moveScale));
     } else if (shToYong === '克' || sh.hurtsShi) {
-      negSignals += 2 * moveScale;
-      pushRisk(`${sh.note}，汇成克制之局`, Math.round(770 * moveScale));
+      negSignals += shWeight;
+      pushRisk(`${sh.note}，${sh.complete === false ? '慎防补齐后成克制之局' : '汇成克制之局'}`, Math.round((sh.complete === false ? 710 : 770) * moveScale));
     }
     pushEvidence({
-      title: `三合局象：${sh.branches.join('')}合${sh.element}局（${sh.liuqin}局）`,
+      title: `三合局象${sh.complete === false ? '（虚一待用）' : ''}：${sh.branches.join('')}合${sh.element}局（${sh.liuqin}局）`,
       detail: `${sh.note}${sh.feedsShi ? '，且生扶世爻' : sh.hurtsShi ? '，且克制世爻' : ''}。`,
       source: '《增删卜易·六合章》',
-      impact: isGoodSh ? 'positive' : (shToYong === '克' || sh.hurtsShi ? 'negative' : 'neutral'),
+      impact: sh.complete === false ? 'timing' : (isGoodSh ? 'positive' : (shToYong === '克' || sh.hurtsShi ? 'negative' : 'neutral')),
       highlightLines: sh.positions
-    }, Math.round(740 * moveScale));
+    }, Math.round((sh.complete === false ? 700 : 740) * moveScale));
+    if (sh.complete === false && sh.missingBranch) {
+      addYingqi(sh.missingBranch, '三合虚一待用', `逢${sh.missingBranch}（补足${sh.branches.join('')}三合${sh.element}局所缺之支）`, '《增删卜易·六合章》', 'delayed');
+    }
   }
 
   // 4. 世应与六冲/六合格局
@@ -597,15 +829,79 @@ function buildLiuyaoDiagnosis(ctx) {
     const patternTitle = hexPatterns.chongHeTransition
       || (benHex.isLiuchong ? '本卦六冲' : '本卦六合');
     const isHealth = categoryId === 'health';
+    if (isHealth && benHex.isLiuchong && illnessDuration === 'acute') {
+      posSignals += 1.0;
+      pushFavorable('近病逢六冲卦，《增删卜易》主急散速愈之兆', 760);
+    } else if (isHealth && benHex.isLiuchong && illnessDuration === 'chronic') {
+      negSignals += 1.2;
+      pushRisk('久病逢六冲卦，《增删卜易》主正气难聚、病情易有急变或反复', 780);
+    }
     pushEvidence({
       title: `卦体格局：${patternTitle}`,
       detail: benHex.isLiuchong
         ? (isHealth ? '六冲卦占病须严辨近久：近病逢冲易速愈，久病逢冲防危重。' : '六冲卦主变动迅速、易于离散或节奏急促，谋合作婚姻不利长久，解纠纷则易了断。')
         : '六合卦主契合稳固、节奏缓和，利于婚姻合作守成；若占疾病官司则防缠绵迁延。',
       source: '《增删卜易·六冲六合章》',
-      impact: 'neutral',
+      impact: isHealth && benHex.isLiuchong && illnessDuration === 'acute'
+        ? 'positive'
+        : (isHealth && benHex.isLiuchong && illnessDuration === 'chronic' ? 'negative' : 'neutral'),
       highlightLines: [1, 2, 3, 4, 5, 6]
-    }, 580);
+    }, 610);
+  }
+
+  // 4.2 全卦反吟、伏吟、独发、独静及游魂/归魂宫位象意
+  if (hexPatterns.isGuaFanyin) {
+    negSignals += 1.0 * moveScale;
+    pushRisk('全卦六爻反吟：主事体反复迁延、进退两难或去了又回', Math.round(770 * moveScale));
+    pushEvidence({
+      title: '全卦格局：卦变反吟（六爻皆冲）',
+      detail: '本卦与变卦六爻地支两两相冲，主事多反复、变动频仍；若非占行人归来或去旧迎新，须防功亏一篑。',
+      source: '《增删卜易·反伏章》',
+      impact: 'negative',
+      highlightLines: [1, 2, 3, 4, 5, 6]
+    }, Math.round(765 * moveScale));
+  }
+  if (hexPatterns.isGuaFuyin) {
+    negSignals += 1.0 * moveScale;
+    pushRisk('全卦伏吟：主忧郁停滞、迟疑不决或久拖难展，宜待冲破伏吟之期', Math.round(760 * moveScale));
+    pushEvidence({
+      title: '全卦格局：卦变伏吟（六爻地支同）',
+      detail: '本卦与变卦纳支伏吟不动，主当前局面沉滞难进、心事重重，须待日辰或流月相冲引拔方有转机。',
+      source: '《增删卜易·反伏章》',
+      impact: 'timing',
+      highlightLines: [1, 2, 3, 4, 5, 6]
+    }, Math.round(755 * moveScale));
+  }
+  if (hexPatterns.isDuFa && hexPatterns.duFaPosition) {
+    const dfLine = lines[hexPatterns.duFaPosition - 1];
+    pushEvidence({
+      title: `独发机锋：唯第${dfLine.position}爻（${dfLine.liuqin}${dfLine.ganzhi}）独动`,
+      detail: `全卦一爻独发，「神兆机于动」，全盘成败应期重心高度集中于第${dfLine.position}爻动变。`,
+      source: '《黄金策》《增删卜易》',
+      impact: 'neutral',
+      highlightLines: [dfLine.position]
+    }, 630);
+  } else if (hexPatterns.isDuJing && hexPatterns.duJingPosition) {
+    const djLine = lines[hexPatterns.duJingPosition - 1];
+    pushEvidence({
+      title: `独静机锋：五爻乱动，唯第${djLine.position}爻（${djLine.liuqin}${djLine.ganzhi}）独静`,
+      detail: `「众动取静」，第${djLine.position}爻在五动之中独静不移，往往指示关键定海神针或不变底线。`,
+      source: '《黄金策·总断千金赋》',
+      impact: 'neutral',
+      highlightLines: [djLine.position]
+    }, 630);
+  }
+  if (benHex.palaceRank === '游魂' || benHex.palaceRank === '归魂') {
+    const isWander = benHex.palaceRank === '游魂';
+    pushEvidence({
+      title: `宫位卦象：${benHex.palace}宫${benHex.palaceRank}卦`,
+      detail: isWander
+        ? '游魂卦主精神不定、流离迁徙、心思游移或身在外地未归（占出行难归、占婚防心不定、占家宅防迁动）。'
+        : '归魂卦主回归归宿、心有所系、约束难远（占行人主归来、占出行反不易远行、占失物多在近处未散）。',
+      source: '《京氏易传》《黄金策》',
+      impact: 'neutral',
+      highlightLines: [shiLineObj.position]
+    }, 560);
   }
 
   // 4.5 可选神煞辅参展开（由 strategyConfig.liuyaoWeights.includeShenshaInPrompt 调控）
@@ -664,9 +960,17 @@ function buildLiuyaoDiagnosis(ctx) {
   else if (delta <= lowNeg) trend = '阻滞较多·先化解症结';
   else trend = '吉凶交织·成败系于关键节点';
 
-  const catLabel = cat ? cat.name : '综合占问';
+  const resolvedCategory = cat
+    ? { id: cat.id, name: cat.name }
+    : (categoryId === 'custom'
+      ? { id: 'custom', name: rawCustomName ? `自定义：${rawCustomName}` : '其他/自定义', ...(rawCustomName ? { customName: rawCustomName } : {}) }
+      : { id: 'general', name: '综合占问' });
+  const catLabel = resolvedCategory.name;
+  const primaryRoleLabel = customPrimaryYongshen === '应爻' || (!customPrimaryYongshen && (subjectRole === 'other' || cat?.primaryYongshen === '应爻'))
+    ? `应爻(${primaryLiuqin})`
+    : (customPrimaryYongshen === '世爻' || useShiAsPrimary ? `世爻(${primaryLiuqin})` : primaryLiuqin);
   const summaryParts = [
-    `【${catLabel}】本卦《${benHex.fullName}》${bianHex ? `之《${bianHex.fullName}》` : '（六静卦）'}，属${benHex.palace}宫（${benHex.palaceElement}·${benHex.palaceRank}），主用神取「${primaryLiuqin}」${yongshenFromFushen ? `（伏藏于第${primaryLine.position}爻下）` : `（第${primaryLine.position}爻${primaryLine.ganzhi}${primaryLine.element}）`}。`,
+    `【${catLabel}】本卦《${benHex.fullName}》${bianHex ? `之《${bianHex.fullName}》` : '（六静卦）'}，属${benHex.palace}宫（${benHex.palaceElement}·${benHex.palaceRank}），主用神取「${primaryRoleLabel}」${yongshenFromFushen ? `（伏藏于第${primaryLine.position}爻下）` : `（第${primaryLine.position}爻${primaryLine.ganzhi}${primaryLine.element}）`}。`,
     favorableFactors[0] ? `主要有利处：${favorableFactors[0]}。` : '盘面显性生扶助力有限，宜借时运与稳健蓄势。',
     riskFactors[0] ? `关键症结在：${riskFactors[0]}。` : '全卦无明显回头克破与强忌直冲，格局相对平稳。',
     yingqiCandidates[0] ? `核心应期线索可优先留意「${yingqiCandidates[0].branch}」对应之年月日时（${yingqiCandidates[0].timingRule}${lw.yingqiBias !== 'balanced' ? `；${lw.yingqiBias === 'near_term' ? '近期快应口径' : '保守周期口径'}` : ''}）。` : ''
@@ -708,12 +1012,16 @@ function buildLiuyaoDiagnosis(ctx) {
         : '【文化研习与理性边界】本断卦严格按《增删卜易》《卜筮正宗》逻辑推导，仅供传统易学研习与多视角思考，重大现实决策请结合客观事实独立判断。';
 
   return {
-    category: cat ? { id: cat.id, name: cat.name } : { id: 'general', name: '综合占问' },
+    category: resolvedCategory,
     yongshen: {
       primaryRole: primaryLiuqin,
       fromFushen: yongshenFromFushen,
       primaryPosition: primaryLine.position,
       candidatePositions: yongshenLines.map((l) => l.position),
+      subjectRole,
+      autoDetectedProxy,
+      illnessDuration,
+      customPrimaryYongshen,
       yuanshen: { liuqin: yuanshenLiuqin, positions: yuanshenLines.map((l) => l.position) },
       jishen: { liuqin: jishenLiuqin, positions: jishenLines.map((l) => l.position) },
       choushen: { liuqin: choushenLiuqin, positions: choushenLines.map((l) => l.position) },
@@ -744,9 +1052,10 @@ function buildLiuyaoDiagnosis(ctx) {
  * @param {object} calendarInfo buildCalendarInfo() 输出的历法对象
  * @param {string} [categoryId='general'] 占问类别 ID（对应 yongshen-categories.json）
  * @param {object} [strategyConfig=null] 可选策略配置对象（调控解卦权重、应期倾向与历史准则）
+ * @param {object} [extraOptions={}] 可选占问语境（question, subjectRole, illnessDuration）
  * @returns {object} 完整六爻纳甲盘面、规则事实、神煞与分类诊断报告
  */
-export function analyzeLiuyao(lineValues, calendarInfo, categoryId = 'general', strategyConfig = null) {
+export function analyzeLiuyao(lineValues, calendarInfo, categoryId = 'general', strategyConfig = null, extraOptions = {}) {
   const benBinary = lineValues.map((v) => LINE_META[v].bit).join('');
   const bianBinary = lineValues.map((v) => LINE_META[v].changedBit).join('');
   const movingPositions = [];
@@ -868,23 +1177,28 @@ export function analyzeLiuyao(lineValues, calendarInfo, categoryId = 'general', 
     };
   });
 
-  // 第二轮：结合动爻生扶，精确判定每爻的暗动 vs 日破、旬空真假、伏神出伏条件与规则徽章
-  const movingElements = new Set(lines.filter((l) => l.isMoving).map((l) => l.element));
+  // 第二轮：分两子轮精确判定暗动/日破、动爻生扶（排除本爻自身与已失效动爻）、旬空真假、伏神出伏条件与规则徽章
+  const isEffectiveMover = (l) => (
+    l.isMoving
+    && !l.isYuepo
+    && !l.relations?.huitouke
+    && !l.relations?.huatui
+    && !l.relations?.huapo
+  );
 
   for (const line of lines) {
-    const supportedByMoving = [...movingElements].some(
-      (el) => el === line.element || GENERATES[el] === line.element
+    const otherEffectiveMovingSupport = lines.some(
+      (other) => other.position !== line.position
+        && isEffectiveMover(other)
+        && (other.element === line.element || GENERATES[other.element] === line.element)
     );
-    const supportedByDay = line.isLinRi || line.dayRelation === '日生' || line.dayRelation === '日扶';
     const supportedByMonth = line.isLinYue || line.monthStrength === '旺' || line.monthStrength === '相' || line.hasResidualQi;
 
-    line.isStrong = (supportedByMonth || supportedByDay || supportedByMoving) && !line.isYuepo;
-
-    // 严格区分：静爻日冲（旺相/余气/得生扶=暗动，休囚死绝无扶=日破）与动爻日冲（动爻不言散）
+    // 严格区分：静爻日冲（旺相/余气/得他爻有效动扶=暗动，休囚死绝无扶=日破）与动爻日冲（动爻不言散）
     if (line.isRichong) {
       if (line.isMoving) {
         line.dayChongNote = '日冲动爻（动爻不言散，旺相冲之愈速）';
-      } else if (supportedByMonth || supportedByMoving) {
+      } else if (supportedByMonth || otherEffectiveMovingSupport) {
         line.isAndong = true;
         line.dayChongNote = line.isXunkong ? '冲空则实·暗动' : '旺相日冲·暗动';
       } else {
@@ -893,6 +1207,18 @@ export function analyzeLiuyao(lineValues, calendarInfo, categoryId = 'general', 
         line.dayChongNote = line.isXunkong ? '休囚空遭冲·日破冲散' : '休囚日冲·日破';
       }
     }
+  }
+
+  for (const line of lines) {
+    const supportedByMoving = lines.some(
+      (other) => other.position !== line.position
+        && (isEffectiveMover(other) || other.isAndong)
+        && (other.element === line.element || GENERATES[other.element] === line.element)
+    );
+    const supportedByDay = line.isLinRi || line.dayRelation === '日生' || line.dayRelation === '日扶';
+    const supportedByMonth = line.isLinYue || line.monthStrength === '旺' || line.monthStrength === '相' || line.hasResidualQi;
+
+    line.isStrong = (supportedByMonth || supportedByDay || supportedByMoving) && !line.isYuepo && !line.isRipo;
 
     // 旬空真假判定
     if (line.isXunkong) {
@@ -1040,7 +1366,8 @@ export function analyzeLiuyao(lineValues, calendarInfo, categoryId = 'general', 
     sanhe,
     hexPatterns,
     shensha,
-    strategyConfig
+    strategyConfig,
+    extraOptions
   });
 
   return {

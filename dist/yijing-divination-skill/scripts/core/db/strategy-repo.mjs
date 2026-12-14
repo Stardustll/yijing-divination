@@ -3,6 +3,7 @@ import { DEFAULT_STRATEGY_CONFIG } from '../ai/strategy-schema.mjs';
 import {
   aggregateVerificationRows,
   DEFAULT_OWNER,
+  enrichVerifiedCasesWithSnapshots,
   escapeSqlLike,
   formatOptimizationRow,
   formatStrategyRow,
@@ -565,6 +566,7 @@ export function createStrategyRepo({ sqlite, runInTransaction, nextTimestamp }) 
     `).all(...params);
 
     const agg = aggregateVerificationRows(rows, { includeOwner: true, caseLimit: 200 });
+    enrichVerifiedCasesWithSnapshots(sqlite, agg.recentVerifiedCases);
     return {
       ...agg,
       verifiedCases: agg.recentVerifiedCases,

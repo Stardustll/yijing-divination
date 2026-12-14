@@ -777,3 +777,104 @@ export function buildCalendarInfo(options = {}) {
     isOverride
   };
 }
+
+/**
+ * 基于起卦排盘历法对象生成确定性的「未来公历日—日干支」与「未来节气月—月建干支」应期对照表，
+ * 供解卦与 AI 推演直接查表定位应期公历日期，严防大模型自行心算公历干支日期产生幻觉。
+ *
+ * @param {object} calendarInfo buildCalendarInfo() 输出的历法对象
+ * @param {object} [options] 生成窗口参数
+ * @param {number} [options.days=12] 生成连续干支天数（默认 12 天覆盖完整十二地支循环）
+ * @param {number} [options.months=12] 生成连续节气月数（默认 12 个节气月覆盖全年）
+ * @returns {{ baseDate: string, upcomingDays: Array<{ offsetDays: number, date: string, ganzhi: string, branch: string }>, upcomingMonths: Array<{ offsetMonths: number, jieName: string, monthGanZhi: string, branch: string, startDate: string, endDate: string }> } | null} 应期对照锚点表（古例覆盖无公历时返回 null）
+ */
+export function buildTimingCalendarAnchors(calendarInfo, { days = 12, months = 12 } = {}) {
+  if (!calendarInfo || calendarInfo.isOverride || !Number.isFinite(calendarInfo.utcMs)) {
+    return null;
+  }
+  const eff = calendarInfo.effectiveTime || calendarInfo.civilTime;
+  const dayJdn = calendarInfo.pillars?.day?.jdn;
+  if (!eff || !Number.isInteger(dayJdn)) return null;
+
+  const pad = (n) => String(n).padStart(2, '0');
+  const fmtYmd = (parts) => `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`;
+  const effJdn = gregorianToJdn(eff.year, eff.month, eff.day);
+  const startDayUtcMs = Date.UTC(eff.year, eff.month - 1, eff.day) + (dayJdn - effJdn) * MS_PER_DAY;
+
+  const dayCount = Math.max(1, Math.min(60, Number(days) || 12));
+  const upcomingDays = [];
+  for (let offset = 0; offset < dayCount; offset++) {
+    const dt = new Date(startDayUtcMs + offset * MS_PER_DAY);
+    const date = `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+    const cycle = GANZHI_RULES.sexagenaryCycle[((dayJdn + offset + 49) % 60 + 60) % 60];
+    upcomingDays.push({
+      offsetDays: offset,
+      date,
+      ganzhi: cycle.ganzhi,
+      branch: cycle.branch
+    });
+  }
+
+  const offsetMinutes = Number.isFinite(calendarInfo.utcOffsetMinutes) ? calendarInfo.utcOffsetMinutes : 480;
+  const baseYear = calendarInfo.civilTime?.year ?? eff.year;
+  const termSets = new Map();
+  const monthBounds = [];
+  for (const y of [baseYear - 1, baseYear, baseYear + 1, baseYear + 2]) {
+    const list = getSolarTermsOfYear(y);
+    termSets.set(y, list);
+    for (const t of list) {
+      if (t.isMonthBoundary) monthBounds.push(t);
+    }
+  }
+
+  let currIdx = 0;
+  for (let i = 0; i < monthBounds.length; i++) {
+    if (monthBounds[i].utcMs <= calendarInfo.utcMs) currIdx = i;
+    else break;
+  }
+
+  const monthCount = Math.max(1, Math.min(24, Number(months) || 12));
+  const upcomingMonths = [];
+  for (let m = 0; m < monthCount && currIdx + m < monthBounds.length; m++) {
+    const jie = monthBounds[currIdx + m];
+    const nextJie = monthBounds[currIdx + m + 1];
+    const startParts = formatOffsetDate(jie.utcMs, offsetMinutes);
+    const endParts = nextJie ? formatOffsetDate(nextJie.utcMs - MS_PER_DAY, offsetMinutes) : null;
+    const yearTerms = termSets.get(startParts.year) || getSolarTermsOfYear(startParts.year);
+    const lichun = yearTerms.find((t) => t.name === '立春');
+    const gzYear = lichun && jie.utcMs < lichun.utcMs ? startParts.year - 1 : startParts.year;
+    const yearStemIdx = ((gzYear - 4) % 10 + 10) % 10;
+    const monthOffset = jie.monthOrder - 1;
+    const monthStemIdx = ((((yearStemIdx % 5) * 2 + 2) % 10) + monthOffset) % 10;
+    const monthBranchIdx = (2 + monthOffset) % 12;
+
+    upcomingMonths.push({
+      offsetMonths: m,
+      jieName: jie.name,
+      monthGanZhi: `${STEMS[monthStemIdx]}${BRANCHES[monthBranchIdx]}`,
+      branch: BRANCHES[monthBranchIdx],
+      startDate: fmtYmd(startParts),
+      endDate: endParts ? fmtYmd(endParts) : ''
+    });
+  }
+
+  return {
+    baseDate: upcomingDays[0]?.date || fmtYmd(eff),
+    upcomingDays,
+    upcomingMonths
+  };
+}
+
+/**
+ * 将候选应期地支匹配到确定性公历—干支应期锚点表，返回最近的对应日与节气月窗口。
+ *
+ * @param {string} branch 地支（子~亥）
+ * @param {object|null} anchors buildTimingCalendarAnchors() 返回的锚点对象
+ * @returns {{ branch: string, nextDay: object|null, nextMonth: object|null } | null} 匹配结果
+ */
+export function matchYingqiToAnchors(branch, anchors) {
+  if (!branch || !anchors) return null;
+  const nextDay = anchors.upcomingDays?.find((d) => d.branch === branch) || null;
+  const nextMonth = anchors.upcomingMonths?.find((m) => m.branch === branch) || null;
+  return { branch, nextDay, nextMonth };
+}

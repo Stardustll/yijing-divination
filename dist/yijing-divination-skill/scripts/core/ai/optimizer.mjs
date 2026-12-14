@@ -90,7 +90,14 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
   const pessimisticCharts = collectBy((c) => c.feedbackTags?.includes('过于悲观'));
   const mismatchCharts = collectBy((c) => c.feedbackTags?.includes('流派不合'));
 
-  const isSignificant = (arr) => arr.length >= 2 || (verifiedCases.length <= 3 && arr.length >= 1);
+  const totalCases = verifiedCases.length;
+  const isSignificant = (arr) => (arr.length >= 2 && (totalCases === 0 || arr.length / totalCases >= 0.2))
+    || (totalCases <= 2 && arr.length >= 1 && (arr.length === totalCases || verifiedCases.some((c) => arr.includes(c.chartId) && c.outcome === 'inaccurate')));
+  const adaptStep = (arr, lowStep, highStep) => {
+    const ratio = totalCases > 0 ? arr.length / totalCases : 0;
+    if (arr.length < 2) return round2(lowStep * 0.5);
+    return ratio >= 0.5 ? highStep : lowStep;
+  };
 
   // 1. 应期偏早 / 偏晚校准
   if (lateCharts.length > earlyCharts.length && isSignificant(lateCharts)) {
@@ -119,8 +126,10 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
 
   // 2. 忽视空破校准
   if (isSignificant(kongpoCharts)) {
-    patch.liuyaoWeights.xunkongPenalty = Math.min(2.0, round2(curLy.xunkongPenalty + 0.25));
-    patch.liuyaoWeights.yuepoPenalty = Math.min(2.0, round2(curLy.yuepoPenalty + 0.2));
+    const kStep = adaptStep(kongpoCharts, 0.16, 0.25);
+    const pStep = adaptStep(kongpoCharts, 0.14, 0.2);
+    patch.liuyaoWeights.xunkongPenalty = Math.min(2.0, round2(curLy.xunkongPenalty + kStep));
+    patch.liuyaoWeights.yuepoPenalty = Math.min(2.0, round2(curLy.yuepoPenalty + pStep));
     emphasisSet.add('旬空真假与月破折损核验');
     upsertGuideline(
       'stat-kongpo',
@@ -134,7 +143,8 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
 
   // 3. 忽视进退神校准
   if (isSignificant(jintuiCharts)) {
-    patch.liuyaoWeights.movingLineWeight = Math.min(2.2, round2(curLy.movingLineWeight + 0.2));
+    const mStep = adaptStep(jintuiCharts, 0.15, 0.2);
+    patch.liuyaoWeights.movingLineWeight = Math.min(2.2, round2(curLy.movingLineWeight + mStep));
     emphasisSet.add('化进神/化退神与回头生克辨析');
     upsertGuideline(
       'stat-jintui',
@@ -162,7 +172,8 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
 
   // 5. 用神偏差校准
   if (isSignificant(yongshenCharts)) {
-    patch.liuyaoWeights.shiYingWeight = Math.min(2.0, round2(curLy.shiYingWeight + 0.2));
+    const sStep = adaptStep(yongshenCharts, 0.15, 0.2);
+    patch.liuyaoWeights.shiYingWeight = Math.min(2.0, round2(curLy.shiYingWeight + sStep));
     patch.castingStrategy.requireQuestionClarification = true;
     emphasisSet.add('主用神与世应双重核验');
     upsertGuideline(
@@ -175,7 +186,7 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
     rationaleParts.push(`针对 ${yongshenCharts.length} 例「用神偏差」反馈，提升 shiYingWeight 至 ${patch.liuyaoWeights.shiYingWeight}`);
   }
 
-  // 6. 断语含糊 / 过于乐观 / 过于悲观
+  // 6. 断语含糊 / 过于乐观 / 过于悲观（互相对冲仲裁）
   if (isSignificant(vagueCharts)) {
     patch.aiReadingStyle.directness = 'decisive';
     emphasisSet.add('首段明确定性结论与边界条件');
@@ -188,7 +199,7 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
     targetedIssues.push(`高频反馈「断语含糊」（${vagueCharts.length} 例），切换断语风格为 decisive`);
     rationaleParts.push(`针对 ${vagueCharts.length} 例「断语含糊」反馈，设定 aiReadingStyle.directness = decisive`);
   }
-  if (isSignificant(optimisticCharts)) {
+  if (optimisticCharts.length > pessimisticCharts.length && isSignificant(optimisticCharts)) {
     if (!patch.aiReadingStyle.directness) {
       patch.aiReadingStyle.directness = 'cautious';
     }
@@ -201,7 +212,7 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
     );
     targetedIssues.push(`高频反馈「过于乐观」（${optimisticCharts.length} 例），强化风险揭示约束`);
     rationaleParts.push(`针对 ${optimisticCharts.length} 例「过于乐观」反馈，强化不利爻象风险提示`);
-  } else if (isSignificant(pessimisticCharts)) {
+  } else if (pessimisticCharts.length > optimisticCharts.length && isSignificant(pessimisticCharts)) {
     if (!patch.aiReadingStyle.directness) {
       patch.aiReadingStyle.directness = 'balanced';
     }
@@ -267,6 +278,24 @@ export function computeStatisticalProposal(currentStrategy, analytics, verifiedC
       mismatchCharts
     );
     targetedIssues.push(`出现「流派不合」反馈（${mismatchCharts.length} 例），强化起卦前流派适配提示`);
+  }
+
+  // 9. 高准确率下的偏离权重温和回正（防多轮迭代单向锁定天花板）
+  if ((analytics.verifiedCount || 0) >= 4 && (analytics.accuracyRate || 0) >= 0.75) {
+    const revertChecks = [
+      ['xunkongPenalty', 1.25, 1.0, kongpoCharts.length === 0, '旬空警示权重'],
+      ['yuepoPenalty', 1.25, 1.0, kongpoCharts.length === 0, '月破折损权重'],
+      ['movingLineWeight', 1.5, 1.2, jintuiCharts.length === 0, '动变权重'],
+      ['shiYingWeight', 1.25, 1.0, yongshenCharts.length === 0, '世应权重']
+    ];
+    for (const [key, thresh, floorVal, noNegFeed, label] of revertChecks) {
+      if (noNegFeed && Number(curLy[key]) > thresh && patch.liuyaoWeights[key] === undefined) {
+        const nextVal = Math.max(floorVal, round2(Number(curLy[key]) - 0.1));
+        patch.liuyaoWeights[key] = nextVal;
+        targetedIssues.push(`近期准确率 ${Math.round((analytics.accuracyRate || 0) * 100)}% 且无对应偏差反馈，温和回调「${label}」至 ${nextVal}`);
+        rationaleParts.push(`高准确率下对偏高权重 ${key} 做防漂移回正（${curLy[key]} → ${nextVal}）`);
+      }
+    }
   }
 
   // 若仅有偏差案例但无上述特定标签，仍给出深度引证与复盘校准建议
@@ -392,14 +421,14 @@ async function buildDualEngineProposal(aiConfig, currentStrategy, analytics, ver
 
   if (canUseAi) {
     const systemPrompt = [
-      '你是严谨的易学排盘与解卦系统策略优化架构师。请依据真实历史验卦统计、具体偏差案例与用户反馈，提出针对性的、温和可解释的策略参数调优方案。',
+      '你是严谨的易学排盘与解卦系统策略优化架构师。请依据真实历史验卦统计、每个案例的排盘诊断摘要（diagnosisSummary）、当时 AI 原断语摘录（lastAiReadingExcerpt）与实际应验反馈，归纳偏差根因并提出温和可解释的策略参数调优方案。',
       '',
       '【绝对不可篡改铁律（严禁在 proposedPatch 中触碰）】',
       ...IMMUTABLE_LAWS.map((law, i) => `${i + 1}. ${law}`),
       '',
       '【输出格式要求（严格单 JSON 对象，禁止输出多余解释）】',
       '{',
-      '  "diagnosisMarkdown": "Markdown 格式中文深度诊断报告（指出具体偏差模式、引用真实 chartId）",',
+      '  "diagnosisMarkdown": "Markdown 格式中文深度诊断报告（指出具体偏差模式、对照原断语与实际反馈，引用真实 chartId）",',
       '  "proposedPatch": { "castingStrategy?": {}, "liuyaoWeights?": {}, "meihuaWeights?": {}, "zhouyiStrategy?": {}, "aiReadingStyle?": {} },',
       '  "changeSummary": "一句话概括本次优化核心改动",',
       '  "rationale": "核心数据与古籍理法依据",',
@@ -439,7 +468,9 @@ async function buildDualEngineProposal(aiConfig, currentStrategy, analytics, ver
         timingMatch: c.timingMatch,
         feedbackTags: c.feedbackTags,
         actualEvent: c.actualEvent,
-        userNotes: c.userNotes
+        userNotes: c.userNotes,
+        diagnosisSummary: c.diagnosisSummary || undefined,
+        lastAiReadingExcerpt: c.lastAiReadingExcerpt || undefined
       })),
       statisticalSignalsReference: statProposal.targetedIssues,
       userFocusNote: String(focusNote || '').trim() || null

@@ -1,6 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { buildCalendarInfo, getEquationOfTime, getSolarTermsOfYear, solarToLunar } from './calendar.mjs';
+import {
+  buildCalendarInfo,
+  buildTimingCalendarAnchors,
+  getEquationOfTime,
+  getSolarTermsOfYear,
+  matchYingqiToAnchors,
+  solarToLunar
+} from './calendar.mjs';
 import {
   LINE_META,
   castCoins,
@@ -300,6 +307,24 @@ function buildAiPrompt(chart, strategyConfig = DEFAULT_STRATEGY_CONFIG) {
     .map((e, i) => `  ${i + 1}. ${e.title}：${e.detail}（出处：${e.source}）`)
     .join('\n');
 
+  const anchors = buildTimingCalendarAnchors(chart.calendar);
+  const anchorLines = [];
+  if (anchors) {
+    anchorLines.push(
+      '',
+      '【确定性公历—干支应期对照表（禁止自行推算公历日期）】',
+      `- 未来 12 日干支：${anchors.upcomingDays.map((d) => `${d.date}=${d.ganzhi}`).join(' ｜ ')}`,
+      `- 未来节气月建：${anchors.upcomingMonths.slice(0, 6).map((m) => `${m.monthGanZhi}月(${m.jieName}:${m.startDate}~${m.endDate})`).join(' ｜ ')}`
+    );
+    if (chart.mode === 'liuyao' && diagnosis.yingqiCandidates?.length) {
+      const mapped = diagnosis.yingqiCandidates.slice(0, 5).map((y) => {
+        const hit = matchYingqiToAnchors(y.branch, anchors);
+        return `${y.branch}（${y.timingRule}）→ 最近日:${hit?.nextDay ? `${hit.nextDay.date}[${hit.nextDay.ganzhi}]` : '后延'} / 对应月:${hit?.nextMonth ? `${hit.nextMonth.monthGanZhi}(${hit.nextMonth.startDate}~${hit.nextMonth.endDate})` : '待定'}`;
+      });
+      anchorLines.push(`- 候选应期地支直查：${mapped.join('；')}`);
+    }
+  }
+
   return [
     '你是一位精通中国传统易学文献的严谨易学研究者，请基于下方【已由确定性天文与排盘引擎精确算定、不可更改】的真实卦盘事实，为用户做深度、坦诚、有据可查的解卦分析。',
     '',
@@ -317,6 +342,7 @@ function buildAiPrompt(chart, strategyConfig = DEFAULT_STRATEGY_CONFIG) {
     '',
     '【引擎展开之核心证据链】',
     evidenceText,
+    ...anchorLines,
     '',
     '【相关《周易》原典核验】',
     `本卦《${chart.hexagrams.ben.fullName}》卦辞：${chart.hexagrams.ben.guaci}`,
@@ -326,6 +352,34 @@ function buildAiPrompt(chart, strategyConfig = DEFAULT_STRATEGY_CONFIG) {
     '',
     '请按以下五段输出完整解读：① 卦象总览与定性主线；② 逐层理法推演（附盘面证据与古籍依据）；③ 风险点与破局抓手；④ 应期时间窗口与观察信号；⑤ 现实理性建议与边界提示。'
   ].filter((line) => line !== undefined).join('\n');
+}
+
+const CATEGORY_INFER_RULES = [
+  ['lawsuit', /(官司|诉讼|词讼|起诉|仲裁|法院|判决|法律纠纷|官非)/],
+  ['missing', /(失物|丢了|丢失|遗失|找回|寻人|走失|逃仆|行人归期|失窃|被盗)/],
+  ['health', /(占病|看病|生病|健康|疾病|住院|手术|康复|吃药|医药|体检|近病|久病|发烧|病情)/],
+  ['exam', /(考试|高考|中考|考研|考公|笔试|面试|考核|考证|录取|升学|复试|职称|学业|金榜)/],
+  ['house', /(买房|置业|租房|房产|房屋|家宅|搬家|迁居|装修|阳宅|看房|卖房)/],
+  ['travel', /(出行|出差|旅游|出国|远行|交通|航班|自驾)/],
+  ['wealth', /(求财|财运|赚钱|发财|收益|盈利|生意|投资|理财|股票|基金|经商|借贷|欠款|回款|涨薪|加薪|合作求财)/],
+  ['career', /(事业|求职|找工作|升职|升迁|跳槽|仕途|官运|工作变动|提拔|入职)/],
+  ['marriage_male', /(男占.*(婚|恋|缘|复合|桃花)|娶妻|找女友|女朋友|老婆|妻子.*感情)/],
+  ['marriage_female', /(女占.*(婚|恋|缘|复合|桃花)|嫁人|找男友|男朋友|老公|丈夫.*感情)/]
+];
+
+/**
+ * 在用户未显式指定占问分类时，从自然语言占问文本中辅助识别精确分类 ID（未匹配则保持 general）。
+ *
+ * @param {string} question 占问描述文本
+ * @returns {string} 推断出的分类 ID
+ */
+export function inferCategoryFromQuestion(question) {
+  const q = String(question || '').trim();
+  if (!q) return 'general';
+  for (const [catId, re] of CATEGORY_INFER_RULES) {
+    if (re.test(q)) return catId;
+  }
+  return 'general';
 }
 
 /**
@@ -340,9 +394,14 @@ export function divine(options = {}) {
   const strategyConfig = strategyProfile.config;
   const castStrat = strategyConfig.castingStrategy;
 
-  const categoryId = options.category && CATEGORY_MAP.has(options.category) ? options.category : 'general';
+  const explicitCategory = typeof options.category === 'string' ? options.category.trim() : '';
+  const inferredCategory = !explicitCategory ? inferCategoryFromQuestion(options.question) : 'general';
+  const categoryId = explicitCategory
+    ? (CATEGORY_MAP.has(explicitCategory) ? explicitCategory : 'general')
+    : inferredCategory;
+  const autoInferred = !explicitCategory && categoryId !== 'general';
   const categoryObj = CATEGORY_MAP.has(categoryId)
-    ? { id: categoryId, name: CATEGORY_MAP.get(categoryId).name }
+    ? { id: categoryId, name: CATEGORY_MAP.get(categoryId).name, ...(autoInferred ? { autoInferred: true } : {}) }
     : { id: 'general', name: '综合占问' };
 
   const validModes = ['liuyao', 'meihua', 'zhouyi'];
@@ -393,7 +452,13 @@ export function divine(options = {}) {
   const zongHex = HEX_BY_BINARY.get([...benBinary].reverse().join(''));
 
   // 严格流派隔离：仅激活当前所选流派的独立引擎，其余为 null
-  const liuyao = mode === 'liuyao' ? analyzeLiuyao(lineValues, calendar, categoryId, strategyConfig) : null;
+  const liuyao = mode === 'liuyao'
+    ? analyzeLiuyao(lineValues, calendar, categoryId, strategyConfig, {
+      question: options.question,
+      subjectRole: options.subjectRole,
+      illnessDuration: options.illnessDuration
+    })
+    : null;
   const meihua = mode === 'meihua' ? analyzeMeihua(lineValues, calendar, { externalOmen: options.externalOmen, strategyConfig }) : null;
   const zhouyi = mode === 'zhouyi' ? analyzeZhouyi(lineValues, strategyConfig) : null;
 

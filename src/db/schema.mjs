@@ -45,7 +45,16 @@ export const LEGACY_STATUS_MAP = {
 
 export const VALID_OUTCOMES = new Set(['pending', 'accurate', 'partial', 'inaccurate']);
 export const VALID_TIMING = new Set(['early', 'exact', 'late', 'missed', 'na']);
-export const POSITIVE_ONLY_TAGS = new Set(['用神准确', '应期准确', '细节精准']);
+export const POSITIVE_ONLY_TAGS = new Set([
+  '用神准确',
+  '应期准确',
+  '细节精准',
+  '体用准确',
+  '外应吻合',
+  '类象精准',
+  '象辞切事',
+  '时位精准'
+]);
 export const VALID_REASONING_EFFORTS = new Set(['auto', 'off', 'low', 'medium', 'high', 'max']);
 
 /**
@@ -632,6 +641,71 @@ export function aggregateVerificationRows(rows, { includeOwner = false, caseLimi
     distinctUserIds: [...distinctUsers],
     suggestOptimize: recentVerifiedCases.length >= 2 && hasImprovementSignal
   };
+}
+
+/**
+ * 为已进入验卦统计的案例批量补齐精简排盘诊断摘要与最近一次 AI 原断语摘录（用于优化器深度复盘与案例匹配）。
+ *
+ * @param {import('node:sqlite').DatabaseSync} sqlite SQLite 连接实例
+ * @param {Array<object>} cases recentVerifiedCases 数组（原地补齐）
+ * @returns {Array<object>} 补齐后的案例数组
+ */
+export function enrichVerifiedCasesWithSnapshots(sqlite, cases) {
+  if (!Array.isArray(cases) || cases.length === 0) return cases;
+  const chartIds = [...new Set(cases.map((c) => c.chartId).filter(Boolean))];
+  if (chartIds.length === 0) return cases;
+
+  const placeholders = chartIds.map(() => '?').join(',');
+  const chartRows = sqlite.prepare(`
+    SELECT owner_id, chart_id, chart_json
+    FROM readings
+    WHERE chart_id IN (${placeholders}) AND deleted_at IS NULL
+  `).all(...chartIds);
+
+  const diagMap = new Map();
+  for (const r of chartRows) {
+    let summary = '';
+    if (r.chart_json) {
+      try {
+        const parsed = JSON.parse(r.chart_json);
+        const diag = parsed?.[parsed.mode]?.diagnosis;
+        if (diag) {
+          const evSnippets = (diag.evidenceChain || []).slice(0, 2).map((e) => e.title).filter(Boolean).join('；');
+          const raw = `${diag.trend ? `[${diag.trend}] ` : ''}${diag.summary || ''}${evSnippets ? `（要点：${evSnippets}）` : ''}`;
+          summary = raw.slice(0, 220);
+        }
+      } catch {
+        summary = '';
+      }
+    }
+    if (summary) {
+      diagMap.set(`${r.owner_id}:${r.chart_id}`, summary);
+      if (!diagMap.has(r.chart_id)) diagMap.set(r.chart_id, summary);
+    }
+  }
+
+  const aiRows = sqlite.prepare(`
+    SELECT owner_id, chart_id, content
+    FROM ai_interpretations
+    WHERE chart_id IN (${placeholders}) AND role = 'assistant'
+    ORDER BY created_at DESC, id DESC
+  `).all(...chartIds);
+
+  const aiMap = new Map();
+  for (const r of aiRows) {
+    const clean = String(r.content || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!clean) continue;
+    const okKey = `${r.owner_id}:${r.chart_id}`;
+    if (!aiMap.has(okKey)) aiMap.set(okKey, clean);
+    if (!aiMap.has(r.chart_id)) aiMap.set(r.chart_id, clean);
+  }
+
+  for (const item of cases) {
+    const okKey = `${item.ownerId || DEFAULT_OWNER}:${item.chartId}`;
+    item.diagnosisSummary = diagMap.get(okKey) || diagMap.get(item.chartId) || '';
+    item.lastAiReadingExcerpt = aiMap.get(okKey) || aiMap.get(item.chartId) || '';
+  }
+  return cases;
 }
 
 /**

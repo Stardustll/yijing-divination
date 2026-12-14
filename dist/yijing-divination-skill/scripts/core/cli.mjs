@@ -111,6 +111,8 @@ function printHelp() {
   --method <coins|dayan|time|numbers|text|manual>  起卦方式
   -q, --question <文本>                 占问事项（建议一事一问）
   --category <id>                       占问类别（wealth/career/marriage_male/marriage_female/exam/health/travel/missing/lawsuit/house/general）
+  --subject <self|parent|spouse_wife|spouse_husband|child|sibling|other>  六爻代占对象（默认自占，未指定时自动从问事识别亲属代占）
+  --illness <acute|chronic>             占病近久标注（近病 acute / 久病 chronic）
   --datetime <ISO或YYYY-MM-DD HH:mm:ss> 起卦时间（默认当前东八区时间）
   --longitude <经度>                    起卦地东经（如 104.07 成都）
   --true-solar / --no-true-solar        开启或关闭真太阳时校正
@@ -761,6 +763,8 @@ export async function main(argv = process.argv.slice(2)) {
       method: args.method,
       question: args.question,
       category: args.category,
+      subjectRole: args.subject,
+      illnessDuration: args.illness,
       datetime: args.datetime,
       longitude: args.longitude !== undefined ? Number(args.longitude) : undefined,
       useTrueSolarTime: args.useTrueSolarTime,

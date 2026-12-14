@@ -635,6 +635,71 @@ export function aggregateVerificationRows(rows, { includeOwner = false, caseLimi
 }
 
 /**
+ * 为已进入验卦统计的案例批量补齐精简排盘诊断摘要与最近一次 AI 原断语摘录（用于优化器深度复盘与案例匹配）。
+ *
+ * @param {import('node:sqlite').DatabaseSync} sqlite SQLite 连接实例
+ * @param {Array<object>} cases recentVerifiedCases 数组（原地补齐）
+ * @returns {Array<object>} 补齐后的案例数组
+ */
+export function enrichVerifiedCasesWithSnapshots(sqlite, cases) {
+  if (!Array.isArray(cases) || cases.length === 0) return cases;
+  const chartIds = [...new Set(cases.map((c) => c.chartId).filter(Boolean))];
+  if (chartIds.length === 0) return cases;
+
+  const placeholders = chartIds.map(() => '?').join(',');
+  const chartRows = sqlite.prepare(`
+    SELECT owner_id, chart_id, chart_json
+    FROM readings
+    WHERE chart_id IN (${placeholders}) AND deleted_at IS NULL
+  `).all(...chartIds);
+
+  const diagMap = new Map();
+  for (const r of chartRows) {
+    let summary = '';
+    if (r.chart_json) {
+      try {
+        const parsed = JSON.parse(r.chart_json);
+        const diag = parsed?.[parsed.mode]?.diagnosis;
+        if (diag) {
+          const evSnippets = (diag.evidenceChain || []).slice(0, 2).map((e) => e.title).filter(Boolean).join('；');
+          const raw = `${diag.trend ? `[${diag.trend}] ` : ''}${diag.summary || ''}${evSnippets ? `（要点：${evSnippets}）` : ''}`;
+          summary = raw.slice(0, 220);
+        }
+      } catch {
+        summary = '';
+      }
+    }
+    if (summary) {
+      diagMap.set(`${r.owner_id}:${r.chart_id}`, summary);
+      if (!diagMap.has(r.chart_id)) diagMap.set(r.chart_id, summary);
+    }
+  }
+
+  const aiRows = sqlite.prepare(`
+    SELECT owner_id, chart_id, content
+    FROM ai_interpretations
+    WHERE chart_id IN (${placeholders}) AND role = 'assistant'
+    ORDER BY created_at DESC, id DESC
+  `).all(...chartIds);
+
+  const aiMap = new Map();
+  for (const r of aiRows) {
+    const clean = String(r.content || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!clean) continue;
+    const okKey = `${r.owner_id}:${r.chart_id}`;
+    if (!aiMap.has(okKey)) aiMap.set(okKey, clean);
+    if (!aiMap.has(r.chart_id)) aiMap.set(r.chart_id, clean);
+  }
+
+  for (const item of cases) {
+    const okKey = `${item.ownerId || DEFAULT_OWNER}:${item.chartId}`;
+    item.diagnosisSummary = diagMap.get(okKey) || diagMap.get(item.chartId) || '';
+    item.lastAiReadingExcerpt = aiMap.get(okKey) || aiMap.get(item.chartId) || '';
+  }
+  return cases;
+}
+
+/**
  * 将数据库 ai_configs 表行映射为对外标准 AI 服务配置对象（默认对 API Key 脱敏，读明文时自动调用静态加密解密）。
  *
  * @param {object|undefined} row SQLite 查询行
