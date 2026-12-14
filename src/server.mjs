@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { castSingleStep } from './core/casting.mjs';
 import { divine, exportChartHtml, getHexagramDetail, getMeta } from './core/divine.mjs';
 import { createDatabase, getDefaultDbPath } from './db/database.mjs';
+import { sanitizeSecretText } from './db/schema.mjs';
 import {
   getClientServerDatabasePath,
   getClientServerSettingsPath,
@@ -16,11 +17,14 @@ import {
 } from './server/client-server-settings.mjs';
 import {
   buildSessionCookie,
+  DUMMY_PASSWORD_HASH,
   extractAuthToken,
   generateSessionToken,
   hashPassword,
   hashToken,
+  validateEmail,
   validatePasswordStrength,
+  validateUsername,
   verifyPassword
 } from './auth/auth.mjs';
 import {
@@ -222,6 +226,31 @@ function buildCorsHeaders(req, corsWhitelist = []) {
 }
 
 /**
+ * 校验请求是否来自本机回环地址且同源（防跨站或同机恶意网页调用桌面本地高权限接口）。
+ *
+ * @param {import('node:http').IncomingMessage} req HTTP 请求对象
+ * @param {{ allowTrustedOrigin?: boolean, allowSameOriginRead?: boolean }} [options] 额外校验选项
+ * @returns {boolean} 通过校验返回 true
+ */
+function isLoopbackSameOriginRequest(req, { allowTrustedOrigin = false, allowSameOriginRead = false } = {}) {
+  const remote = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+  const host = String(req.headers.host || '').toLowerCase();
+  const origin = req.headers.origin;
+  if (!['127.0.0.1', '::1'].includes(remote) || !LOOPBACK_ORIGIN_RE.test(`http://${host}`)) {
+    return false;
+  }
+  if (req.headers['sec-fetch-site'] === 'cross-site') {
+    return false;
+  }
+  if (allowTrustedOrigin) {
+    const trustedOrigin = origin === `http://${host}` || origin === `https://${host}` || BUILTIN_TRUSTED_ORIGINS.has(origin);
+    const sameOriginRead = allowSameOriginRead && req.method === 'GET' && !origin && req.headers['sec-fetch-site'] === 'same-origin';
+    return Boolean(trustedOrigin || sameOriginRead);
+  }
+  return !origin || origin === `http://${host}` || origin === `https://${host}`;
+}
+
+/**
  * 发送带 CORS 头的 JSON 响应。
  *
  * @param {import('node:http').ServerResponse} res HTTP 响应对象
@@ -253,12 +282,14 @@ function sendSseEvent(res, event, data) {
 }
 
 /**
- * 汇总当前租户生效的 AI 服务接入状态与现代化模型参数（不暴露明文 API Key）。
+ * 汇总当前租户生效的 AI 服务接入状态、托管策略与每日配额信息（严禁暴露明文 Key、上游地址或过时 maxOutputTokens/maxTokens 字段）。
  *
  * @param {object} db 数据库实例或租户作用域句柄
- * @returns {{ configured: boolean, provider: string|null, model: string, name: string, id: number|null, isLocalRule: boolean, contextWindow: number, reasoningEffort: string }} AI 状态摘要
+ * @returns {{ configured: boolean, provider: string|null, model: string, name: string, id: number|null, isLocalRule: boolean, contextWindow: number, reasoningEffort: string, source: 'personal'|'managed'|'env'|'none', isManaged: boolean, allowUserCustomAi: boolean, managedQuota: { dailyLimit: number, usedToday: number, remaining: number|null } }} AI 状态摘要
  */
 function buildAiStatus(db) {
+  const aiPolicy = db.getAiPolicy();
+  const managedQuota = db.getManagedAiQuotaStatus();
   const active = resolveActiveAiConfig(db);
   if (!active) {
     return {
@@ -269,12 +300,18 @@ function buildAiStatus(db) {
       id: null,
       isLocalRule: false,
       contextWindow: 1048576,
-      reasoningEffort: 'auto'
+      reasoningEffort: 'auto',
+      source: 'none',
+      isManaged: false,
+      allowUserCustomAi: Boolean(aiPolicy.allowUserCustomAi),
+      managedQuota
     };
   }
   const preset = PROVIDER_PRESETS[active.provider] || PROVIDER_PRESETS.custom;
   const isLocalRule = active.provider === 'local-rule';
   const configured = !isLocalRule && (!preset.requiresApiKey || Boolean(active.apiKey));
+  const isManaged = Boolean(active.isManaged || active.isGlobal || active.source === 'managed');
+  const source = active.source || (isManaged ? 'managed' : 'personal');
   return {
     configured,
     provider: active.provider,
@@ -283,8 +320,134 @@ function buildAiStatus(db) {
     id: active.id ?? null,
     isLocalRule,
     contextWindow: active.contextWindow,
-    reasoningEffort: active.reasoningEffort
+    reasoningEffort: active.reasoningEffort,
+    source,
+    isManaged,
+    allowUserCustomAi: Boolean(aiPolicy.allowUserCustomAi),
+    managedQuota
   };
+}
+
+/**
+ * 合并本地个人 AI 配置与远端云端托管 AI 配置（桌面连远端模式专用），保证全局至多 1 条配置处于激活态且不泄露远端凭据。
+ *
+ * @param {object} scopedDb 本地租户数据库句柄
+ * @param {object} remoteData 远端 GET /api/ai/configs 返回数据
+ * @param {object|null} remoteUser 远端已连接账号信息
+ * @returns {{ items: Array<object>, aiStatus: object, aiPolicy: object, managedQuota: object }} 合并后的配置列表与状态
+ */
+function mergeRemoteManagedAiView(scopedDb, remoteData, remoteUser) {
+  const remotePolicy = remoteData?.aiPolicy || scopedDb.getAiPolicy();
+  const managedQuota = remoteData?.managedQuota || scopedDb.getManagedAiQuotaStatus();
+  const remoteForceManaged = remoteUser?.role !== 'admin' && remotePolicy.allowUserCustomAi === false;
+  const localPersonal = scopedDb.listPrivateAiConfigs().map((c) => ({
+    ...c,
+    isGlobal: false,
+    isManaged: false,
+    readOnly: false
+  }));
+  const activePersonal = remoteForceManaged ? null : (localPersonal.find((c) => c.isActive) || null);
+  const rawRemoteManaged = (Array.isArray(remoteData?.items) ? remoteData.items : [])
+    .filter((c) => c && (c.isManaged || c.isGlobal))
+    .map((c) => ({
+      id: Number(c.id),
+      name: String(c.name || ''),
+      provider: String(c.provider || 'custom'),
+      baseUrl: '',
+      apiKey: '',
+      hasApiKey: Boolean(c.hasApiKey),
+      model: String(c.model || ''),
+      contextWindow: Number(c.contextWindow || 1048576),
+      reasoningEffort: String(c.reasoningEffort || 'auto'),
+      description: String(c.description || ''),
+      isActive: Boolean(c.isActive),
+      isDefaultManaged: Boolean(c.isDefaultManaged),
+      isGlobal: true,
+      isManaged: true,
+      readOnly: true,
+      remoteManaged: true,
+      managedScopeLabel: String(c.managedScopeLabel || '全员托管'),
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt
+    }));
+
+  let activeRemoteManaged = null;
+  if (!activePersonal && rawRemoteManaged.length > 0) {
+    activeRemoteManaged = rawRemoteManaged.find((c) => c.isActive)
+      || rawRemoteManaged.find((c) => c.isDefaultManaged)
+      || rawRemoteManaged[0];
+  }
+
+  const mergedPersonal = localPersonal.map((c) => ({
+    ...c,
+    isActive: Boolean(activePersonal && c.id === activePersonal.id)
+  }));
+  const mergedManaged = rawRemoteManaged.map((c) => ({
+    ...c,
+    isActive: Boolean(activeRemoteManaged && c.id === activeRemoteManaged.id)
+  }));
+
+  let aiStatus;
+  if (activePersonal) {
+    aiStatus = {
+      ...buildAiStatus(scopedDb),
+      allowUserCustomAi: Boolean(remotePolicy.allowUserCustomAi),
+      managedQuota
+    };
+  } else if (activeRemoteManaged) {
+    const preset = PROVIDER_PRESETS[activeRemoteManaged.provider] || PROVIDER_PRESETS.custom;
+    const isLocalRule = activeRemoteManaged.provider === 'local-rule';
+    const configured = !isLocalRule && (!preset.requiresApiKey || Boolean(activeRemoteManaged.hasApiKey));
+    aiStatus = {
+      configured,
+      provider: activeRemoteManaged.provider,
+      model: activeRemoteManaged.model,
+      name: activeRemoteManaged.name,
+      id: activeRemoteManaged.id,
+      isLocalRule,
+      contextWindow: activeRemoteManaged.contextWindow,
+      reasoningEffort: activeRemoteManaged.reasoningEffort,
+      source: 'managed',
+      isManaged: true,
+      remoteManaged: true,
+      allowUserCustomAi: Boolean(remotePolicy.allowUserCustomAi),
+      managedQuota
+    };
+  } else {
+    aiStatus = {
+      ...buildAiStatus(scopedDb),
+      allowUserCustomAi: Boolean(remotePolicy.allowUserCustomAi),
+      managedQuota
+    };
+  }
+
+  return {
+    items: [...mergedPersonal, ...mergedManaged],
+    aiStatus,
+    aiPolicy: remotePolicy,
+    managedQuota
+  };
+}
+
+/**
+ * 从不同大模型协议返回的 usage 对象中提取统一的输入、输出与总 token 数。
+ *
+ * @param {object|null|undefined} usage 上游模型用量对象
+ * @returns {{ promptTokens: number|null, completionTokens: number|null, totalTokens: number|null }} 规范化 token 统计
+ */
+function extractUsageTokens(usage) {
+  if (!usage || typeof usage !== 'object') {
+    return { promptTokens: null, completionTokens: null, totalTokens: null };
+  }
+  const p = usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount;
+  const c = usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount;
+  const t = usage.total_tokens ?? usage.totalTokenCount;
+  const promptTokens = Number.isFinite(Number(p)) ? Math.round(Number(p)) : null;
+  const completionTokens = Number.isFinite(Number(c)) ? Math.round(Number(c)) : null;
+  const totalTokens = Number.isFinite(Number(t))
+    ? Math.round(Number(t))
+    : (promptTokens !== null && completionTokens !== null ? promptTokens + completionTokens : null);
+  return { promptTokens, completionTokens, totalTokens };
 }
 
 /**
@@ -356,6 +519,65 @@ export function createAppServer(options = {}) {
       windowMs: Number(rlOpt?.apiWindowMs) || defaultWindowMs,
       maxRequests: Number(rlOpt?.apiMax ?? process.env.YIJING_RATE_LIMIT_API_MAX) || 300
     });
+  const accountLockMax = Math.max(1, Number(rlOpt?.accountLockMax ?? process.env.YIJING_LOGIN_LOCK_MAX) || 10);
+  const accountLockWindowMs = Number(rlOpt?.accountLockWindowMs ?? process.env.YIJING_LOGIN_LOCK_WINDOW_MS) || 15 * 60 * 1000;
+  const loginFailures = new Map();
+
+  const checkAccountLoginLock = (keys) => {
+    if (rateLimitDisabled) return { locked: false, retryAfterSec: 0 };
+    const now = Date.now();
+    for (const rawKey of keys) {
+      const k = String(rawKey || '').trim().toLowerCase();
+      if (!k) continue;
+      const entry = loginFailures.get(k);
+      if (!entry) continue;
+      if (entry.lockedUntil && entry.lockedUntil > now) {
+        return { locked: true, retryAfterSec: Math.max(1, Math.ceil((entry.lockedUntil - now) / 1000)) };
+      }
+      if (now - entry.firstAt > accountLockWindowMs) {
+        loginFailures.delete(k);
+      }
+    }
+    return { locked: false, retryAfterSec: 0 };
+  };
+
+  const recordAccountLoginFailure = (keys) => {
+    if (rateLimitDisabled) return;
+    const now = Date.now();
+    if (loginFailures.size > 4096) {
+      for (const [k, v] of loginFailures.entries()) {
+        if ((!v.lockedUntil || v.lockedUntil <= now) && now - v.firstAt > accountLockWindowMs) {
+          loginFailures.delete(k);
+        }
+      }
+    }
+    const uniqueKeys = new Set();
+    for (const rawKey of keys) {
+      const k = String(rawKey || '').trim().toLowerCase();
+      if (k) uniqueKeys.add(k);
+    }
+    for (const k of uniqueKeys) {
+      const cur = loginFailures.get(k);
+      if (!cur || now - cur.firstAt > accountLockWindowMs) {
+        loginFailures.set(k, { count: 1, firstAt: now, lockedUntil: accountLockMax <= 1 ? now + accountLockWindowMs : 0 });
+      } else {
+        cur.count += 1;
+        if (cur.count >= accountLockMax) {
+          cur.lockedUntil = now + accountLockWindowMs;
+        }
+      }
+    }
+  };
+
+  const clearAccountLoginFailures = (userOrKeys) => {
+    const keys = Array.isArray(userOrKeys)
+      ? userOrKeys
+      : [userOrKeys?.id, userOrKeys?.username, userOrKeys?.email];
+    for (const rawKey of keys) {
+      const k = String(rawKey || '').trim().toLowerCase();
+      if (k) loginFailures.delete(k);
+    }
+  };
 
   const activeStreams = new Set();
   let activeMutations = 0;
@@ -398,10 +620,13 @@ export function createAppServer(options = {}) {
     const rateLimitHeaders = {};
 
     if (pathname.startsWith('/api/') && pathname !== '/api/health' && pathname !== '/api/ready') {
-      const isAuthMutation = method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register');
-      const limiter = isAuthMutation ? authLimiter : apiLimiter;
+      const isAuthSensitive = (method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register' || pathname === '/api/account/clear-data'))
+        || (method === 'DELETE' && pathname === '/api/account')
+        || (method === 'PUT' && pathname === '/api/auth/profile')
+        || (method === 'GET' && pathname === '/api/auth/policy' && Boolean(url.searchParams.get('invite') || url.searchParams.get('inviteCode') || url.searchParams.get('code')));
+      const limiter = isAuthSensitive ? authLimiter : apiLimiter;
       if (limiter) {
-        const limitKey = `${isAuthMutation ? 'auth' : 'api'}:${clientIp}`;
+        const limitKey = `${isAuthSensitive ? 'auth' : 'api'}:${clientIp}`;
         const check = limiter.check(limitKey);
         rateLimitHeaders['X-RateLimit-Remaining'] = String(check.remaining);
         rateLimitHeaders['X-RateLimit-Reset'] = String(Math.ceil(check.resetAt / 1000));
@@ -419,9 +644,16 @@ export function createAppServer(options = {}) {
       }
     }
 
+    const isNoStoreRoute = (pathname.startsWith('/api/auth/') && pathname !== '/api/auth/policy')
+      || pathname === '/api/account'
+      || pathname.startsWith('/api/account/')
+      || pathname === '/api/ai/configs'
+      || pathname === '/api/admin'
+      || pathname.startsWith('/api/admin/');
     const replyJson = (status, payload, extra = {}) => sendJson(res, status, payload, {
       ...baseHeaders,
       ...rateLimitHeaders,
+      ...(isNoStoreRoute ? { 'Cache-Control': 'no-store' } : {}),
       ...extra
     });
     const parseJsonBody = () => readJsonBody(req, maxBodyBytes);
@@ -431,27 +663,13 @@ export function createAppServer(options = {}) {
       replyJson(404, { error: 'Not Found', path: pathname });
       return;
     }
-    if (isServerSettings) {
-      const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-      const host = String(req.headers.host || '');
-      const origin = req.headers.origin;
-      const trustedOrigin = origin === `http://${host}` || origin === `https://${host}` || BUILTIN_TRUSTED_ORIGINS.has(origin);
-      const sameOriginRead = method === 'GET' && !origin && req.headers['sec-fetch-site'] === 'same-origin';
-      if (!['127.0.0.1', '::1'].includes(remote) || !LOOPBACK_ORIGIN_RE.test(`http://${host}`)
-          || (!trustedOrigin && !sameOriginRead) || req.headers['sec-fetch-site'] === 'cross-site') {
-        replyJson(403, { error: '服务器设置仅允许本机同源客户端访问' });
-        return;
-      }
+    if (isServerSettings && !isLoopbackSameOriginRequest(req, { allowTrustedOrigin: true, allowSameOriginRead: true })) {
+      replyJson(403, { error: '服务器设置仅允许本机同源客户端访问' });
+      return;
     }
     // 本机库备份属于免登录的高权限接口，只允许桌面/本地运行版的回环同源请求
     if ((pathname === '/api/account/local-export' || pathname === '/api/account/local-import') && runtimeMode !== 'cloud-server') {
-      const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-      const host = String(req.headers.host || '').toLowerCase();
-      const origin = req.headers.origin;
-      if (!supportsLocalHarnessInstall || !['127.0.0.1', '::1'].includes(remote)
-          || !LOOPBACK_ORIGIN_RE.test(`http://${host}`)
-          || (origin && origin !== `http://${host}` && origin !== `https://${host}`)
-          || req.headers['sec-fetch-site'] === 'cross-site') {
+      if (!supportsLocalHarnessInstall || !isLoopbackSameOriginRequest(req)) {
         replyJson(403, { error: '本机数据备份仅允许桌面或本地运行版的回环同源请求' });
         return;
       }
@@ -468,7 +686,7 @@ export function createAppServer(options = {}) {
     const authToken = extractAuthToken(req);
     const authUser = authToken ? db.getSessionUser(authToken) : null;
     const ownerId = authUser ? authUser.id : 'local';
-    const scopedDb = db.forOwner(ownerId);
+    const scopedDb = db.forOwner(ownerId, authUser?.role);
 
     const writeAudit = ({
       action,
@@ -489,6 +707,71 @@ export function createAppServer(options = {}) {
       status,
       detail
     });
+
+    // 桌面/本地运行版连接远端云端账号时，仅允许本机回环同源请求经由本地 sidecar 安全代理远端账号与管理接口
+    const proxyRemoteSyncedRequest = async ({ bodyObj, onSuccess } = {}) => {
+      if (authUser || !supportsLocalHarnessInstall || !isLoopbackSameOriginRequest(req)) {
+        return false;
+      }
+      const curSync = db.getSyncState({ includeToken: true });
+      if (!curSync?.connected || !curSync.remoteUrl || !curSync.authToken) {
+        return false;
+      }
+      const targetUrl = `${curSync.remoteUrl.replace(/\/+$/, '')}${pathname}${url.search || ''}`;
+      const proxyHeaders = {
+        Accept: 'application/json',
+        Authorization: `Bearer ${curSync.authToken}`
+      };
+      const fetchOpts = {
+        method,
+        headers: proxyHeaders,
+        redirect: 'error',
+        signal: AbortSignal.timeout(20000)
+      };
+      if (bodyObj !== undefined && method !== 'GET' && method !== 'HEAD') {
+        proxyHeaders['Content-Type'] = 'application/json';
+        fetchOpts.body = JSON.stringify(bodyObj);
+      }
+      const remoteRes = await fetch(targetUrl, fetchOpts);
+      const rawText = await remoteRes.text();
+      const trimmed = rawText.trim();
+      const remoteData = trimmed.startsWith('{') || trimmed.startsWith('[') ? JSON.parse(rawText) : { error: trimmed || `HTTP ${remoteRes.status}` };
+      if (!remoteRes.ok) {
+        replyJson(remoteRes.status, remoteData && typeof remoteData === 'object' ? remoteData : { error: `远端请求失败 (HTTP ${remoteRes.status})` });
+        return true;
+      }
+      const extraHeaders = {};
+      const cd = remoteRes.headers.get('content-disposition');
+      if (cd) extraHeaders['Content-Disposition'] = cd;
+      const finalPayload = typeof onSuccess === 'function' ? (onSuccess(remoteData, curSync) ?? remoteData) : remoteData;
+      replyJson(remoteRes.status, finalPayload, extraHeaders);
+      return true;
+    };
+
+    const getDesktopRemoteSync = () => {
+      if (authUser || !supportsLocalHarnessInstall || !isLoopbackSameOriginRequest(req)) return null;
+      const curSync = db.getSyncState({ includeToken: true });
+      if (!curSync?.connected || !curSync.remoteUrl || !curSync.authToken) return null;
+      return curSync;
+    };
+
+    const fetchRemoteJsonSafe = async (curSync, remotePath, { method: reqMethod = 'GET', bodyObj, timeoutMs = 6000 } = {}) => {
+      try {
+        const headers = { Accept: 'application/json', Authorization: `Bearer ${curSync.authToken}` };
+        const opts = { method: reqMethod, headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) };
+        if (bodyObj !== undefined && reqMethod !== 'GET' && reqMethod !== 'HEAD') {
+          headers['Content-Type'] = 'application/json';
+          opts.body = JSON.stringify(bodyObj);
+        }
+        const remoteRes = await fetch(`${curSync.remoteUrl.replace(/\/+$/, '')}${remotePath}`, opts);
+        const rawText = await remoteRes.text();
+        const trimmed = rawText.trim();
+        const data = trimmed.startsWith('{') || trimmed.startsWith('[') ? JSON.parse(rawText) : { error: trimmed || `HTTP ${remoteRes.status}` };
+        return { ok: remoteRes.ok, status: remoteRes.status, data };
+      } catch {
+        return null;
+      }
+    };
 
     try {
       // 1. 生产探针、能力协商元数据与静态卦辞查询
@@ -562,6 +845,17 @@ export function createAppServer(options = {}) {
         }, { 'Cache-Control': 'no-store', ...(switched ? { 'Set-Cookie': buildSessionCookie('', 0, { secure: isSecureRequest(req, trustProxy) }) } : {}) });
         return;
       }
+      if (method === 'GET' && pathname === '/api/announcements') {
+        const remoteSync = getDesktopRemoteSync();
+        if (remoteSync) {
+          const remoteRes = await fetchRemoteJsonSafe(remoteSync, '/api/announcements', { timeoutMs: 5000 });
+          const items = remoteRes?.ok && Array.isArray(remoteRes.data?.items) ? remoteRes.data.items : [];
+          replyJson(200, { ok: true, items });
+          return;
+        }
+        replyJson(200, { ok: true, items: db.listActiveAnnouncements({ user: authUser }) });
+        return;
+      }
       if (method === 'GET' && pathname === '/api/meta') {
         const vaultEncrypted = hasVaultKey();
         const requestOrigin = URL.canParse(req.headers.origin) ? new URL(req.headers.origin) : null;
@@ -570,6 +864,22 @@ export function createAppServer(options = {}) {
         const browserServerUrl = requestOrigin && ['http:', 'https:'].includes(requestOrigin.protocol)
           && requestOrigin.host.toLowerCase() === url.host.toLowerCase()
           ? requestOrigin.origin : `${protocol}//${url.host}`;
+        const remoteSync = getDesktopRemoteSync();
+        let announcements = db.listActiveAnnouncements({ user: authUser });
+        let aiStatus = buildAiStatus(scopedDb);
+        let aiPolicy = db.getAiPolicy();
+        if (remoteSync) {
+          const [remoteAnn, remoteAi] = await Promise.all([
+            fetchRemoteJsonSafe(remoteSync, '/api/announcements', { timeoutMs: 4000 }),
+            fetchRemoteJsonSafe(remoteSync, '/api/ai/configs', { timeoutMs: 4000 })
+          ]);
+          announcements = remoteAnn?.ok && Array.isArray(remoteAnn.data?.items) ? remoteAnn.data.items : [];
+          if (remoteAi?.ok && remoteAi.data) {
+            const merged = mergeRemoteManagedAiView(scopedDb, remoteAi.data, remoteSync.user);
+            aiStatus = merged.aiStatus;
+            aiPolicy = merged.aiPolicy;
+          }
+        }
         replyJson(200, {
           ...getMeta(),
           serverVersion: SERVER_VERSION,
@@ -582,6 +892,8 @@ export function createAppServer(options = {}) {
           } } : {}),
           auth: { authenticated: Boolean(authUser), user: authUser },
           policy: db.getAuthPolicy(),
+          aiPolicy,
+          announcements,
           sync: db.getSyncState(),
           supportsLocalHarnessInstall,
           capabilities: {
@@ -601,7 +913,7 @@ export function createAppServer(options = {}) {
           immutableLaws: IMMUTABLE_LAWS,
           strategyBounds: STRATEGY_BOUNDS,
           activeStrategy: scopedDb.getActiveStrategy(),
-          aiStatus: buildAiStatus(scopedDb)
+          aiStatus
         });
         return;
       }
@@ -657,8 +969,9 @@ export function createAppServer(options = {}) {
         const username = String(body.username || '').trim();
         const password = String(body.password || '');
         const email = body.email && String(body.email).trim() ? String(body.email).trim() : null;
-        if (username.length < 2 || username.length > 32 || /\s/.test(username)) {
-          replyJson(400, { error: '用户名须为 2~32 位非空白字符' });
+        const usernameError = validateUsername(username);
+        if (usernameError) {
+          replyJson(400, { error: usernameError });
           return;
         }
         const passwordError = validatePasswordStrength(password);
@@ -666,16 +979,16 @@ export function createAppServer(options = {}) {
           replyJson(400, { error: passwordError });
           return;
         }
-        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-          replyJson(400, { error: '邮箱格式不正确' });
+        const emailError = email ? validateEmail(email) : '';
+        if (emailError) {
+          replyJson(400, { error: emailError });
           return;
         }
-        const passwordHash = hashPassword(password);
         const { user, policy } = db.registerUserWithPolicy({
           username,
           email,
           displayName: body.displayName || username,
-          passwordHash,
+          password,
           inviteCode: body.inviteCode || '',
           registerNote: body.registerNote || '',
           auditMeta: { ip: clientIp, requestId }
@@ -714,7 +1027,7 @@ export function createAppServer(options = {}) {
           targetId: user.id,
           detail: {
             sessionId: session.id,
-            deviceLabel,
+            deviceLabel: session.deviceLabel,
             claimedLocalData: claimed !== null,
             inviteCode: user.inviteCode
           }
@@ -731,7 +1044,29 @@ export function createAppServer(options = {}) {
         const account = String(body.account || body.username || body.email || '').trim();
         const password = String(body.password || '');
         const found = db.findUserByAccount(account);
-        if (!found || !verifyPassword(password, found.passwordHash)) {
+        const lockKeys = found ? [found.id, found.username, found.email, account] : [account];
+        const lockStatus = checkAccountLoginLock(lockKeys);
+        if (lockStatus.locked) {
+          writeAudit({
+            action: 'auth.login_locked',
+            actorId: found?.id || null,
+            actorUsername: found?.username || account || null,
+            targetType: 'user',
+            targetId: found?.id || null,
+            status: 'failed',
+            detail: { reason: 'account_locked', retryAfterSec: lockStatus.retryAfterSec }
+          });
+          replyJson(429, {
+            error: `登录失败次数过多，该账号已临时锁定，请在 ${lockStatus.retryAfterSec} 秒后重试或联系管理员重置密码`,
+            code: 'ACCOUNT_LOCKED',
+            retryAfterSec: lockStatus.retryAfterSec
+          }, { 'Retry-After': String(lockStatus.retryAfterSec) });
+          return;
+        }
+        // 不管账号是否存在都执行一次 scrypt 校验，消除用户名探测时序侧信道
+        const passwordMatched = verifyPassword(password, found ? found.passwordHash : DUMMY_PASSWORD_HASH);
+        if (!found || !passwordMatched) {
+          recordAccountLoginFailure(lockKeys);
           writeAudit({
             action: 'auth.login_failed',
             actorId: found?.id || null,
@@ -744,6 +1079,7 @@ export function createAppServer(options = {}) {
           replyJson(401, { error: '账号或密码错误' });
           return;
         }
+        clearAccountLoginFailures(lockKeys);
         if (found.status !== 'active') {
           const reasonMap = {
             pending: {
@@ -810,6 +1146,21 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'GET' && pathname === '/api/auth/me') {
+        if (await proxyRemoteSyncedRequest({
+          onSuccess: (remoteData, curSync) => {
+            if (remoteData.authenticated && remoteData.user) {
+              db.setSyncState({ user: remoteData.user });
+            }
+            return {
+              authenticated: Boolean(remoteData.authenticated),
+              user: remoteData.user || (remoteData.authenticated ? curSync.user : null),
+              stats: remoteData.stats || null,
+              policy: remoteData.policy || db.getAuthPolicy(),
+              runtimeMode,
+              sync: db.getSyncState()
+            };
+          }
+        })) return;
         const policy = db.getAuthPolicy();
         const stats = authUser ? db.getUserAccountStats(authUser.id, authUser.role) : null;
         replyJson(200, {
@@ -824,6 +1175,7 @@ export function createAppServer(options = {}) {
       }
       if (method === 'GET' && pathname === '/api/auth/sessions') {
         if (!authUser) {
+          if (await proxyRemoteSyncedRequest()) return;
           replyJson(401, { error: '请先登录账号' });
           return;
         }
@@ -833,6 +1185,7 @@ export function createAppServer(options = {}) {
       }
       if (method === 'POST' && pathname === '/api/auth/sessions/revoke-others') {
         if (!authUser) {
+          if (await proxyRemoteSyncedRequest({ bodyObj: {} })) return;
           replyJson(401, { error: '请先登录账号' });
           return;
         }
@@ -849,22 +1202,37 @@ export function createAppServer(options = {}) {
       const sessionDeleteMatch = pathname.match(/^\/api\/auth\/sessions\/([^/]+)$/);
       if (method === 'DELETE' && sessionDeleteMatch) {
         if (!authUser) {
+          if (await proxyRemoteSyncedRequest()) return;
           replyJson(401, { error: '请先登录账号' });
           return;
         }
         const sessionId = sessionDeleteMatch[1];
-        const result = db.revokeUserSession(authUser.id, sessionId);
+        const result = db.revokeUserSession(authUser.id, sessionId, hashToken(authToken));
         writeAudit({
           action: 'auth.session_revoke',
           targetType: 'session',
           targetId: sessionId,
-          detail: { revoked: result.revoked }
+          detail: { revoked: result.revoked, revokedCurrent: result.revokedCurrent }
         });
-        replyJson(200, { ok: true, revoked: result.revoked, sessionId });
+        const extra = result.revokedCurrent
+          ? { 'Set-Cookie': buildSessionCookie('', 0, { secure: isSecureRequest(req, trustProxy) }) }
+          : {};
+        replyJson(200, { ok: true, revoked: result.revoked, revokedCurrent: result.revokedCurrent, sessionId }, extra);
+        return;
+      }
+      if (method === 'GET' && pathname === '/api/account/security-logs') {
+        if (!authUser) {
+          if (await proxyRemoteSyncedRequest()) return;
+          replyJson(401, { error: '请先登录账号' });
+          return;
+        }
+        const limit = url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 30;
+        replyJson(200, { ok: true, items: db.listAccountSecurityLogs(authUser.id, { limit }) });
         return;
       }
       if (method === 'GET' && pathname === '/api/account/invites') {
         if (!authUser) {
+          if (await proxyRemoteSyncedRequest()) return;
           replyJson(401, { error: '请先登录账号' });
           return;
         }
@@ -872,12 +1240,13 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'POST' && pathname === '/api/account/invites') {
+        const body = await parseJsonBody();
         if (!authUser) {
+          if (await proxyRemoteSyncedRequest({ bodyObj: body })) return;
           replyJson(401, { error: '请先登录账号' });
           return;
         }
-        const body = await parseJsonBody();
-        const { invite, remainingQuota } = db.createAccountInvite(authUser.id, authUser.role, body);
+        const { invite, remainingQuota, unlimited } = db.createAccountInvite(authUser.id, authUser.role, body);
         writeAudit({
           action: 'invite.create',
           targetType: 'invitation',
@@ -890,12 +1259,13 @@ export function createAppServer(options = {}) {
             scope: 'personal'
           }
         });
-        replyJson(200, { ok: true, invite, remainingQuota });
+        replyJson(200, { ok: true, invite, remainingQuota, unlimited });
         return;
       }
       const accountInviteDeleteMatch = pathname.match(/^\/api\/account\/invites\/([^/]+)$/);
       if (method === 'DELETE' && accountInviteDeleteMatch) {
         if (!authUser) {
+          if (await proxyRemoteSyncedRequest()) return;
           replyJson(401, { error: '请先登录账号' });
           return;
         }
@@ -969,11 +1339,12 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'POST' && pathname === '/api/account/clear-data') {
+        const body = await parseJsonBody();
         if (!authUser) {
+          if (await proxyRemoteSyncedRequest({ bodyObj: body })) return;
           replyJson(401, { error: '请先登录账号' });
           return;
         }
-        const body = await parseJsonBody();
         const fullUser = db.getUserById(authUser.id, { includePasswordHash: true });
         if (!verifyPassword(String(body.password || ''), fullUser.passwordHash)) {
           replyJson(400, { error: '当前密码不正确，无法清理数据' });
@@ -991,17 +1362,25 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'DELETE' && pathname === '/api/account') {
+        const body = await parseJsonBody();
         if (!authUser) {
+          if (await proxyRemoteSyncedRequest({
+            bodyObj: body,
+            onSuccess: (remoteData) => {
+              db.clearSyncState();
+              return remoteData;
+            }
+          })) return;
           replyJson(401, { error: '请先登录账号' });
           return;
         }
-        const body = await parseJsonBody();
         const fullUser = db.getUserById(authUser.id, { includePasswordHash: true });
         if (!verifyPassword(String(body.password || ''), fullUser.passwordHash)) {
           replyJson(400, { error: '当前密码不正确，无法注销账号' });
           return;
         }
         const result = db.selfDeleteUser(authUser.id);
+        clearAccountLoginFailures(fullUser);
         writeAudit({
           action: 'account.self_delete',
           actorId: authUser.id,
@@ -1016,27 +1395,13 @@ export function createAppServer(options = {}) {
       if (method === 'PUT' && pathname === '/api/auth/profile') {
         const body = await parseJsonBody();
         if (!authUser) {
-          const curSync = runtimeMode !== 'cloud-server' ? db.getSyncState({ includeToken: true }) : null;
-          if (curSync?.connected && curSync.remoteUrl && curSync.authToken) {
-            const remoteRes = await fetch(`${curSync.remoteUrl.replace(/\/+$/, '')}/api/auth/profile`, {
-              method: 'PUT',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${curSync.authToken}`
-              },
-              body: JSON.stringify(body),
-              redirect: 'error',
-              signal: AbortSignal.timeout(15000)
-            });
-            const remoteData = await remoteRes.json();
-            if (!remoteRes.ok) {
-              replyJson(remoteRes.status, { error: remoteData.error || '修改资料失败' });
-              return;
+          if (await proxyRemoteSyncedRequest({
+            bodyObj: body,
+            onSuccess: (remoteData) => {
+              if (remoteData.user) db.setSyncState({ user: remoteData.user });
+              return remoteData;
             }
-            if (remoteData.user) db.setSyncState({ user: remoteData.user });
-            replyJson(200, remoteData);
-            return;
-          }
+          })) return;
           replyJson(401, { error: '请先登录账号' });
           return;
         }
@@ -1055,8 +1420,11 @@ export function createAppServer(options = {}) {
           }
           passwordHash = hashPassword(newPwd);
         }
-        if (body.email !== undefined && String(body.email || '').trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email).trim())) {
-          replyJson(400, { error: '邮箱格式不正确' });
+        const emailError = body.email !== undefined && String(body.email || '').trim()
+          ? validateEmail(String(body.email).trim())
+          : '';
+        if (emailError) {
+          replyJson(400, { error: emailError });
           return;
         }
         const updated = db.updateUserProfile(authUser.id, {
@@ -1073,6 +1441,18 @@ export function createAppServer(options = {}) {
             targetType: 'user',
             targetId: authUser.id,
             detail: { revokedCount: revokedOtherCount, source: 'profile_update' }
+          });
+        }
+        const changedFields = [];
+        if (body.displayName !== undefined && updated.displayName !== authUser.displayName) changedFields.push('displayName');
+        if (body.email !== undefined && updated.email !== authUser.email) changedFields.push('email');
+        if (body.bio !== undefined && updated.bio !== authUser.bio) changedFields.push('bio');
+        if (changedFields.length > 0) {
+          writeAudit({
+            action: 'auth.profile_update',
+            targetType: 'user',
+            targetId: authUser.id,
+            detail: { fields: changedFields }
           });
         }
         if (passwordHash) {
@@ -1133,13 +1513,7 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'POST' && ['/api/sync/connect', '/api/sync/preview', '/api/sync/run', '/api/sync/disconnect'].includes(pathname)) {
-        const address = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-        const host = String(req.headers.host || '').toLowerCase();
-        const origin = req.headers.origin;
-        if (!supportsLocalHarnessInstall || (address !== '127.0.0.1' && address !== '::1')
-            || !LOOPBACK_ORIGIN_RE.test(`http://${host}`)
-            || (origin && origin !== `http://${host}` && origin !== `https://${host}`)
-            || req.headers['sec-fetch-site'] === 'cross-site') {
+        if (!supportsLocalHarnessInstall || !isLoopbackSameOriginRequest(req)) {
           replyJson(403, { error: '仅桌面或本地运行版的回环同源请求可管理本机数据库同步' });
           return;
         }
@@ -1190,12 +1564,7 @@ export function createAppServer(options = {}) {
 
       // 文件操作仅允许从本机服务自身进入，不信任代理转发的来源。
       if (supportsLocalHarnessInstall && pathname.startsWith('/api/skill/')) {
-        const address = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-        const host = String(req.headers.host || '').toLowerCase();
-        const origin = req.headers.origin;
-        if ((address !== '127.0.0.1' && address !== '::1') || !LOOPBACK_ORIGIN_RE.test(`http://${host}`)
-            || (origin && origin !== `http://${host}` && origin !== `https://${host}`)
-            || req.headers['sec-fetch-site'] === 'cross-site') {
+        if (!isLoopbackSameOriginRequest(req)) {
           replyJson(403, { error: '本机 Skill 操作仅接受回环地址的同源请求' });
           return;
         }
@@ -1363,33 +1732,85 @@ export function createAppServer(options = {}) {
       }
 
       // 7. AI 服务配置、连通性探测与实时流式/同步直接解卦 API
-      if (method === 'GET' && pathname === '/api/ai/configs') {
+      const buildUserAiResponse = async (extra = {}) => {
+        const remoteSync = getDesktopRemoteSync();
+        if (remoteSync) {
+          const remoteRes = await fetchRemoteJsonSafe(remoteSync, '/api/ai/configs', { timeoutMs: 5000 });
+          if (remoteRes?.ok && remoteRes.data) {
+            const merged = mergeRemoteManagedAiView(scopedDb, remoteRes.data, remoteSync.user);
+            return {
+              ...extra,
+              items: merged.items,
+              configs: merged.items,
+              aiStatus: merged.aiStatus,
+              aiPolicy: merged.aiPolicy,
+              managedQuota: merged.managedQuota
+            };
+          }
+        }
         const items = scopedDb.listAiConfigs();
-        replyJson(200, {
+        return {
+          ...extra,
           items,
           configs: items,
+          aiStatus: buildAiStatus(scopedDb),
+          aiPolicy: db.getAiPolicy(),
+          managedQuota: scopedDb.getManagedAiQuotaStatus()
+        };
+      };
+      if (method === 'GET' && pathname === '/api/ai/configs') {
+        const payload = await buildUserAiResponse({
           presets: PROVIDER_PRESETS,
           aiPresets: {
             contextWindows: CONTEXT_WINDOW_PRESETS,
             reasoningEfforts: REASONING_EFFORT_PRESETS
-          },
-          aiStatus: buildAiStatus(scopedDb)
+          }
         });
+        replyJson(200, payload);
         return;
       }
       if (method === 'POST' && pathname === '/api/ai/configs') {
+        if (scopedDb.isForceManaged()) {
+          replyJson(403, { error: '管理员当前已启用统一托管模式，暂不允许自行配置个人 AI 服务', code: 'CUSTOM_AI_DISABLED' });
+          return;
+        }
         const body = await parseJsonBody();
         delete body.ownerId;
         const config = scopedDb.upsertAiConfig(body);
-        const items = scopedDb.listAiConfigs();
-        replyJson(200, { config, items, aiStatus: buildAiStatus(scopedDb) });
+        replyJson(200, await buildUserAiResponse({ config }));
         return;
       }
       const aiActivateMatch = pathname.match(/^\/api\/ai\/configs\/(\d+)\/activate$/);
       if (method === 'POST' && aiActivateMatch) {
+        const body = await parseJsonBody();
+        const remoteSync = body?.remoteManaged === true ? getDesktopRemoteSync() : null;
+        if (remoteSync) {
+          scopedDb.deactivatePersonalAiConfigs();
+          const remoteRes = await fetchRemoteJsonSafe(remoteSync, `/api/ai/configs/${aiActivateMatch[1]}/activate`, {
+            method: 'POST',
+            bodyObj: {},
+            timeoutMs: 10000
+          });
+          if (!remoteRes) {
+            replyJson(502, { error: '无法连接远端服务器，请检查网络连接' });
+            return;
+          }
+          if (!remoteRes.ok) {
+            replyJson(remoteRes.status, remoteRes.data || { error: `远端激活失败 (HTTP ${remoteRes.status})` });
+            return;
+          }
+          const merged = mergeRemoteManagedAiView(scopedDb, remoteRes.data, remoteSync.user);
+          replyJson(200, {
+            config: remoteRes.data?.config ? { ...remoteRes.data.config, baseUrl: '', apiKey: '', remoteManaged: true } : null,
+            items: merged.items,
+            aiStatus: merged.aiStatus,
+            aiPolicy: merged.aiPolicy,
+            managedQuota: merged.managedQuota
+          });
+          return;
+        }
         const config = scopedDb.activateAiConfig(Number(aiActivateMatch[1]));
-        const items = scopedDb.listAiConfigs();
-        replyJson(200, { config, items, aiStatus: buildAiStatus(scopedDb) });
+        replyJson(200, await buildUserAiResponse({ config }));
         return;
       }
       const aiDeleteMatch = pathname.match(/^\/api\/ai\/configs\/(\d+)$/);
@@ -1399,13 +1820,24 @@ export function createAppServer(options = {}) {
           replyJson(404, { error: `未找到 AI 配置 ID: ${aiDeleteMatch[1]}` });
           return;
         }
-        const items = scopedDb.listAiConfigs();
-        replyJson(200, { ...result, items, aiStatus: buildAiStatus(scopedDb) });
+        replyJson(200, await buildUserAiResponse(result));
         return;
       }
       if (method === 'POST' && pathname === '/api/ai/models') {
         const body = await parseJsonBody();
+        if (body?.remoteManaged === true) {
+          replyJson(403, { error: '统一托管 AI 通道不支持普通用户拉取上游模型列表' });
+          return;
+        }
+        if (scopedDb.isForceManaged()) {
+          replyJson(403, { error: '管理员当前已启用统一托管模式，暂不允许拉取自定义模型列表', code: 'CUSTOM_AI_DISABLED' });
+          return;
+        }
         const refId = body?.id ?? body?.configId;
+        if (refId && db.getGlobalAiConfigById(refId)) {
+          replyJson(403, { error: '统一托管 AI 通道不支持普通用户拉取上游模型列表' });
+          return;
+        }
         const hasOverride = body && (refId || body.provider || body.baseUrl || body.apiKey || body.name);
         const overrideTarget = hasOverride
           ? (refId && !(body.provider || body.baseUrl || body.apiKey)
@@ -1413,15 +1845,49 @@ export function createAppServer(options = {}) {
             : { ...body, id: refId })
           : undefined;
         const targetConfig = resolveActiveAiConfig(scopedDb, overrideTarget);
+        if (targetConfig && (targetConfig.isManaged || targetConfig.isGlobal)) {
+          replyJson(403, { error: '统一托管 AI 通道不支持普通用户拉取上游模型列表' });
+          return;
+        }
         const result = await fetchProviderModels(targetConfig);
         replyJson(200, result);
         return;
       }
       if (method === 'POST' && pathname === '/api/ai/test') {
         const body = await parseJsonBody();
-        const hasOverride = body && (body.id || body.configId || body.provider || body.baseUrl || body.model || body.name);
+        const remoteSync = body?.remoteManaged === true ? getDesktopRemoteSync() : null;
+        if (remoteSync) {
+          const remoteRes = await fetchRemoteJsonSafe(remoteSync, '/api/ai/test', {
+            method: 'POST',
+            bodyObj: { id: body.id ?? body.configId },
+            timeoutMs: 25000
+          });
+          if (!remoteRes) {
+            replyJson(502, { ok: false, error: '无法连接远端服务器，请检查网络连接' });
+            return;
+          }
+          replyJson(remoteRes.status, remoteRes.data);
+          return;
+        }
+        const refId = body?.id ?? body?.configId;
+        const forceManaged = scopedDb.isForceManaged();
+        if (refId) {
+          const scopedFound = scopedDb.getAiConfigById(refId);
+          if (!scopedFound && db.getGlobalAiConfigById(refId)) {
+            replyJson(403, { error: '无权访问该托管 AI 配置或该服务已停用' });
+            return;
+          }
+          if (forceManaged && scopedFound && !scopedFound.isManaged && !scopedFound.isGlobal) {
+            replyJson(403, { error: '管理员当前已启用统一托管模式，暂不允许测试个人 AI 配置', code: 'CUSTOM_AI_DISABLED' });
+            return;
+          }
+        } else if (forceManaged && body && (body.provider || body.baseUrl || body.apiKey || body.model)) {
+          replyJson(403, { error: '管理员当前已启用统一托管模式，暂不允许测试自定义 AI 配置', code: 'CUSTOM_AI_DISABLED' });
+          return;
+        }
+        const hasOverride = body && (refId || body.provider || body.baseUrl || body.model || body.name);
         const overrideTarget = hasOverride
-          ? (body.id || body.configId ? (body.provider || body.baseUrl || body.model ? { ...body, id: body.id ?? body.configId } : (body.id ?? body.configId)) : body)
+          ? (refId ? (body.provider || body.baseUrl || body.model ? { ...body, id: refId } : refId) : body)
           : undefined;
         const targetConfig = resolveActiveAiConfig(scopedDb, overrideTarget);
         const result = await testAiConnection(targetConfig);
@@ -1430,14 +1896,237 @@ export function createAppServer(options = {}) {
       }
       if (method === 'POST' && pathname === '/api/ai/interpret') {
         const body = await parseJsonBody();
+        const remoteSync = getDesktopRemoteSync();
+        const hasLocalActive = Boolean(scopedDb.getActiveAiConfig());
+        const shouldProxyRemoteInterpret = Boolean(
+          remoteSync && (
+            body.remoteManaged === true
+            || (!hasLocalActive && !body.aiConfig && !body.aiConfigId)
+          )
+        );
+        if (shouldProxyRemoteInterpret) {
+          const localReading = !body.chart && body.chartId ? scopedDb.getReading(body.chartId) : null;
+          const proxyBody = {
+            chartId: body.chartId,
+            chart: body.chart || localReading?.chart,
+            followUpQuestion: body.followUpQuestion || '',
+            stream: body.stream === true,
+            allowLocalFallback: Boolean(body.allowLocalFallback),
+            ...(body.remoteManaged === true && (body.aiConfigId || body.aiConfig?.id)
+              ? { aiConfigId: body.aiConfigId ?? body.aiConfig.id }
+              : {})
+          };
+          const persistRemoteInterpretLocally = (donePayload) => {
+            const targetChartId = donePayload?.chartId || proxyBody.chartId;
+            if (!targetChartId || !scopedDb.getReading(targetChartId)) return;
+            const existingIds = new Set(scopedDb.listInterpretations(targetChartId).map((i) => i.clientUid).filter(Boolean));
+            const followUp = String(proxyBody.followUpQuestion || '').trim();
+            if (followUp && Array.isArray(donePayload.history)) {
+              for (const item of donePayload.history) {
+                if (item?.clientUid && !existingIds.has(item.clientUid)) {
+                  scopedDb.saveInterpretation({
+                    chartId: targetChartId,
+                    role: item.role,
+                    content: item.content,
+                    providerName: item.providerName || '',
+                    model: item.model || '',
+                    strategyVersionId: null,
+                    promptSnapshot: item.promptSnapshot ?? null,
+                    usage: item.usage ?? null,
+                    clientUid: item.clientUid
+                  });
+                  existingIds.add(item.clientUid);
+                }
+              }
+            } else if (donePayload.interpretationRecord?.clientUid && !existingIds.has(donePayload.interpretationRecord.clientUid)) {
+              const rec = donePayload.interpretationRecord;
+              scopedDb.saveInterpretation({
+                chartId: targetChartId,
+                role: rec.role || 'assistant',
+                content: rec.content,
+                providerName: rec.providerName || donePayload.provider || '',
+                model: rec.model || donePayload.model || '',
+                strategyVersionId: null,
+                promptSnapshot: rec.promptSnapshot ?? null,
+                usage: rec.usage ?? null,
+                clientUid: rec.clientUid
+              });
+            }
+          };
+
+          const abortController = new AbortController();
+          const timeoutSignal = AbortSignal.timeout(120000);
+          const signal = AbortSignal.any([timeoutSignal, abortController.signal]);
+          let remoteRes;
+          try {
+            remoteRes = await fetch(`${remoteSync.remoteUrl.replace(/\/+$/, '')}/api/ai/interpret`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: body.stream === true ? 'text/event-stream' : 'application/json',
+                Authorization: `Bearer ${remoteSync.authToken}`
+              },
+              body: JSON.stringify(proxyBody),
+              redirect: 'error',
+              signal
+            });
+          } catch (err) {
+            if (!body.allowLocalFallback) {
+              replyJson(502, { error: `无法连接远端托管 AI 服务: ${sanitizeSecretText(err.message)}` });
+              return;
+            }
+            remoteRes = null;
+          }
+
+          if (remoteRes) {
+            if (!remoteRes.ok) {
+              const rawText = await remoteRes.text();
+              const trimmed = rawText.trim();
+              const errData = trimmed.startsWith('{') ? JSON.parse(rawText) : { error: sanitizeSecretText(trimmed) || `远端解卦失败 (HTTP ${remoteRes.status})` };
+              replyJson(remoteRes.status, errData);
+              return;
+            }
+            if (body.stream === true) {
+              res.writeHead(200, {
+                ...baseHeaders,
+                ...rateLimitHeaders,
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+                Connection: 'keep-alive',
+                'X-Accel-Buffering': 'no'
+              });
+              const streamEntry = { res, abortController };
+              activeStreams.add(streamEntry);
+              const handleClientAbort = () => {
+                if (!res.writableEnded) abortController.abort();
+              };
+              req.on('aborted', handleClientAbort);
+              res.on('close', handleClientAbort);
+              const reader = remoteRes.body.getReader();
+              const decoder = new TextDecoder('utf-8');
+              let sseBuf = '';
+              let currentEvent = '';
+              try {
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  if (!res.writableEnded) res.write(value);
+                  sseBuf += decoder.decode(value, { stream: true });
+                  const lines = sseBuf.split(/\r?\n/);
+                  sseBuf = lines.pop() ?? '';
+                  for (const line of lines) {
+                    if (line.startsWith('event:')) currentEvent = line.slice(6).trim();
+                    else if (line.startsWith('data:') && currentEvent === 'done') {
+                      try {
+                        persistRemoteInterpretLocally(JSON.parse(line.slice(5).trim()));
+                      } catch {}
+                    } else if (!line.trim()) {
+                      currentEvent = '';
+                    }
+                  }
+                }
+              } catch (err) {
+                if (!abortController.signal.aborted && err?.name !== 'AbortError') {
+                  sendSseEvent(res, 'error', { error: sanitizeSecretText(err.message || '远端流式解卦中断') });
+                }
+              } finally {
+                activeStreams.delete(streamEntry);
+                req.off('aborted', handleClientAbort);
+                res.off('close', handleClientAbort);
+                if (!res.writableEnded) res.end();
+              }
+              return;
+            }
+            const remoteData = await remoteRes.json();
+            persistRemoteInterpretLocally(remoteData);
+            replyJson(200, remoteData);
+            return;
+          }
+        }
+
+        const forceManaged = scopedDb.isForceManaged();
+        if (forceManaged) {
+          if (body.aiConfig && typeof body.aiConfig === 'object') {
+            replyJson(403, { error: '管理员当前已启用统一托管模式，暂不允许传入自定义 AI 配置', code: 'CUSTOM_AI_DISABLED' });
+            return;
+          }
+          if (body.aiConfigId) {
+            const target = scopedDb.getAiConfigById(body.aiConfigId);
+            if (target && !target.isManaged && !target.isGlobal) {
+              replyJson(403, { error: '管理员当前已启用统一托管模式，暂不允许使用个人 AI 配置', code: 'CUSTOM_AI_DISABLED' });
+              return;
+            }
+          }
+        }
+        if (body.aiConfigId && !scopedDb.getAiConfigById(body.aiConfigId) && db.getGlobalAiConfigById(body.aiConfigId)) {
+          replyJson(403, { error: '无权使用该托管 AI 配置或该服务已停用' });
+          return;
+        }
+
         const aiConfigOverride = body.aiConfigId ?? body.aiConfig;
+        const resolvedTarget = resolveActiveAiConfig(scopedDb, aiConfigOverride);
+        const isManagedCall = Boolean(
+          resolvedTarget
+          && (resolvedTarget.isManaged || resolvedTarget.isGlobal || resolvedTarget.source === 'managed')
+          && resolvedTarget.provider !== 'local-rule'
+        );
+        const aiPolicy = db.getAiPolicy();
+        if (isManagedCall && authUser?.role !== 'admin' && aiPolicy.dailyLimitPerUser > 0) {
+          const quota = scopedDb.getManagedAiQuotaStatus();
+          if (quota.remaining !== null && quota.remaining <= 0) {
+            replyJson(429, {
+              code: 'MANAGED_AI_QUOTA_EXCEEDED',
+              quota,
+              error: `今日统一托管 AI 额度已用完（${quota.usedToday}/${quota.dailyLimit}），请明日再试`
+            });
+            return;
+          }
+        }
+
+        const usageAction = String(body.followUpQuestion || '').trim() ? 'followup' : 'interpret';
         const formatInterpretResult = (resObj) => ({
           ...resObj,
+          isManaged: isManagedCall && !resObj.usedFallback,
+          managedQuota: scopedDb.getManagedAiQuotaStatus(),
           interpretationRecord: resObj.interpretation,
           interpretation: typeof resObj.interpretation === 'object' && resObj.interpretation
             ? resObj.interpretation.content
             : String(resObj.interpretation || '')
         });
+        const logInterpretSuccess = (resObj) => {
+          if (resObj.usedFallback) return;
+          const tokens = extractUsageTokens(resObj.interpretation?.usage);
+          db.recordAiUsageLog({
+            userId: ownerId,
+            configId: resolvedTarget?.id ?? null,
+            configName: resolvedTarget?.name || '',
+            isManaged: isManagedCall,
+            action: usageAction,
+            provider: resObj.provider || resolvedTarget?.provider || '',
+            model: resObj.model || resolvedTarget?.model || '',
+            status: 'ok',
+            latencyMs: resObj.latencyMs || 0,
+            ...tokens,
+            errorMessage: ''
+          });
+        };
+        const logInterpretError = (startedMs, err) => {
+          if (!resolvedTarget || resolvedTarget.provider === 'local-rule') return;
+          db.recordAiUsageLog({
+            userId: ownerId,
+            configId: resolvedTarget.id ?? null,
+            configName: resolvedTarget.name || '',
+            isManaged: isManagedCall,
+            action: usageAction,
+            provider: resolvedTarget.provider || '',
+            model: resolvedTarget.model || '',
+            status: 'error',
+            latencyMs: Date.now() - startedMs,
+            errorMessage: err?.message || 'AI 解卦失败'
+          });
+        };
+
+        const startedMs = Date.now();
         if (body.stream === true) {
           res.writeHead(200, {
             ...baseHeaders,
@@ -1460,13 +2149,13 @@ export function createAppServer(options = {}) {
 
           const activeStrategy = scopedDb.getActiveStrategy();
           const aiStatus = buildAiStatus(scopedDb);
-          const resolvedTarget = resolveActiveAiConfig(scopedDb, aiConfigOverride);
           sendSseEvent(res, 'meta', {
             chartId: body.chartId || body.chart?.chartId || null,
             strategy: activeStrategy
               ? { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name }
               : null,
             aiStatus,
+            isManaged: isManagedCall,
             provider: resolvedTarget?.provider || 'local-rule',
             model: resolvedTarget?.model || 'classical-rule-engine',
             contextWindow: resolvedTarget?.contextWindow ?? 1048576,
@@ -1483,12 +2172,14 @@ export function createAppServer(options = {}) {
               signal: abortController.signal,
               onDelta: (text) => sendSseEvent(res, 'delta', { text })
             });
+            logInterpretSuccess(result);
             if (!abortController.signal.aborted) {
               sendSseEvent(res, 'done', formatInterpretResult(result));
             }
           } catch (err) {
             if (!abortController.signal.aborted && err?.name !== 'AbortError') {
-              sendSseEvent(res, 'error', { error: err.message || 'AI 流式解卦失败' });
+              logInterpretError(startedMs, err);
+              sendSseEvent(res, 'error', { error: sanitizeSecretText(err.message || 'AI 流式解卦失败') });
             }
           } finally {
             activeStreams.delete(streamEntry);
@@ -1499,14 +2190,22 @@ export function createAppServer(options = {}) {
           return;
         }
 
-        const result = await interpretReading(scopedDb, {
-          chartId: body.chartId,
-          chart: body.chart,
-          followUpQuestion: body.followUpQuestion || '',
-          aiConfigOverride,
-          allowLocalFallback: Boolean(body.allowLocalFallback),
-          stream: false
-        });
+        let result;
+        try {
+          result = await interpretReading(scopedDb, {
+            chartId: body.chartId,
+            chart: body.chart,
+            followUpQuestion: body.followUpQuestion || '',
+            aiConfigOverride,
+            allowLocalFallback: Boolean(body.allowLocalFallback),
+            stream: false
+          });
+          logInterpretSuccess(result);
+        } catch (err) {
+          logInterpretError(startedMs, err);
+          err.message = sanitizeSecretText(err.message || 'AI 解卦失败');
+          throw err;
+        }
         replyJson(200, formatInterpretResult(result));
         return;
       }
@@ -1636,6 +2335,10 @@ export function createAppServer(options = {}) {
       }
       if (method === 'POST' && pathname === '/api/strategy/optimize') {
         const body = await parseJsonBody();
+        if (scopedDb.isForceManaged() && body.aiConfig && typeof body.aiConfig === 'object') {
+          replyJson(403, { error: '管理员当前已启用统一托管模式，暂不允许传入自定义 AI 配置', code: 'CUSTOM_AI_DISABLED' });
+          return;
+        }
         const result = await runStrategyOptimization(scopedDb, {
           triggerType: body.triggerType || 'manual',
           apply: Boolean(body.apply),
@@ -1676,6 +2379,8 @@ export function createAppServer(options = {}) {
       // 8.5 管理员后台 RBAC 鉴权、用户/数据管理与选定用户样本定向策略更新 API
       if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
         if (!authUser) {
+          const bodyObj = method !== 'GET' && method !== 'HEAD' ? await parseJsonBody() : undefined;
+          if (await proxyRemoteSyncedRequest({ bodyObj })) return;
           replyJson(401, { error: '请先使用管理员账号登录' });
           return;
         }
@@ -1707,38 +2412,218 @@ export function createAppServer(options = {}) {
           return;
         }
 
+        if (pathname === '/api/admin/ai/policy') {
+          if (method === 'GET') {
+            replyJson(200, { ok: true, policy: db.getAiPolicy(), stats: db.getManagedAiStats() });
+            return;
+          }
+          if (method === 'PUT') {
+            const body = await parseJsonBody();
+            const policy = db.updateAiPolicy(body.policy || body, authUser.id);
+            writeAudit({
+              action: 'admin.ai_policy_update',
+              targetType: 'settings',
+              targetId: 'ai_policy',
+              detail: policy
+            });
+            replyJson(200, { ok: true, policy, stats: db.getManagedAiStats() });
+            return;
+          }
+          replyJson(404, { error: 'Not Found', path: pathname });
+          return;
+        }
+        if (method === 'POST' && (pathname === '/api/admin/ai/test' || pathname === '/api/admin/ai/models')) {
+          const body = await parseJsonBody();
+          const refId = body?.id ?? body?.configId;
+          const stored = refId ? db.getGlobalAiConfigById(refId, { includeSecret: true }) : null;
+          const incomingKey = String(body?.apiKey || '').trim();
+          const useStoredKey = (!incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey)) && stored;
+          const draftConfig = stored || body?.provider || body?.baseUrl
+            ? {
+              ...(stored || {}),
+              ...(body || {}),
+              id: stored?.id ?? null,
+              provider: body?.provider || stored?.provider || 'custom',
+              baseUrl: body?.baseUrl !== undefined && String(body.baseUrl).trim() !== '' ? String(body.baseUrl).trim() : (stored?.baseUrl || ''),
+              model: body?.model !== undefined && String(body.model).trim() !== '' ? String(body.model).trim() : (stored?.model || ''),
+              apiKey: useStoredKey ? stored.apiKey : incomingKey
+            }
+            : null;
+          const result = pathname === '/api/admin/ai/test'
+            ? await testAiConnection(draftConfig)
+            : await fetchProviderModels(draftConfig);
+          replyJson(200, result);
+          return;
+        }
         if (pathname === '/api/admin/ai/configs' || pathname.startsWith('/api/admin/ai/configs/')) {
-          const adminAiMatch = pathname.match(/^\/api\/admin\/ai\/configs\/(\d+)(?:\/(activate))?$/);
+          const adminAiMatch = pathname.match(/^\/api\/admin\/ai\/configs\/(\d+)(?:\/(activate|test))?$/);
           if (method === 'GET' && pathname === '/api/admin/ai/configs') {
-            replyJson(200, { items: db.listGlobalAiConfigs(), configs: db.listGlobalAiConfigs() });
+            const items = db.listGlobalAiConfigs();
+            replyJson(200, { ok: true, items, configs: items, policy: db.getAiPolicy(), stats: db.getManagedAiStats() });
             return;
           }
           if (method === 'POST' && pathname === '/api/admin/ai/configs') {
             const body = await parseJsonBody();
             delete body.ownerId;
             const config = db.upsertGlobalAiConfig(body);
-            writeAudit({ action: 'admin.ai_config_upsert', targetType: 'ai_config', targetId: String(config.id), detail: { scope: 'global', provider: config.provider, model: config.model } });
-            replyJson(200, { ok: true, config, items: db.listGlobalAiConfigs() });
+            writeAudit({
+              action: 'admin.ai_config_upsert',
+              targetType: 'ai_config',
+              targetId: String(config.id),
+              detail: {
+                scope: 'global',
+                name: config.name,
+                provider: config.provider,
+                model: config.model,
+                enabled: config.enabled,
+                distributionScope: config.distributionScope,
+                targetUserCount: config.targetUserIds.length
+              }
+            });
+            const items = db.listGlobalAiConfigs();
+            replyJson(200, { ok: true, config, items, policy: db.getAiPolicy(), stats: db.getManagedAiStats() });
             return;
           }
           if (adminAiMatch && method === 'PUT' && !adminAiMatch[2]) {
             const body = await parseJsonBody();
             delete body.ownerId;
             const config = db.upsertGlobalAiConfig({ ...body, id: Number(adminAiMatch[1]) });
-            writeAudit({ action: 'admin.ai_config_update', targetType: 'ai_config', targetId: String(config.id), detail: { scope: 'global', provider: config.provider, model: config.model } });
-            replyJson(200, { ok: true, config, items: db.listGlobalAiConfigs() });
+            writeAudit({
+              action: 'admin.ai_config_update',
+              targetType: 'ai_config',
+              targetId: String(config.id),
+              detail: {
+                scope: 'global',
+                name: config.name,
+                provider: config.provider,
+                model: config.model,
+                enabled: config.enabled,
+                distributionScope: config.distributionScope,
+                targetUserCount: config.targetUserIds.length
+              }
+            });
+            const items = db.listGlobalAiConfigs();
+            replyJson(200, { ok: true, config, items, policy: db.getAiPolicy(), stats: db.getManagedAiStats() });
             return;
           }
           if (adminAiMatch && method === 'POST' && adminAiMatch[2] === 'activate') {
             const config = db.activateGlobalAiConfig(Number(adminAiMatch[1]));
-            writeAudit({ action: 'admin.ai_config_activate', targetType: 'ai_config', targetId: String(config.id), detail: { scope: 'global' } });
-            replyJson(200, { ok: true, config, items: db.listGlobalAiConfigs() });
+            writeAudit({
+              action: 'admin.ai_config_activate',
+              targetType: 'ai_config',
+              targetId: String(config.id),
+              detail: { scope: 'global', name: config.name }
+            });
+            const items = db.listGlobalAiConfigs();
+            replyJson(200, { ok: true, config, items, policy: db.getAiPolicy(), stats: db.getManagedAiStats() });
+            return;
+          }
+          if (adminAiMatch && method === 'POST' && adminAiMatch[2] === 'test') {
+            const targetId = Number(adminAiMatch[1]);
+            const stored = db.getGlobalAiConfigById(targetId, { includeSecret: true });
+            if (!stored) {
+              replyJson(404, { error: `未找到 AI 配置 ID: ${targetId}` });
+              return;
+            }
+            const result = await testAiConnection(stored);
+            const config = db.recordAiConfigTestResult(targetId, result);
+            writeAudit({
+              action: 'admin.ai_config_test',
+              targetType: 'ai_config',
+              targetId: String(targetId),
+              status: result.ok ? 'ok' : 'failed',
+              detail: {
+                scope: 'global',
+                name: stored.name,
+                provider: result.provider,
+                model: result.model,
+                ok: result.ok,
+                latencyMs: result.latencyMs,
+                error: result.error ? sanitizeSecretText(result.error).slice(0, 300) : ''
+              }
+            });
+            const items = db.listGlobalAiConfigs();
+            replyJson(200, { ok: result.ok, result, config, items, stats: db.getManagedAiStats() });
             return;
           }
           if (adminAiMatch && method === 'DELETE' && !adminAiMatch[2]) {
             const result = db.deleteGlobalAiConfig(Number(adminAiMatch[1]));
-            writeAudit({ action: 'admin.ai_config_delete', targetType: 'ai_config', targetId: String(adminAiMatch[1]), detail: { scope: 'global', deleted: result.deleted } });
-            replyJson(200, { ok: true, ...result, items: db.listGlobalAiConfigs() });
+            writeAudit({
+              action: 'admin.ai_config_delete',
+              targetType: 'ai_config',
+              targetId: String(adminAiMatch[1]),
+              detail: { scope: 'global', deleted: result.deleted }
+            });
+            const items = db.listGlobalAiConfigs();
+            replyJson(200, { ok: true, ...result, items, policy: db.getAiPolicy(), stats: db.getManagedAiStats() });
+            return;
+          }
+          replyJson(404, { error: 'Not Found', path: pathname });
+          return;
+        }
+        if (pathname === '/api/admin/announcements' || pathname.startsWith('/api/admin/announcements/')) {
+          const adminAnnMatch = pathname.match(/^\/api\/admin\/announcements\/([^/]+)$/);
+          if (method === 'GET' && pathname === '/api/admin/announcements') {
+            const result = db.listAnnouncementsAdmin({
+              status: url.searchParams.get('status') || 'all',
+              search: url.searchParams.get('search') || ''
+            });
+            replyJson(200, { ok: true, ...result });
+            return;
+          }
+          if (method === 'POST' && pathname === '/api/admin/announcements') {
+            const body = await parseJsonBody();
+            const announcement = db.createAnnouncementAdmin(body, {
+              actorId: authUser.id,
+              actorName: authUser.displayName || authUser.username
+            });
+            writeAudit({
+              action: 'admin.announcement_create',
+              targetType: 'announcement',
+              targetId: announcement.id,
+              detail: {
+                title: announcement.title,
+                level: announcement.level,
+                audience: announcement.audience,
+                pinned: announcement.pinned,
+                enabled: announcement.enabled
+              }
+            });
+            const listed = db.listAnnouncementsAdmin();
+            replyJson(200, { ok: true, announcement, items: listed.items, activeCount: listed.activeCount });
+            return;
+          }
+          if (adminAnnMatch && method === 'PUT') {
+            const annId = adminAnnMatch[1];
+            const body = await parseJsonBody();
+            const announcement = db.updateAnnouncementAdmin(annId, body);
+            writeAudit({
+              action: 'admin.announcement_update',
+              targetType: 'announcement',
+              targetId: annId,
+              detail: {
+                title: announcement.title,
+                level: announcement.level,
+                audience: announcement.audience,
+                pinned: announcement.pinned,
+                enabled: announcement.enabled
+              }
+            });
+            const listed = db.listAnnouncementsAdmin();
+            replyJson(200, { ok: true, announcement, items: listed.items, activeCount: listed.activeCount });
+            return;
+          }
+          if (adminAnnMatch && method === 'DELETE') {
+            const annId = adminAnnMatch[1];
+            const result = db.deleteAnnouncementAdmin(annId);
+            writeAudit({
+              action: 'admin.announcement_delete',
+              targetType: 'announcement',
+              targetId: annId,
+              detail: { title: result.title }
+            });
+            const listed = db.listAnnouncementsAdmin();
+            replyJson(200, { ok: true, deleted: true, id: annId, items: listed.items, activeCount: listed.activeCount });
             return;
           }
           replyJson(404, { error: 'Not Found', path: pathname });
@@ -1753,12 +2638,22 @@ export function createAppServer(options = {}) {
           return;
         }
         if (method === 'GET' && pathname === '/api/admin/users') {
-          const users = db.listUsersAdmin({
+          const queryRes = db.queryUsersAdmin({
             search: url.searchParams.get('search') || undefined,
             role: url.searchParams.get('role') || undefined,
-            status: url.searchParams.get('status') || undefined
+            status: url.searchParams.get('status') || undefined,
+            sortBy: url.searchParams.get('sortBy') || undefined,
+            limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : undefined,
+            offset: url.searchParams.get('offset') ? Number(url.searchParams.get('offset')) : 0
           });
-          replyJson(200, { items: users, users, total: users.length });
+          replyJson(200, {
+            items: queryRes.items,
+            users: queryRes.items,
+            total: queryRes.total,
+            statusCounts: queryRes.statusCounts,
+            limit: queryRes.limit,
+            offset: queryRes.offset
+          });
           return;
         }
         if (method === 'POST' && pathname === '/api/admin/users') {
@@ -1776,9 +2671,14 @@ export function createAppServer(options = {}) {
         if (method === 'POST' && pathname === '/api/admin/users/batch-action') {
           const body = await parseJsonBody();
           const result = db.adminBatchUserAction(body, { operatorId: authUser.id });
+          if (body.action === 'enable' || body.action === 'approve') {
+            for (const u of result.items) clearAccountLoginFailures(u);
+          }
           const auditAction = body.action === 'approve'
             ? 'admin.user_approve'
-            : (body.action === 'reject' ? 'admin.user_reject' : 'admin.user_update');
+            : (body.action === 'reject'
+              ? 'admin.user_reject'
+              : (body.action === 'revoke_sessions' ? 'admin.user_sessions_revoke' : 'admin.user_update'));
           writeAudit({
             action: auditAction,
             targetType: 'users_batch',
@@ -1788,6 +2688,7 @@ export function createAppServer(options = {}) {
               role: body.role,
               reviewNote: body.reviewNote || '',
               affectedCount: result.affectedCount,
+              revokedSessions: result.revokedSessions || 0,
               skippedIds: result.skippedIds
             }
           });
@@ -1854,6 +2755,25 @@ export function createAppServer(options = {}) {
             return;
           }
         }
+        const adminUserSingleSessionMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/sessions\/([^/]+)$/);
+        if (method === 'DELETE' && adminUserSingleSessionMatch) {
+          const userId = adminUserSingleSessionMatch[1];
+          const sessionId = adminUserSingleSessionMatch[2];
+          const targetUser = db.getUserById(userId);
+          if (!targetUser) {
+            replyJson(404, { error: `未找到用户账号: ${userId}` });
+            return;
+          }
+          const result = db.revokeUserSession(userId, sessionId);
+          writeAudit({
+            action: 'admin.user_session_revoke',
+            targetType: 'user',
+            targetId: userId,
+            detail: { username: targetUser.username, sessionId, revoked: result.revoked }
+          });
+          replyJson(200, { ok: true, revoked: result.revoked, userId, sessionId });
+          return;
+        }
         const adminUserSessionsMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/sessions$/);
         if (method === 'DELETE' && adminUserSessionsMatch) {
           const userId = adminUserSessionsMatch[1];
@@ -1902,6 +2822,9 @@ export function createAppServer(options = {}) {
           if (method === 'PUT') {
             const body = await parseJsonBody();
             const user = db.adminUpdateUser(userId, body, { operatorId: authUser.id });
+            if (body.resetPassword || body.status === 'active' || body.unlockLogin === true) {
+              clearAccountLoginFailures(user);
+            }
             writeAudit({
               action: 'admin.user_update',
               targetType: 'user',
@@ -1910,14 +2833,17 @@ export function createAppServer(options = {}) {
                 username: user.username,
                 role: body.role,
                 status: body.status,
-                passwordReset: Boolean(body.resetPassword)
+                passwordReset: Boolean(body.resetPassword),
+                unlockedLogin: Boolean(body.unlockLogin)
               }
             });
             replyJson(200, { ok: true, user });
             return;
           }
           if (method === 'DELETE') {
+            const targetBefore = db.getUserById(userId);
             const result = db.adminDeleteUser(userId, { operatorId: authUser.id });
+            if (targetBefore) clearAccountLoginFailures(targetBefore);
             writeAudit({
               action: 'admin.user_delete',
               targetType: 'user',
@@ -2227,6 +3153,8 @@ export function createAppServer(options = {}) {
             actor: url.searchParams.get('actor') || undefined,
             status: url.searchParams.get('status') || undefined,
             search: url.searchParams.get('search') || undefined,
+            since: url.searchParams.get('since') || undefined,
+            until: url.searchParams.get('until') || undefined,
             limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 80,
             offset: url.searchParams.get('offset') ? Number(url.searchParams.get('offset')) : 0
           });
@@ -2321,6 +3249,7 @@ export function createAppServer(options = {}) {
     clearInterval(purgeTimer);
     authLimiter?.clear();
     apiLimiter?.clear();
+    loginFailures.clear();
     for (const streamEntry of activeStreams) {
       streamEntry.abortController.abort();
       if (!streamEntry.res.writableEnded) streamEntry.res.end();

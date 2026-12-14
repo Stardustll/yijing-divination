@@ -36,6 +36,7 @@ const BOOL_FLAGS = new Set([
   'sync-run',
   'no-selfcheck',
   'sync-ai-keys',
+  'list-users',
   'list-pending-users',
   'no-auto-approve'
 ]);
@@ -66,6 +67,13 @@ function parseArgs(argv) {
       opts['create-admin'] = argv[++i];
       if (argv[i + 1] && !argv[i + 1].startsWith('-')) {
         opts['create-admin-password'] = argv[++i];
+      }
+      continue;
+    }
+    if (token === '--reset-password') {
+      opts['reset-password'] = argv[++i];
+      if (argv[i + 1] && !argv[i + 1].startsWith('-')) {
+        opts['reset-password-value'] = argv[++i];
       }
       continue;
     }
@@ -153,6 +161,10 @@ SQLite 卦簿、直连 AI 解卦与策略优化选项:
   --sync-ai-keys                        兼容旧参数；AI Key 现在默认随同步传输
   --create-admin <username> <password>  在 SQLite 中创建新的管理员账号（可搭配 --email / --display-name）
   --promote-admin <username>            将已有用户提升为活跃管理员账号
+  --list-users                          列出数据库账号清单（支持 --role / --status / --search / --limit / --format json）
+  --reset-password <account> <password> 应急重置指定账号密码并强踢其全部会话（支持用户名或邮箱）
+  --approve-user <account>              通过待审核或被驳回账号（可搭配 --note）
+  --disable-user / --enable-user <acct> 禁用（同时踢出会话）或重新启用指定账号
   --create-invite [count]               生成邀请码（支持 --prefix / --role / --max-uses / --expires-days / --bound-email / --note / --no-auto-approve）
   --list-pending-users                  列出当前待审核注册账号列表（支持 --format json）
   --audit-logs [limit]                  查询安全审计日志（支持 --action / --actor / --status / --search / --limit / --format json）
@@ -273,6 +285,11 @@ export async function main(argv = process.argv.slice(2)) {
     || args['sync-run']
     || args['create-admin']
     || args['promote-admin']
+    || args['list-users']
+    || args['reset-password']
+    || args['approve-user']
+    || args['disable-user']
+    || args['enable-user']
     || args['create-invite']
     || args['list-pending-users']
     || args['audit-logs']
@@ -315,11 +332,109 @@ export async function main(argv = process.argv.slice(2)) {
         throw new Error(`未找到用户账号: ${account}`);
       }
       const user = db.adminUpdateUser(found.id, { role: 'admin', status: 'active' });
+      db.recordAuditLog({
+        actorUsername: 'cli',
+        action: 'admin.user_update',
+        targetType: 'user',
+        targetId: user.id,
+        detail: { username: user.username, role: 'admin', status: 'active', source: 'cli' }
+      });
       if (args.format === 'json') {
         console.log(JSON.stringify({ ok: true, user }, null, 2));
         return;
       }
       console.log(`已将用户 @${user.username}（${user.displayName}）提升为活跃管理员（SQLite=${db.dbPath}）`);
+      return;
+    }
+
+    if (args['list-users']) {
+      const result = db.queryUsersAdmin({
+        role: args.role || undefined,
+        status: args.status || undefined,
+        search: args.search || undefined,
+        sortBy: args.sort || 'role_created',
+        limit: args.limit ? Number(args.limit) : undefined,
+        offset: args.offset ? Number(args.offset) : 0
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, dbPath: db.dbPath, ...result }, null, 2));
+        return;
+      }
+      console.log(`账号列表（共 ${result.total} 位 | 活跃 ${result.statusCounts.active} · 待审 ${result.statusCounts.pending} · 禁用 ${result.statusCounts.disabled} | SQLite: ${db.dbPath}）：`);
+      for (const u of result.items) {
+        console.log(`  - @${u.username}（${u.displayName}）[${u.role}/${u.status}] | 邮箱=${u.email || '-'} | 卦录=${u.readingsCount} | 在线设备=${u.activeSessionsCount} | 登录=${u.loginCount}次`);
+      }
+      return;
+    }
+
+    if (args['reset-password']) {
+      const account = String(args['reset-password'] || '').trim();
+      const newPassword = String(args['reset-password-value'] || args.password || '');
+      if (!account || !newPassword) {
+        throw new Error('用法：node src/cli.mjs --reset-password <用户名或邮箱> <新密码>');
+      }
+      const found = db.findUserByAccount(account);
+      if (!found) {
+        throw new Error(`未找到用户账号: ${account}`);
+      }
+      const user = db.adminUpdateUser(found.id, { resetPassword: newPassword });
+      db.recordAuditLog({
+        actorUsername: 'cli',
+        action: 'admin.user_update',
+        targetType: 'user',
+        targetId: user.id,
+        detail: { username: user.username, passwordReset: true, source: 'cli' }
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, user, sessionsRevoked: true }, null, 2));
+        return;
+      }
+      console.log(`已重置账号 @${user.username}（${user.displayName}）的登录密码，并清空其全部活跃会话（SQLite=${db.dbPath}）`);
+      return;
+    }
+
+    if (args['approve-user']) {
+      const account = String(args['approve-user'] || '').trim();
+      const found = db.findUserByAccount(account);
+      if (!found) {
+        throw new Error(`未找到用户账号: ${account}`);
+      }
+      const user = db.adminApproveUser(found.id, { reviewNote: args.note || '' });
+      db.recordAuditLog({
+        actorUsername: 'cli',
+        action: 'admin.user_approve',
+        targetType: 'user',
+        targetId: user.id,
+        detail: { username: user.username, reviewNote: user.reviewNote, source: 'cli' }
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, user }, null, 2));
+        return;
+      }
+      console.log(`已审核通过账号 @${user.username}（${user.displayName}）（SQLite=${db.dbPath}）`);
+      return;
+    }
+
+    if (args['disable-user'] || args['enable-user']) {
+      const nextStatus = args['disable-user'] ? 'disabled' : 'active';
+      const account = String(args['disable-user'] || args['enable-user'] || '').trim();
+      const found = db.findUserByAccount(account);
+      if (!found) {
+        throw new Error(`未找到用户账号: ${account}`);
+      }
+      const user = db.adminUpdateUser(found.id, { status: nextStatus });
+      db.recordAuditLog({
+        actorUsername: 'cli',
+        action: 'admin.user_update',
+        targetType: 'user',
+        targetId: user.id,
+        detail: { username: user.username, status: nextStatus, source: 'cli' }
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, user }, null, 2));
+        return;
+      }
+      console.log(`已${nextStatus === 'disabled' ? '禁用' : '启用'}账号 @${user.username}（${user.displayName}）（SQLite=${db.dbPath}）`);
       return;
     }
 

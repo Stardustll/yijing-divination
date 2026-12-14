@@ -568,7 +568,7 @@ export function createSyncRepo({
     let activeConfigCount = Number(sqlite.prepare('SELECT COUNT(*) AS cnt FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1').get(owner).cnt);
 
     for (const cfg of Array.isArray(incoming.aiConfigs) ? incoming.aiConfigs : []) {
-      if (cfg?.isGlobal === true) continue;
+      if (cfg?.isGlobal === true || cfg?.isManaged === true || cfg?.remoteManaged === true) continue;
       const name = String(cfg?.name || '').trim();
       const provider = String(cfg?.provider || '').trim();
       if (!name || !provider) continue;

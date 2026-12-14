@@ -39,6 +39,14 @@ import { decryptBackup, encryptBackup, isEncryptedBackup } from './backup-crypto
 const LEGACY_LEDGER_STORAGE_KEY = 'yijing_divination_ledger_v1';
 const THEME_STORAGE_KEY = 'yijing_divination_theme_v1';
 const SIDEBAR_STORAGE_KEY = 'yijing_sidebar_collapsed_v1';
+const ANNOUNCEMENT_DISMISSED_KEY = 'yijing_dismissed_announcements_v1';
+
+const SITE_ANN_LEVEL_LABELS = {
+  info: '常规通知',
+  success: '更新喜讯',
+  warning: '维护提醒',
+  danger: '紧急公告'
+};
 
 const VIEW_META = {
   cast: { title: '诚心起卦', sub: '京房六爻 · 梅花易数 · 周易古筮' },
@@ -47,7 +55,7 @@ const VIEW_META = {
   ledger: { title: '卦簿与验卦', sub: '历史卦录归档 · 结构化验卦复盘' },
   strategy: { title: '策略演进', sub: '验卦洞察 · 手动微调 · 提案搜索撤回' },
   settings: { title: '设置', sub: '外观 · AI 配置 · 数据 · 关于 · 开源' },
-  admin: { title: '管理后台', sub: '多用户治理 · 数据稽核 · 选定样本定向决策更新' }
+  admin: { title: '管理后台', sub: '用户治理 · AI 统一托管 · 系统公告 · 定向决策' }
 };
 
 const ADMIN_SCOPE_META = {
@@ -68,9 +76,11 @@ const ADMIN_SCOPE_META = {
 const AUDIT_ACTION_META = {
   'auth.login': { label: '登录成功', tone: 'auth' },
   'auth.login_failed': { label: '登录失败', tone: 'danger' },
+  'auth.login_locked': { label: '账号临时锁定', tone: 'danger' },
   'auth.register': { label: '账号注册', tone: 'auth' },
   'auth.register_pending': { label: '注册待审', tone: 'auth' },
   'auth.logout': { label: '退出登录', tone: 'auth' },
+  'auth.profile_update': { label: '资料变更', tone: 'strategy' },
   'auth.password_change': { label: '密码变更', tone: 'strategy' },
   'auth.session_revoke': { label: '会话吊销', tone: 'danger' },
   'auth.sessions_revoke_others': { label: '下线其他设备', tone: 'danger' },
@@ -90,6 +100,7 @@ const AUDIT_ACTION_META = {
   'admin.user_approve': { label: '审核通过', tone: 'auth' },
   'admin.user_reject': { label: '审核驳回', tone: 'danger' },
   'admin.user_sessions_revoke': { label: '强踢用户会话', tone: 'danger' },
+  'admin.user_session_revoke': { label: '强踢单台设备', tone: 'danger' },
   'admin.user_export': { label: '导出用户数据', tone: 'sync' },
   'admin.user_data_clear': { label: '清理用户数据', tone: 'danger' },
   'admin.user_delete': { label: '删除用户', tone: 'danger' },
@@ -102,6 +113,15 @@ const AUDIT_ACTION_META = {
   'admin.strategy_manual': { label: '管理员手动微调', tone: 'strategy' },
   'admin.strategy_rollback': { label: '回退定向策略', tone: 'strategy' },
   'admin.strategy_apply': { label: '下发定向策略', tone: 'strategy' },
+  'admin.ai_config_upsert': { label: '保存托管 AI', tone: 'strategy' },
+  'admin.ai_config_update': { label: '更新托管 AI', tone: 'strategy' },
+  'admin.ai_config_activate': { label: '设默认托管 AI', tone: 'strategy' },
+  'admin.ai_config_delete': { label: '删除托管 AI', tone: 'danger' },
+  'admin.ai_config_test': { label: '探测托管 AI', tone: 'sync' },
+  'admin.ai_policy_update': { label: '更新 AI 策略', tone: 'strategy' },
+  'admin.announcement_create': { label: '发布系统公告', tone: 'auth' },
+  'admin.announcement_update': { label: '更新系统公告', tone: 'strategy' },
+  'admin.announcement_delete': { label: '删除系统公告', tone: 'danger' },
   'admin.backup_export': { label: '全站脱敏备份', tone: 'strategy' },
   'skill.install': { label: '安装 Skill', tone: 'sync' },
   'skill.uninstall': { label: '卸载 Skill', tone: 'danger' }
@@ -321,6 +341,13 @@ const state = {
     statusCounts: {}
   },
   aiConfigs: [],
+  aiPolicy: {
+    enabled: true,
+    allowUserCustomAi: true,
+    dailyLimitPerUser: 0
+  },
+  managedQuota: null,
+  announcements: [],
   analytics: null,
   mode: 'liuyao',
   method: 'coins',
@@ -373,6 +400,7 @@ const state = {
   accountDrawerOpen: false,
   accountDrawerSettleTimer: null,
   accountSessions: [],
+  accountSecurityLogs: [],
   confirmModalOpen: false,
   confirmResolver: null,
   confirmReturnFocus: null,
@@ -405,11 +433,16 @@ const state = {
     overview: null,
     settings: null,
     users: [],
+    usersTotal: 0,
+    userPage: 1,
+    userPageSize: 24,
     reviews: [],
     reviewsPendingCount: 0,
     invites: [],
     invitesActiveCount: 0,
     invitesTotal: 0,
+    invitesStatusCounts: {},
+    editingInviteId: null,
     recentlyCreatedInvites: [],
     readings: [],
     readingsTotal: 0,
@@ -420,6 +453,8 @@ const state = {
     decisionMode: 'sample',
     auditLogs: [],
     auditTotal: 0,
+    auditPage: 1,
+    auditPageSize: 50,
     optFilter: {
       search: '',
       status: '',
@@ -430,7 +465,8 @@ const state = {
     userFilter: {
       search: '',
       role: '',
-      status: ''
+      status: '',
+      sortBy: 'role_created'
     },
     reviewFilter: {
       status: 'pending',
@@ -459,7 +495,23 @@ const state = {
     targetScope: 'global_default',
     expandedDetailUserId: null,
     userDetailCache: {},
-    expandedVerifyChartKey: null
+    expandedVerifyChartKey: null,
+    aiConfigs: [],
+    aiPolicy: null,
+    aiStats: null,
+    aiFormReasoning: 'auto',
+    aiFormScope: 'all_users',
+    aiFormTargetUserIds: [],
+    aiFetchedModels: [],
+    aiFetchedModelsFilter: '',
+    aiUserPickerSearch: '',
+    announcements: [],
+    announcementsTotal: 0,
+    announcementsActiveCount: 0,
+    announcementFilter: {
+      status: 'all',
+      search: ''
+    }
   }
 };
 
@@ -499,10 +551,14 @@ const adminCtrl = createAdminController({
   TIMING_LABELS,
   OUTCOME_LABELS,
   POSITIVE_FEEDBACK_TAGS,
+  REASONING_LABELS,
+  DEFAULT_AI_PRESETS,
+  FALLBACK_PROVIDER_PRESETS,
   isCurrentUserAdmin,
   getActiveUser,
   escapeHtml,
   renderSafeMarkdown,
+  formatTokenShort,
   formatStrategyParamVal,
   buildVerifyFormHtml,
   buildInviteShareUrl,
@@ -514,7 +570,9 @@ const adminCtrl = createAdminController({
   notifyRateLimit,
   handleAuthExpiredSession,
   refreshHeaderStatus,
-  syncCastDefaultsFromStrategy
+  syncCastDefaultsFromStrategy,
+  loadAiConfigs,
+  loadSiteAnnouncements
 });
 
 /**
@@ -953,9 +1011,12 @@ export function handleAuthExpiredSession() {
   state.accountStats = null;
   state.accountInvitesData = null;
   state.accountSessions = [];
+  state.accountSecurityLogs = [];
   state.aiConfigsLoaded = false;
   adminCtrl.resetAdminRuntimeState();
   refreshAccountStatus();
+  loadAiConfigs().catch(() => {});
+  loadSiteAnnouncements().catch(() => {});
   showToast('登录凭证已失效，本机记录已妥善保留，请重新登录');
 }
 
@@ -1012,10 +1073,11 @@ export async function apiJson(url, payload, method, opts = {}) {
     if (res.status === 429) {
       const hdrSec = Number.parseInt(res.headers.get('retry-after') || '', 10);
       const waitSec = Number.isFinite(hdrSec) && hdrSec > 0 ? hdrSec : Number(data.retryAfterSec || 10);
-      const msg = notifyRateLimit(waitSec);
+      const msg = data.code === 'ACCOUNT_LOCKED' ? (data.error || notifyRateLimit(waitSec)) : notifyRateLimit(waitSec);
       const err = new Error(msg);
       err.status = 429;
       err.retryAfterSec = waitSec;
+      if (data.code) err.code = data.code;
       throw err;
     }
     if (res.status === 413) {
@@ -1094,6 +1156,83 @@ export function closeRulePopover() {
 }
 
 /**
+ * 判断当前用户是否被允许新增或编辑个人自定义 AI 配置（管理员始终允许）。
+ * @returns {boolean} true 表示允许自配个人 AI。
+ */
+export function isUserCustomAiAllowed() {
+  if (isCurrentUserAdmin()) return true;
+  if (state.aiPolicy?.allowUserCustomAi === false) return false;
+  if (state.aiStatus?.allowUserCustomAi === false) return false;
+  return true;
+}
+
+/**
+ * 渲染工作区顶部的全站系统公告横幅，自动过滤用户已关闭的同版本公告。
+ * @returns {void}
+ */
+export function renderSiteAnnouncements() {
+  const bar = document.getElementById('site-announcements-bar');
+  if (!bar) return;
+  let dismissed = {};
+  try {
+    dismissed = JSON.parse(localStorage.getItem(ANNOUNCEMENT_DISMISSED_KEY) || '{}') || {};
+  } catch {
+    dismissed = {};
+  }
+
+  const visible = (state.announcements || []).filter((ann) => {
+    if (!ann || !ann.content) return false;
+    if (ann.dismissible === false) return true;
+    const verKey = `${ann.id}:${ann.updatedAt || ''}`;
+    return !dismissed[verKey];
+  });
+
+  if (!visible.length) {
+    bar.innerHTML = '';
+    bar.classList.add('is-hidden');
+    return;
+  }
+
+  bar.classList.remove('is-hidden');
+  bar.innerHTML = visible.map((ann) => {
+    const level = SITE_ANN_LEVEL_LABELS[ann.level] ? ann.level : 'info';
+    const label = SITE_ANN_LEVEL_LABELS[level];
+    const dismissKey = `${ann.id}:${ann.updatedAt || ''}`;
+    return `<article class="site-ann-banner is-level-${escapeHtml(level)}${ann.pinned ? ' is-pinned' : ''}" data-ann-dismiss-key="${escapeHtml(dismissKey)}">`
+      + `<div class="site-ann-main">`
+      + `<span class="site-ann-badge">${ann.pinned ? '置顶 · ' : ''}${escapeHtml(label)}</span>`
+      + `<div class="site-ann-copy">`
+      + (ann.title ? `<strong class="site-ann-title">${escapeHtml(ann.title)}</strong>` : '')
+      + `<span class="site-ann-text">${escapeHtml(ann.content)}</span>`
+      + `</div>`
+      + `</div>`
+      + (ann.dismissible !== false
+        ? `<button type="button" class="site-ann-close" data-dismiss-ann="${escapeHtml(dismissKey)}" aria-label="关闭此条公告" title="关闭此条公告">×</button>`
+        : '')
+      + `</article>`;
+  }).join('');
+}
+
+/**
+ * 从后端拉取当前用户可见的系统公告并刷新顶部横幅（离线模式静默返回空列表）。
+ * @returns {Promise<void>}
+ */
+export async function loadSiteAnnouncements() {
+  if (!state.backendAvailable) {
+    state.announcements = [];
+    renderSiteAnnouncements();
+    return;
+  }
+  try {
+    const res = await apiJson('/api/announcements', undefined, 'GET', { skipAuthReset: true });
+    state.announcements = Array.isArray(res.items) ? res.items : [];
+  } catch {
+    state.announcements = [];
+  }
+  renderSiteAnnouncements();
+}
+
+/**
  * 同步顶栏精简 AI 状态胶囊、抽屉激活摘要、起卦页自动 AI 提示与工作台徽标。
  * @returns {void}
  */
@@ -1102,27 +1241,38 @@ export function refreshHeaderStatus() {
   const ctxShort = formatTokenShort(ai.contextWindow || 1048576);
   const reasoningLabel = REASONING_LABELS[ai.reasoningEffort || 'auto'] || 'auto';
   const ver = state.activeStrategy?.version || 1;
+  const isManaged = Boolean(ai.isManaged || ai.source === 'managed');
+  const quota = ai.managedQuota || state.managedQuota || null;
+  const quotaTag = isManaged && quota && Number(quota.dailyLimit) > 0
+    ? ` · 今日余 ${quota.remaining ?? 0}/${quota.dailyLimit} 次`
+    : '';
 
   document.getElementById('masthead-ai-dot').classList.toggle('is-online', Boolean(ai.configured));
   document.getElementById('masthead-ai-label').textContent = ai.configured && ai.model
-    ? `${ai.model} · ${ctxShort}`
-    : '配置 AI';
+    ? (isManaged ? `${ai.model} · 托管` : `${ai.model} · ${ctxShort}`)
+    : (isUserCustomAiAllowed() ? '配置 AI' : '托管未就绪');
   document.getElementById('masthead-strategy-badge').textContent = `v${ver}`;
 
   const drawerBadge = document.getElementById('ai-drawer-active-badge');
   drawerBadge.textContent = ai.configured
-    ? `${ai.name || ai.provider} · ${ai.model} · ${ctxShort} · 思考:${reasoningLabel}`
-    : '当前未激活外部模型（可一键配置或改用本地策略推演）';
+    ? `${isManaged ? '统一托管 · ' : ''}${ai.name || ai.provider} · ${ai.model} · ${ctxShort} · 思考:${reasoningLabel}${quotaTag}`
+    : (isUserCustomAiAllowed()
+      ? '当前未激活外部模型（可一键配置或改用本地策略推演）'
+      : '当前由管理员统一托管 AI，暂未分配可用通道（可先使用本地策略推演）');
 
   const autoAiHint = document.getElementById('cast-auto-ai-hint');
   autoAiHint.textContent = ai.configured
-    ? `当前模型 ${ai.model}（${ctxShort} / 思考:${reasoningLabel}）已就绪，排盘后自动流式直解`
-    : '未配外部 AI 时可点顶栏「配置 AI」，或自动采用本地策略推演';
+    ? (isManaged
+      ? `统一托管 ${ai.name || ai.model}（${ctxShort} / 思考:${reasoningLabel}${quotaTag}）已就绪，免配置开箱即用`
+      : `当前模型 ${ai.model}（${ctxShort} / 思考:${reasoningLabel}）已就绪，排盘后自动流式直解`)
+    : (isUserCustomAiAllowed()
+      ? '未配外部 AI 时可点顶栏「配置 AI」，或自动采用本地策略推演'
+      : '管理员暂未分配托管通道，将自动采用本地策略推演');
 
   updateCastStrategyHint();
   if (state.currentChart) {
     const stratVer = state.currentChart.strategy?.version || ver;
-    const headerKey = `${state.currentChart.chartId}|${stratVer}|${Boolean(ai.configured)}|${ai.model || ''}|${ctxShort}|${reasoningLabel}`;
+    const headerKey = `${state.currentChart.chartId}|${stratVer}|${Boolean(ai.configured)}|${isManaged}|${ai.model || ''}|${ctxShort}|${reasoningLabel}|${quotaTag}|${isUserCustomAiAllowed()}`;
     if (headerKey !== state.lastReadingHeaderKey) {
       renderAiReadingPanel();
     }
@@ -1974,69 +2124,150 @@ export function resetAiConfigForm() {
 }
 
 /**
- * 同步渲染抽屉内与策略页「AI 模型档案」子页签中的已存 AI 配置列表。
+ * 同步渲染抽屉内与策略页「AI 模型档案」子页签中的托管通道与个人 AI 配置列表。
  * @returns {void}
  */
 export function renderAiConfigLists() {
   const drawerList = document.getElementById('ai-drawer-configs-list');
   const strategyList = document.getElementById('strategy-ai-configs-list');
-  const snapshot = JSON.stringify(state.aiConfigs);
+  const allowCustom = isUserCustomAiAllowed();
+  const quota = state.managedQuota || state.aiStatus?.managedQuota || null;
+  const managedItems = state.aiConfigs.filter((c) => Boolean(c.isManaged || c.isGlobal));
+  const personalItems = state.aiConfigs.filter((c) => !c.isManaged && !c.isGlobal);
+
+  const policyLines = [];
+  if (!allowCustom) {
+    policyLines.push('管理员已启用「强制统一托管」模式：个人模型新增与切换已锁定，请直接使用管理员下发的 AI 服务。');
+  } else if (managedItems.length) {
+    policyLines.push('管理员已提供统一托管 AI 通道，无需自行填写 API Key 即可开箱即用；也可按需切换为个人模型。');
+  }
+  if (quota && Number(quota.dailyLimit) > 0) {
+    policyLines.push(`今日托管调用配额：已用 ${quota.usedToday ?? 0} / ${quota.dailyLimit} 次（剩余 ${quota.remaining ?? 0} 次，北京时间每日 00:00 重置）。`);
+  }
+  const policyText = policyLines.join(' ');
+  const drawerPolicyEl = document.getElementById('ai-drawer-policy-notice');
+  const strategyPolicyEl = document.getElementById('strategy-ai-policy-notice');
+  if (drawerPolicyEl) {
+    drawerPolicyEl.textContent = policyText;
+    drawerPolicyEl.classList.toggle('is-hidden', !policyText);
+  }
+  if (strategyPolicyEl) {
+    strategyPolicyEl.textContent = policyText;
+    strategyPolicyEl.classList.toggle('is-hidden', !policyText);
+  }
+
+  document.getElementById('ai-config-form')?.classList.toggle('is-hidden', !allowCustom);
+  document.getElementById('btn-ai-new-profile')?.classList.toggle('is-hidden', !allowCustom);
+  document.getElementById('ai-custom-disabled-notice')?.classList.toggle('is-hidden', allowCustom);
+  document.getElementById('btn-strategy-add-ai')?.classList.toggle('is-hidden', !allowCustom);
+  document.getElementById('strategy-ai-preset-wrap')?.classList.toggle('is-hidden', !allowCustom);
+
+  const snapshot = JSON.stringify({ configs: state.aiConfigs, allowCustom, quota });
   if (drawerList.dataset.snapshot === snapshot && drawerList.childElementCount > 0 && strategyList.childElementCount > 0) {
     return;
   }
   drawerList.dataset.snapshot = snapshot;
 
   if (!state.aiConfigs.length) {
-    drawerList.innerHTML = '<div class="ai-empty-hint">暂无已存档案，点击下方服务商预设即可快速配置。</div>';
-    strategyList.innerHTML = '<div class="ai-empty-hint">尚未保存外部 AI 配置。点击上方常用服务商预设或「新增 AI 模型配置」，在侧滑抽屉中一键配置 1M/512K 上下文、在线拉取模型与思考深度。</div>';
+    drawerList.innerHTML = allowCustom
+      ? '<div class="ai-empty-hint">暂无已存档案，点击下方服务商预设即可快速配置。</div>'
+      : '<div class="ai-empty-hint">管理员暂未开放可用的统一托管通道，请稍后再试或先使用本地策略推演。</div>';
+    strategyList.innerHTML = allowCustom
+      ? '<div class="ai-empty-hint">尚未保存外部 AI 配置。点击上方常用服务商预设或「新增 AI 模型配置」，在侧滑抽屉中一键配置 1M/512K 上下文、在线拉取模型与思考深度。</div>'
+      : '<div class="ai-empty-hint">当前由管理员统一托管 AI 服务，暂未分配可用通道。</div>';
     return;
   }
 
-  drawerList.innerHTML = state.aiConfigs.map((cfg) => {
+  const renderDrawerItem = (cfg) => {
+    const isManaged = Boolean(cfg.isManaged || cfg.isGlobal);
     const ctxShort = formatTokenShort(cfg.contextWindow ?? 1048576);
     const reasonLbl = REASONING_LABELS[cfg.reasoningEffort || 'auto'] || 'auto';
-    return `<div class="drawer-cfg-item${cfg.isActive ? ' is-active-cfg' : ''}" data-cfg-id="${escapeHtml(cfg.id)}">`
+    return `<div class="drawer-cfg-item${cfg.isActive ? ' is-active-cfg' : ''}${isManaged ? ' is-managed-cfg' : ''}" data-cfg-id="${escapeHtml(cfg.id)}" data-cfg-remote="${cfg.remoteManaged ? '1' : '0'}">`
       + `<div class="drawer-cfg-info">`
       + `<div class="drawer-cfg-title">`
       + `<span>${escapeHtml(cfg.name)}</span>`
-      + (cfg.isActive ? '<span class="verify-status-pill is-accurate">激活</span>' : '')
+      + (isManaged ? '<span class="rule-tag tone-info">统一托管</span>' : '')
+      + (isManaged && cfg.managedScopeLabel ? `<span class="cat-pill">${escapeHtml(cfg.managedScopeLabel)}</span>` : '')
+      + (isManaged && cfg.remoteManaged ? '<span class="rule-tag tone-ochre">远端托管</span>' : '')
+      + (cfg.isActive ? '<span class="verify-status-pill is-accurate">使用中</span>' : '')
       + `</div>`
       + `<div class="drawer-cfg-sub">${escapeHtml(cfg.provider)} · ${escapeHtml(cfg.model)} · ${ctxShort} · 思考:${reasonLbl}</div>`
+      + (isManaged && cfg.description ? `<div class="drawer-cfg-desc">${escapeHtml(cfg.description)}</div>` : '')
       + `</div>`
       + `<div class="drawer-cfg-btns">`
-      + (!cfg.isGlobal && !cfg.isActive ? `<button type="button" class="btn-primary-sm btn-xs btn-cfg-activate">激活</button>` : '')
-      + (!cfg.isGlobal ? `<button type="button" class="btn-outline btn-xs btn-cfg-edit">编辑</button>` : '<span class="cat-pill">管理员统一配置</span>')
-      + (!cfg.isGlobal ? `<button type="button" class="btn-ghost btn-xs btn-cfg-delete">删</button>` : '')
+      + (isManaged
+        ? (!cfg.isActive ? `<button type="button" class="btn-primary-sm btn-xs btn-cfg-activate">切换使用</button>` : '')
+          + `<button type="button" class="btn-outline btn-xs btn-cfg-test-one">测连</button>`
+        : (allowCustom
+          ? (!cfg.isActive ? `<button type="button" class="btn-primary-sm btn-xs btn-cfg-activate">激活</button>` : '')
+            + `<button type="button" class="btn-outline btn-xs btn-cfg-edit">编辑</button>`
+            + `<button type="button" class="btn-ghost btn-xs btn-cfg-delete">删</button>`
+          : '<span class="cat-pill">已锁定</span>'))
       + `</div>`
       + `</div>`;
-  }).join('');
+  };
 
-  strategyList.innerHTML = state.aiConfigs.map((cfg) => {
+  const drawerSections = [];
+  if (managedItems.length) {
+    drawerSections.push(`<div class="ai-group-heading"><span>管理员统一托管 · 开箱即用</span><span class="box-hint">${managedItems.length} 条可用</span></div>`);
+    drawerSections.push(managedItems.map(renderDrawerItem).join(''));
+  }
+  if (personalItems.length) {
+    drawerSections.push(`<div class="ai-group-heading"><span>我的个人模型档案</span><span class="box-hint">${personalItems.length} 条</span></div>`);
+    drawerSections.push(personalItems.map(renderDrawerItem).join(''));
+  }
+  drawerList.innerHTML = drawerSections.join('');
+
+  const renderStrategyCard = (cfg) => {
+    const isManaged = Boolean(cfg.isManaged || cfg.isGlobal);
     const ctxShort = formatTokenShort(cfg.contextWindow ?? 1048576);
     const reasonLbl = REASONING_LABELS[cfg.reasoningEffort || 'auto'] || 'auto';
-    return `<div class="ai-cfg-card${cfg.isActive ? ' is-active-cfg' : ''}" data-cfg-id="${escapeHtml(cfg.id)}">`
+    return `<div class="ai-cfg-card${cfg.isActive ? ' is-active-cfg' : ''}${isManaged ? ' is-managed-cfg' : ''}" data-cfg-id="${escapeHtml(cfg.id)}" data-cfg-remote="${cfg.remoteManaged ? '1' : '0'}">`
       + `<div class="ai-cfg-head">`
       + `<span class="ai-cfg-name">${escapeHtml(cfg.name)}</span>`
-      + (cfg.isActive ? '<span class="verify-status-pill is-accurate">当前激活</span>' : '<span class="cat-pill">备用档位</span>')
+      + (cfg.isActive ? '<span class="verify-status-pill is-accurate">当前使用</span>' : `<span class="cat-pill">${isManaged ? '可用托管' : '备用档位'}</span>`)
       + `</div>`
       + `<div class="ai-cfg-badges">`
+      + (isManaged ? '<span class="rule-tag tone-info">管理员统一托管</span>' : '')
+      + (isManaged && cfg.isDefaultManaged ? '<span class="rule-tag tone-good">默认通道</span>' : '')
+      + (isManaged && cfg.managedScopeLabel ? `<span class="cat-pill">${escapeHtml(cfg.managedScopeLabel)}</span>` : '')
+      + (isManaged && cfg.remoteManaged ? '<span class="rule-tag tone-ochre">远端托管</span>' : '')
       + `<span class="rule-tag tone-info">${escapeHtml(cfg.provider)}</span>`
       + `<span class="rule-tag tone-good">上下文 ${ctxShort}</span>`
       + `<span class="rule-tag tone-ochre">思考 ${reasonLbl}</span>`
       + `</div>`
       + `<div class="ai-cfg-meta">`
       + `<div>模型：<strong>${escapeHtml(cfg.model)}</strong></div>`
-      + `<div>地址：${escapeHtml(cfg.baseUrl || '（默认/本地）')}</div>`
-      + `<div>密钥：${escapeHtml(cfg.apiKey || (cfg.hasApiKey ? '已安全存录' : '未配置密钥'))}</div>`
+      + (isManaged
+        ? `<div>接入方式：<strong>服务端安全托管（免填 API Key）</strong></div>`
+          + (cfg.description ? `<div>说明：${escapeHtml(cfg.description)}</div>` : '')
+        : `<div>地址：${escapeHtml(cfg.baseUrl || '（默认/本地）')}</div>`
+          + `<div>密钥：${escapeHtml(cfg.apiKey || (cfg.hasApiKey ? '已安全存录' : '未配置密钥'))}</div>`)
       + `</div>`
       + `<div class="ai-cfg-actions">`
-      + (cfg.isGlobal ? '<span class="cat-pill">管理员统一配置</span>' : `<button type="button" class="btn-outline btn-cfg-edit">在抽屉编辑</button>`)
-      + `<button type="button" class="btn-outline btn-cfg-test-one">测试连通</button>`
-      + (!cfg.isGlobal && !cfg.isActive ? `<button type="button" class="btn-primary-sm btn-cfg-activate">设为激活</button>` : '')
-      + (!cfg.isGlobal ? `<button type="button" class="btn-ghost btn-cfg-delete">删除</button>` : '')
+      + (isManaged
+        ? (!cfg.isActive ? `<button type="button" class="btn-primary-sm btn-cfg-activate">切换使用</button>` : '')
+          + `<button type="button" class="btn-outline btn-cfg-test-one">测试连通</button>`
+        : (allowCustom
+          ? `<button type="button" class="btn-outline btn-cfg-edit">在抽屉编辑</button>`
+            + `<button type="button" class="btn-outline btn-cfg-test-one">测试连通</button>`
+            + (!cfg.isActive ? `<button type="button" class="btn-primary-sm btn-cfg-activate">设为激活</button>` : '')
+            + `<button type="button" class="btn-ghost btn-cfg-delete">删除</button>`
+          : '<span class="cat-pill">强制托管中 · 仅展示</span>'))
       + `</div>`
       + `</div>`;
-  }).join('');
+  };
+
+  const strategySections = [];
+  if (managedItems.length) {
+    strategySections.push(`<div class="ai-profile-group-head"><span>管理员统一托管通道（免配置开箱即用）</span><span class="box-hint">${managedItems.length} 条</span></div>`);
+    strategySections.push(managedItems.map(renderStrategyCard).join(''));
+  }
+  if (personalItems.length) {
+    strategySections.push(`<div class="ai-profile-group-head"><span>我的个人模型档案</span><span class="box-hint">${personalItems.length} 条</span></div>`);
+    strategySections.push(personalItems.map(renderStrategyCard).join(''));
+  }
+  strategyList.innerHTML = strategySections.join('');
 }
 
 /**
@@ -2050,6 +2281,8 @@ export async function loadAiConfigs() {
     const preset = active ? OFFLINE_PROVIDER_PRESETS.find((p) => p.id === active.provider) : null;
     state.aiConfigs = items;
     state.aiConfigsLoaded = true;
+    state.aiPolicy = { enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 0 };
+    state.managedQuota = null;
     state.aiStatus = active
       ? {
           configured: active.provider !== 'local-rule' && (!preset?.requiresApiKey || Boolean(active.hasApiKey)),
@@ -2057,9 +2290,12 @@ export async function loadAiConfigs() {
           model: active.model || '',
           name: active.name || '',
           contextWindow: active.contextWindow || 1048576,
-          reasoningEffort: active.reasoningEffort || 'auto'
+          reasoningEffort: active.reasoningEffort || 'auto',
+          source: 'personal',
+          isManaged: false,
+          allowUserCustomAi: true
         }
-      : { configured: false, provider: '', model: '', name: '', contextWindow: 1048576, reasoningEffort: 'auto' };
+      : { configured: false, provider: '', model: '', name: '', contextWindow: 1048576, reasoningEffort: 'auto', source: 'none', isManaged: false, allowUserCustomAi: true };
     renderAiConfigLists();
     refreshHeaderStatus();
     return;
@@ -2068,6 +2304,10 @@ export async function loadAiConfigs() {
   const configsRes = await apiJson('/api/ai/configs');
   state.aiConfigs = Array.isArray(configsRes.items) ? configsRes.items : [];
   state.aiConfigsLoaded = true;
+  if (configsRes.aiPolicy) {
+    state.aiPolicy = configsRes.aiPolicy;
+  }
+  state.managedQuota = configsRes.managedQuota || configsRes.aiStatus?.managedQuota || null;
   if (configsRes.aiStatus) {
     state.aiStatus = configsRes.aiStatus;
   }
@@ -2126,17 +2366,17 @@ export async function openAiDrawer(options = {}) {
     if (!state.aiDrawerOpen) return;
   }
 
-  if (options.presetId) {
+  if (options.presetId && isUserCustomAiAllowed()) {
     applyProviderPresetToForm(options.presetId);
-  } else if (options.configId) {
-    const found = state.aiConfigs.find((c) => Number(c.id) === Number(options.configId));
+  } else if (options.configId && isUserCustomAiAllowed()) {
+    const found = state.aiConfigs.find((c) => Number(c.id) === Number(options.configId) && !c.isGlobal && !c.isManaged);
     if (found) populateAiFormFromConfig(found);
-  } else if (options.fresh) {
+  } else if (options.fresh && isUserCustomAiAllowed()) {
     resetAiConfigForm();
-  } else {
-    const activeCfg = state.aiConfigs.find((c) => c.isActive);
-    if (activeCfg && !document.getElementById('ai-cfg-id').value && !document.getElementById('ai-cfg-name').value) {
-      populateAiFormFromConfig(activeCfg);
+  } else if (isUserCustomAiAllowed()) {
+    const activePersonalCfg = state.aiConfigs.find((c) => c.isActive && !c.isGlobal && !c.isManaged);
+    if (activePersonalCfg && !document.getElementById('ai-cfg-id').value && !document.getElementById('ai-cfg-name').value) {
+      populateAiFormFromConfig(activePersonalCfg);
     } else {
       syncAiParamChips();
     }
@@ -2226,20 +2466,23 @@ export async function fetchAuthPolicy(inviteCode = '') {
 }
 
 /**
- * 实时评估注册密码强度并更新三段式密码强度指示条。
+ * 实时评估注册或改密密码强度并更新三段式密码强度指示条。
  * @param {string} pwd - 当前输入密码。
+ * @param {{ boxId?: string, labelId?: string, alwaysShowWhenNonEmpty?: boolean }} [options] - 可选目标指示条元素配置。
  * @returns {void}
  */
-export function evaluatePasswordStrength(pwd) {
-  const box = document.getElementById('auth-pwd-strength');
-  const labelEl = document.getElementById('auth-pwd-strength-label');
+export function evaluatePasswordStrength(pwd, options = {}) {
+  const boxId = options.boxId || 'auth-pwd-strength';
+  const labelId = options.labelId || 'auth-pwd-strength-label';
+  const box = document.getElementById(boxId);
+  const labelEl = document.getElementById(labelId);
   if (!box || !labelEl) return;
 
-  const isReg = state.authMode === 'register';
-  box.classList.toggle('is-hidden', !isReg);
-  if (!isReg) return;
-
   const val = String(pwd || '');
+  const visible = options.alwaysShowWhenNonEmpty ? val.length > 0 : state.authMode === 'register';
+  box.classList.toggle('is-hidden', !visible);
+  if (!visible) return;
+
   let level = 0;
   if (val.length >= 8 && /[A-Za-z]/.test(val) && /\d/.test(val)) {
     level = 1;
@@ -2250,7 +2493,7 @@ export function evaluatePasswordStrength(pwd) {
 
   const levelMeta = [
     { text: '密码强度：至少 8 位，含字母和数字', cls: '' },
-    { text: '密码强度：弱（建议混合数字与字母）', cls: 'is-weak' },
+    { text: '密码强度：弱（建议混合大小写与符号）', cls: 'is-weak' },
     { text: '密码强度：中（安全性良好）', cls: 'is-medium' },
     { text: '密码强度：强（高强度保护）', cls: 'is-strong' }
   ][level];
@@ -2358,7 +2601,10 @@ export function switchAccountTab(tabId, autoLoad = true) {
 
   if (!autoLoad || !getActiveUser()) return;
   if (nextTab === 'invites') loadAccountInvites();
-  else if (nextTab === 'sessions') loadAccountSessions();
+  else if (nextTab === 'sessions') {
+    loadAccountSessions();
+    loadAccountSecurityLogs();
+  }
   else if (nextTab === 'overview') renderAccountOverviewPanel();
 }
 
@@ -2390,11 +2636,13 @@ export function renderAccountOverviewPanel() {
   const inviterText = user.inviterName
     ? `${user.inviterName}${user.inviteCode ? ` (${user.inviteCode})` : ''}`
     : (user.inviteCode ? `邀请码 ${user.inviteCode}` : '自主注册');
+  const activeSessionsCount = st.activeSessionsCount ?? (state.accountSessions.length || null);
 
   metaEl.innerHTML =
     `<div class="sync-meta-row"><span>注册时间</span><strong class="mono-text">${escapeHtml(createdStr)}</strong></div>`
     + `<div class="sync-meta-row"><span>上次登录</span><strong class="mono-text">${escapeHtml(lastLoginStr)}</strong></div>`
     + `<div class="sync-meta-row"><span>累计登录</span><strong class="mono-text">${escapeHtml(loginCount)} 次</strong></div>`
+    + (activeSessionsCount !== null ? `<div class="sync-meta-row"><span>在线设备</span><strong class="mono-text">${escapeHtml(activeSessionsCount)} 台</strong></div>` : '')
     + `<div class="sync-meta-row"><span>邀请来源</span><strong>${escapeHtml(inviterText)}</strong></div>`
     + (user.bio ? `<div class="account-bio-preview">${escapeHtml(user.bio)}</div>` : '');
 }
@@ -2894,6 +3142,7 @@ export async function handleAuthSubmit(evt) {
     }
     refreshAccountStatus();
     await loadAiConfigs();
+    loadSiteAnnouncements().catch(() => {});
     runHealthProbe({ silent: true });
     if (isCurrentUserAdmin()) {
       closeAccountDrawer();
@@ -2909,11 +3158,20 @@ export async function handleAuthSubmit(evt) {
     }
   } catch (err) {
     const code = err.code || '';
-    if (code === 'ACCOUNT_PENDING' || code === 'ACCOUNT_REJECTED' || code === 'ACCOUNT_DISABLED') {
-      const toneCls = code === 'ACCOUNT_PENDING' ? 'is-warn-alert' : 'is-err';
-      const badgeLabel = code === 'ACCOUNT_PENDING' ? '待审核' : code === 'ACCOUNT_REJECTED' ? '审核未通过' : '账号已禁用';
+    if (code === 'ACCOUNT_PENDING' || code === 'ACCOUNT_REJECTED' || code === 'ACCOUNT_DISABLED' || code === 'ACCOUNT_LOCKED') {
+      const toneCls = code === 'ACCOUNT_PENDING' || code === 'ACCOUNT_LOCKED' ? 'is-warn-alert' : 'is-err';
+      const badgeLabel = code === 'ACCOUNT_PENDING'
+        ? '待审核'
+        : code === 'ACCOUNT_REJECTED'
+          ? '审核未通过'
+          : code === 'ACCOUNT_LOCKED'
+            ? '临时锁定'
+            : '账号已禁用';
+      const badgeCls = code === 'ACCOUNT_PENDING' || code === 'ACCOUNT_LOCKED'
+        ? 'is-pending'
+        : (code === 'ACCOUNT_REJECTED' ? 'is-rejected' : 'is-disabled');
       msgEl.className = `ai-test-result auth-status-alert ${toneCls}`;
-      msgEl.innerHTML = `<div class="auth-status-alert-head"><span class="admin-status-badge ${code === 'ACCOUNT_PENDING' ? 'is-pending' : code === 'ACCOUNT_REJECTED' ? 'is-rejected' : 'is-disabled'}">${badgeLabel}</span><strong>${escapeHtml(err.message)}</strong></div>`
+      msgEl.innerHTML = `<div class="auth-status-alert-head"><span class="admin-status-badge ${badgeCls}">${badgeLabel}</span><strong>${escapeHtml(err.message)}</strong></div>`
         + (err.reviewNote ? `<div class="auth-status-alert-note">审核意见：${escapeHtml(err.reviewNote)}</div>` : '');
     } else {
       msgEl.className = 'ai-test-result is-err';
@@ -2937,22 +3195,46 @@ export async function handleProfileUpdate(evt) {
   const bio = document.getElementById('profile-bio').value.trim();
   const currentPassword = document.getElementById('profile-current-password').value;
   const newPassword = document.getElementById('profile-new-password').value;
+  const newPasswordConfirm = document.getElementById('profile-new-password-confirm')?.value || '';
   const revokeOtherSessions = document.getElementById('profile-revoke-others').checked;
+  const saveBtn = document.getElementById('btn-profile-save');
+  const msgEl = document.getElementById('profile-form-msg');
   const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
 
+  const showProfileMsg = (cls, text) => {
+    if (!msgEl) return;
+    msgEl.className = `ai-test-result ${cls}`;
+    msgEl.textContent = text;
+  };
+
+  if (!displayName) {
+    showProfileMsg('is-err', '显示昵称不能为空');
+    return;
+  }
   if (newPassword) {
+    if (!currentPassword) {
+      showProfileMsg('is-err', '修改登录密码时必须填写当前密码');
+      return;
+    }
     const passwordError = validatePasswordStrength(newPassword);
     if (passwordError) {
+      showProfileMsg('is-err', passwordError);
       showToast(passwordError);
+      return;
+    }
+    if (newPassword !== newPasswordConfirm) {
+      showProfileMsg('is-err', '两次输入的新密码不一致，请核对后重试');
       return;
     }
   }
 
+  saveBtn.disabled = true;
+  saveBtn.textContent = '保存中…';
   try {
     const res = await apiJson(
       `${base}/api/auth/profile`,
       {
-        displayName: displayName || undefined,
+        displayName,
         email,
         bio,
         currentPassword: currentPassword || undefined,
@@ -2971,11 +3253,19 @@ export async function handleProfileUpdate(evt) {
     }
     document.getElementById('profile-current-password').value = '';
     document.getElementById('profile-new-password').value = '';
+    const confirmInput = document.getElementById('profile-new-password-confirm');
+    if (confirmInput) confirmInput.value = '';
+    evaluatePasswordStrength('', { boxId: 'profile-pwd-strength', labelId: 'profile-pwd-strength-label', alwaysShowWhenNonEmpty: true });
     const extraNote = res.revokedOtherCount > 0 ? `，已自动下线 ${res.revokedOtherCount} 台其他设备` : '';
+    showProfileMsg('is-ok', `账号资料与安全设置已保存${extraNote}`);
     showToast(`账号资料与安全设置已保存${extraNote}`);
     if (res.revokedOtherCount > 0) loadAccountSessions();
   } catch (err) {
+    showProfileMsg('is-err', `保存失败：${err.message}`);
     showToast(`保存资料失败：${err.message}`);
+  } finally {
+    saveBtn.disabled = false;
+    saveBtn.textContent = '保存资料与安全设置';
   }
 }
 
@@ -3076,7 +3366,7 @@ export async function handleClearAccountData() {
       placeholder: '请输入当前密码以验证身份',
       type: 'password',
       required: true,
-      minLength: 6
+      minLength: 1
     }
   });
   if (!promptRes.confirmed) return;
@@ -3119,7 +3409,7 @@ export async function handleSelfDeleteAccount() {
       placeholder: '请输入当前密码以确认注销',
       type: 'password',
       required: true,
-      minLength: 6
+      minLength: 1
     }
   });
   if (!promptRes.confirmed) return;
@@ -3138,10 +3428,12 @@ export async function handleSelfDeleteAccount() {
     state.accountStats = null;
     state.accountInvitesData = null;
     state.accountSessions = [];
+    state.accountSecurityLogs = [];
     state.aiConfigsLoaded = false;
     adminCtrl.resetAdminRuntimeState();
     refreshAccountStatus();
     await loadAiConfigs();
+    loadSiteAnnouncements().catch(() => {});
     showToast('账号已永久注销，感谢您的使用');
   } catch (err) {
     showToast(`注销账号失败：${err.message}`);
@@ -3191,21 +3483,24 @@ export function renderAccountInvites() {
   if (!data || !listEl || !friendsEl) return;
 
   const allowed = Boolean(data.allowed);
+  const unlimited = Boolean(data.unlimited);
   const quota = Number(data.quota ?? 0);
   const createdCount = Number(data.createdCount ?? 0);
-  const remaining = Math.max(0, Number(data.remainingQuota ?? (quota - createdCount)));
+  const remaining = unlimited ? Infinity : Math.max(0, Number(data.remainingQuota ?? (quota - createdCount)));
   const autoApprove = Boolean(data.autoApprove);
 
-  badgeEl.textContent = allowed ? `剩余配额 ${remaining} / ${quota}` : '未开放个人邀请';
-  badgeEl.className = `rule-tag ${allowed && remaining > 0 ? 'tone-good' : 'tone-warn'}`;
+  badgeEl.textContent = !allowed
+    ? '未开放个人邀请'
+    : (unlimited ? `不限配额（已建 ${createdCount} 枚）` : `剩余配额 ${remaining} / ${quota}`);
+  badgeEl.className = `rule-tag ${allowed && (unlimited || remaining > 0) ? 'tone-good' : 'tone-warn'}`;
   hintEl.textContent = allowed
     ? (autoApprove
       ? '通过您的专属邀请链接注册的新易友将免审核直通，注册后立即生效登录。'
       : '通过您的专属邀请链接注册的新易友将进入管理员审核队列。')
     : '当前全站策略未开启普通用户自主邀请权限，如需邀请码请联系系统管理员。';
   controlsEl.classList.toggle('is-hidden', !allowed);
-  createBtn.disabled = !allowed || remaining <= 0;
-  createBtn.textContent = remaining <= 0 ? '个人邀请配额已用满' : '一键生成专属邀请码';
+  createBtn.disabled = !allowed || (!unlimited && remaining <= 0);
+  createBtn.textContent = !unlimited && remaining <= 0 ? '个人邀请配额已用满' : '一键生成专属邀请码';
 
   const items = Array.isArray(data.items) ? data.items : [];
   if (!items.length) {
@@ -3216,6 +3511,7 @@ export function renderAccountInvites() {
       const stMeta = INVITE_STATUS_META[eff] || INVITE_STATUS_META.active;
       const maxStr = Number(inv.maxUses) === 0 ? '不限' : String(inv.maxUses ?? 1);
       const expStr = inv.expiresAt ? String(inv.expiresAt).slice(0, 16).replace('T', ' ') : '永久有效';
+      const usages = Array.isArray(inv.usages) ? inv.usages : [];
       return `<div class="my-invite-item" data-my-invite-id="${escapeHtml(inv.id)}" data-my-invite-code="${escapeHtml(inv.code)}">`
         + `<div class="my-invite-top">`
         + `<code class="invite-code-mono">${escapeHtml(inv.code)}</code>`
@@ -3223,6 +3519,9 @@ export function renderAccountInvites() {
         + `<span class="cat-pill">已用 ${escapeHtml(inv.usedCount ?? 0)} / ${escapeHtml(maxStr)}</span>`
         + `</div>`
         + `<div class="my-invite-meta">有效期至：${escapeHtml(expStr)}${inv.note ? ` · ${escapeHtml(inv.note)}` : ''}</div>`
+        + (usages.length
+          ? `<div class="admin-invite-usages"><span class="box-hint">受邀：</span>${usages.map((u) => `<span class="admin-cohort-chip">@${escapeHtml(u.username)}</span>`).join('')}</div>`
+          : '')
         + `<div class="my-invite-actions">`
         + `<button type="button" class="btn-outline btn-xs btn-my-invite-copy-code">复制邀请码</button>`
         + `<button type="button" class="btn-secondary btn-xs btn-my-invite-copy-link">复制邀请链接</button>`
@@ -3320,14 +3619,16 @@ export async function loadAccountSessions() {
     listEl.innerHTML = items.map((s) => {
       const deviceText = s.deviceLabel || (s.userAgent ? String(s.userAgent).slice(0, 64) : '未知终端设备');
       const lastSeen = s.lastSeenAt ? String(s.lastSeenAt).slice(0, 19).replace('T', ' ') : (s.createdAt ? String(s.createdAt).slice(0, 19).replace('T', ' ') : '刚刚');
+      const createdStr = s.createdAt ? String(s.createdAt).slice(0, 16).replace('T', ' ') : '';
+      const expiresStr = s.expiresAt ? String(s.expiresAt).slice(0, 10) : '';
       const ipText = s.ip || '本地回环';
       return `<div class="session-device-card${s.isCurrent ? ' is-current' : ''}" data-session-id="${escapeHtml(s.id)}">`
         + `<div class="session-device-info">`
         + `<div class="session-device-title-row">`
-        + `<span class="session-device-name">${escapeHtml(deviceText)}</span>`
+        + `<span class="session-device-name" title="${escapeHtml(s.userAgent || deviceText)}">${escapeHtml(deviceText)}</span>`
         + (s.isCurrent ? '<span class="verify-status-pill is-accurate">当前会话</span>' : '<span class="cat-pill">其他设备</span>')
         + `</div>`
-        + `<div class="session-device-meta">IP：${escapeHtml(ipText)} · 活跃：${escapeHtml(lastSeen)}</div>`
+        + `<div class="session-device-meta">IP：${escapeHtml(ipText)} · 活跃：${escapeHtml(lastSeen)}${createdStr ? ` · 登录：${escapeHtml(createdStr)}` : ''}${expiresStr ? ` · 有效至 ${escapeHtml(expiresStr)}` : ''}</div>`
         + `</div>`
         + (!s.isCurrent
           ? `<div class="session-device-actions"><button type="button" class="btn-danger-outline btn-xs btn-session-revoke">下线该设备</button></div>`
@@ -3338,6 +3639,49 @@ export async function loadAccountSessions() {
     countEl.textContent = '—';
     if (revokeAllBtn) revokeAllBtn.disabled = true;
     listEl.innerHTML = `<div class="ai-empty-hint">获取会话列表暂不可用：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+/**
+ * 拉取并渲染当前登录账号近期安全动态（登录、失败登录告警、改密、资料变更与会话吊销等）。
+ * @returns {Promise<void>}
+ */
+export async function loadAccountSecurityLogs() {
+  const listEl = document.getElementById('account-security-logs-list');
+  if (!listEl) return;
+
+  const activeUser = getActiveUser();
+  const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+  if (!activeUser || (!state.backendAvailable && !base)) {
+    state.accountSecurityLogs = [];
+    listEl.innerHTML = '<div class="ai-empty-hint">离线模式下暂无云端安全动态。</div>';
+    return;
+  }
+
+  listEl.innerHTML = '<div class="ai-empty-hint">正在读取近期安全动态…</div>';
+  try {
+    const res = await apiJson(`${base}/api/account/security-logs?limit=25`, undefined, 'GET', { token: state.storagePrefs.token });
+    const items = Array.isArray(res.items) ? res.items : [];
+    state.accountSecurityLogs = items;
+    if (!items.length) {
+      listEl.innerHTML = '<div class="ai-empty-hint">暂无近期安全动态记录。</div>';
+      return;
+    }
+    listEl.innerHTML = items.map((row) => {
+      const meta = AUDIT_ACTION_META[row.action] || { label: row.action, tone: '' };
+      const failed = String(row.status || 'ok').toLowerCase() !== 'ok';
+      const timeText = row.createdAt ? String(row.createdAt).slice(0, 19).replace('T', ' ') : '';
+      const ipText = row.ip || '本机';
+      return `<div class="security-log-row${failed ? ' is-failed' : ''}">`
+        + `<div class="security-log-main">`
+        + `<span class="audit-action-badge${meta.tone ? ` tone-${meta.tone}` : ''}">${escapeHtml(meta.label)}</span>`
+        + `<span class="security-log-ip mono-text">${escapeHtml(ipText)}</span>`
+        + `</div>`
+        + `<span class="security-log-time mono-text">${escapeHtml(timeText)}</span>`
+        + `</div>`;
+    }).join('');
+  } catch (err) {
+    listEl.innerHTML = `<div class="ai-empty-hint">读取安全动态失败：${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -4217,15 +4561,24 @@ export function renderAiReadingPanel() {
   const ai = state.aiStatus || {};
   const ctxShort = formatTokenShort(ai.contextWindow || 1048576);
   const reasonLbl = REASONING_LABELS[ai.reasoningEffort || 'auto'] || 'auto';
-  state.lastReadingHeaderKey = `${chart.chartId}|${strat.version || 1}|${Boolean(ai.configured)}|${ai.model || ''}|${ctxShort}|${reasonLbl}`;
+  const isManaged = Boolean(ai.isManaged || ai.source === 'managed');
+  const quota = ai.managedQuota || state.managedQuota || null;
+  const quotaTag = isManaged && quota && Number(quota.dailyLimit) > 0
+    ? ` · 今日余 ${quota.remaining ?? 0}/${quota.dailyLimit} 次`
+    : '';
+  state.lastReadingHeaderKey = `${chart.chartId}|${strat.version || 1}|${Boolean(ai.configured)}|${isManaged}|${ai.model || ''}|${ctxShort}|${reasonLbl}|${quotaTag}|${isUserCustomAiAllowed()}`;
 
   document.getElementById('ai-reading-badges').innerHTML =
     `<span class="strategy-mini-badge">v${escapeHtml(strat.version || 1)} · ${escapeHtml(strat.name || '基线策略')}</span>`
     + (ai.configured
-      ? `<span class="rule-tag tone-good">${escapeHtml(ai.model || ai.provider)}</span>`
+      ? (isManaged ? `<span class="rule-tag tone-info">统一托管</span>` : '')
+        + `<span class="rule-tag tone-good">${escapeHtml(ai.model || ai.provider)}</span>`
         + `<span class="rule-tag tone-info">上下文 ${ctxShort}</span>`
         + `<span class="rule-tag tone-ochre">思考 ${reasonLbl}</span>`
-      : `<span class="rule-tag tone-warn">外部 AI 未配置（点右上角配置模型，或先用本地策略推演）</span>`);
+        + (isManaged && quota && Number(quota.dailyLimit) > 0
+          ? `<span class="rule-tag ${Number(quota.remaining) <= 0 ? 'tone-danger' : 'tone-ochre'}">今日剩余 ${escapeHtml(quota.remaining ?? 0)}/${escapeHtml(quota.dailyLimit)} 次</span>`
+          : '')
+      : `<span class="rule-tag tone-warn">${isUserCustomAiAllowed() ? '外部 AI 未配置（点右上角配置模型，或先用本地策略推演）' : '管理员暂未开放托管通道（可先用本地策略推演）'}</span>`);
 
   const btnInterpret = document.getElementById('btn-ai-interpret');
   const btnStop = document.getElementById('btn-ai-stop');
@@ -4379,6 +4732,8 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
     if (state.storagePrefs.token && !state.serverSyncState?.connected && (!state.storagePrefs.accountServer || state.storagePrefs.accountServer === window.location.origin)) {
       reqHeaders.Authorization = `Bearer ${state.storagePrefs.token}`;
     }
+    const activeCfg = state.aiConfigs.find((c) => c.isActive);
+    const useRemoteManaged = Boolean(activeCfg?.remoteManaged || state.aiStatus?.remoteManaged);
     const res = await fetch('/api/ai/interpret', {
       method: 'POST',
       headers: reqHeaders,
@@ -4389,13 +4744,22 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
         chart,
         followUpQuestion: trimmedQ || undefined,
         stream: true,
-        allowLocalFallback
+        allowLocalFallback,
+        remoteManaged: useRemoteManaged || undefined
       })
     });
 
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok) {
       const errJson = contentType.includes('application/json') ? await res.json() : {};
+      if (res.status === 429 && errJson.code === 'MANAGED_AI_QUOTA_EXCEEDED') {
+        if (errJson.quota) state.managedQuota = errJson.quota;
+        loadAiConfigs().catch(() => {});
+        const lim = errJson.quota?.dailyLimit ?? '';
+        const used = errJson.quota?.usedToday ?? '';
+        const fallbackTip = isUserCustomAiAllowed() ? '，或点击右上角配置个人 AI 模型继续解卦' : '';
+        throw new Error(errJson.error || `今日统一托管 AI 额度已用完（${used}/${lim} 次），请明日再试${fallbackTip}`);
+      }
       if (res.status === 429) {
         const waitSec = Number.parseInt(res.headers.get('retry-after') || '', 10) || Number(errJson.retryAfterSec || 10);
         throw new Error(notifyRateLimit(waitSec));
@@ -4490,6 +4854,9 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
     }
 
     if (trimmedQ) document.getElementById('ai-followup-input').value = '';
+    if (state.aiStatus?.isManaged || state.aiStatus?.source === 'managed') {
+      loadAiConfigs().catch(() => {});
+    }
     scheduleAutoSync('ai-interpret');
   } catch (err) {
     if (state.aiUserAborted || err.name === 'AbortError') {
@@ -5382,10 +5749,14 @@ export async function handleAiConfigCardAction(evt) {
   const card = evt.target.closest('[data-cfg-id]');
   if (!card) return;
   const cfgId = Number(card.dataset.cfgId);
-  const cfg = state.aiConfigs.find((c) => Number(c.id) === cfgId);
+  const isRemote = card.dataset.cfgRemote === '1';
+  const cfg = state.aiConfigs.find((c) => Number(c.id) === cfgId && Boolean(c.remoteManaged) === isRemote);
   if (!cfg) return;
 
+  const isManaged = Boolean(cfg.isManaged || cfg.isGlobal);
+
   if (evt.target.closest('.btn-cfg-edit')) {
+    if (isManaged || !isUserCustomAiAllowed()) return;
     if (!state.aiDrawerOpen) {
       await openAiDrawer({ configId: cfgId });
     } else {
@@ -5399,7 +5770,11 @@ export async function handleAiConfigCardAction(evt) {
         const fullCfg = await state.localClient.getAiConfigById(cfgId, { includeSecret: true });
         res = await probeBrowserDirectAi(fullCfg, 'test');
       } else {
-        res = await apiJson('/api/ai/test', { configId: cfgId, id: cfgId });
+        res = await apiJson('/api/ai/test', {
+          configId: cfgId,
+          id: cfgId,
+          remoteManaged: Boolean(cfg.remoteManaged) || undefined
+        });
       }
       showToast(res.ok
         ? `「${cfg.name}」连通成功（${res.latencyMs ?? 0} ms）`
@@ -5408,16 +5783,21 @@ export async function handleAiConfigCardAction(evt) {
       showToast(`测试失败：${err.message}`);
     }
   } else if (evt.target.closest('.btn-cfg-activate')) {
+    if (!isManaged && !isUserCustomAiAllowed()) {
+      showToast('管理员已开启强制统一托管，暂不可切换至个人配置');
+      return;
+    }
     try {
       if (isBrowserStorageMode()) await state.localClient.activateAiConfig(cfgId);
-      else await apiJson(`/api/ai/configs/${cfgId}/activate`, {});
-      showToast(`已激活 AI 服务「${cfg.name}」`);
+      else await apiJson(`/api/ai/configs/${cfgId}/activate`, { remoteManaged: Boolean(cfg.remoteManaged) || undefined });
+      showToast(isManaged ? `已切换至统一托管通道「${cfg.name}」` : `已激活 AI 服务「${cfg.name}」`);
       await loadAiConfigs();
-      scheduleAutoSync('ai-config-activate');
+      if (!isManaged) scheduleAutoSync('ai-config-activate');
     } catch (err) {
-      showToast(`激活失败：${err.message}`);
+      showToast(`切换失败：${err.message}`);
     }
   } else if (evt.target.closest('.btn-cfg-delete')) {
+    if (isManaged) return;
     const confirmed = await openConfirmDialog({
       title: '删除 AI 模型档案',
       message: `确定要删除 AI 模型配置「${cfg.name}」吗？`,
@@ -5483,12 +5863,19 @@ function renderSettingsView() {
   });
 
   const ai = state.aiStatus || {};
+  const isManaged = Boolean(ai.isManaged || ai.source === 'managed');
+  const quota = ai.managedQuota || state.managedQuota || null;
+  const sourceText = isManaged ? '管理员统一托管' : (ai.source === 'env' ? '服务端环境变量' : '个人模型配置');
   const aiSummary = document.getElementById('settings-ai-summary');
   if (aiSummary) {
     aiSummary.innerHTML = ai.configured
       ? `<div class="settings-kv"><span>当前模型</span><strong>${escapeHtml(ai.name || ai.model || '已配置')}</strong></div>`
+        + `<div class="settings-kv"><span>服务来源</span><strong>${escapeHtml(sourceText)}</strong></div>`
         + `<div class="settings-kv"><span>服务商</span><strong>${escapeHtml(ai.provider || '—')}</strong></div>`
         + `<div class="settings-kv"><span>上下文</span><strong>${escapeHtml(formatTokenShort(ai.contextWindow || 1048576))}</strong></div>`
+        + (isManaged && quota && Number(quota.dailyLimit) > 0
+          ? `<div class="settings-kv"><span>今日托管配额</span><strong>剩余 ${escapeHtml(quota.remaining ?? 0)} / ${escapeHtml(quota.dailyLimit)} 次</strong></div>`
+          : '')
       : '<span class="box-hint">还没有配置外部模型。未配置时使用本地规则推演，不会上传任何数据。</span>';
   }
 
@@ -5579,6 +5966,22 @@ export async function initApp() {
   });
   document.getElementById('btn-auth-back-login').addEventListener('click', () => setAuthFormMode('login'));
   document.getElementById('auth-password').addEventListener('input', (evt) => evaluatePasswordStrength(evt.target.value));
+  document.getElementById('profile-new-password')?.addEventListener('input', (evt) => {
+    evaluatePasswordStrength(evt.target.value, {
+      boxId: 'profile-pwd-strength',
+      labelId: 'profile-pwd-strength-label',
+      alwaysShowWhenNonEmpty: true
+    });
+  });
+  document.getElementById('account-drawer')?.addEventListener('click', (evt) => {
+    const toggleBtn = evt.target.closest('[data-toggle-pwd]');
+    if (!toggleBtn) return;
+    const input = document.getElementById(toggleBtn.dataset.togglePwd);
+    if (!input) return;
+    const isPwd = input.type === 'password';
+    input.type = isPwd ? 'text' : 'password';
+    toggleBtn.textContent = isPwd ? '隐藏' : '显示';
+  });
   document.getElementById('auth-invite-code').addEventListener('blur', (evt) => {
     const code = evt.target.value.trim();
     if (state.authMode === 'register') fetchAuthPolicy(code);
@@ -5634,7 +6037,11 @@ export async function initApp() {
     }
   });
 
-  document.getElementById('btn-refresh-sessions').addEventListener('click', () => loadAccountSessions());
+  document.getElementById('btn-refresh-sessions').addEventListener('click', () => {
+    loadAccountSessions();
+    loadAccountSecurityLogs();
+  });
+  document.getElementById('btn-refresh-security-logs')?.addEventListener('click', () => loadAccountSecurityLogs());
   document.getElementById('btn-revoke-other-sessions').addEventListener('click', handleRevokeOtherSessions);
   document.getElementById('account-sessions-list').addEventListener('click', async (evt) => {
     const revokeBtn = evt.target.closest('.btn-session-revoke');
@@ -6379,6 +6786,20 @@ export async function initApp() {
 
   document.getElementById('ai-drawer-configs-list').addEventListener('click', handleAiConfigCardAction);
   document.getElementById('strategy-ai-configs-list').addEventListener('click', handleAiConfigCardAction);
+  document.getElementById('site-announcements-bar')?.addEventListener('click', (evt) => {
+    const closeBtn = evt.target.closest('[data-dismiss-ann]');
+    if (!closeBtn) return;
+    const key = closeBtn.dataset.dismissAnn;
+    try {
+      const prev = JSON.parse(localStorage.getItem(ANNOUNCEMENT_DISMISSED_KEY) || '{}') || {};
+      prev[key] = Date.now();
+      const entries = Object.entries(prev).slice(-60);
+      localStorage.setItem(ANNOUNCEMENT_DISMISSED_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+      // 隐私浏览模式下忽略持久化写入
+    }
+    renderSiteAnnouncements();
+  });
 
   // 9. 策略演进中心（优化/手动微调/提案撤回/版本时间线）与本机 Harness Skill 一键安装事件
   strategyCtrl.bindStrategyEvents();
@@ -6512,6 +6933,8 @@ export async function initApp() {
       if (meta.aiStatus) state.aiStatus = meta.aiStatus;
       if (meta.activeStrategy) state.activeStrategy = meta.activeStrategy;
     }
+    state.announcements = Array.isArray(meta.announcements) ? meta.announcements : [];
+    renderSiteAnnouncements();
 
     if (state.activeStrategy) {
       syncCastDefaultsFromStrategy({ applyMode: true });

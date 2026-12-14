@@ -3,7 +3,6 @@ import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { PROVIDER_PRESETS } from '../ai/provider.mjs';
-import { hashPassword, hashToken, validatePasswordStrength } from '../auth/auth.mjs';
 import { encryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-vault.mjs';
 import { initializeKeyring, resetKeyringStatus } from '../server/keyring.mjs';
 import {
@@ -12,30 +11,28 @@ import {
   GLOBAL_AI_OWNER,
   escapeSqlLike,
   formatAiConfigRow,
-  formatAuditLogRow,
+  formatAnnouncementRow,
   formatInterpretationRow,
-  formatInvitationRow,
   formatOptimizationRow,
   formatStrategyRow,
-  formatUserRow,
   formatVerificationRow,
-  generateInviteCode,
-  getDefaultAuthPolicy,
+  getBeijingDayStartIso,
+  getDefaultAiPolicy,
   getDefaultDbPath,
   initDatabaseSchema,
   LEGACY_STATUS_MAP,
   maskApiKey,
-  normalizeAuthPolicy,
+  normalizeAiPolicy,
   normalizeIdList,
-  USER_WITH_REFS_SELECT,
-  VALID_BATCH_USER_ACTIONS,
-  VALID_INVITE_STATUSES,
+  sanitizeSecretText,
+  VALID_AI_DISTRIBUTION_SCOPES,
+  VALID_ANNOUNCEMENT_AUDIENCES,
+  VALID_ANNOUNCEMENT_LEVELS,
   VALID_OUTCOMES,
   VALID_REASONING_EFFORTS,
-  VALID_ROLES,
-  VALID_TIMING,
-  VALID_USER_STATUSES
+  VALID_TIMING
 } from './schema.mjs';
+import { createAccountRepo } from './account-repo.mjs';
 import { createStrategyRepo } from './strategy-repo.mjs';
 import { createSyncRepo } from './sync-repo.mjs';
 
@@ -130,51 +127,6 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     applyStrategyToTargetScope,
     rollbackAdminOptimization
   } = createStrategyRepo({ sqlite, runInTransaction, nextTimestamp });
-
-  const ensureDefaultAdmin = () => runInTransaction(() => {
-    const existingAdmin = sqlite.prepare("SELECT * FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1").get();
-    if (existingAdmin) {
-      return { created: false, admin: formatUserRow(existingAdmin, false) };
-    }
-    const password = String(process.env.YIJING_ADMIN_PASSWORD || '').trim();
-    if (!password) return { created: false, admin: null };
-    const username = String(process.env.YIJING_ADMIN_USERNAME || 'admin').trim() || 'admin';
-    const displayName = String(process.env.YIJING_ADMIN_NAME || '系统管理员').trim() || '系统管理员';
-    const now = nextTimestamp();
-    const sameName = sqlite.prepare('SELECT * FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1').get(username);
-    if (sameName) {
-      throw new Error('初始管理员用户名已由普通账号使用；请设置独立的 YIJING_ADMIN_USERNAME');
-    }
-    const id = `usr_${randomBytes(12).toString('hex')}`;
-    const passwordHash = hashPassword(password);
-    sqlite.prepare(`
-      INSERT INTO users (id, username, email, display_name, password_hash, role, status, created_at, updated_at)
-      VALUES (?, ?, NULL, ?, ?, 'admin', 'active', ?, ?)
-    `).run(id, username, displayName, passwordHash, now, now);
-    ensureOwnerBaselineStrategy(id);
-    return { created: true, admin: formatUserRow(sqlite.prepare('SELECT * FROM users WHERE id = ?').get(id), false) };
-  });
-
-  const ensureDefaultAuthPolicy = () => {
-    const existing = sqlite.prepare("SELECT key FROM system_settings WHERE key = 'auth_policy'").get();
-    if (!existing) {
-      const now = nextTimestamp();
-      sqlite.prepare(`
-        INSERT INTO system_settings (key, value_json, updated_by, updated_at)
-        VALUES ('auth_policy', ?, 'system', ?)
-      `).run(JSON.stringify(getDefaultAuthPolicy()), now);
-    }
-  };
-
-  ensureOwnerBaselineStrategy(DEFAULT_OWNER);
-  ensureGlobalDefaultStrategy();
-  try {
-    ensureDefaultAdmin();
-    ensureDefaultAuthPolicy();
-  } catch (err) {
-    sqlite.close();
-    throw err;
-  }
 
   const saveReading = (chart, strategyVersionId, ownerId = DEFAULT_OWNER) => {
     const owner = ownerId || DEFAULT_OWNER;
@@ -565,68 +517,274 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     };
   };
 
+  const ensureDefaultAiPolicy = () => {
+    const existing = sqlite.prepare("SELECT key FROM system_settings WHERE key = 'ai_policy'").get();
+    if (!existing) {
+      sqlite.prepare(`
+        INSERT INTO system_settings (key, value_json, updated_by, updated_at)
+        VALUES ('ai_policy', ?, 'system', ?)
+      `).run(JSON.stringify(getDefaultAiPolicy()), nextTimestamp());
+    }
+  };
+
+  const getAiPolicy = () => {
+    const defaults = getDefaultAiPolicy();
+    const row = sqlite.prepare("SELECT value_json FROM system_settings WHERE key = 'ai_policy'").get();
+    if (!row) return defaults;
+    return normalizeAiPolicy(JSON.parse(row.value_json), defaults);
+  };
+
+  const updateAiPolicy = (patch = {}, updatedBy = null) => runInTransaction(() => {
+    const nextPolicy = normalizeAiPolicy(patch, getAiPolicy());
+    const now = nextTimestamp();
+    sqlite.prepare(`
+      INSERT INTO system_settings (key, value_json, updated_by, updated_at)
+      VALUES ('ai_policy', ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        value_json = excluded.value_json,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at
+    `).run(JSON.stringify(nextPolicy), updatedBy || null, now);
+    return nextPolicy;
+  });
+
+  const resolveUserRole = (ownerId, explicitRole) => {
+    if (explicitRole === 'admin' || explicitRole === 'user') return explicitRole;
+    if (!ownerId || ownerId === DEFAULT_OWNER || ownerId === GLOBAL_AI_OWNER) return 'user';
+    const row = sqlite.prepare('SELECT role FROM users WHERE id = ?').get(ownerId);
+    return row?.role === 'admin' ? 'admin' : 'user';
+  };
+
+  const isManagedAiAccessibleToUser = (row, ownerId, userRole, aiPolicy = getAiPolicy()) => {
+    if (!row || row.deleted_at || Number(row.enabled ?? 1) !== 1 || !aiPolicy?.enabled) return false;
+    const scope = VALID_AI_DISTRIBUTION_SCOPES.has(row.distribution_scope) ? row.distribution_scope : 'all_users';
+    if (scope === 'all_users') return true;
+    if (scope === 'admins_only') return userRole === 'admin';
+    if (scope === 'selected_users') {
+      const targets = row.target_user_ids_json ? JSON.parse(row.target_user_ids_json) : [];
+      return Array.isArray(targets) && targets.includes(ownerId);
+    }
+    return false;
+  };
+
+  const pickEffectiveManagedRow = (accessibleRows, ownerId, preferredIdOverride) => {
+    if (!accessibleRows.length) return null;
+    const preferredId = preferredIdOverride !== undefined
+      ? preferredIdOverride
+      : sqlite.prepare('SELECT preferred_managed_config_id FROM user_ai_preferences WHERE owner_id = ?').get(ownerId)?.preferred_managed_config_id;
+    if (preferredId) {
+      const matched = accessibleRows.find((r) => Number(r.id) === Number(preferredId));
+      if (matched) return matched;
+    }
+    const targeted = accessibleRows.find((r) => r.distribution_scope === 'selected_users');
+    if (targeted) return targeted;
+    const defaultRow = accessibleRows.find((r) => Number(r.is_active) === 1);
+    if (defaultRow) return defaultRow;
+    return accessibleRows[0];
+  };
+
+  const formatManagedAiForUser = (row, isActive) => {
+    const scope = VALID_AI_DISTRIBUTION_SCOPES.has(row.distribution_scope) ? row.distribution_scope : 'all_users';
+    const managedScopeLabel = scope === 'selected_users' ? '定向下发' : (scope === 'admins_only' ? '仅管理员' : '全员托管');
+    return {
+      id: Number(row.id),
+      name: row.name,
+      provider: row.provider,
+      baseUrl: '',
+      apiKey: '',
+      hasApiKey: Boolean(row.api_key),
+      model: row.model,
+      contextWindow: Number(row.context_window || 1048576),
+      reasoningEffort: VALID_REASONING_EFFORTS.has(row.reasoning_effort) ? row.reasoning_effort : 'auto',
+      description: row.description || '',
+      isActive: Boolean(isActive),
+      isDefaultManaged: Boolean(row.is_active),
+      isGlobal: true,
+      isManaged: true,
+      readOnly: true,
+      managedScopeLabel,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    };
+  };
+
   const listAiConfigs = (ownerId = DEFAULT_OWNER, { includeSecret = false } = {}) => {
     const owner = ownerId || DEFAULT_OWNER;
     const rows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(owner);
     return rows.map((r) => formatAiConfigRow(r, Boolean(includeSecret)));
   };
 
-  const listAiConfigsForUser = (ownerId = DEFAULT_OWNER) => [
-    ...listAiConfigs(ownerId),
-    // 全局配置对普通用户只读展示，不返回任何密钥片段
-    ...listGlobalAiConfigs().map((config) => ({ ...config, apiKey: '' }))
-  ];
-
-  const getActiveAiConfig = ({ includeSecret = false, ownerId = DEFAULT_OWNER } = {}) => {
-    const owner = ownerId || DEFAULT_OWNER;
-    const row = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1 ORDER BY id DESC LIMIT 1').get(owner);
-    if (row) return formatAiConfigRow(row, includeSecret);
-    if (owner !== GLOBAL_AI_OWNER) {
-      const globalRow = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1 ORDER BY id DESC LIMIT 1').get(GLOBAL_AI_OWNER);
-      return formatAiConfigRow(globalRow, includeSecret);
+  const listGlobalAiConfigs = () => {
+    const rows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(GLOBAL_AI_OWNER);
+    const formatted = rows.map((r) => formatAiConfigRow(r, false));
+    const allTargetIds = [...new Set(formatted.flatMap((c) => c.targetUserIds || []))];
+    const userMap = new Map();
+    if (allTargetIds.length > 0) {
+      const userRows = sqlite.prepare(
+        `SELECT id, username, display_name FROM users WHERE id IN (${allTargetIds.map(() => '?').join(',')})`
+      ).all(...allTargetIds);
+      for (const u of userRows) {
+        userMap.set(u.id, { id: u.id, username: u.username, displayName: u.display_name || u.username });
+      }
     }
-    return null;
+    const dayStart = getBeijingDayStartIso();
+    const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString();
+    const usageMap = new Map();
+    const usageRows = sqlite.prepare(`
+      SELECT
+        config_id,
+        SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS usage_today,
+        COUNT(*) AS usage_7d
+      FROM ai_usage_logs
+      WHERE is_managed = 1 AND config_id IS NOT NULL AND created_at >= ?
+      GROUP BY config_id
+    `).all(dayStart, sevenDaysAgo);
+    for (const u of usageRows) {
+      usageMap.set(Number(u.config_id), { usageToday: Number(u.usage_today || 0), usage7d: Number(u.usage_7d || 0) });
+    }
+    return formatted.map((config) => {
+      const usage = usageMap.get(config.id) || { usageToday: 0, usage7d: 0 };
+      const targetUsers = (config.targetUserIds || []).map((uid) => userMap.get(uid)).filter(Boolean);
+      return {
+        ...config,
+        targetUsers,
+        usageToday: usage.usageToday,
+        usage7d: usage.usage7d,
+        isGlobal: true,
+        isManaged: true,
+        readOnly: true
+      };
+    });
   };
 
-  const listGlobalAiConfigs = () => listAiConfigs(GLOBAL_AI_OWNER).map((config) => ({
-    ...config,
-    isGlobal: true,
-    readOnly: true
-  }));
+  const listAiConfigsForUser = (ownerId = DEFAULT_OWNER, { userRole } = {}) => {
+    const owner = ownerId || DEFAULT_OWNER;
+    const role = resolveUserRole(owner, userRole);
+    const aiPolicy = getAiPolicy();
+    const forceManaged = role !== 'admin' && !aiPolicy.allowUserCustomAi;
+    const personalRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(owner);
+    const activePersonal = forceManaged ? null : (personalRows.find((r) => Number(r.is_active) === 1) || null);
+    const globalRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(GLOBAL_AI_OWNER);
+    const accessibleManaged = globalRows.filter((r) => isManagedAiAccessibleToUser(r, owner, role, aiPolicy));
+    const effectiveManaged = activePersonal ? null : pickEffectiveManagedRow(accessibleManaged, owner);
+
+    const personalItems = personalRows.map((r) => ({
+      ...formatAiConfigRow(r, false),
+      isActive: Boolean(activePersonal && Number(r.id) === Number(activePersonal.id)),
+      isGlobal: false,
+      isManaged: false,
+      readOnly: false
+    }));
+    const managedItems = accessibleManaged.map((r) =>
+      formatManagedAiForUser(r, Boolean(effectiveManaged && Number(r.id) === Number(effectiveManaged.id)))
+    );
+    return [...personalItems, ...managedItems];
+  };
+
+  const getActiveAiConfig = ({ includeSecret = false, ownerId = DEFAULT_OWNER, userRole } = {}) => {
+    const owner = ownerId || DEFAULT_OWNER;
+    if (owner === GLOBAL_AI_OWNER) {
+      const row = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND enabled = 1 AND is_active = 1 ORDER BY id DESC LIMIT 1').get(GLOBAL_AI_OWNER);
+      return row ? { ...formatAiConfigRow(row, includeSecret), source: 'managed', isGlobal: true, isManaged: true, readOnly: true } : null;
+    }
+    const role = resolveUserRole(owner, userRole);
+    const aiPolicy = getAiPolicy();
+    const forceManaged = role !== 'admin' && !aiPolicy.allowUserCustomAi;
+    if (!forceManaged) {
+      const row = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1 ORDER BY id DESC LIMIT 1').get(owner);
+      if (row) {
+        return { ...formatAiConfigRow(row, includeSecret), source: 'personal', isGlobal: false, isManaged: false, readOnly: false };
+      }
+    }
+    const globalRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(GLOBAL_AI_OWNER);
+    const accessibleManaged = globalRows.filter((r) => isManagedAiAccessibleToUser(r, owner, role, aiPolicy));
+    const managedRow = pickEffectiveManagedRow(accessibleManaged, owner);
+    if (!managedRow) return null;
+    if (includeSecret) {
+      return {
+        ...formatAiConfigRow(managedRow, true),
+        source: 'managed',
+        isGlobal: true,
+        isManaged: true,
+        readOnly: true,
+        isDefaultManaged: Boolean(managedRow.is_active)
+      };
+    }
+    return { ...formatManagedAiForUser(managedRow, true), source: 'managed' };
+  };
 
   const getGlobalAiConfigById = (id, { includeSecret = false } = {}) => getAiConfigById(id, { includeSecret, ownerId: GLOBAL_AI_OWNER });
 
-  const upsertGlobalAiConfig = (data) => upsertAiConfig(data, GLOBAL_AI_OWNER);
-  const activateGlobalAiConfig = (id) => activateAiConfig(id, GLOBAL_AI_OWNER);
-  const deleteGlobalAiConfig = (id, opts) => deleteAiConfig(id, GLOBAL_AI_OWNER, opts);
-
-  const getAiConfigById = (id, { includeSecret = false, ownerId = null } = {}) => {
-    let row = ownerId
-      ? sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), ownerId)
-      : sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND deleted_at IS NULL').get(Number(id));
-    if (!row && ownerId && ownerId !== GLOBAL_AI_OWNER) {
-      row = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), GLOBAL_AI_OWNER);
+  const getAiConfigById = (id, { includeSecret = false, ownerId = null, userRole } = {}) => {
+    if (ownerId === GLOBAL_AI_OWNER) {
+      const row = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), GLOBAL_AI_OWNER);
+      return row ? { ...formatAiConfigRow(row, includeSecret), source: 'managed', isGlobal: true, isManaged: true, readOnly: true } : null;
     }
-    return formatAiConfigRow(row, includeSecret);
+    if (ownerId) {
+      const personalRow = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), ownerId);
+      if (personalRow) {
+        return { ...formatAiConfigRow(personalRow, includeSecret), source: 'personal', isGlobal: false, isManaged: false, readOnly: false };
+      }
+      const globalRow = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), GLOBAL_AI_OWNER);
+      if (!globalRow) return null;
+      const role = resolveUserRole(ownerId, userRole);
+      if (!isManagedAiAccessibleToUser(globalRow, ownerId, role, getAiPolicy())) return null;
+      if (includeSecret) {
+        return {
+          ...formatAiConfigRow(globalRow, true),
+          source: 'managed',
+          isGlobal: true,
+          isManaged: true,
+          readOnly: true,
+          isDefaultManaged: Boolean(globalRow.is_active)
+        };
+      }
+      return { ...formatManagedAiForUser(globalRow, false), source: 'managed' };
+    }
+    const row = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND deleted_at IS NULL').get(Number(id));
+    if (!row) return null;
+    const isGlobal = row.owner_id === GLOBAL_AI_OWNER;
+    return { ...formatAiConfigRow(row, includeSecret), source: isGlobal ? 'managed' : 'personal', isGlobal, isManaged: isGlobal, readOnly: isGlobal };
   };
 
   const upsertAiConfig = (data, ownerId = DEFAULT_OWNER) => runInTransaction(() => {
     const owner = ownerId || DEFAULT_OWNER;
-    const name = String(data.name || '').trim();
-    const provider = String(data.provider || '').trim();
-    if (!name || !provider) {
-      throw new Error('AI 配置必须提供名称（name）与服务商类型（provider）');
-    }
+    const isGlobalOwner = owner === GLOBAL_AI_OWNER;
 
     let existing = null;
     if (data.id) {
-      existing = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ?').get(Number(data.id), owner);
+      existing = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(data.id), owner);
       if (!existing) {
         throw new Error(`未找到 AI 配置 ID: ${data.id}`);
       }
-    } else {
+    }
+
+    const name = data.name !== undefined ? String(data.name || '').trim() : (existing?.name || '');
+    const provider = data.provider !== undefined ? String(data.provider || '').trim() : (existing?.provider || '');
+    if (!name || !provider) {
+      throw new Error('AI 配置必须提供名称（name）与服务商类型（provider）');
+    }
+    if (!existing) {
       existing = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND name = ?').get(owner, name);
     }
+
+    const scopeRaw = data.distributionScope !== undefined
+      ? String(data.distributionScope || '').trim()
+      : (existing?.distribution_scope || 'all_users');
+    if (isGlobalOwner && !VALID_AI_DISTRIBUTION_SCOPES.has(scopeRaw)) {
+      throw new Error(`无效的 AI 下发范围 distributionScope: ${data.distributionScope}`);
+    }
+    const distributionScope = VALID_AI_DISTRIBUTION_SCOPES.has(scopeRaw) ? scopeRaw : 'all_users';
+    const rawTargetIds = data.targetUserIds !== undefined
+      ? normalizeIdList(data.targetUserIds)
+      : (existing?.target_user_ids_json ? JSON.parse(existing.target_user_ids_json) : []);
+    if (isGlobalOwner && distributionScope === 'selected_users' && rawTargetIds.length < 1) {
+      throw new Error('定向下发模式必须至少选择 1 位目标用户');
+    }
+    const targetUserIdsJson = JSON.stringify(distributionScope === 'selected_users' ? rawTargetIds : []);
+    const description = data.description !== undefined
+      ? String(data.description || '').trim().slice(0, 240)
+      : (existing?.description || '');
 
     const incomingKey = data.apiKey === undefined || data.apiKey === null ? '' : String(data.apiKey).trim();
     const isMaskedOrEmpty = !incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey);
@@ -635,11 +793,21 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       : (isMaskedOrEmpty ? '' : encryptSecret(incomingKey));
 
     const totalCount = Number(sqlite.prepare('SELECT COUNT(*) AS cnt FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL').get(owner).cnt);
-    const shouldActivate = data.isActive === true
-      || (data.isActive === undefined && (!existing || existing.deleted_at) && totalCount === 0);
+    const nextEnabled = data.isActive === true
+      ? 1
+      : (data.enabled !== undefined
+        ? (data.enabled ? 1 : 0)
+        : (existing ? (existing.deleted_at ? 1 : Number(existing.enabled ?? 1)) : 1));
+    const shouldActivate = nextEnabled === 1 && (
+      data.isActive === true
+      || (data.isActive === undefined && (!existing || existing.deleted_at) && totalCount === 0)
+    );
 
     if (shouldActivate) {
       sqlite.prepare('UPDATE ai_configs SET is_active = 0 WHERE owner_id = ?').run(owner);
+      if (!isGlobalOwner) {
+        sqlite.prepare('DELETE FROM user_ai_preferences WHERE owner_id = ?').run(owner);
+      }
     }
 
     const now = nextTimestamp();
@@ -664,15 +832,19 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       ? Math.min(2, Math.max(0, Number(data.temperature)))
       : (legacyTempNotNull ? (existing?.temperature ?? 0.4) : null);
 
+    let savedId;
     if (existing) {
-      const nextActive = data.isActive === undefined
-        ? (shouldActivate ? 1 : (existing.deleted_at ? 0 : existing.is_active))
-        : (data.isActive ? 1 : 0);
+      const nextActive = nextEnabled === 0
+        ? 0
+        : (data.isActive === undefined
+          ? (shouldActivate ? 1 : (existing.deleted_at ? 0 : existing.is_active))
+          : (data.isActive ? 1 : 0));
       sqlite.prepare(`
         UPDATE ai_configs
         SET name = ?, provider = ?, base_url = ?, api_key = ?, model = ?,
-            temperature = ?, context_window = ?,
-            reasoning_effort = ?, is_active = ?, updated_at = ?, deleted_at = NULL
+            temperature = ?, context_window = ?, reasoning_effort = ?,
+            is_active = ?, enabled = ?, distribution_scope = ?, target_user_ids_json = ?,
+            description = ?, updated_at = ?, deleted_at = NULL
         WHERE id = ? AND owner_id = ?
       `).run(
         name,
@@ -684,785 +856,520 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
         contextWindow,
         reasoningEffort,
         nextActive,
+        nextEnabled,
+        distributionScope,
+        targetUserIdsJson,
+        description,
         now,
         existing.id,
         owner
       );
-      return getAiConfigById(existing.id, { includeSecret: false, ownerId: owner });
-    }
-
-    const res = sqlite.prepare(`
-      INSERT INTO ai_configs (
-        owner_id, name, provider, base_url, api_key, model,
-        temperature, max_tokens, context_window, max_output_tokens,
-        reasoning_effort, is_active, created_at, updated_at, deleted_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, NULL)
-    `).run(
-      owner,
-      name,
-      provider,
-      baseUrl,
-      finalApiKey,
-      model,
-      temperature,
-      contextWindow,
-      reasoningEffort,
-      shouldActivate ? 1 : 0,
-      now,
-      now
-    );
-
-    return getAiConfigById(res.lastInsertRowid, { includeSecret: false, ownerId: owner });
-  });
-
-  const activateAiConfig = (id, ownerId = DEFAULT_OWNER) => runInTransaction(() => {
-    const owner = ownerId || DEFAULT_OWNER;
-    const target = sqlite.prepare('SELECT id FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(Number(id), owner);
-    if (!target) {
-      throw new Error(`未找到 AI 配置 ID: ${id}`);
-    }
-    const now = nextTimestamp();
-    sqlite.prepare('UPDATE ai_configs SET is_active = 0 WHERE owner_id = ?').run(owner);
-    sqlite.prepare('UPDATE ai_configs SET is_active = 1, updated_at = ? WHERE id = ? AND owner_id = ?').run(now, Number(id), owner);
-    return getAiConfigById(id, { includeSecret: false, ownerId: owner });
-  });
-
-  const deleteAiConfig = (id, ownerId = DEFAULT_OWNER, { soft = true } = {}) => {
-    const owner = ownerId || DEFAULT_OWNER;
-    if (!soft) {
-      const res = sqlite.prepare('DELETE FROM ai_configs WHERE id = ? AND owner_id = ?').run(Number(id), owner);
-      return { deleted: Number(res.changes) > 0, id: Number(id) };
-    }
-    const now = nextTimestamp();
-    const res = sqlite.prepare(`
-      UPDATE ai_configs SET deleted_at = ?, is_active = 0, updated_at = ?
-      WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
-    `).run(now, now, Number(id), owner);
-    return { deleted: Number(res.changes) > 0, id: Number(id) };
-  };
-
-  // ==================== 全站注册策略、邀请码与账号会话管理 ====================
-
-  const getAuthPolicy = () => {
-    const defaults = getDefaultAuthPolicy();
-    const row = sqlite.prepare("SELECT value_json FROM system_settings WHERE key = 'auth_policy'").get();
-    if (!row) return defaults;
-    return normalizeAuthPolicy(JSON.parse(row.value_json), defaults);
-  };
-
-  const updateAuthPolicy = (patch = {}, updatedBy = null) => runInTransaction(() => {
-    const nextPolicy = normalizeAuthPolicy(patch, getAuthPolicy());
-    const now = nextTimestamp();
-    sqlite.prepare(`
-      INSERT INTO system_settings (key, value_json, updated_by, updated_at)
-      VALUES ('auth_policy', ?, ?, ?)
-      ON CONFLICT(key) DO UPDATE SET
-        value_json = excluded.value_json,
-        updated_by = excluded.updated_by,
-        updated_at = excluded.updated_at
-    `).run(JSON.stringify(nextPolicy), updatedBy || null, now);
-    return nextPolicy;
-  });
-
-  const loadUsagesMap = (invitationIds) => {
-    const map = new Map();
-    if (!invitationIds || invitationIds.length === 0) return map;
-    const rows = sqlite.prepare(`
-      SELECT iu.*, COALESCE(u.display_name, iu.username) AS display_name
-      FROM invitation_usages iu
-      LEFT JOIN users u ON u.id = iu.user_id
-      WHERE iu.invitation_id IN (${invitationIds.map(() => '?').join(',')})
-      ORDER BY iu.id DESC
-    `).all(...invitationIds);
-    for (const r of rows) {
-      if (!map.has(r.invitation_id)) map.set(r.invitation_id, []);
-      map.get(r.invitation_id).push({
-        id: Number(r.id),
-        userId: r.user_id,
-        username: r.username,
-        displayName: r.display_name || r.username,
-        usedAt: r.used_at
-      });
-    }
-    return map;
-  };
-
-  const getInvitationById = (id) => {
-    const row = sqlite.prepare(`
-      SELECT i.*, COALESCE(u.display_name, u.username) AS created_by_name
-      FROM invitations i
-      LEFT JOIN users u ON u.id = i.created_by
-      WHERE i.id = ?
-    `).get(id);
-    if (!row) return null;
-    const usages = loadUsagesMap([row.id]).get(row.id) || [];
-    return formatInvitationRow(row, usages);
-  };
-
-  const inspectInvitation = (code, email = null) => {
-    const normalized = String(code || '').trim().toUpperCase();
-    if (!normalized) return null;
-    const row = sqlite.prepare(`
-      SELECT i.*, COALESCE(u.display_name, u.username) AS created_by_name
-      FROM invitations i
-      LEFT JOIN users u ON u.id = i.created_by
-      WHERE UPPER(i.code) = ?
-      LIMIT 1
-    `).get(normalized);
-    if (!row) {
-      return {
-        id: null,
-        code: normalized,
-        valid: false,
-        reason: '邀请码不存在',
-        autoApprove: false,
-        role: 'user',
-        inviterName: null,
-        boundEmail: null,
-        remainingUses: 0,
-        expiresAt: null
-      };
-    }
-    const formatted = formatInvitationRow(row, []);
-    let valid = formatted.effectiveStatus === 'active';
-    let reason = '';
-    if (formatted.effectiveStatus === 'revoked') reason = '该邀请码已被吊销';
-    else if (formatted.effectiveStatus === 'expired') reason = '该邀请码已过期';
-    else if (formatted.effectiveStatus === 'exhausted') reason = '该邀请码已达到使用次数上限';
-    if (valid && email !== null && formatted.boundEmail) {
-      const cleanEmail = String(email || '').trim().toLowerCase();
-      if (!cleanEmail || cleanEmail !== formatted.boundEmail.toLowerCase()) {
-        valid = false;
-        reason = '该邀请码已限定绑定邮箱，请使用指定邮箱注册';
-      }
-    }
-    return {
-      id: formatted.id,
-      code: formatted.code,
-      valid,
-      reason,
-      autoApprove: formatted.autoApprove,
-      role: formatted.role,
-      createdBy: formatted.createdBy,
-      createdByRole: formatted.createdByRole,
-      inviterName: formatted.createdByName,
-      boundEmail: formatted.boundEmail,
-      remainingUses: formatted.remainingUses,
-      expiresAt: formatted.expiresAt
-    };
-  };
-
-  const createInvitations = ({
-    createdBy,
-    createdByRole = 'admin',
-    count = 1,
-    prefix = 'YJ',
-    role = 'user',
-    autoApprove = true,
-    maxUses = 1,
-    expiresInDays = null,
-    boundEmail = null,
-    note = ''
-  }) => runInTransaction(() => {
-    const total = Number(count);
-    if (!Number.isInteger(total) || total < 1 || total > 20) {
-      throw new Error('单次生成邀请码数量须在 1~20 之间');
-    }
-    const safeCreatorRole = VALID_ROLES.has(createdByRole) ? createdByRole : 'admin';
-    const assignedRole = safeCreatorRole === 'admin' ? role : 'user';
-    if (!VALID_ROLES.has(assignedRole)) {
-      throw new Error('无效的邀请角色（仅支持 user 或 admin）');
-    }
-    const parsedMaxUses = maxUses === undefined || maxUses === null || maxUses === '' ? 1 : Number(maxUses);
-    if (!Number.isInteger(parsedMaxUses) || parsedMaxUses < 0 || parsedMaxUses > 10000) {
-      throw new Error('邀请码使用次数上限须为 0~10000 的整数（0 表示不限）');
-    }
-    const cleanEmail = boundEmail && String(boundEmail).trim() ? String(boundEmail).trim().toLowerCase() : null;
-    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      throw new Error('限定邮箱格式不正确');
-    }
-    let expiresAt = null;
-    if (expiresInDays !== undefined && expiresInDays !== null && expiresInDays !== '' && Number(expiresInDays) !== 0) {
-      const days = Number(expiresInDays);
-      if (!Number.isFinite(days) || days < 0 || days > 3650) {
-        throw new Error('有效期天数须为 0~3650 之间的数字（0 表示永久有效）');
-      }
-      expiresAt = new Date(Date.now() + days * 86400000).toISOString();
-    }
-    const cleanNote = String(note || '').trim().slice(0, 200);
-    const createdIds = [];
-    for (let i = 0; i < total; i++) {
-      let code = generateInviteCode(prefix);
-      while (sqlite.prepare('SELECT id FROM invitations WHERE UPPER(code) = ?').get(code)) {
-        code = generateInviteCode(prefix);
-      }
-      const id = `inv_${randomBytes(10).toString('hex')}`;
-      const now = nextTimestamp();
-      sqlite.prepare(`
-        INSERT INTO invitations (
-          id, code, created_by, created_by_role, role, auto_approve, max_uses,
-          used_count, bound_email, note, status, expires_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'active', ?, ?, ?)
+      savedId = Number(existing.id);
+    } else {
+      const res = sqlite.prepare(`
+        INSERT INTO ai_configs (
+          owner_id, name, provider, base_url, api_key, model,
+          temperature, max_tokens, context_window, max_output_tokens,
+          reasoning_effort, is_active, enabled, distribution_scope,
+          target_user_ids_json, description, created_at, updated_at, deleted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
       `).run(
-        id,
-        code,
-        String(createdBy || 'cli'),
-        safeCreatorRole,
-        assignedRole,
-        autoApprove ? 1 : 0,
-        parsedMaxUses,
-        cleanEmail,
-        cleanNote,
-        expiresAt,
+        owner,
+        name,
+        provider,
+        baseUrl,
+        finalApiKey,
+        model,
+        temperature,
+        contextWindow,
+        reasoningEffort,
+        shouldActivate ? 1 : 0,
+        nextEnabled,
+        distributionScope,
+        targetUserIdsJson,
+        description,
         now,
         now
       );
-      createdIds.push(id);
+      savedId = Number(res.lastInsertRowid);
     }
-    return createdIds.map((id) => getInvitationById(id));
+
+    return isGlobalOwner
+      ? listGlobalAiConfigs().find((c) => c.id === savedId)
+      : getAiConfigById(savedId, { includeSecret: false, ownerId: owner });
   });
 
-  const listInvitationsAdmin = ({ status, search, createdBy } = {}) => {
-    const nowMs = Date.now();
-    const rows = sqlite.prepare(`
-      SELECT i.*, COALESCE(u.display_name, u.username) AS created_by_name
-      FROM invitations i
-      LEFT JOIN users u ON u.id = i.created_by
-      ORDER BY i.created_at DESC
-    `).all();
-    const usagesMap = loadUsagesMap(rows.map((r) => r.id));
-    const allItems = rows.map((r) => formatInvitationRow(r, usagesMap.get(r.id) || [], nowMs));
-    const activeCount = allItems.filter((item) => item.effectiveStatus === 'active').length;
-    const kw = String(search || '').trim().toLowerCase();
-    const creatorFilter = String(createdBy || '').trim();
-    const statusFilter = String(status || '').trim().toLowerCase();
-    const filtered = allItems.filter((item) => {
-      if (statusFilter && statusFilter !== 'all' && item.effectiveStatus !== statusFilter) return false;
-      if (creatorFilter && item.createdBy !== creatorFilter) return false;
-      if (kw) {
-        const hay = `${item.code} ${item.note} ${item.boundEmail || ''} ${item.createdByName || ''} ${item.createdBy}`.toLowerCase();
-        if (!hay.includes(kw)) return false;
+  const activateAiConfig = (id, ownerId = DEFAULT_OWNER, { userRole } = {}) => runInTransaction(() => {
+    const owner = ownerId || DEFAULT_OWNER;
+    const numericId = Number(id);
+    if (owner === GLOBAL_AI_OWNER) {
+      const target = sqlite.prepare('SELECT id FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(numericId, GLOBAL_AI_OWNER);
+      if (!target) {
+        throw new Error(`未找到 AI 配置 ID: ${id}`);
       }
-      return true;
-    });
-    return { total: filtered.length, activeCount, items: filtered };
-  };
-
-  const updateInvitationAdmin = (id, patch = {}) => runInTransaction(() => {
-    const current = sqlite.prepare('SELECT * FROM invitations WHERE id = ?').get(id);
-    if (!current) {
-      throw new Error(`未找到邀请码 ID: ${id}`);
+      const now = nextTimestamp();
+      sqlite.prepare('UPDATE ai_configs SET is_active = 0 WHERE owner_id = ?').run(GLOBAL_AI_OWNER);
+      sqlite.prepare('UPDATE ai_configs SET is_active = 1, enabled = 1, updated_at = ? WHERE id = ? AND owner_id = ?').run(now, numericId, GLOBAL_AI_OWNER);
+      return listGlobalAiConfigs().find((c) => c.id === numericId);
     }
-    const sets = [];
-    const params = [];
-    if (patch.status !== undefined) {
-      if (!VALID_INVITE_STATUSES.has(patch.status)) {
-        throw new Error('无效的邀请码状态（仅支持 active 或 revoked）');
+
+    const role = resolveUserRole(owner, userRole);
+    const aiPolicy = getAiPolicy();
+    const personalTarget = sqlite.prepare('SELECT id FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(numericId, owner);
+    if (personalTarget) {
+      if (role !== 'admin' && !aiPolicy.allowUserCustomAi) {
+        const err = new Error('管理员当前已启用统一托管模式，暂不允许激活个人 AI 配置');
+        err.statusCode = 403;
+        err.code = 'CUSTOM_AI_DISABLED';
+        throw err;
       }
-      sets.push('status = ?');
-      params.push(patch.status);
+      const now = nextTimestamp();
+      sqlite.prepare('UPDATE ai_configs SET is_active = 0 WHERE owner_id = ?').run(owner);
+      sqlite.prepare('UPDATE ai_configs SET is_active = 1, updated_at = ? WHERE id = ? AND owner_id = ?').run(now, numericId, owner);
+      sqlite.prepare('DELETE FROM user_ai_preferences WHERE owner_id = ?').run(owner);
+      return getAiConfigById(numericId, { includeSecret: false, ownerId: owner, userRole: role });
     }
-    if (patch.role !== undefined) {
-      if (!VALID_ROLES.has(patch.role)) {
-        throw new Error('无效的邀请角色（仅支持 user 或 admin）');
-      }
-      sets.push('role = ?');
-      params.push(current.created_by_role === 'admin' ? patch.role : 'user');
-    }
-    if (patch.autoApprove !== undefined) {
-      sets.push('auto_approve = ?');
-      params.push(patch.autoApprove ? 1 : 0);
-    }
-    if (patch.maxUses !== undefined) {
-      const parsedMax = Number(patch.maxUses);
-      if (!Number.isInteger(parsedMax) || parsedMax < 0 || parsedMax > 10000) {
-        throw new Error('邀请码使用次数上限须为 0~10000 的整数');
-      }
-      sets.push('max_uses = ?');
-      params.push(parsedMax);
-    }
-    if (patch.expiresInDays !== undefined) {
-      if (patch.expiresInDays === null || patch.expiresInDays === '' || Number(patch.expiresInDays) === 0) {
-        sets.push('expires_at = NULL');
-      } else {
-        const days = Number(patch.expiresInDays);
-        if (!Number.isFinite(days) || days < 0 || days > 3650) {
-          throw new Error('有效期天数须为 0~3650 之间的数字');
-        }
-        sets.push('expires_at = ?');
-        params.push(new Date(Date.now() + days * 86400000).toISOString());
-      }
-    }
-    if (patch.note !== undefined) {
-      sets.push('note = ?');
-      params.push(String(patch.note || '').trim().slice(0, 200));
-    }
-    if (sets.length > 0) {
-      sets.push('updated_at = ?');
-      params.push(nextTimestamp(), id);
-      sqlite.prepare(`UPDATE invitations SET ${sets.join(', ')} WHERE id = ?`).run(...params);
-    }
-    return getInvitationById(id);
-  });
 
-  const deleteInvitationAdmin = (id) => runInTransaction(() => {
-    const current = sqlite.prepare('SELECT id, code FROM invitations WHERE id = ?').get(id);
-    if (!current) {
-      throw new Error(`未找到邀请码 ID: ${id}`);
+    const globalTarget = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(numericId, GLOBAL_AI_OWNER);
+    if (!globalTarget) {
+      throw new Error(`未找到 AI 配置 ID: ${id}`);
     }
-    sqlite.prepare('DELETE FROM invitation_usages WHERE invitation_id = ?').run(id);
-    sqlite.prepare('DELETE FROM invitations WHERE id = ?').run(id);
-    return { deleted: true, id, code: current.code };
-  });
-
-  const listInvitedUsersBy = (inviterId) => {
-    const rows = sqlite.prepare(`
-      SELECT id, username, display_name, status, invite_code, created_at
-      FROM users
-      WHERE invited_by = ?
-      ORDER BY created_at DESC
-    `).all(inviterId);
-    return rows.map((r) => ({
-      id: r.id,
-      username: r.username,
-      displayName: r.display_name,
-      status: VALID_USER_STATUSES.has(r.status) ? r.status : 'active',
-      inviteCode: r.invite_code ?? null,
-      createdAt: r.created_at
-    }));
-  };
-
-  const getAccountInvitesOverview = (userId, userRole = 'user') => {
-    const policy = getAuthPolicy();
-    const isAdmin = userRole === 'admin';
-    const rows = sqlite.prepare(`
-      SELECT i.*, COALESCE(u.display_name, u.username) AS created_by_name
-      FROM invitations i
-      LEFT JOIN users u ON u.id = i.created_by
-      WHERE i.created_by = ?
-      ORDER BY i.created_at DESC
-    `).all(userId);
-    const usagesMap = loadUsagesMap(rows.map((r) => r.id));
-    const items = rows.map((r) => formatInvitationRow(r, usagesMap.get(r.id) || []));
-    const createdCount = items.length;
-    const allowed = isAdmin || policy.allowUserInvite;
-    const quota = isAdmin ? Math.max(policy.userInviteQuota, 999) : policy.userInviteQuota;
-    const remainingQuota = allowed ? Math.max(0, quota - createdCount) : 0;
-    return {
-      allowed,
-      quota,
-      createdCount,
-      remainingQuota,
-      autoApprove: policy.userInviteAutoApprove,
-      items,
-      invitedUsers: listInvitedUsersBy(userId)
-    };
-  };
-
-  const createAccountInvite = (userId, userRole = 'user', { maxUses = 1, expiresInDays = null, note = '' } = {}) => runInTransaction(() => {
-    const policy = getAuthPolicy();
-    const isAdmin = userRole === 'admin';
-    if (!isAdmin && !policy.allowUserInvite) {
-      const err = new Error('管理员当前未开放普通用户邀请功能');
+    if (!isManagedAiAccessibleToUser(globalTarget, owner, role, aiPolicy)) {
+      const err = new Error('无权使用该托管 AI 配置或该服务已停用');
       err.statusCode = 403;
       throw err;
     }
-    const createdCount = Number(sqlite.prepare('SELECT COUNT(*) AS cnt FROM invitations WHERE created_by = ?').get(userId).cnt);
-    const quota = isAdmin ? Math.max(policy.userInviteQuota, 999) : policy.userInviteQuota;
-    if (!isAdmin && createdCount >= quota) {
-      throw new Error(`已达到个人邀请码配额上限（${quota} 个）`);
+    const now = nextTimestamp();
+    sqlite.prepare('UPDATE ai_configs SET is_active = 0 WHERE owner_id = ?').run(owner);
+    sqlite.prepare(`
+      INSERT INTO user_ai_preferences (owner_id, preferred_managed_config_id, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(owner_id) DO UPDATE SET
+        preferred_managed_config_id = excluded.preferred_managed_config_id,
+        updated_at = excluded.updated_at
+    `).run(owner, numericId, now);
+    return formatManagedAiForUser(globalTarget, true);
+  });
+
+  const deactivatePersonalAiConfigs = (ownerId = DEFAULT_OWNER) => {
+    const owner = ownerId || DEFAULT_OWNER;
+    sqlite.prepare('UPDATE ai_configs SET is_active = 0 WHERE owner_id = ?').run(owner);
+  };
+
+  const deleteAiConfig = (id, ownerId = DEFAULT_OWNER, { soft = true } = {}) => runInTransaction(() => {
+    const owner = ownerId || DEFAULT_OWNER;
+    const numericId = Number(id);
+    if (owner === GLOBAL_AI_OWNER) {
+      sqlite.prepare('DELETE FROM user_ai_preferences WHERE preferred_managed_config_id = ?').run(numericId);
     }
-    const parsedMax = maxUses === undefined || maxUses === null || maxUses === '' ? 1 : Number(maxUses);
-    if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 10) {
-      throw new Error('个人邀请码单码使用次数须在 1~10 次之间');
+    if (!soft) {
+      const res = sqlite.prepare('DELETE FROM ai_configs WHERE id = ? AND owner_id = ?').run(numericId, owner);
+      return { deleted: Number(res.changes) > 0, id: numericId };
     }
-    const [invite] = createInvitations({
-      createdBy: userId,
-      createdByRole: isAdmin ? 'admin' : 'user',
-      count: 1,
-      prefix: 'YJ',
-      role: 'user',
-      autoApprove: policy.userInviteAutoApprove,
-      maxUses: parsedMax,
-      expiresInDays,
-      note
+    const now = nextTimestamp();
+    const res = sqlite.prepare(`
+      UPDATE ai_configs SET deleted_at = ?, is_active = 0, enabled = 0, updated_at = ?
+      WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
+    `).run(now, now, numericId, owner);
+    return { deleted: Number(res.changes) > 0, id: numericId };
+  });
+
+  const upsertGlobalAiConfig = (data) => upsertAiConfig(data, GLOBAL_AI_OWNER);
+  const activateGlobalAiConfig = (id) => activateAiConfig(id, GLOBAL_AI_OWNER);
+  const deleteGlobalAiConfig = (id, opts) => deleteAiConfig(id, GLOBAL_AI_OWNER, opts);
+
+  const recordAiConfigTestResult = (id, result) => {
+    const numericId = Number(id);
+    const existing = sqlite.prepare('SELECT id FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(numericId, GLOBAL_AI_OWNER);
+    if (!existing) {
+      throw new Error(`未找到 AI 配置 ID: ${id}`);
+    }
+    const now = nextTimestamp();
+    const ok = Boolean(result?.ok);
+    const latencyMs = Math.max(0, Math.round(Number(result?.latencyMs || 0)));
+    const cleanErr = ok ? '' : sanitizeSecretText(result?.error || '连接探测失败').slice(0, 500);
+    sqlite.prepare(`
+      UPDATE ai_configs
+      SET last_tested_at = ?, last_test_ok = ?, last_test_latency_ms = ?, last_test_error = ?, updated_at = ?
+      WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
+    `).run(now, ok ? 1 : 0, latencyMs, cleanErr, now, numericId, GLOBAL_AI_OWNER);
+    return listGlobalAiConfigs().find((c) => c.id === numericId);
+  };
+
+  const recordAiUsageLog = ({
+    userId = DEFAULT_OWNER,
+    configId = null,
+    configName = '',
+    isManaged = false,
+    action = 'interpret',
+    provider = '',
+    model = '',
+    status = 'ok',
+    latencyMs = 0,
+    promptTokens = null,
+    completionTokens = null,
+    totalTokens = null,
+    errorMessage = ''
+  }) => {
+    const cleanErr = sanitizeSecretText(errorMessage || '').slice(0, 500);
+    sqlite.prepare(`
+      INSERT INTO ai_usage_logs (
+        user_id, config_id, config_name, is_managed, action, provider, model,
+        status, latency_ms, prompt_tokens, completion_tokens, total_tokens, error_message, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      String(userId || DEFAULT_OWNER),
+      configId === null || configId === undefined ? null : Number(configId),
+      String(configName || '').slice(0, 120),
+      isManaged ? 1 : 0,
+      String(action || 'interpret').slice(0, 32),
+      String(provider || '').slice(0, 64),
+      String(model || '').slice(0, 120),
+      String(status || 'ok').slice(0, 32),
+      Math.max(0, Math.round(Number(latencyMs || 0))),
+      Number.isFinite(Number(promptTokens)) ? Math.round(Number(promptTokens)) : null,
+      Number.isFinite(Number(completionTokens)) ? Math.round(Number(completionTokens)) : null,
+      Number.isFinite(Number(totalTokens)) ? Math.round(Number(totalTokens)) : null,
+      cleanErr,
+      nextTimestamp()
+    );
+  };
+
+  const getManagedAiQuotaStatus = (ownerId = DEFAULT_OWNER, { userRole } = {}) => {
+    const owner = ownerId || DEFAULT_OWNER;
+    const role = resolveUserRole(owner, userRole);
+    const policy = getAiPolicy();
+    const dayStart = getBeijingDayStartIso();
+    const usedToday = Number(sqlite.prepare(`
+      SELECT COUNT(*) AS cnt FROM ai_usage_logs
+      WHERE user_id = ? AND is_managed = 1 AND status = 'ok' AND created_at >= ?
+    `).get(owner, dayStart).cnt);
+    if (role === 'admin' || policy.dailyLimitPerUser <= 0) {
+      return { dailyLimit: 0, usedToday, remaining: null };
+    }
+    return {
+      dailyLimit: policy.dailyLimitPerUser,
+      usedToday,
+      remaining: Math.max(0, policy.dailyLimitPerUser - usedToday)
+    };
+  };
+
+  const loadUserAiAccessContext = () => {
+    const aiPolicy = getAiPolicy();
+    const managedRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC').all(GLOBAL_AI_OWNER);
+    const personalActiveOwners = new Set(
+      sqlite.prepare('SELECT DISTINCT owner_id FROM ai_configs WHERE owner_id != ? AND deleted_at IS NULL AND is_active = 1').all(GLOBAL_AI_OWNER).map((r) => r.owner_id)
+    );
+    const prefMap = new Map(
+      sqlite.prepare('SELECT owner_id, preferred_managed_config_id FROM user_ai_preferences').all().map((r) => [r.owner_id, r.preferred_managed_config_id])
+    );
+    return { aiPolicy, managedRows, personalActiveOwners, prefMap };
+  };
+
+  const computeUserAiAccess = (userId, userRole, ctx = loadUserAiAccessContext()) => {
+    const forceManaged = userRole !== 'admin' && !ctx.aiPolicy.allowUserCustomAi;
+    if (!forceManaged && ctx.personalActiveOwners.has(userId)) {
+      return { aiAccessMode: 'personal', aiEffectiveLabel: '用户自配 AI' };
+    }
+    const accessible = ctx.managedRows.filter((r) => isManagedAiAccessibleToUser(r, userId, userRole, ctx.aiPolicy));
+    const picked = pickEffectiveManagedRow(accessible, userId, ctx.prefMap.get(userId) ?? null);
+    if (picked) {
+      const aiAccessMode = picked.distribution_scope === 'selected_users' ? 'managed_targeted' : 'managed_global';
+      return { aiAccessMode, aiEffectiveLabel: `托管 · ${picked.name}` };
+    }
+    return { aiAccessMode: 'none', aiEffectiveLabel: '未配置' };
+  };
+
+  const getManagedAiStats = () => {
+    const ctx = loadUserAiAccessContext();
+    const enabledRows = ctx.managedRows.filter((r) => Number(r.enabled ?? 1) === 1);
+    const healthyManagedConfigs = enabledRows.filter((r) => Number(r.last_test_ok) === 1).length;
+    const activeUsers = sqlite.prepare("SELECT id, role FROM users WHERE status = 'active'").all();
+    let coveredByManagedUsers = 0;
+    let usingPersonalAiUsers = 0;
+    let uncoveredUsers = 0;
+    for (const u of activeUsers) {
+      const access = computeUserAiAccess(u.id, u.role, ctx);
+      if (access.aiAccessMode === 'personal') usingPersonalAiUsers++;
+      else if (access.aiAccessMode === 'none') uncoveredUsers++;
+      else coveredByManagedUsers++;
+    }
+    const dayStart = getBeijingDayStartIso();
+    const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString();
+    const todayRow = sqlite.prepare(`
+      SELECT COUNT(*) AS calls_today, COUNT(DISTINCT user_id) AS active_users_today
+      FROM ai_usage_logs
+      WHERE is_managed = 1 AND created_at >= ?
+    `).get(dayStart);
+    const weekRow = sqlite.prepare(`
+      SELECT
+        COUNT(*) AS calls_7d,
+        SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS errors_7d,
+        AVG(CASE WHEN status = 'ok' AND latency_ms > 0 THEN latency_ms END) AS avg_latency_7d
+      FROM ai_usage_logs
+      WHERE is_managed = 1 AND created_at >= ?
+    `).get(sevenDaysAgo);
+    const calls7d = Number(weekRow?.calls_7d || 0);
+    const errors7d = Number(weekRow?.errors_7d || 0);
+    return {
+      totalManagedConfigs: ctx.managedRows.length,
+      enabledManagedConfigs: enabledRows.length,
+      healthyManagedConfigs,
+      activeUsersTotal: activeUsers.length,
+      coveredByManagedUsers,
+      usingPersonalAiUsers,
+      uncoveredUsers,
+      callsToday: Number(todayRow?.calls_today || 0),
+      calls7d,
+      activeUsersToday: Number(todayRow?.active_users_today || 0),
+      errorRate7d: calls7d > 0 ? Math.round((errors7d / calls7d) * 10000) / 10000 : 0,
+      avgLatencyMs7d: weekRow?.avg_latency_7d !== null && weekRow?.avg_latency_7d !== undefined
+        ? Math.round(Number(weekRow.avg_latency_7d))
+        : 0
+    };
+  };
+
+  const getManagedAiOverviewSummary = () => {
+    const stats = getManagedAiStats();
+    const policy = getAiPolicy();
+    const defaultRow = policy.enabled
+      ? (sqlite.prepare('SELECT name, model FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND enabled = 1 ORDER BY is_active DESC, id ASC LIMIT 1').get(GLOBAL_AI_OWNER) || null)
+      : null;
+    return {
+      totalConfigs: stats.totalManagedConfigs,
+      enabledConfigs: stats.enabledManagedConfigs,
+      defaultConfigName: defaultRow?.name || '',
+      defaultModel: defaultRow?.model || '',
+      coveredUsers: stats.coveredByManagedUsers,
+      activeUsersTotal: stats.activeUsersTotal,
+      callsToday: stats.callsToday,
+      calls7d: stats.calls7d
+    };
+  };
+
+  // ==================== 系统公告管理与受众可见横幅查询 ====================
+
+  const normalizeAnnouncementTimestamp = (val, label) => {
+    if (val === undefined || val === null || String(val).trim() === '') return null;
+    const ms = Date.parse(String(val).trim());
+    if (!Number.isFinite(ms)) {
+      throw new Error(`${label}格式不正确，请使用合法时间`);
+    }
+    return new Date(ms).toISOString();
+  };
+
+  const listAnnouncementsAdmin = ({ status = 'all', search = '' } = {}) => {
+    const nowMs = Date.now();
+    const rows = sqlite.prepare('SELECT * FROM announcements ORDER BY pinned DESC, updated_at DESC').all();
+    const allItems = rows.map((r) => formatAnnouncementRow(r, nowMs));
+    const activeCount = allItems.filter((item) => item.effectiveStatus === 'active').length;
+    const statusFilter = String(status || 'all').trim().toLowerCase();
+    const kw = String(search || '').trim().toLowerCase();
+    const items = allItems.filter((item) => {
+      if (statusFilter && statusFilter !== 'all' && item.effectiveStatus !== statusFilter) return false;
+      if (kw && !`${item.title} ${item.content} ${item.createdByName}`.toLowerCase().includes(kw)) return false;
+      return true;
     });
-    const remainingQuota = Math.max(0, quota - (createdCount + 1));
-    return { invite, remainingQuota };
-  });
+    return { total: items.length, activeCount, items };
+  };
 
-  const revokeAccountInvite = (userId, inviteId) => runInTransaction(() => {
-    const row = sqlite.prepare(`
-      SELECT i.*, COALESCE(u.display_name, u.username) AS created_by_name
-      FROM invitations i
-      LEFT JOIN users u ON u.id = i.created_by
-      WHERE i.id = ? AND i.created_by = ?
-    `).get(inviteId, userId);
-    if (!row) {
-      throw new Error(`未找到该邀请码或无权操作: ${inviteId}`);
+  const createAnnouncementAdmin = (data = {}, { actorId = null, actorName = '' } = {}) => runInTransaction(() => {
+    const content = String(data.content || '').trim();
+    if (!content || content.length > 600) {
+      throw new Error('公告内容须为 1~600 个字符');
     }
-    const usages = loadUsagesMap([row.id]).get(row.id) || [];
-    if (Number(row.used_count || 0) > 0) {
-      const now = nextTimestamp();
-      sqlite.prepare("UPDATE invitations SET status = 'revoked', updated_at = ? WHERE id = ?").run(now, inviteId);
-      return { invite: getInvitationById(inviteId), deletedUnused: false };
+    const title = String(data.title || '').trim().slice(0, 120);
+    const level = data.level !== undefined ? String(data.level).trim().toLowerCase() : 'info';
+    if (!VALID_ANNOUNCEMENT_LEVELS.has(level)) {
+      throw new Error(`无效的公告级别 level: ${data.level}`);
     }
-    const snapshot = formatInvitationRow({ ...row, status: 'revoked' }, usages);
-    sqlite.prepare('DELETE FROM invitations WHERE id = ?').run(inviteId);
-    return { invite: snapshot, deletedUnused: true };
-  });
-
-  const createUser = ({
-    username,
-    email = null,
-    displayName = '',
-    passwordHash,
-    role = 'user',
-    status = 'active',
-    bio = '',
-    invitedBy = null,
-    inviteCode = null,
-    registerNote = '',
-    reviewedBy = null,
-    reviewedAt = null,
-    reviewNote = ''
-  }) => runInTransaction(() => {
-    const cleanUsername = String(username || '').trim();
-    const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : null;
-    const cleanDisplayName = String(displayName || '').trim() || cleanUsername;
-    const cleanRole = VALID_ROLES.has(role) ? role : 'user';
-    const cleanStatus = VALID_USER_STATUSES.has(status) ? status : 'active';
-    if (!cleanUsername) {
-      throw new Error('用户名不能为空');
+    const audience = data.audience !== undefined ? String(data.audience).trim().toLowerCase() : 'all';
+    if (!VALID_ANNOUNCEMENT_AUDIENCES.has(audience)) {
+      throw new Error(`无效的公告受众 audience: ${data.audience}`);
     }
-    const dupUser = sqlite.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(cleanUsername);
-    if (dupUser) {
-      throw new Error('该用户名已被注册');
+    const startsAt = normalizeAnnouncementTimestamp(data.startsAt, '公告生效时间');
+    const expiresAt = normalizeAnnouncementTimestamp(data.expiresAt, '公告过期时间');
+    if (startsAt && expiresAt && Date.parse(expiresAt) <= Date.parse(startsAt)) {
+      throw new Error('公告过期时间必须晚于生效时间');
     }
-    if (cleanEmail) {
-      const dupEmail = sqlite.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?)').get(cleanEmail);
-      if (dupEmail) {
-        throw new Error('该邮箱已被注册');
-      }
-    }
-
-    const id = `usr_${randomBytes(12).toString('hex')}`;
+    const id = `ann_${randomBytes(10).toString('hex')}`;
     const now = nextTimestamp();
     sqlite.prepare(`
-      INSERT INTO users (
-        id, username, email, display_name, password_hash, role, status,
-        bio, invited_by, invite_code, register_note, reviewed_by, reviewed_at,
-        review_note, last_login_at, login_count, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+      INSERT INTO announcements (
+        id, title, content, level, audience, dismissible, pinned, enabled,
+        starts_at, expires_at, created_by, created_by_name, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
-      cleanUsername,
-      cleanEmail,
-      cleanDisplayName,
-      passwordHash,
-      cleanRole,
-      cleanStatus,
-      String(bio || '').trim().slice(0, 500),
-      invitedBy || null,
-      inviteCode || null,
-      String(registerNote || '').trim().slice(0, 500),
-      reviewedBy || null,
-      reviewedAt || null,
-      String(reviewNote || '').trim().slice(0, 500),
+      title,
+      content,
+      level,
+      audience,
+      data.dismissible !== false ? 1 : 0,
+      data.pinned ? 1 : 0,
+      data.enabled !== false ? 1 : 0,
+      startsAt,
+      expiresAt,
+      actorId || null,
+      String(actorName || '').slice(0, 64),
       now,
       now
     );
-
-    ensureOwnerBaselineStrategy(id);
-    return getUserById(id);
+    return formatAnnouncementRow(sqlite.prepare('SELECT * FROM announcements WHERE id = ?').get(id));
   });
 
-  const registerUserWithPolicy = ({
-    username,
-    email = null,
-    displayName = '',
-    passwordHash,
-    inviteCode = '',
-    registerNote = '',
-    auditMeta = null
-  }) => runInTransaction(() => {
-    const policy = getAuthPolicy();
-    if (policy.registrationMode === 'closed') {
-      const err = new Error('系统当前暂停开放注册，请联系管理员');
-      err.statusCode = 403;
-      err.code = 'REGISTRATION_CLOSED';
-      throw err;
+  const updateAnnouncementAdmin = (id, patch = {}) => runInTransaction(() => {
+    const current = sqlite.prepare('SELECT * FROM announcements WHERE id = ?').get(id);
+    if (!current) {
+      throw new Error(`未找到公告 ID: ${id}`);
     }
-
-    const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : null;
-    if (policy.requireEmailOnRegister && !cleanEmail) {
-      throw new Error('系统要求注册时必须填写邮箱');
+    const content = patch.content !== undefined ? String(patch.content || '').trim() : current.content;
+    if (!content || content.length > 600) {
+      throw new Error('公告内容须为 1~600 个字符');
     }
-
-    const cleanCode = String(inviteCode || '').trim().toUpperCase();
-    const cleanNote = String(registerNote || '').trim().slice(0, 500);
-
-    if (policy.registrationMode === 'invite_only' && !cleanCode) {
-      throw new Error('当前系统仅限凭邀请码注册，请填写有效邀请码');
+    const title = patch.title !== undefined ? String(patch.title || '').trim().slice(0, 120) : current.title;
+    const level = patch.level !== undefined ? String(patch.level).trim().toLowerCase() : current.level;
+    if (!VALID_ANNOUNCEMENT_LEVELS.has(level)) {
+      throw new Error(`无效的公告级别 level: ${patch.level}`);
     }
-
-    let redeemedInvite = null;
-    if (cleanCode) {
-      const check = inspectInvitation(cleanCode, cleanEmail || '');
-      if (!check || !check.valid) {
-        throw new Error(check?.reason || '邀请码无效');
-      }
-      const now = nextTimestamp();
-      const upd = sqlite.prepare(`
-        UPDATE invitations
-        SET used_count = used_count + 1, updated_at = ?
-        WHERE id = ? AND status = 'active' AND (max_uses = 0 OR used_count < max_uses)
-      `).run(now, check.id);
-      if (Number(upd.changes) !== 1) {
-        throw new Error('该邀请码已达到使用次数上限或已失效');
-      }
-      redeemedInvite = check;
+    const audience = patch.audience !== undefined ? String(patch.audience).trim().toLowerCase() : current.audience;
+    if (!VALID_ANNOUNCEMENT_AUDIENCES.has(audience)) {
+      throw new Error(`无效的公告受众 audience: ${patch.audience}`);
     }
-
-    const assignedRole = redeemedInvite && redeemedInvite.createdByRole === 'admin' && VALID_ROLES.has(redeemedInvite.role)
-      ? redeemedInvite.role
-      : 'user';
-    const initialStatus = policy.registrationMode === 'open' || (redeemedInvite && redeemedInvite.autoApprove === true)
-      ? 'active'
-      : 'pending';
-
-    if (initialStatus === 'pending' && policy.requireReasonOnApproval && !cleanNote) {
-      throw new Error('当前注册需管理员审核，请填写申请说明');
+    const startsAt = patch.startsAt !== undefined
+      ? normalizeAnnouncementTimestamp(patch.startsAt, '公告生效时间')
+      : current.starts_at;
+    const expiresAt = patch.expiresAt !== undefined
+      ? normalizeAnnouncementTimestamp(patch.expiresAt, '公告过期时间')
+      : current.expires_at;
+    if (startsAt && expiresAt && Date.parse(expiresAt) <= Date.parse(startsAt)) {
+      throw new Error('公告过期时间必须晚于生效时间');
     }
-
-    const user = createUser({
-      username,
-      email: cleanEmail,
-      displayName: displayName || username,
-      passwordHash,
-      role: assignedRole,
-      status: initialStatus,
-      invitedBy: redeemedInvite?.createdBy || null,
-      inviteCode: redeemedInvite?.code || null,
-      registerNote: cleanNote
-    });
-
-    if (redeemedInvite) {
-      const usedAt = nextTimestamp();
-      sqlite.prepare(`
-        INSERT INTO invitation_usages (invitation_id, code, user_id, username, used_at)
-        VALUES (?, ?, ?, ?, ?)
-      `).run(redeemedInvite.id, redeemedInvite.code, user.id, user.username, usedAt);
-      recordAuditLog({
-        actorId: user.id,
-        actorUsername: user.username,
-        action: 'invite.redeem',
-        targetType: 'invitation',
-        targetId: redeemedInvite.id,
-        ip: auditMeta?.ip || null,
-        requestId: auditMeta?.requestId || null,
-        detail: {
-          code: redeemedInvite.code,
-          inviterId: redeemedInvite.createdBy,
-          assignedRole,
-          autoApproved: initialStatus === 'active'
-        }
-      });
-    }
-
-    return { user, invite: redeemedInvite, policy };
-  });
-
-  const recordUserLogin = (userId) => {
+    const dismissible = patch.dismissible !== undefined ? (patch.dismissible ? 1 : 0) : Number(current.dismissible);
+    const pinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : Number(current.pinned);
+    const enabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : Number(current.enabled);
     const now = nextTimestamp();
     sqlite.prepare(`
-      UPDATE users
-      SET last_login_at = ?, login_count = COALESCE(login_count, 0) + 1
+      UPDATE announcements
+      SET title = ?, content = ?, level = ?, audience = ?, dismissible = ?, pinned = ?,
+          enabled = ?, starts_at = ?, expires_at = ?, updated_at = ?
       WHERE id = ?
-    `).run(now, userId);
-  };
-
-  const findUserByAccount = (account) => {
-    const key = String(account || '').trim();
-    if (!key) return null;
-    const row = sqlite.prepare(`${USER_WITH_REFS_SELECT} WHERE LOWER(u.username) = LOWER(?) OR LOWER(u.email) = LOWER(?) LIMIT 1`).get(key, key);
-    return formatUserRow(row, true);
-  };
-
-  const getUserById = (userId, { includePasswordHash = false } = {}) => {
-    const row = sqlite.prepare(`${USER_WITH_REFS_SELECT} WHERE u.id = ?`).get(userId);
-    return formatUserRow(row, includePasswordHash);
-  };
-
-  const getUserAccountStats = (userId, userRole = 'user') => {
-    const readingRow = sqlite.prepare(`
-      SELECT
-        COUNT(r.chart_id) AS readings_count,
-        SUM(CASE WHEN v.outcome IN ('accurate', 'partial', 'inaccurate') THEN 1 ELSE 0 END) AS verified_count,
-        SUM(CASE WHEN v.outcome = 'accurate' THEN 1 ELSE 0 END) AS accurate_count,
-        SUM(CASE WHEN v.outcome = 'partial' THEN 1 ELSE 0 END) AS partial_count
-      FROM readings r
-      LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
-      WHERE r.owner_id = ? AND r.deleted_at IS NULL
-    `).get(userId);
-    const invRow = sqlite.prepare(`
-      SELECT COUNT(*) AS created_count, COALESCE(SUM(used_count), 0) AS used_total
-      FROM invitations
-      WHERE created_by = ?
-    `).get(userId);
-    const activeStrat = getActiveStrategy(userId);
-    const policy = getAuthPolicy();
-    const isAdmin = userRole === 'admin';
-    const inviteCreatedCount = Number(invRow?.created_count || 0);
-    const quota = isAdmin ? Math.max(policy.userInviteQuota, 999) : policy.userInviteQuota;
-    const inviteQuotaRemaining = (isAdmin || policy.allowUserInvite) ? Math.max(0, quota - inviteCreatedCount) : 0;
-    const verifiedCount = Number(readingRow?.verified_count || 0);
-    const accurateCount = Number(readingRow?.accurate_count || 0);
-    const partialCount = Number(readingRow?.partial_count || 0);
-    return {
-      readingsCount: Number(readingRow?.readings_count || 0),
-      verifiedCount,
-      accuracyRate: verifiedCount > 0
-        ? Math.round(((accurateCount + partialCount * 0.5) / verifiedCount) * 10000) / 10000
-        : 0,
-      activeStrategyVersion: activeStrat?.version ?? 1,
-      inviteCreatedCount,
-      inviteUsedTotal: Number(invRow?.used_total || 0),
-      inviteQuotaRemaining
-    };
-  };
-
-  const updateUserProfile = (userId, { displayName, email, bio, passwordHash } = {}) => runInTransaction(() => {
-    const current = sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-    if (!current) {
-      throw new Error(`未找到用户账号: ${userId}`);
-    }
-    const sets = [];
-    const params = [];
-    if (displayName !== undefined) {
-      const trimmed = String(displayName || '').trim();
-      if (!trimmed) throw new Error('昵称不能为空');
-      sets.push('display_name = ?');
-      params.push(trimmed);
-    }
-    if (email !== undefined) {
-      const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : null;
-      if (cleanEmail) {
-        const dup = sqlite.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id != ?').get(cleanEmail, userId);
-        if (dup) throw new Error('该邮箱已被其他账号使用');
-      }
-      sets.push('email = ?');
-      params.push(cleanEmail);
-    }
-    if (bio !== undefined) {
-      sets.push('bio = ?');
-      params.push(String(bio || '').trim().slice(0, 500));
-    }
-    if (passwordHash !== undefined) {
-      sets.push('password_hash = ?');
-      params.push(passwordHash);
-    }
-    if (sets.length > 0) {
-      sets.push('updated_at = ?');
-      params.push(nextTimestamp(), userId);
-      sqlite.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
-    }
-    return getUserById(userId);
+    `).run(title, content, level, audience, dismissible, pinned, enabled, startsAt, expiresAt, now, id);
+    return formatAnnouncementRow(sqlite.prepare('SELECT * FROM announcements WHERE id = ?').get(id));
   });
 
-  const createSession = (userId, { tokenHash, deviceLabel = '', ttlDays = 30, ip = '', userAgent = '' }) => {
-    const id = `sess_${randomBytes(10).toString('hex')}`;
-    const nowMs = Date.now();
-    const createdAt = new Date(nowMs).toISOString();
-    const expiresAt = new Date(nowMs + Math.max(1, Number(ttlDays) || 30) * 86400000).toISOString();
-    const safeDevice = String(deviceLabel || '').slice(0, 120);
-    const safeIp = String(ip || '').slice(0, 64);
-    const safeUa = String(userAgent || '').slice(0, 240);
-    sqlite.prepare(`
-      INSERT INTO sessions (token_hash, id, user_id, device_label, ip, user_agent, last_seen_at, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(tokenHash, id, userId, safeDevice, safeIp, safeUa, createdAt, expiresAt, createdAt);
-    return { id, userId, deviceLabel: safeDevice, ip: safeIp, userAgent: safeUa, lastSeenAt: createdAt, expiresAt, createdAt };
+  const deleteAnnouncementAdmin = (id) => {
+    const current = sqlite.prepare('SELECT id, title FROM announcements WHERE id = ?').get(id);
+    if (!current) {
+      throw new Error(`未找到公告 ID: ${id}`);
+    }
+    sqlite.prepare('DELETE FROM announcements WHERE id = ?').run(id);
+    return { deleted: true, id, title: current.title || '' };
   };
 
-  const getSessionUser = (token) => {
-    if (!token) return null;
-    const tokenHash = hashToken(token);
-    const row = sqlite.prepare(`
-      SELECT u.*,
-        COALESCE(inv.display_name, inv.username) AS inviter_name,
-        COALESCE(rev.display_name, rev.username) AS reviewer_name,
-        s.expires_at, s.last_seen_at
-      FROM sessions s
-      JOIN users u ON u.id = s.user_id
-      LEFT JOIN users inv ON inv.id = u.invited_by
-      LEFT JOIN users rev ON rev.id = u.reviewed_by
-      WHERE s.token_hash = ?
-    `).get(tokenHash);
-    if (!row) return null;
-    const nowMs = Date.now();
-    if (Date.parse(row.expires_at) <= nowMs) {
-      sqlite.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
-      return null;
-    }
-    if (row.status && row.status !== 'active') {
-      sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
-      return null;
-    }
-    const lastSeenMs = row.last_seen_at ? Date.parse(row.last_seen_at) : 0;
-    if (!lastSeenMs || nowMs - lastSeenMs > 30000) {
-      sqlite.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(new Date(nowMs).toISOString(), tokenHash);
-    }
-    return formatUserRow(row, false);
-  };
-
-  const deleteSession = (token) => {
-    if (!token) return { deleted: false };
-    const res = sqlite.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token));
-    return { deleted: Number(res.changes) > 0 };
-  };
-
-  const listUserSessions = (userId, currentTokenHash = null) => {
+  const countActiveAnnouncements = () => {
     const nowIso = new Date().toISOString();
+    return Number(sqlite.prepare(`
+      SELECT COUNT(*) AS cnt FROM announcements
+      WHERE enabled = 1
+        AND (starts_at IS NULL OR starts_at <= ?)
+        AND (expires_at IS NULL OR expires_at > ?)
+    `).get(nowIso, nowIso).cnt);
+  };
+
+  const listActiveAnnouncements = ({ user = null, limit = 5 } = {}) => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const audiences = !user
+      ? ['all']
+      : (user.role === 'admin' ? ['all', 'authenticated'] : ['all', 'authenticated', 'users']);
+    const safeLimit = Math.min(20, Math.max(1, Number(limit) || 5));
     const rows = sqlite.prepare(`
-      SELECT id, token_hash, device_label, ip, user_agent, created_at, last_seen_at, expires_at
-      FROM sessions
-      WHERE user_id = ? AND expires_at > ?
-      ORDER BY COALESCE(last_seen_at, created_at) DESC, created_at DESC
-    `).all(userId, nowIso);
-    return rows.map((row) => ({
-      id: row.id,
-      deviceLabel: row.device_label || 'web',
-      ip: row.ip || '',
-      userAgent: row.user_agent || '',
-      createdAt: row.created_at,
-      lastSeenAt: row.last_seen_at || row.created_at,
-      expiresAt: row.expires_at,
-      isCurrent: Boolean(currentTokenHash && row.token_hash === currentTokenHash)
-    }));
+      SELECT * FROM announcements
+      WHERE enabled = 1
+        AND audience IN (${audiences.map(() => '?').join(',')})
+        AND (starts_at IS NULL OR starts_at <= ?)
+        AND (expires_at IS NULL OR expires_at > ?)
+      ORDER BY pinned DESC, updated_at DESC
+      LIMIT ?
+    `).all(...audiences, nowIso, nowIso, safeLimit);
+    return rows.map((r) => formatAnnouncementRow(r, nowMs));
   };
 
-  const revokeUserSession = (userId, sessionId) => {
-    const sid = String(sessionId || '').trim();
-    if (!sid) return { ok: true, revoked: false };
-    const res = sqlite.prepare('DELETE FROM sessions WHERE user_id = ? AND id = ?').run(userId, sid);
-    return { ok: true, revoked: Number(res.changes) > 0 };
-  };
+  // ==================== 全站注册策略、邀请码、账号会话、管理员用户治理与安全审计 ====================
 
-  const revokeOtherUserSessions = (userId, currentTokenHash) => {
-    const res = sqlite.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(userId, currentTokenHash);
-    return Number(res.changes);
-  };
+  const {
+    ensureDefaultAdmin,
+    ensureDefaultAuthPolicy,
+    getAuthPolicy,
+    updateAuthPolicy,
+    inspectInvitation,
+    getInvitationById,
+    createInvitations,
+    listInvitationsAdmin,
+    updateInvitationAdmin,
+    deleteInvitationAdmin,
+    getAccountInvitesOverview,
+    createAccountInvite,
+    revokeAccountInvite,
+    createUser,
+    registerUserWithPolicy,
+    recordUserLogin,
+    findUserByAccount,
+    getUserById,
+    getUserAccountStats,
+    updateUserProfile,
+    createSession,
+    getSessionUser,
+    deleteSession,
+    listUserSessions,
+    revokeUserSession,
+    revokeOtherUserSessions,
+    revokeAllUserSessions,
+    purgeExpiredSessions,
+    clearUserData,
+    selfDeleteUser,
+    getAdminOverview,
+    queryUsersAdmin,
+    listUsersAdmin,
+    listReviewsAdmin,
+    adminApproveUser,
+    adminRejectUser,
+    adminBatchUserAction,
+    getUserAdminDetail,
+    adminCreateUser,
+    adminUpdateUser,
+    adminDeleteUser,
+    recordAuditLog,
+    listAuditLogs,
+    listAccountSecurityLogs
+  } = createAccountRepo({
+    sqlite,
+    runInTransaction,
+    nextTimestamp,
+    ensureOwnerBaselineStrategy,
+    getGlobalDefaultStrategy,
+    getActiveStrategy,
+    listStrategies,
+    listReadings,
+    getVerificationAnalytics,
+    getAiPolicy,
+    getManagedAiOverviewSummary,
+    loadUserAiAccessContext,
+    computeUserAiAccess,
+    countActiveAnnouncements
+  });
 
-  const revokeAllUserSessions = (userId) => {
-    const res = sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
-    return Number(res.changes);
-  };
-
-  const purgeExpiredSessions = () => {
-    const res = sqlite.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
-    return Number(res.changes);
-  };
+  ensureOwnerBaselineStrategy(DEFAULT_OWNER);
+  ensureGlobalDefaultStrategy();
+  try {
+    ensureDefaultAdmin();
+    ensureDefaultAuthPolicy();
+    ensureDefaultAiPolicy();
+  } catch (err) {
+    sqlite.close();
+    throw err;
+  }
 
   const importAccountBundle = (userId, bundle = {}) => runInTransaction(() => {
     const owner = userId || DEFAULT_OWNER;
@@ -1617,6 +1524,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       'SELECT 1 AS ok FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1'
     ).get(owner));
     for (const cfg of Array.isArray(src.aiConfigs) ? src.aiConfigs : []) {
+      if (cfg?.isGlobal === true || cfg?.isManaged === true || cfg?.remoteManaged === true) continue;
       const name = String(cfg?.name || '').trim();
       const provider = String(cfg?.provider || '').trim();
       if (!name || !provider) continue;
@@ -1659,47 +1567,6 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       strategies: importedStrategies,
       aiConfigs: importedAiConfigs
     };
-  });
-
-  const clearUserData = (userId, { includeStrategies = false } = {}) => runInTransaction(() => {
-    // 清空后只保留标识与删除时间，不保留问题、解读或验卦内容。
-    sqlite.prepare(`INSERT OR REPLACE INTO cleared_readings(owner_id, chart_id, cleared_at)
-      SELECT owner_id, chart_id, ? FROM readings WHERE owner_id = ?`).run(nextTimestamp(), userId);
-    const interpretations = Number(sqlite.prepare('DELETE FROM ai_interpretations WHERE owner_id = ?').run(userId).changes);
-    const verifications = Number(sqlite.prepare('DELETE FROM verifications WHERE owner_id = ?').run(userId).changes);
-    const readings = Number(sqlite.prepare('DELETE FROM readings WHERE owner_id = ?').run(userId).changes);
-    sqlite.prepare("DELETE FROM optimization_runs WHERE owner_id = ? AND scope_type = 'self'").run(userId);
-    let strategies = 0;
-    if (includeStrategies) {
-      strategies = Number(sqlite.prepare('DELETE FROM strategy_profiles WHERE owner_id = ?').run(userId).changes);
-      ensureOwnerBaselineStrategy(userId);
-    }
-    return { readings, verifications, interpretations, strategies };
-  });
-
-  const selfDeleteUser = (userId) => runInTransaction(() => {
-    const current = sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-    if (!current) {
-      throw new Error(`未找到用户账号: ${userId}`);
-    }
-    if (current.role === 'admin') {
-      const activeAdmins = Number(sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active'").get().cnt);
-      if (current.status === 'active' && activeAdmins <= 1) {
-        throw new Error('系统至少需保留 1 名活跃管理员，禁止唯一活跃管理员自行注销');
-      }
-    }
-    const now = nextTimestamp();
-    sqlite.prepare("UPDATE invitations SET status = 'revoked', updated_at = ? WHERE created_by = ? AND status = 'active'").run(now, userId);
-    sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM ai_interpretations WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM verifications WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM readings WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM strategy_profiles WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM optimization_runs WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM ai_configs WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM users WHERE id = ?').run(userId);
-    return { deleted: true, userId, username: current.username };
   });
 
   const claimLocalDataToUser = (userId) => runInTransaction(() => {
@@ -1852,446 +1719,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     encryptSecret
   });
 
-  // ==================== 管理员后台：全局概览、用户与数据管理、群体统计与策略下发 ====================
-
-  const getAdminOverview = () => {
-    const userRow = sqlite.prepare(`
-      SELECT
-        COUNT(*) AS total_users,
-        SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END) AS active_users,
-        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_users,
-        SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS rejected_users,
-        SUM(CASE WHEN status = 'disabled' THEN 1 ELSE 0 END) AS disabled_users,
-        SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END) AS admin_count
-      FROM users
-    `).get();
-
-    const readingRow = sqlite.prepare(`
-      SELECT
-        COUNT(r.chart_id) AS total_readings,
-        SUM(CASE WHEN v.outcome IN ('accurate', 'partial', 'inaccurate') THEN 1 ELSE 0 END) AS verified_readings,
-        SUM(CASE WHEN v.outcome = 'accurate' THEN 1 ELSE 0 END) AS accurate_count,
-        SUM(CASE WHEN v.outcome = 'partial' THEN 1 ELSE 0 END) AS partial_count,
-        AVG(CASE WHEN v.accuracy_score IS NOT NULL THEN v.accuracy_score END) AS avg_score
-      FROM readings r
-      LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
-      WHERE r.deleted_at IS NULL
-    `).get();
-
-    const nowIso = new Date().toISOString();
-    const invRow = sqlite.prepare(`
-      SELECT
-        SUM(CASE WHEN status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND (max_uses = 0 OR used_count < max_uses) THEN 1 ELSE 0 END) AS active_invites,
-        COALESCE(SUM(used_count), 0) AS total_usages
-      FROM invitations
-    `).get(nowIso);
-
-    const optRow = sqlite.prepare("SELECT COUNT(*) AS cnt FROM optimization_runs WHERE scope_type = 'admin_cohort'").get();
-    const verifiedReadings = Number(readingRow?.verified_readings || 0);
-    const accurateCount = Number(readingRow?.accurate_count || 0);
-    const partialCount = Number(readingRow?.partial_count || 0);
-    const activeUsersCount = Number(userRow?.active_users || 0);
-    const disabledUsersCount = Number(userRow?.disabled_users || 0);
-    const pendingUsersCount = Number(userRow?.pending_users || 0);
-    const rejectedUsersCount = Number(userRow?.rejected_users || 0);
-
-    return {
-      totalUsers: Number(userRow?.total_users || 0),
-      activeUsers: activeUsersCount,
-      disabledUsers: disabledUsersCount,
-      activeUsersCount,
-      disabledUsersCount,
-      pendingUsersCount,
-      rejectedUsersCount,
-      adminCount: Number(userRow?.admin_count || 0),
-      activeInvitesCount: Number(invRow?.active_invites || 0),
-      totalInviteUsages: Number(invRow?.total_usages || 0),
-      settings: getAuthPolicy(),
-      totalReadings: Number(readingRow?.total_readings || 0),
-      verifiedReadings,
-      globalAccuracyRate: verifiedReadings > 0
-        ? Math.round(((accurateCount + partialCount * 0.5) / verifiedReadings) * 10000) / 10000
-        : 0,
-      averageScore: readingRow?.avg_score !== null && readingRow?.avg_score !== undefined
-        ? Math.round(Number(readingRow.avg_score) * 100) / 100
-        : null,
-      activeGlobalStrategy: getGlobalDefaultStrategy(),
-      recentOptimizationsCount: Number(optRow?.cnt || 0)
-    };
-  };
-
-  const listUsersAdmin = ({ search, role, status } = {}) => {
-    const where = [];
-    const params = [];
-    if (role && VALID_ROLES.has(role)) {
-      where.push('u.role = ?');
-      params.push(role);
-    }
-    if (status && VALID_USER_STATUSES.has(status)) {
-      where.push('u.status = ?');
-      params.push(status);
-    }
-    if (search && String(search).trim()) {
-      const kw = `%${escapeSqlLike(String(search).trim())}%`;
-      where.push("(u.username LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\' OR COALESCE(u.email, '') LIKE ? ESCAPE '\\' OR u.id LIKE ? ESCAPE '\\' OR COALESCE(u.invite_code, '') LIKE ? ESCAPE '\\')");
-      params.push(kw, kw, kw, kw, kw);
-    }
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    const rows = sqlite.prepare(`
-      SELECT
-        u.*,
-        COALESCE(inv.display_name, inv.username) AS inviter_name,
-        COALESCE(rev.display_name, rev.username) AS reviewer_name,
-        COUNT(r.chart_id) AS readings_count,
-        SUM(CASE WHEN v.outcome IN ('accurate', 'partial', 'inaccurate') THEN 1 ELSE 0 END) AS verified_count,
-        SUM(CASE WHEN v.outcome = 'accurate' THEN 1 ELSE 0 END) AS accurate_count,
-        SUM(CASE WHEN v.outcome = 'partial' THEN 1 ELSE 0 END) AS partial_count,
-        AVG(CASE WHEN v.accuracy_score IS NOT NULL THEN v.accuracy_score END) AS avg_score,
-        MAX(r.created_at) AS last_reading_at,
-        (SELECT sp.version FROM strategy_profiles sp WHERE sp.owner_id = u.id AND sp.is_active = 1 ORDER BY sp.version DESC LIMIT 1) AS active_strategy_version,
-        (SELECT sp.name FROM strategy_profiles sp WHERE sp.owner_id = u.id AND sp.is_active = 1 ORDER BY sp.version DESC LIMIT 1) AS active_strategy_name
-      FROM users u
-      LEFT JOIN users inv ON inv.id = u.invited_by
-      LEFT JOIN users rev ON rev.id = u.reviewed_by
-      LEFT JOIN readings r ON r.owner_id = u.id AND r.deleted_at IS NULL
-      LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
-      ${whereSql}
-      GROUP BY u.id
-      ORDER BY CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END, u.created_at DESC
-    `).all(...params);
-
-    return rows.map((row) => {
-      const verifiedCount = Number(row.verified_count || 0);
-      const accurateCount = Number(row.accurate_count || 0);
-      const partialCount = Number(row.partial_count || 0);
-      return {
-        ...formatUserRow(row, false),
-        readingsCount: Number(row.readings_count || 0),
-        verifiedCount,
-        accuracyRate: verifiedCount > 0
-          ? Math.round(((accurateCount + partialCount * 0.5) / verifiedCount) * 10000) / 10000
-          : 0,
-        averageScore: row.avg_score !== null && row.avg_score !== undefined
-          ? Math.round(Number(row.avg_score) * 100) / 100
-          : null,
-        activeStrategyVersion: row.active_strategy_version === null || row.active_strategy_version === undefined
-          ? 1
-          : Number(row.active_strategy_version),
-        activeStrategyName: row.active_strategy_name || '正统基线策略 v1',
-        lastReadingAt: row.last_reading_at || null
-      };
-    });
-  };
-
-  const listReviewsAdmin = ({ status = 'pending', search = '' } = {}) => {
-    const pendingCount = Number(sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE status = 'pending'").get().cnt);
-    const where = [];
-    const params = [];
-    const filterStatus = String(status || 'pending').trim().toLowerCase();
-    if (filterStatus === 'pending') {
-      where.push("u.status = 'pending'");
-    } else if (filterStatus === 'rejected') {
-      where.push("u.status = 'rejected'");
-    } else if (filterStatus === 'approved') {
-      where.push("u.status = 'active' AND u.reviewed_at IS NOT NULL");
-    } else {
-      where.push("(u.status IN ('pending', 'rejected') OR u.reviewed_at IS NOT NULL OR u.register_note != '')");
-    }
-    if (search && String(search).trim()) {
-      const kw = `%${escapeSqlLike(String(search).trim())}%`;
-      where.push("(u.username LIKE ? ESCAPE '\\' OR u.display_name LIKE ? ESCAPE '\\' OR COALESCE(u.email, '') LIKE ? ESCAPE '\\' OR u.register_note LIKE ? ESCAPE '\\' OR COALESCE(u.invite_code, '') LIKE ? ESCAPE '\\' OR u.review_note LIKE ? ESCAPE '\\')");
-      params.push(kw, kw, kw, kw, kw, kw);
-    }
-    const rows = sqlite.prepare(`
-      ${USER_WITH_REFS_SELECT}
-      WHERE ${where.join(' AND ')}
-      ORDER BY CASE WHEN u.status = 'pending' THEN 0 WHEN u.status = 'rejected' THEN 1 ELSE 2 END, u.created_at DESC
-    `).all(...params);
-    return { pendingCount, items: rows.map((r) => formatUserRow(r, false)) };
-  };
-
-  const adminApproveUser = (userId, { role, reviewNote = '' } = {}, { operatorId } = {}) => runInTransaction(() => {
-    const current = sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-    if (!current) {
-      throw new Error(`未找到用户账号: ${userId}`);
-    }
-    const nextRole = role !== undefined ? role : current.role;
-    if (!VALID_ROLES.has(nextRole)) {
-      throw new Error('无效的用户角色（仅支持 user 或 admin）');
-    }
-    const now = nextTimestamp();
-    sqlite.prepare(`
-      UPDATE users
-      SET status = 'active', role = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?, updated_at = ?
-      WHERE id = ?
-    `).run(nextRole, operatorId || null, now, String(reviewNote || '').trim().slice(0, 500), now, userId);
-    return getUserById(userId);
-  });
-
-  const adminRejectUser = (userId, { reviewNote = '' } = {}, { operatorId } = {}) => runInTransaction(() => {
-    const current = sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-    if (!current) {
-      throw new Error(`未找到用户账号: ${userId}`);
-    }
-    if (operatorId && operatorId === userId) {
-      throw new Error('禁止管理员驳回当前登录的自身账号');
-    }
-    if (current.role === 'admin' && current.status === 'active') {
-      const activeAdmins = Number(sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active'").get().cnt);
-      if (activeAdmins <= 1) {
-        throw new Error('系统至少需保留 1 名活跃管理员，禁止驳回最后一个管理员');
-      }
-    }
-    const now = nextTimestamp();
-    sqlite.prepare(`
-      UPDATE users
-      SET status = 'rejected', reviewed_by = ?, reviewed_at = ?, review_note = ?, updated_at = ?
-      WHERE id = ?
-    `).run(operatorId || null, now, String(reviewNote || '').trim().slice(0, 500), now, userId);
-    sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
-    return getUserById(userId);
-  });
-
-  const adminBatchUserAction = ({ userIds, action, role, reviewNote = '' } = {}, { operatorId } = {}) => runInTransaction(() => {
-    const cleanIds = normalizeIdList(userIds);
-    if (cleanIds.length === 0) {
-      throw new Error('请至少选择 1 位用户执行批量操作');
-    }
-    if (!VALID_BATCH_USER_ACTIONS.has(action)) {
-      throw new Error(`无效的批量操作类型: ${action}`);
-    }
-    if (action === 'set_role' && !VALID_ROLES.has(role)) {
-      throw new Error('无效的用户角色（仅支持 user 或 admin）');
-    }
-    if (action === 'approve' && role !== undefined && !VALID_ROLES.has(role)) {
-      throw new Error('无效的用户角色（仅支持 user 或 admin）');
-    }
-
-    const items = [];
-    const skippedIds = [];
-    const errors = [];
-    const cleanNote = String(reviewNote || '').trim().slice(0, 500);
-
-    for (const uid of cleanIds) {
-      const current = sqlite.prepare('SELECT * FROM users WHERE id = ?').get(uid);
-      if (!current) {
-        skippedIds.push(uid);
-        errors.push({ userId: uid, error: '未找到该用户账号' });
-        continue;
-      }
-      const isRiskyForAdmin = action === 'disable' || action === 'reject' || (action === 'set_role' && role !== 'admin');
-      if (operatorId && uid === operatorId && isRiskyForAdmin) {
-        skippedIds.push(uid);
-        errors.push({ userId: uid, error: '禁止对当前登录管理员执行禁用、驳回或降权操作' });
-        continue;
-      }
-      if (current.role === 'admin' && current.status === 'active' && isRiskyForAdmin) {
-        const activeAdmins = Number(sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active'").get().cnt);
-        if (activeAdmins <= 1) {
-          skippedIds.push(uid);
-          errors.push({ userId: uid, error: '系统至少需保留 1 名活跃管理员' });
-          continue;
-        }
-      }
-
-      const now = nextTimestamp();
-      if (action === 'approve') {
-        const nextRole = role !== undefined ? role : current.role;
-        sqlite.prepare(`
-          UPDATE users
-          SET status = 'active', role = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?, updated_at = ?
-          WHERE id = ?
-        `).run(nextRole, operatorId || null, now, cleanNote, now, uid);
-      } else if (action === 'reject') {
-        sqlite.prepare(`
-          UPDATE users
-          SET status = 'rejected', reviewed_by = ?, reviewed_at = ?, review_note = ?, updated_at = ?
-          WHERE id = ?
-        `).run(operatorId || null, now, cleanNote, now, uid);
-        sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(uid);
-      } else if (action === 'enable') {
-        sqlite.prepare("UPDATE users SET status = 'active', updated_at = ? WHERE id = ?").run(now, uid);
-      } else if (action === 'disable') {
-        sqlite.prepare("UPDATE users SET status = 'disabled', updated_at = ? WHERE id = ?").run(now, uid);
-        sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(uid);
-      } else if (action === 'set_role') {
-        sqlite.prepare('UPDATE users SET role = ?, updated_at = ? WHERE id = ?').run(role, now, uid);
-      }
-      items.push(getUserById(uid));
-    }
-
-    return { affectedCount: items.length, skippedIds, errors, items };
-  });
-
-  const getUserAdminDetail = (userId) => {
-    const user = getUserById(userId);
-    if (!user) return null;
-    const readingsRes = listReadings({ ownerId: userId, limit: 200, offset: 0 });
-    const invRows = sqlite.prepare(`
-      SELECT i.*, COALESCE(u.display_name, u.username) AS created_by_name
-      FROM invitations i
-      LEFT JOIN users u ON u.id = i.created_by
-      WHERE i.created_by = ?
-      ORDER BY i.created_at DESC
-    `).all(userId);
-    const usagesMap = loadUsagesMap(invRows.map((r) => r.id));
-    return {
-      user,
-      readings: readingsRes.items,
-      readingsTotal: readingsRes.total,
-      analytics: getVerificationAnalytics(userId),
-      activeStrategy: getActiveStrategy(userId),
-      strategies: listStrategies(userId),
-      sessions: listUserSessions(userId),
-      inviter: user.invitedBy ? getUserById(user.invitedBy) : null,
-      invitedUsers: listInvitedUsersBy(userId),
-      invitations: invRows.map((r) => formatInvitationRow(r, usagesMap.get(r.id) || []))
-    };
-  };
-
-  const adminCreateUser = ({ username, email = null, password, displayName = '', role = 'user', status = 'active' } = {}) => {
-    const cleanUsername = String(username || '').trim();
-    const rawPassword = String(password || '');
-    const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : null;
-    if (cleanUsername.length < 2 || cleanUsername.length > 32 || /\s/.test(cleanUsername)) {
-      throw new Error('用户名须为 2~32 位非空白字符');
-    }
-    const passwordError = validatePasswordStrength(rawPassword);
-    if (passwordError) {
-      throw new Error(passwordError);
-    }
-    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      throw new Error('邮箱格式不正确');
-    }
-    if (!VALID_ROLES.has(role)) {
-      throw new Error('无效的用户角色（仅支持 user 或 admin）');
-    }
-    if (!VALID_USER_STATUSES.has(status)) {
-      throw new Error('无效的账号状态（支持 active / pending / rejected / disabled）');
-    }
-    const passwordHash = hashPassword(rawPassword);
-    return createUser({
-      username: cleanUsername,
-      email: cleanEmail,
-      displayName: displayName || cleanUsername,
-      passwordHash,
-      role,
-      status
-    });
-  };
-
-  const adminUpdateUser = (userId, { displayName, email, bio, role, status, reviewNote, resetPassword } = {}, { operatorId } = {}) => runInTransaction(() => {
-    const current = sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-    if (!current) {
-      throw new Error(`未找到用户账号: ${userId}`);
-    }
-
-    const nextRole = role !== undefined ? role : current.role;
-    const nextStatus = status !== undefined ? status : current.status;
-    if (!VALID_ROLES.has(nextRole)) {
-      throw new Error('无效的用户角色（仅支持 user 或 admin）');
-    }
-    if (!VALID_USER_STATUSES.has(nextStatus)) {
-      throw new Error('无效的账号状态（支持 active / pending / rejected / disabled）');
-    }
-    if (operatorId && operatorId === userId && nextStatus !== 'active') {
-      throw new Error('禁止管理员禁用或停用当前登录的自身账号');
-    }
-    if (current.role === 'admin' && current.status === 'active' && (nextRole !== 'admin' || nextStatus !== 'active')) {
-      const activeAdmins = Number(sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active'").get().cnt);
-      if (activeAdmins <= 1) {
-        throw new Error('系统至少需保留 1 名活跃管理员，禁止降权或禁用最后一个管理员');
-      }
-    }
-
-    const sets = [];
-    const params = [];
-    if (displayName !== undefined) {
-      const trimmed = String(displayName || '').trim();
-      if (!trimmed) throw new Error('昵称不能为空');
-      sets.push('display_name = ?');
-      params.push(trimmed);
-    }
-    if (email !== undefined) {
-      const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : null;
-      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        throw new Error('邮箱格式不正确');
-      }
-      if (cleanEmail) {
-        const dup = sqlite.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND id != ?').get(cleanEmail, userId);
-        if (dup) throw new Error('该邮箱已被其他账号使用');
-      }
-      sets.push('email = ?');
-      params.push(cleanEmail);
-    }
-    if (bio !== undefined) {
-      sets.push('bio = ?');
-      params.push(String(bio || '').trim().slice(0, 500));
-    }
-    if (role !== undefined) {
-      sets.push('role = ?');
-      params.push(nextRole);
-    }
-    if (status !== undefined) {
-      sets.push('status = ?');
-      params.push(nextStatus);
-    }
-    if (reviewNote !== undefined) {
-      sets.push('review_note = ?');
-      params.push(String(reviewNote || '').trim().slice(0, 500));
-    }
-    const shouldResetPassword = resetPassword !== undefined && String(resetPassword).length > 0;
-    if (shouldResetPassword) {
-      const pwd = String(resetPassword);
-      const passwordError = validatePasswordStrength(pwd);
-      if (passwordError) {
-        throw new Error(`重置${passwordError}`);
-      }
-      sets.push('password_hash = ?');
-      params.push(hashPassword(pwd));
-    }
-
-    if (sets.length > 0) {
-      sets.push('updated_at = ?');
-      params.push(nextTimestamp(), userId);
-      sqlite.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
-    }
-    if (nextStatus !== 'active' || shouldResetPassword) {
-      sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
-    }
-    return getUserById(userId);
-  });
-
-  const adminDeleteUser = (userId, { operatorId } = {}) => runInTransaction(() => {
-    const current = sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-    if (!current) {
-      throw new Error(`未找到用户账号: ${userId}`);
-    }
-    if (operatorId && operatorId === userId) {
-      throw new Error('禁止管理员删除当前登录的自身账号');
-    }
-    if (current.role === 'admin') {
-      const activeAdmins = Number(sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active'").get().cnt);
-      const totalAdmins = Number(sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'").get().cnt);
-      if ((current.status === 'active' && activeAdmins <= 1) || totalAdmins <= 1) {
-        throw new Error('系统至少需保留 1 名活跃管理员，禁止删除最后一个管理员');
-      }
-    }
-
-    const now = nextTimestamp();
-    sqlite.prepare("UPDATE invitations SET status = 'revoked', updated_at = ? WHERE created_by = ? AND status = 'active'").run(now, userId);
-    sqlite.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM ai_interpretations WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM verifications WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM readings WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM strategy_profiles WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM optimization_runs WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM ai_configs WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ?').run(userId);
-    sqlite.prepare('DELETE FROM users WHERE id = ?').run(userId);
-
-    return { deleted: true, userId, username: current.username };
-  });
+  // ==================== 管理员后台：跨用户卦录稽核、验卦修正与批量导出 ====================
 
   const listReadingsAdmin = ({
     userIds,
@@ -2580,90 +2008,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     };
   };
 
-  // ==================== 安全审计日志、账号数据导出、全站备份与运维健康 ====================
-
-  const recordAuditLog = ({
-    actorId = null,
-    actorUsername = null,
-    action,
-    targetType = null,
-    targetId = null,
-    ip = null,
-    requestId = null,
-    status = 'ok',
-    detail = null
-  }) => {
-    const cleanAction = String(action || '').trim();
-    if (!cleanAction) {
-      throw new Error('审计日志缺少必填动作标识 action');
-    }
-    const createdAt = nextTimestamp();
-    const detailJson = detail !== null && detail !== undefined ? JSON.stringify(detail) : null;
-    const res = sqlite.prepare(`
-      INSERT INTO audit_logs (
-        actor_id, actor_username, action, target_type, target_id,
-        ip, request_id, status, detail_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      actorId ? String(actorId) : null,
-      actorUsername ? String(actorUsername) : null,
-      cleanAction,
-      targetType ? String(targetType) : null,
-      targetId !== null && targetId !== undefined ? String(targetId) : null,
-      ip ? String(ip).slice(0, 64) : null,
-      requestId ? String(requestId).slice(0, 64) : null,
-      String(status || 'ok'),
-      detailJson,
-      createdAt
-    );
-    return formatAuditLogRow(sqlite.prepare('SELECT * FROM audit_logs WHERE id = ?').get(res.lastInsertRowid));
-  };
-
-  const listAuditLogs = ({ action, actor, status, search, limit = 80, offset = 0 } = {}) => {
-    const where = [];
-    const params = [];
-    if (action && String(action).trim()) {
-      const act = String(action).trim();
-      if (act.includes('.')) {
-        where.push('action = ?');
-        params.push(act);
-      } else {
-        where.push('(action = ? OR action LIKE ?)');
-        params.push(act, `${act}.%`);
-      }
-    }
-    if (actor && String(actor).trim()) {
-      const kw = String(actor).trim();
-      where.push('(actor_id = ? OR LOWER(COALESCE(actor_username, \'\')) LIKE LOWER(?))');
-      params.push(kw, `%${kw}%`);
-    }
-    if (status && String(status).trim()) {
-      where.push('status = ?');
-      params.push(String(status).trim());
-    }
-    if (search && String(search).trim()) {
-      const kw = `%${escapeSqlLike(String(search).trim())}%`;
-      where.push(`(
-        action LIKE ? ESCAPE '\\' OR COALESCE(actor_username, '') LIKE ? ESCAPE '\\' OR COALESCE(actor_id, '') LIKE ? ESCAPE '\\'
-        OR COALESCE(target_type, '') LIKE ? ESCAPE '\\' OR COALESCE(target_id, '') LIKE ? ESCAPE '\\'
-        OR COALESCE(ip, '') LIKE ? ESCAPE '\\' OR COALESCE(request_id, '') LIKE ? ESCAPE '\\' OR COALESCE(detail_json, '') LIKE ? ESCAPE '\\'
-      )`);
-      params.push(kw, kw, kw, kw, kw, kw, kw, kw);
-    }
-
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    const total = Number(sqlite.prepare(`SELECT COUNT(*) AS cnt FROM audit_logs ${whereSql}`).get(...params).cnt);
-    const safeLimit = Math.min(500, Math.max(1, Number(limit) || 80));
-    const safeOffset = Math.max(0, Number(offset) || 0);
-    const rows = sqlite.prepare(`
-      SELECT * FROM audit_logs
-      ${whereSql}
-      ORDER BY id DESC
-      LIMIT ? OFFSET ?
-    `).all(...params, safeLimit, safeOffset);
-
-    return { items: rows.map(formatAuditLogRow), total };
-  };
+  // ==================== 账号数据导出、全站备份与运维健康 ====================
 
   const exportAccountBundle = (ownerId = DEFAULT_OWNER, { includeKeys = false } = {}) => {
     const owner = ownerId || DEFAULT_OWNER;
@@ -2782,6 +2127,8 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       type: 'admin-full-backup',
       overview: getAdminOverview(),
       settings: getAuthPolicy(),
+      aiPolicy: getAiPolicy(),
+      announcements: listAnnouncementsAdmin().items,
       users: listUsersAdmin(),
       invitations: listInvitationsAdmin().items,
       readings,
@@ -2860,8 +2207,23 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     upsertGlobalAiConfig,
     activateAiConfig,
     activateGlobalAiConfig,
+    deactivatePersonalAiConfigs,
     deleteAiConfig,
     deleteGlobalAiConfig,
+    recordAiConfigTestResult,
+    recordAiUsageLog,
+    getAiPolicy,
+    updateAiPolicy,
+    getManagedAiQuotaStatus,
+    getManagedAiStats,
+    getManagedAiOverviewSummary,
+    isManagedAiAccessibleToUser,
+    listAnnouncementsAdmin,
+    createAnnouncementAdmin,
+    updateAnnouncementAdmin,
+    deleteAnnouncementAdmin,
+    listActiveAnnouncements,
+    countActiveAnnouncements,
     getAuthPolicy,
     updateAuthPolicy,
     inspectInvitation,
@@ -2893,6 +2255,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     clearUserData,
     selfDeleteUser,
     getAdminOverview,
+    queryUsersAdmin,
     listUsersAdmin,
     listReviewsAdmin,
     adminApproveUser,
@@ -2919,6 +2282,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     touchSyncRecords,
     recordAuditLog,
     listAuditLogs,
+    listAccountSecurityLogs,
     exportAccountBundle,
     exportAdminBackup,
     maskApiKey
@@ -2930,11 +2294,14 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
    * @param {string} [ownerId='local'] 目标租户标识（已登录用户 ID 或 'local'）
    * @returns {object} 绑定租户作用域的数据库句柄
    */
-  baseDb.forOwner = (ownerId = DEFAULT_OWNER) => {
+  baseDb.forOwner = (ownerId = DEFAULT_OWNER, userRole) => {
     const owner = ownerId || DEFAULT_OWNER;
+    const resolvedRole = resolveUserRole(owner, userRole);
     return {
       ...baseDb,
       ownerId: owner,
+      userRole: resolvedRole,
+      isForceManaged: () => resolvedRole !== 'admin' && !getAiPolicy().allowUserCustomAi,
       saveReading: (chart, strategyVersionId) => saveReading(chart, strategyVersionId, owner),
       listReadings: (opts = {}) => listReadings({ ...opts, ownerId: owner }),
       getReading: (chartId) => getReading(chartId, owner),
@@ -2955,13 +2322,15 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       rollbackOptimizationRun: (id) => rollbackOptimizationRun(id, owner),
       getOptimizationRun: (id) => getOptimizationRun(id, owner),
       updateOptimizationRun: (id, patch) => updateOptimizationRun(id, patch, owner),
-      listAiConfigs: () => listAiConfigsForUser(owner),
+      listAiConfigs: () => listAiConfigsForUser(owner, { userRole: resolvedRole }),
       listPrivateAiConfigs: () => listAiConfigs(owner),
-      getActiveAiConfig: (opts = {}) => getActiveAiConfig({ ...opts, ownerId: owner }),
-      getAiConfigById: (id, opts = {}) => getAiConfigById(id, { ...opts, ownerId: owner }),
+      getActiveAiConfig: (opts = {}) => getActiveAiConfig({ ...opts, ownerId: owner, userRole: resolvedRole }),
+      getAiConfigById: (id, opts = {}) => getAiConfigById(id, { ...opts, ownerId: owner, userRole: resolvedRole }),
       upsertAiConfig: (data) => upsertAiConfig(data, owner),
-      activateAiConfig: (id) => activateAiConfig(id, owner),
+      activateAiConfig: (id) => activateAiConfig(id, owner, { userRole: resolvedRole }),
+      deactivatePersonalAiConfigs: () => deactivatePersonalAiConfigs(owner),
       deleteAiConfig: (id, opts) => deleteAiConfig(id, owner, opts),
+      getManagedAiQuotaStatus: () => getManagedAiQuotaStatus(owner, { userRole: resolvedRole }),
       exportSyncSnapshot: (since, options) => exportSyncSnapshot(owner, since, options),
       applySyncRecords: (incoming, opts) => applySyncRecords(owner, incoming, opts),
       exportAccountBundle: () => exportAccountBundle(owner)
