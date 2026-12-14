@@ -64,7 +64,10 @@ async function startApp(opts = {}) {
     server,
     port,
     baseUrl: `http://127.0.0.1:${port}`,
-    close: () => new Promise((resolveClose) => server.close(() => resolveClose()))
+    close: () => {
+      server.closeAllConnections?.();
+      return new Promise((resolveClose) => server.close(() => resolveClose()));
+    }
   };
 }
 
@@ -72,19 +75,22 @@ test('安全加固-1：多数据库实例主密钥严格隔离与 sync_state.aut
   const prevMaster = process.env.YIJING_MASTER_KEY;
   delete process.env.YIJING_MASTER_KEY;
   const workDir = mkdtempSync(join(tmpdir(), 'yijing-vault-iso-'));
+  let dbA = null;
+  let dbB = null;
   t.after(() => {
-    if (prevMaster !== undefined) process.env.YIJING_MASTER_KEY = prevMaster;
-    rmSync(workDir, { recursive: true, force: true });
+    try {
+      dbA?.close();
+    } finally {
+      dbB?.close();
+      if (prevMaster !== undefined) process.env.YIJING_MASTER_KEY = prevMaster;
+      rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   });
 
   const dbAPath = join(workDir, 'a.db');
   const dbBPath = join(workDir, 'b.db');
-  const dbA = createDatabase(dbAPath, { keyring: true });
-  const dbB = createDatabase(dbBPath, { keyring: true });
-  t.after(() => {
-    dbA.close();
-    dbB.close();
-  });
+  dbA = createDatabase(dbAPath, { keyring: true });
+  dbB = createDatabase(dbBPath, { keyring: true });
 
   dbA.upsertAiConfig({ name: 'cfg-a', provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'test-key-alpha-111', model: 'deepseek-chat' });
   dbB.upsertAiConfig({ name: 'cfg-b', provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'test-key-beta-222', model: 'deepseek-chat' });
@@ -111,7 +117,16 @@ test('安全加固-1：多数据库实例主密钥严格隔离与 sync_state.aut
 
 test('安全加固-2：联合主键 (owner_id, chart_id) 租户隔离、v2->v3 迁移、claimLocalData 级联与 SAVEPOINT 嵌套回滚', (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'yijing-composite-pk-'));
-  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  let db = null;
+  let claimDb = null;
+  t.after(() => {
+    try {
+      claimDb?.close();
+    } finally {
+      db?.close();
+      rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
 
   // 1. 构造 v2 单主键旧库并验证升级到 v3
   const v2Path = join(workDir, 'v2.db');
@@ -172,8 +187,7 @@ test('安全加固-2：联合主键 (owner_id, chart_id) 租户隔离、v2->v3 �
   `);
   legacySql.close();
 
-  const db = createDatabase(v2Path, { keyring: false });
-  t.after(() => db.close());
+  db = createDatabase(v2Path, { keyring: false });
 
   const rawV3 = new DatabaseSync(v2Path, { readOnly: true });
   try {
@@ -195,8 +209,7 @@ test('安全加固-2：联合主键 (owner_id, chart_id) 租户隔离、v2->v3 �
 
   // 3. 验证纯净 v3 库中存在 verifications 与 ai_interpretations 时 claimLocalDataToUser 凭借 ON UPDATE CASCADE 顺利认领
   const claimDbPath = join(workDir, 'claim-cascade.db');
-  const claimDb = createDatabase(claimDbPath, { keyring: false });
-  t.after(() => claimDb.close());
+  claimDb = createDatabase(claimDbPath, { keyring: false });
   const localChart = divine({ mode: 'liuyao', lines: [7, 8, 7, 8, 7, 8], datetime: '2026-05-01T12:00:00+08:00', seed: 'claim-cascade' });
   claimDb.saveReading(localChart, null, 'local');
   claimDb.upsertVerification(localChart.chartId, { outcome: 'accurate', accuracyScore: 5 }, 'local');
@@ -348,6 +361,7 @@ test('安全加固-4：validateAiUpstreamUrl SSRF 拦截与托管 AI 并发配�
   t.after(async () => {
     releaseUpstream?.();
     await app.close();
+    slowUpstream.closeAllConnections?.();
     await new Promise((r) => slowUpstream.close(() => r()));
   });
 
@@ -422,7 +436,10 @@ test('核心健壮性-5：AI 协议 URL 拼接、SSE 错误/空流拒收、日�
     res.end();
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  t.after(() => new Promise((r) => server.close(() => r())));
+  t.after(() => {
+    server.closeAllConnections?.();
+    return new Promise((r) => server.close(() => r()));
+  });
   const port = server.address().port;
 
   // Anthropic /v1 不重复拼接 /v1/v1/messages
@@ -475,7 +492,10 @@ test('核心健壮性-5：AI 协议 URL 拼接、SSE 错误/空流拒收、日�
     else res.end('data: {"error":{"message":"mock sse err"}}\n\n');
   });
   await new Promise((r) => sseServer.listen(0, '127.0.0.1', r));
-  t.after(() => new Promise((r) => sseServer.close(() => r())));
+  t.after(() => {
+    sseServer.closeAllConnections?.();
+    return new Promise((r) => sseServer.close(() => r()));
+  });
   const sp = sseServer.address().port;
   await assert.rejects(() => streamAiCompletion({
     provider: 'custom',

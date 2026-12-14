@@ -365,7 +365,10 @@ test('策略精度-5：公历干支应期锚点、AI提示词完整事实、防�
     res.writeHead(404).end();
   });
   await new Promise((resolve) => mockAiServer.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => mockAiServer.close(resolve)));
+  t.after(() => {
+    mockAiServer.closeAllConnections?.();
+    return new Promise((resolve) => mockAiServer.close(resolve));
+  });
   const mockPort = mockAiServer.address().port;
 
   db.upsertAiConfig({

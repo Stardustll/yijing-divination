@@ -49,7 +49,10 @@ async function startApp(opts = {}) {
   return {
     server,
     baseUrl: `http://127.0.0.1:${server.address().port}`,
-    close: () => new Promise((resolveClose) => server.close(() => resolveClose()))
+    close: () => {
+      server.closeAllConnections?.();
+      return new Promise((resolveClose) => server.close(() => resolveClose()));
+    }
   };
 }
 
@@ -104,13 +107,21 @@ async function startMockUpstream() {
   return {
     baseUrl: `http://127.0.0.1:${server.address().port}`,
     requests,
-    close: () => new Promise((resolveClose) => server.close(() => resolveClose()))
+    close: () => {
+      server.closeAllConnections?.();
+      return new Promise((resolveClose) => server.close(() => resolveClose()));
+    }
   };
 }
 
 test('托管AI-1：Schema v1→v2 无损迁移、敏感文本脱敏与北京时间零点计算', (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'yijing-schema-v2-'));
-  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  let db = null;
+  let checkRaw = null;
+  t.after(() => {
+    try { checkRaw?.close(); } finally { db?.close(); }
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const dbPath = join(workDir, 'v1.db');
 
   // 构造典型 v1 库（缺少 v2 新增列与三张新表）
@@ -141,11 +152,9 @@ test('托管AI-1：Schema v1→v2 无损迁移、敏感文本脱敏与北京时�
   `);
   raw.close();
 
-  const db = createDatabase(dbPath);
-  t.after(() => db.close());
+  db = createDatabase(dbPath);
 
-  const checkRaw = new DatabaseSync(dbPath, { readOnly: true });
-  t.after(() => checkRaw.close());
+  checkRaw = new DatabaseSync(dbPath, { readOnly: true });
   assert.equal(Number(checkRaw.prepare('PRAGMA user_version').get().user_version), SCHEMA_VERSION);
   const cols = new Set(checkRaw.prepare('PRAGMA table_info(ai_configs)').all().map((c) => c.name));
   for (const col of ['enabled', 'distribution_scope', 'target_user_ids_json', 'description', 'last_tested_at', 'last_test_ok', 'last_test_latency_ms', 'last_test_error']) {

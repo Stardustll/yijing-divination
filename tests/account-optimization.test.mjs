@@ -22,7 +22,7 @@ const CLI_PATH = join(PROJECT_ROOT, 'src', 'cli.mjs');
 function cleanupDbFiles(dbPath) {
   for (const suffix of ['', '-wal', '-shm']) {
     const file = `${dbPath}${suffix}`;
-    if (existsSync(file)) rmSync(file, { force: true });
+    if (existsSync(file)) rmSync(file, { force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -61,10 +61,17 @@ async function startServer(opts = {}) {
     server.once('error', rejectListen);
     server.listen(0, '127.0.0.1', resolveListen);
   });
+  let closePromise = null;
   return {
     server,
     baseUrl: `http://127.0.0.1:${server.address().port}`,
-    close: () => new Promise((resolveClose) => server.close(() => resolveClose()))
+    close: () => {
+      if (!closePromise) {
+        server.closeAllConnections?.();
+        closePromise = new Promise((resolveClose) => server.close(() => resolveClose()));
+      }
+      return closePromise;
+    }
   };
 }
 
@@ -373,10 +380,12 @@ test('账号优化-5：CLI 运维命令闭环（--list-users / --reset-password 
   const workDir = mkdtempSync(join(tmpdir(), 'yijing-cli-acct-'));
   const dbPath = join(workDir, 'cli-acct.db');
   const app = await startServer({ dbPath });
+  let app2 = null;
   t.after(async () => {
+    if (app2) await app2.close();
     await app.close();
     cleanupDbFiles(dbPath);
-    rmSync(workDir, { recursive: true, force: true });
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const adminToken = (await reqJson(app.baseUrl, '/api/auth/login', {
@@ -417,8 +426,7 @@ test('账号优化-5：CLI 运维命令闭环（--list-users / --reset-password 
   assert.equal(enOut.user.status, 'active');
 
   // 确认重启后可以用重置后的新密码登录
-  const app2 = await startServer({ dbPath });
-  t.after(() => app2.close());
+  app2 = await startServer({ dbPath });
   const loginNew = await reqJson(app2.baseUrl, '/api/auth/login', {
     method: 'POST',
     body: { account: 'cli_ops_user', password: 'ResetPass999' }
