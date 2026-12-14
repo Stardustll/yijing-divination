@@ -6,18 +6,21 @@ import { decryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-
 export const DEFAULT_OWNER = 'local';
 
 /** 当前数据库 schema 版本；修改表结构时递增并补对应迁移。 */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export const GLOBAL_STRATEGY_OWNER = '__global_default__';
 export const GLOBAL_AI_OWNER = '__global_ai__';
 export const VALID_ROLES = new Set(['user', 'admin']);
 export const VALID_USER_STATUSES = new Set(['active', 'pending', 'rejected', 'disabled']);
 export const VALID_REGISTRATION_MODES = new Set(['open', 'approval', 'invite_only', 'invite_or_approval', 'closed']);
 export const VALID_INVITE_STATUSES = new Set(['active', 'revoked']);
-export const VALID_BATCH_USER_ACTIONS = new Set(['approve', 'reject', 'enable', 'disable', 'set_role']);
+export const VALID_BATCH_USER_ACTIONS = new Set(['approve', 'reject', 'enable', 'disable', 'set_role', 'revoke_sessions']);
 export const VALID_SCOPE_TYPES = new Set(['self', 'admin_cohort']);
 export const VALID_TARGET_SCOPES = new Set(['global_default', 'selected_users', 'all_users']);
 export const VALID_OPTIMIZATION_STATUSES = new Set(['proposed', 'applied', 'rolled_back', 'rejected']);
 export const VALID_ANALYZER_MODES = new Set(['ai', 'statistical', 'manual']);
+export const VALID_AI_DISTRIBUTION_SCOPES = new Set(['all_users', 'selected_users', 'admins_only']);
+export const VALID_ANNOUNCEMENT_LEVELS = new Set(['info', 'success', 'warning', 'danger']);
+export const VALID_ANNOUNCEMENT_AUDIENCES = new Set(['all', 'authenticated', 'users']);
 export const INVITE_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 export const USER_WITH_REFS_SELECT = `
@@ -67,6 +70,105 @@ export function maskApiKey(key) {
   if (!raw) return '';
   if (raw.length <= 8) return '*'.repeat(Math.max(4, raw.length));
   return `${raw.slice(0, 3)}****${raw.slice(-4)}`;
+}
+
+/**
+ * 对错误消息与日志文本中的密钥片段（key=...、Bearer ...、sk-...、x-api-key 等）执行脱敏清洗。
+ *
+ * @param {string} text 原始文本
+ * @returns {string} 脱敏后的文本
+ */
+export function sanitizeSecretText(text) {
+  return String(text || '')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, 'Bearer ***')
+    .replace(/([?&](?:api_?key|key|token)=)[^&\s"'<>]+/gi, '$1***')
+    .replace(/(x-api-key\s*[:=]\s*)[^\s"',;]+/gi, '$1***')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-***')
+    .replace(/\bAIza[A-Za-z0-9_-]{12,}\b/g, 'AIza***');
+}
+
+/**
+ * 计算指定时间戳对应北京时间（UTC+8）当日 00:00:00 的 UTC ISO 字符串，用于每日托管配额边界查询。
+ *
+ * @param {number} [nowMs=Date.now()] 当前毫秒时间戳
+ * @returns {string} 北京时间当日零点对应的 ISO 时间字符串
+ */
+export function getBeijingDayStartIso(nowMs = Date.now()) {
+  const offsetMs = 8 * 3600 * 1000;
+  const dayStartMs = Math.floor((nowMs + offsetMs) / 86400000) * 86400000 - offsetMs;
+  return new Date(dayStartMs).toISOString();
+}
+
+/**
+ * 读取全站默认统一 AI 托管分发策略。
+ *
+ * @returns {{ enabled: boolean, allowUserCustomAi: boolean, dailyLimitPerUser: number }} 默认 AI 托管策略
+ */
+export function getDefaultAiPolicy() {
+  return {
+    enabled: true,
+    allowUserCustomAi: true,
+    dailyLimitPerUser: 0
+  };
+}
+
+/**
+ * 校验并归一化全站统一 AI 托管分发策略。
+ *
+ * @param {object} raw 待合并的策略补丁或持久化数据
+ * @param {object} [base] 基线策略对象
+ * @returns {{ enabled: boolean, allowUserCustomAi: boolean, dailyLimitPerUser: number }} 归一化后的策略对象
+ */
+export function normalizeAiPolicy(raw = {}, base = getDefaultAiPolicy()) {
+  let dailyLimitPerUser = Number(base.dailyLimitPerUser || 0);
+  if (raw.dailyLimitPerUser !== undefined && raw.dailyLimitPerUser !== null && raw.dailyLimitPerUser !== '') {
+    const num = Number(raw.dailyLimitPerUser);
+    if (!Number.isInteger(num) || num < 0 || num > 10000) {
+      throw new Error('单用户每日托管次数上限须为 0~10000 之间的整数');
+    }
+    dailyLimitPerUser = num;
+  }
+  return {
+    enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : Boolean(base.enabled),
+    allowUserCustomAi: raw.allowUserCustomAi !== undefined ? Boolean(raw.allowUserCustomAi) : Boolean(base.allowUserCustomAi),
+    dailyLimitPerUser
+  };
+}
+
+/**
+ * 将数据库 announcements 表行映射为对外标准系统公告对象，并实时计算有效状态。
+ *
+ * @param {object|undefined} row SQLite 查询行
+ * @param {number} [nowMs=Date.now()] 当前毫秒时间戳
+ * @returns {object|null} 格式化公告对象
+ */
+export function formatAnnouncementRow(row, nowMs = Date.now()) {
+  if (!row) return null;
+  const enabled = Boolean(row.enabled);
+  const startsMs = row.starts_at ? Date.parse(row.starts_at) : null;
+  const expiresMs = row.expires_at ? Date.parse(row.expires_at) : null;
+  const effectiveStatus = !enabled
+    ? 'disabled'
+    : (expiresMs && expiresMs <= nowMs
+      ? 'expired'
+      : (startsMs && startsMs > nowMs ? 'scheduled' : 'active'));
+  return {
+    id: row.id,
+    title: row.title || '',
+    content: row.content || '',
+    level: VALID_ANNOUNCEMENT_LEVELS.has(row.level) ? row.level : 'info',
+    audience: VALID_ANNOUNCEMENT_AUDIENCES.has(row.audience) ? row.audience : 'all',
+    dismissible: Boolean(row.dismissible),
+    pinned: Boolean(row.pinned),
+    enabled,
+    effectiveStatus,
+    startsAt: row.starts_at ?? null,
+    expiresAt: row.expires_at ?? null,
+    createdBy: row.created_by ?? null,
+    createdByName: row.created_by_name || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
 }
 
 /**
@@ -574,6 +676,14 @@ export function formatAiConfigRow(row, includeSecret = false) {
     reasoningEffort: VALID_REASONING_EFFORTS.has(row.reasoning_effort) ? row.reasoning_effort : 'auto',
     temperature: row.temperature === null || row.temperature === undefined ? null : Number(row.temperature),
     isActive: Boolean(row.is_active),
+    enabled: row.enabled === undefined ? true : Boolean(row.enabled),
+    distributionScope: VALID_AI_DISTRIBUTION_SCOPES.has(row.distribution_scope) ? row.distribution_scope : 'all_users',
+    targetUserIds: row.target_user_ids_json ? JSON.parse(row.target_user_ids_json) : [],
+    description: row.description || '',
+    lastTestedAt: row.last_tested_at ?? null,
+    lastTestOk: row.last_test_ok === null || row.last_test_ok === undefined ? null : Boolean(row.last_test_ok),
+    lastTestLatencyMs: row.last_test_latency_ms === null || row.last_test_latency_ms === undefined ? null : Number(row.last_test_latency_ms),
+    lastTestError: row.last_test_error || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at ?? null
@@ -1028,15 +1138,77 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
       max_output_tokens INTEGER NOT NULL DEFAULT 8192,
       reasoning_effort TEXT NOT NULL DEFAULT 'auto',
       is_active INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      distribution_scope TEXT NOT NULL DEFAULT 'all_users',
+      target_user_ids_json TEXT NOT NULL DEFAULT '[]',
+      description TEXT NOT NULL DEFAULT '',
+      last_tested_at TEXT,
+      last_test_ok INTEGER,
+      last_test_latency_ms INTEGER,
+      last_test_error TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       deleted_at TEXT,
       UNIQUE(owner_id, name)
     );
+
+    CREATE TABLE IF NOT EXISTS user_ai_preferences (
+      owner_id TEXT PRIMARY KEY,
+      preferred_managed_config_id INTEGER,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_usage_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      config_id INTEGER,
+      config_name TEXT NOT NULL DEFAULT '',
+      is_managed INTEGER NOT NULL DEFAULT 0,
+      action TEXT NOT NULL DEFAULT 'interpret',
+      provider TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'ok',
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      prompt_tokens INTEGER,
+      completion_tokens INTEGER,
+      total_tokens INTEGER,
+      error_message TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS announcements (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL,
+      level TEXT NOT NULL DEFAULT 'info',
+      audience TEXT NOT NULL DEFAULT 'all',
+      dismissible INTEGER NOT NULL DEFAULT 1,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      starts_at TEXT,
+      expires_at TEXT,
+      created_by TEXT,
+      created_by_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
-  if (currentVersion < SCHEMA_VERSION) {
+  if (currentVersion < 1) {
     migrateLegacySchema(sqlite, runInTransaction);
+  }
+  if (currentVersion < 2) {
+    const aiCols = new Set(sqlite.prepare('PRAGMA table_info(ai_configs)').all().map((c) => c.name));
+    if (!aiCols.has('enabled')) sqlite.exec('ALTER TABLE ai_configs ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1');
+    if (!aiCols.has('distribution_scope')) sqlite.exec("ALTER TABLE ai_configs ADD COLUMN distribution_scope TEXT NOT NULL DEFAULT 'all_users'");
+    if (!aiCols.has('target_user_ids_json')) sqlite.exec("ALTER TABLE ai_configs ADD COLUMN target_user_ids_json TEXT NOT NULL DEFAULT '[]'");
+    if (!aiCols.has('description')) sqlite.exec("ALTER TABLE ai_configs ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+    if (!aiCols.has('last_tested_at')) sqlite.exec('ALTER TABLE ai_configs ADD COLUMN last_tested_at TEXT');
+    if (!aiCols.has('last_test_ok')) sqlite.exec('ALTER TABLE ai_configs ADD COLUMN last_test_ok INTEGER');
+    if (!aiCols.has('last_test_latency_ms')) sqlite.exec('ALTER TABLE ai_configs ADD COLUMN last_test_latency_ms INTEGER');
+    if (!aiCols.has('last_test_error')) sqlite.exec("ALTER TABLE ai_configs ADD COLUMN last_test_error TEXT NOT NULL DEFAULT ''");
+  }
+  if (currentVersion < SCHEMA_VERSION) {
     sqlite.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
 
@@ -1049,6 +1221,10 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
     CREATE INDEX IF NOT EXISTS idx_ai_interp_owner_uid ON ai_interpretations(owner_id, client_uid);
     CREATE INDEX IF NOT EXISTS idx_strategy_owner_ver ON strategy_profiles(owner_id, version);
     CREATE INDEX IF NOT EXISTS idx_ai_configs_owner ON ai_configs(owner_id, is_active DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_usage_user_managed ON ai_usage_logs(user_id, is_managed, status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_usage_config ON ai_usage_logs(config_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_announcements_active ON announcements(enabled, pinned DESC, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_opt_runs_owner ON optimization_runs(owner_id, id DESC);
     CREATE INDEX IF NOT EXISTS idx_opt_runs_scope ON optimization_runs(scope_type, id DESC);
     CREATE INDEX IF NOT EXISTS idx_opt_runs_owner_scope_status ON optimization_runs(owner_id, scope_type, status, id DESC);
@@ -1061,9 +1237,12 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
     CREATE INDEX IF NOT EXISTS idx_invitation_usages_inv ON invitation_usages(invitation_id, id DESC);
     CREATE INDEX IF NOT EXISTS idx_invitation_usages_user ON invitation_usages(user_id);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_sessions_user_expires ON sessions(user_id, expires_at);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_id ON sessions(id);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_id ON audit_logs(actor_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_target ON audit_logs(target_type, target_id, id DESC);
   `);
 
   const legacyTempNotNull = Boolean(

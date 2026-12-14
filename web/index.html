@@ -165,6 +165,9 @@
 
       <div class="folio-frame">
         <main class="workspace">
+      <!-- 全站系统公告横幅（管理员下发，支持置顶与按更新版本关闭） -->
+      <section id="site-announcements-bar" class="site-announcements-bar is-hidden" aria-label="系统公告" aria-live="polite"></section>
+
       <!-- 视图一：诚心起卦舞台（1440×960 首屏一屏闭环） -->
       <section id="view-cast" class="view-panel is-active" role="tabpanel" aria-label="诚心起卦">
         <div class="cast-layout">
@@ -799,13 +802,15 @@
           <section class="folio-box strategy-section">
             <div class="box-header compact-header">
               <div>
-                <h3 class="box-title">已保存 AI 模型档案</h3>
-                <p class="box-hint">密钥自动脱敏保存；支持 1M/512K 大上下文窗口、在线拉取模型与思考深度配置。</p>
+                <h3 class="box-title">AI 模型档案与统一托管通道</h3>
+                <p class="box-hint">支持一键选用管理员统一下发的 AI 服务（免配置 API Key），也可按需管理个人模型档案。</p>
               </div>
               <button type="button" id="btn-strategy-add-ai" class="btn-primary-sm">+ 新增 AI 模型配置</button>
             </div>
 
-            <div class="field-group compact-field">
+            <div id="strategy-ai-policy-notice" class="ai-policy-notice is-hidden" aria-live="polite"></div>
+
+            <div id="strategy-ai-preset-wrap" class="field-group compact-field">
               <span class="field-label">快捷按服务商预设新建（点击直接打开右侧配置抽屉）</span>
               <div id="strategy-ai-preset-bar" class="preset-chip-bar"></div>
             </div>
@@ -941,8 +946,8 @@
       <section id="view-admin" class="view-panel" role="tabpanel" aria-label="管理后台">
         <div class="strategy-top-bar admin-top-bar">
           <div>
-            <h2 class="box-title">Web 管理后台 · 企业级用户治理与定向决策中枢</h2>
-            <p class="box-hint">多用户全生命周期治理、注册审核与邀请码配额、跨用户数据稽核与选定样本精准策略更新。</p>
+            <h2 class="box-title">Web 管理后台 · 全站治理与 AI 托管中枢</h2>
+            <p class="box-hint">多用户治理、注册审核与邀请码配额、统一 AI 服务下发、系统公告广播与选定样本定向决策更新。</p>
           </div>
           <div class="strategy-top-actions">
             <button type="button" id="btn-admin-backup-export" class="btn-secondary" title="导出全站脱敏备份 JSON（不含密码哈希与会话令牌）">导出全站脱敏备份</button>
@@ -950,33 +955,52 @@
           </div>
         </div>
 
-        <!-- 顶部 4 格 Bento KPI 卡 -->
+        <!-- 顶部 4 格可点击 Bento KPI 卡 -->
         <div id="admin-kpi-grid" class="kpi-grid admin-kpi-grid"></div>
 
-        <!-- 管理后台六大企业级子页签 -->
+        <!-- 系统健康状态与快捷运维条 -->
+        <section id="admin-quick-ops-bar" class="folio-box admin-quick-ops-bar" aria-label="系统健康状态与快捷运维">
+          <div id="admin-quick-ops-status" class="admin-quick-ops-status"></div>
+          <div class="admin-quick-ops-actions">
+            <button type="button" class="btn-primary-sm btn-xs" data-admin-quick-op="new-ai">+ 新增托管 AI</button>
+            <button type="button" class="btn-secondary btn-xs" data-admin-quick-op="new-ann">发布系统公告</button>
+            <button type="button" class="btn-outline btn-xs" data-admin-quick-op="new-invite">生成邀请码</button>
+            <button type="button" class="btn-outline btn-xs" data-admin-quick-op="go-reviews">处理注册审核</button>
+          </div>
+        </section>
+
+        <!-- 管理后台八大紧凑功能子页签 -->
         <div class="subtab-bar admin-subtabs" role="tablist" aria-label="管理后台功能子页签">
           <button type="button" class="subtab-btn is-active" role="tab" aria-selected="true" data-admin-tab="users">
             <span>用户管理</span>
             <span id="admin-tab-users-badge" class="subtab-badge">0</span>
           </button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="reviews">
-            <span>用户审核</span>
+            <span>审核准入</span>
             <span id="admin-tab-reviews-badge" class="subtab-badge">0</span>
           </button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="invites">
-            <span>邀请码管理</span>
+            <span>邀请码</span>
             <span id="admin-tab-invites-badge" class="subtab-badge">0</span>
           </button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="ai">
+            <span>AI 下发</span>
+            <span id="admin-tab-ai-badge" class="subtab-badge">0</span>
+          </button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="announcements">
+            <span>系统公告</span>
+            <span id="admin-tab-announcements-badge" class="subtab-badge">0</span>
+          </button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="data">
-            <span>用户数据稽核</span>
+            <span>数据稽核</span>
             <span id="admin-tab-data-badge" class="subtab-badge">0</span>
           </button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="decision">
-            <span>选定样本决策更新</span>
+            <span>定向决策</span>
             <span id="admin-tab-decision-badge" class="subtab-badge">0</span>
           </button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="audit">
-            <span>安全审计日志</span>
+            <span>审计日志</span>
             <span id="admin-tab-audit-badge" class="subtab-badge">0</span>
           </button>
         </div>
@@ -997,6 +1021,14 @@
                 <option value="pending">待审核</option>
                 <option value="rejected">已驳回</option>
                 <option value="disabled">已禁用</option>
+              </select>
+              <select id="admin-user-sort-filter" class="select-input admin-compact-select" aria-label="排序方式">
+                <option value="role_created">默认排序（角色/注册）</option>
+                <option value="last_login_desc">最近登录优先</option>
+                <option value="created_at_desc">最新注册优先</option>
+                <option value="readings_desc">卦录数量优先</option>
+                <option value="login_count_desc">登录次数优先</option>
+                <option value="username_asc">用户名 A-Z</option>
               </select>
             </div>
 
@@ -1050,12 +1082,15 @@
               <button type="button" id="btn-admin-batch-disable" class="btn-danger-outline btn-xs">批量禁用</button>
               <button type="button" id="btn-admin-batch-role-user" class="btn-outline btn-xs">批量设普通</button>
               <button type="button" id="btn-admin-batch-role-admin" class="btn-outline btn-xs">批量设管理员</button>
+              <button type="button" id="btn-admin-batch-revoke-sessions" class="btn-danger-outline btn-xs">批量强踢会话</button>
+              <button type="button" id="btn-admin-assign-ai-users" class="btn-secondary btn-xs">定向下发 AI</button>
               <button type="button" id="btn-admin-view-selected-data" class="btn-secondary btn-xs">稽核所选数据</button>
               <button type="button" id="btn-admin-goto-decision-from-users" class="btn-primary-sm btn-xs">前往定向决策</button>
             </div>
           </div>
 
           <div id="admin-users-list" class="admin-users-grid"></div>
+          <div id="admin-users-pagination" class="admin-pagination-bar is-hidden"></div>
         </div>
 
         <!-- 管理子页签 2：用户审核与全站注册策略 -->
@@ -1115,8 +1150,8 @@
 
             <div class="admin-policy-quota-row">
               <label class="field-label" for="admin-set-user-invite-quota" style="margin:0;">普通用户个人邀请码配额上限</label>
-              <input type="number" id="admin-set-user-invite-quota" class="text-input mono-input custom-token-input" min="0" max="100" step="1" value="5">
-              <span class="box-hint">设为 0 表示仅管理员可生成邀请码</span>
+              <input type="number" id="admin-set-user-invite-quota" class="text-input mono-input custom-token-input" min="0" max="1000" step="1" value="5">
+              <span class="box-hint">设为 0 表示仅管理员可生成邀请码（上限 1000）</span>
               <span id="admin-settings-msg" class="box-hint" aria-live="polite"></span>
             </div>
           </section>
@@ -1243,6 +1278,345 @@
           </section>
 
           <div id="admin-invites-list" class="admin-invites-grid"></div>
+        </div>
+
+        <!-- 管理子页签 4：AI 服务统一下发与托管池 -->
+        <div id="admin-panel-ai" class="admin-tab-panel" role="tabpanel">
+          <!-- 上半 2 列 Bento：左托管策略配额 + 右覆盖与调用统计 -->
+          <div class="admin-ai-bento-grid">
+            <section id="admin-ai-policy-card" class="folio-box admin-ai-bento-card">
+              <div class="box-header compact-header">
+                <div>
+                  <h3 class="box-title">托管分发策略与配额</h3>
+                  <p class="box-hint">控制全站统一 AI 托管总开关、用户自配权限与普通用户每日托管调用限额。</p>
+                </div>
+                <button type="button" id="btn-admin-save-ai-policy" class="btn-primary-sm btn-xs">保存策略</button>
+              </div>
+              <div class="admin-ai-policy-switches">
+                <label class="fl-switch-row admin-policy-switch-item" for="admin-ai-policy-enabled">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-ai-policy-enabled" class="fl-switch-input" checked>
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>启用全站统一 AI 托管服务（关闭后全员暂停使用托管通道）</span>
+                </label>
+                <label class="fl-switch-row admin-policy-switch-item" for="admin-ai-policy-allow-custom">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-ai-policy-allow-custom" class="fl-switch-input" checked>
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>允许普通用户自行配置个人 AI（关闭后强制使用托管通道）</span>
+                </label>
+              </div>
+              <div class="admin-policy-quota-row">
+                <label class="field-label" for="admin-ai-policy-daily-limit" style="margin:0;">单用户每日托管调用上限</label>
+                <input type="number" id="admin-ai-policy-daily-limit" class="text-input mono-input custom-token-input" min="0" max="10000" step="1" value="0">
+                <span class="box-hint">0 表示不限（按北京时间每日 00:00 重置，管理员不受限）</span>
+                <span id="admin-ai-policy-msg" class="box-hint" aria-live="polite"></span>
+              </div>
+            </section>
+
+            <section id="admin-ai-stats-card" class="folio-box admin-ai-bento-card">
+              <div class="box-header compact-header">
+                <div>
+                  <h3 class="box-title">AI 托管覆盖与调用统计</h3>
+                  <p class="box-hint">实时追踪活跃用户托管覆盖率、通道健康度与近 7 日调用表现。</p>
+                </div>
+                <span id="admin-ai-coverage-pct" class="rule-tag tone-good">0%</span>
+              </div>
+              <div class="admin-ai-coverage-box">
+                <div class="admin-ai-coverage-head">
+                  <span id="admin-ai-coverage-text" class="box-hint">托管覆盖活跃用户 0 / 0 位</span>
+                  <span id="admin-ai-coverage-sub" class="box-hint">自配 0 · 未覆盖 0</span>
+                </div>
+                <div class="invite-progress-bar admin-ai-coverage-bar">
+                  <span id="admin-ai-coverage-fill" class="invite-progress-fill" style="width:0%"></span>
+                </div>
+              </div>
+              <div id="admin-ai-stats-grid" class="admin-ai-stats-grid"></div>
+            </section>
+          </div>
+
+          <!-- 中部：新增 / 编辑托管 AI 通道表单 -->
+          <section id="admin-ai-form-card" class="folio-box admin-ai-form-card">
+            <div class="box-header compact-header">
+              <div>
+                <h3 id="admin-ai-form-heading" class="box-title">新增托管 AI 通道</h3>
+                <p class="box-hint">API Key 经服务端加密入库，普通用户仅可使用推理服务，绝不暴露密钥或接口地址。</p>
+              </div>
+              <button type="button" id="btn-admin-ai-form-reset" class="btn-outline btn-xs">+ 新建空白通道</button>
+            </div>
+
+            <form id="admin-ai-config-form" class="admin-ai-form">
+              <input type="hidden" id="admin-ai-cfg-id" value="">
+
+              <div class="field-group compact-field">
+                <span class="field-label">服务商一键预设</span>
+                <div id="admin-ai-preset-bar" class="preset-chip-bar"></div>
+              </div>
+
+              <div class="admin-ai-form-grid-2">
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ai-cfg-name">通道名称（用户可见）</label>
+                  <input type="text" id="admin-ai-cfg-name" class="text-input" maxlength="80" placeholder="例：DeepSeek 官方主力" required>
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ai-cfg-provider">服务商协议</label>
+                  <select id="admin-ai-cfg-provider" class="select-input">
+                    <option value="deepseek">DeepSeek（OpenAI 兼容）</option>
+                    <option value="openai">OpenAI（OpenAI 兼容）</option>
+                    <option value="gemini">Google Gemini</option>
+                    <option value="anthropic">Anthropic Claude</option>
+                    <option value="qwen">通义千问 Qwen</option>
+                    <option value="zhipu">智谱 GLM</option>
+                    <option value="kimi">Kimi / Moonshot</option>
+                    <option value="ollama">Ollama 本地服务</option>
+                    <option value="custom">自定义 OpenAI 兼容</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="admin-ai-form-grid-2">
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ai-cfg-baseurl">Base URL（接口基址，仅管理员可见）</label>
+                  <input type="url" id="admin-ai-cfg-baseurl" class="text-input mono-input" placeholder="https://api.deepseek.com/v1">
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ai-cfg-apikey">API Key（编辑留空自动保留原密文）</label>
+                  <div class="secret-input-row">
+                    <input type="password" id="admin-ai-cfg-apikey" class="text-input mono-input" autocomplete="off" placeholder="sk-...">
+                    <button type="button" id="btn-admin-ai-toggle-key" class="btn-outline btn-secret-toggle">显示</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field-group compact-field">
+                <label class="field-label" for="admin-ai-cfg-model">模型标识 Model ID</label>
+                <div class="model-input-row">
+                  <input type="text" id="admin-ai-cfg-model" class="text-input mono-input" placeholder="deepseek-flash" required>
+                  <button type="button" id="btn-admin-ai-fetch-models" class="btn-outline btn-fetch-models">拉取列表</button>
+                </div>
+                <div id="admin-ai-recommended-models" class="recommended-models-row"></div>
+                <div id="admin-ai-fetched-models-panel" class="fetched-models-panel is-hidden">
+                  <div class="fetched-models-head">
+                    <input type="search" id="admin-ai-fetched-models-filter" class="text-input fetched-filter-input" placeholder="筛选已拉取模型…">
+                    <span id="admin-ai-fetched-models-count" class="lib-count">0 个</span>
+                  </div>
+                  <div id="admin-ai-fetched-models-list" class="fetched-models-list"></div>
+                </div>
+              </div>
+
+              <div class="admin-ai-form-grid-2">
+                <div class="field-group compact-field modern-param-block">
+                  <div class="label-row">
+                    <label class="field-label" for="admin-ai-cfg-context-window">上下文窗口（Context Window）</label>
+                    <span id="admin-ai-ctx-badge" class="param-live-badge">1M</span>
+                  </div>
+                  <div id="admin-ai-ctx-presets" class="param-chip-grid" role="group" aria-label="托管上下文窗口预设"></div>
+                  <div class="custom-token-row">
+                    <span class="custom-token-label">自定义 Token：</span>
+                    <input type="number" id="admin-ai-cfg-context-window" class="text-input mono-input custom-token-input" min="4096" max="10485760" step="1" value="1048576">
+                  </div>
+                </div>
+
+                <div class="field-group compact-field modern-param-block">
+                  <div class="label-row">
+                    <span class="field-label">思考深度（推理力度）</span>
+                    <span id="admin-ai-reasoning-badge" class="param-live-badge">auto</span>
+                  </div>
+                  <div id="admin-ai-reasoning-presets" class="param-chip-grid" role="group" aria-label="托管思考深度预设"></div>
+                  <p id="admin-ai-reasoning-note" class="param-helper-note">遵循模型默认推理策略；不兼容该字段的上游接口将自动优雅降级。</p>
+                </div>
+              </div>
+
+              <div class="field-group compact-field">
+                <span class="field-label">下发范围</span>
+                <div class="fl-segmented admin-scope-segmented" role="radiogroup" aria-label="托管 AI 下发范围">
+                  <button type="button" class="fl-segment-btn is-active" data-admin-ai-scope="all_users" aria-checked="true">全员共享（所有用户可用）</button>
+                  <button type="button" class="fl-segment-btn" data-admin-ai-scope="selected_users" aria-checked="false">定向下发（指定用户专属）</button>
+                  <button type="button" class="fl-segment-btn" data-admin-ai-scope="admins_only" aria-checked="false">仅管理员可见（灰度测试）</button>
+                </div>
+                <p id="admin-ai-scope-desc" class="param-helper-note">全站所有用户（含已登录成员与本机访问）均可开箱即用该托管通道。</p>
+              </div>
+
+              <div id="admin-ai-target-users-wrap" class="admin-ai-target-picker is-hidden">
+                <div class="admin-ai-picker-head">
+                  <span class="field-label" style="margin:0;">定向下发目标用户 <span id="admin-ai-target-users-count" class="lib-count">已选 0 人</span></span>
+                  <div class="admin-selection-actions">
+                    <button type="button" id="btn-admin-ai-import-selected-users" class="btn-outline btn-xs">带入用户页已选</button>
+                    <button type="button" id="btn-admin-ai-clear-target-users" class="btn-ghost btn-xs">清空目标</button>
+                  </div>
+                </div>
+                <div id="admin-ai-target-users-chips" class="admin-chip-tray"></div>
+                <input type="search" id="admin-ai-user-picker-search" class="text-input" placeholder="检索用户名或昵称快速勾选定向用户…">
+                <div id="admin-ai-target-users-list" class="admin-ai-user-picker-list"></div>
+              </div>
+
+              <div class="field-group compact-field">
+                <label class="field-label" for="admin-ai-cfg-desc">对外通道说明（可选，普通用户可见，请勿填写密钥或内网地址）</label>
+                <input type="text" id="admin-ai-cfg-desc" class="text-input" maxlength="200" placeholder="例：默认推荐通道，响应迅速且适合六爻/梅花深度断卦">
+              </div>
+
+              <div class="admin-ai-switches-row">
+                <label class="fl-switch-row admin-inline-switch" for="admin-ai-cfg-enabled">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-ai-cfg-enabled" class="fl-switch-input" checked>
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>启用该托管通道</span>
+                </label>
+                <label class="fl-switch-row admin-inline-switch" for="admin-ai-cfg-active">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-ai-cfg-active" class="fl-switch-input" checked>
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>设为默认托管通道</span>
+                </label>
+              </div>
+
+              <div class="admin-ai-form-actions">
+                <button type="submit" id="btn-admin-ai-save" class="btn-primary-sm">保存并下发通道</button>
+                <button type="button" id="btn-admin-ai-test-draft" class="btn-secondary">测试连通性</button>
+                <button type="button" id="btn-admin-ai-cancel-edit" class="btn-ghost">清空重置</button>
+              </div>
+              <div id="admin-ai-test-result" class="ai-test-result is-hidden" aria-live="polite"></div>
+            </form>
+          </section>
+
+          <!-- 下部：托管 AI 通道卡片池 -->
+          <section class="folio-box strategy-section">
+            <div class="box-header compact-header">
+              <div>
+                <h3 class="box-title">托管 AI 通道列表</h3>
+                <p class="box-hint">支持多通道并存、一键健康探测、切换默认通道与即时启停；用户侧自动同步可见通道。</p>
+              </div>
+              <div class="admin-selection-actions">
+                <span id="admin-ai-list-summary" class="lib-count">共 0 条通道</span>
+                <button type="button" id="btn-admin-ai-refresh" class="btn-outline btn-xs">刷新列表</button>
+              </div>
+            </div>
+            <div id="admin-ai-configs-list" class="admin-ai-cards-grid"></div>
+          </section>
+        </div>
+
+        <!-- 管理子页签 5：系统公告与用户横幅下发 -->
+        <div id="admin-panel-announcements" class="admin-tab-panel" role="tabpanel">
+          <section id="admin-ann-form-card" class="folio-box admin-ann-form-card">
+            <div class="box-header compact-header">
+              <div>
+                <h3 id="admin-ann-form-heading" class="box-title">发布系统公告</h3>
+                <p class="box-hint">向全站或指定受众下发顶部横幅通知，支持置顶、级别配色、定时生效/过期与内容更新自动重显。</p>
+              </div>
+              <button type="button" id="btn-admin-ann-new" class="btn-outline btn-xs">+ 新建公告</button>
+            </div>
+
+            <div class="admin-ann-preview-wrap">
+              <span class="field-label">实时横幅预览</span>
+              <div id="admin-ann-live-preview" class="admin-ann-live-preview"></div>
+            </div>
+
+            <form id="admin-ann-form" class="admin-ann-form">
+              <input type="hidden" id="admin-ann-id" value="">
+
+              <div class="admin-ann-form-grid">
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ann-title">公告标题（可选）</label>
+                  <input type="text" id="admin-ann-title" class="text-input" maxlength="80" placeholder="例：统一 AI 服务上线通知">
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ann-level">通知级别</label>
+                  <select id="admin-ann-level" class="select-input">
+                    <option value="info" selected>常规通知（靛蓝）</option>
+                    <option value="success">更新喜讯（翠玉）</option>
+                    <option value="warning">维护提醒（赭黄）</option>
+                    <option value="danger">紧急公告（朱砂）</option>
+                  </select>
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ann-audience">展示受众</label>
+                  <select id="admin-ann-audience" class="select-input">
+                    <option value="all" selected>全站所有访问者</option>
+                    <option value="authenticated">仅已登录用户</option>
+                    <option value="users">仅普通用户（不含管理员）</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field-group compact-field">
+                <div class="label-row">
+                  <label class="field-label" for="admin-ann-content">公告正文（必填，1~600 字）</label>
+                  <span id="admin-ann-char-count" class="box-hint mono-text">0 / 600</span>
+                </div>
+                <textarea id="admin-ann-content" class="textarea-input admin-ann-textarea" maxlength="600" rows="3" placeholder="例：管理员已统一配置高速 AI 解卦服务，所有用户无需填写 API Key 即可开箱即用。" required></textarea>
+              </div>
+
+              <div class="admin-ann-schedule-grid">
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ann-starts-at">定时生效（可选，留空立即生效）</label>
+                  <input type="datetime-local" id="admin-ann-starts-at" class="text-input mono-input">
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ann-expires-at">自动过期（可选，留空长期有效）</label>
+                  <input type="datetime-local" id="admin-ann-expires-at" class="text-input mono-input">
+                </div>
+                <div class="field-group compact-field">
+                  <span class="field-label">快捷设定过期时间</span>
+                  <div class="admin-ann-expire-chips">
+                    <button type="button" class="chip-btn" data-ann-expire-hours="24">24 小时后</button>
+                    <button type="button" class="chip-btn" data-ann-expire-hours="72">3 天后</button>
+                    <button type="button" class="chip-btn" data-ann-expire-hours="168">7 天后</button>
+                    <button type="button" class="chip-btn" data-ann-expire-hours="720">30 天后</button>
+                    <button type="button" class="chip-btn" data-ann-expire-hours="0">长期有效</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="admin-ai-switches-row">
+                <label class="fl-switch-row admin-inline-switch" for="admin-ann-enabled">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-ann-enabled" class="fl-switch-input" checked>
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>立即启用展示</span>
+                </label>
+                <label class="fl-switch-row admin-inline-switch" for="admin-ann-pinned">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-ann-pinned" class="fl-switch-input">
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>置顶优先展示</span>
+                </label>
+                <label class="fl-switch-row admin-inline-switch" for="admin-ann-dismissible">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-ann-dismissible" class="fl-switch-input" checked>
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>允许用户手动关闭</span>
+                </label>
+              </div>
+
+              <div class="admin-ai-form-actions">
+                <button type="submit" id="btn-admin-ann-save" class="btn-primary-sm">发布系统公告</button>
+                <button type="button" id="btn-admin-ann-reset" class="btn-ghost">重置表单</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="folio-box admin-toolbar-box">
+            <div class="admin-filter-bar">
+              <select id="admin-ann-status-filter" class="select-input admin-compact-select" aria-label="按公告状态筛选">
+                <option value="all">全部状态</option>
+                <option value="active">生效中</option>
+                <option value="scheduled">待生效</option>
+                <option value="expired">已过期</option>
+                <option value="disabled">已停用</option>
+              </select>
+              <input type="search" id="admin-ann-search" class="text-input admin-search-input" placeholder="检索公告标题、正文或发布人…">
+              <button type="button" id="btn-admin-ann-refresh" class="btn-outline btn-xs">刷新公告</button>
+            </div>
+          </section>
+
+          <div id="admin-announcements-list" class="admin-announcements-list"></div>
         </div>
 
         <!-- 管理子页签 4：用户数据稽核 -->
@@ -1459,9 +1833,11 @@
                 <option value="">全部操作类型</option>
                 <option value="auth.login">登录成功</option>
                 <option value="auth.login_failed">登录失败</option>
+                <option value="auth.login_locked">账号临时锁定</option>
                 <option value="auth.register">账号注册</option>
                 <option value="auth.register_pending">注册待审核</option>
                 <option value="auth.logout">退出登录</option>
+                <option value="auth.profile_update">资料变更</option>
                 <option value="auth.password_change">密码变更</option>
                 <option value="auth.session_revoke">设备会话吊销</option>
                 <option value="auth.sessions_revoke_others">下线其他设备</option>
@@ -1481,6 +1857,7 @@
                 <option value="admin.user_approve">审核通过用户</option>
                 <option value="admin.user_reject">审核驳回用户</option>
                 <option value="admin.user_sessions_revoke">强踢用户会话</option>
+                <option value="admin.user_session_revoke">强踢单台设备</option>
                 <option value="admin.user_export">导出单用户数据</option>
                 <option value="admin.user_data_clear">清理单用户数据</option>
                 <option value="admin.user_delete">删除用户</option>
@@ -1493,6 +1870,15 @@
                 <option value="admin.strategy_manual">管理员手动策略微调</option>
                 <option value="admin.strategy_rollback">回退定向策略</option>
                 <option value="admin.strategy_apply">下发定向策略</option>
+                <option value="admin.ai_config_upsert">保存托管 AI 配置</option>
+                <option value="admin.ai_config_update">更新托管 AI 配置</option>
+                <option value="admin.ai_config_activate">设默认托管 AI</option>
+                <option value="admin.ai_config_delete">删除托管 AI 配置</option>
+                <option value="admin.ai_config_test">探测托管 AI 连通</option>
+                <option value="admin.ai_policy_update">更新 AI 托管策略</option>
+                <option value="admin.announcement_create">发布系统公告</option>
+                <option value="admin.announcement_update">更新系统公告</option>
+                <option value="admin.announcement_delete">删除系统公告</option>
                 <option value="admin.backup_export">导出全站脱敏备份</option>
                 <option value="skill.install">安装 Skill</option>
                 <option value="skill.uninstall">卸载 Skill</option>
@@ -1503,6 +1889,7 @@
                 <option value="failed">失败</option>
               </select>
               <input type="search" id="admin-audit-search" class="text-input admin-search-input" placeholder="检索操作人、目标对象、来源 IP 或追踪 ID…">
+              <button type="button" id="btn-admin-audit-export" class="btn-outline btn-xs" title="导出当前筛选条件下的审计日志 JSON">导出日志 JSON</button>
               <button type="button" id="btn-admin-audit-refresh" class="btn-outline btn-xs" title="刷新安全审计日志">刷新日志</button>
             </div>
           </section>
@@ -1538,6 +1925,7 @@
               <p class="empty-desc">调整上方筛选条件，或稍后点击「刷新日志」查看最新安全与运维事件。</p>
               <button type="button" id="btn-admin-audit-reset" class="btn-outline btn-xs">重置筛选条件</button>
             </div>
+            <div id="admin-audit-pagination" class="admin-pagination-bar is-hidden"></div>
           </section>
         </div>
       </section>
@@ -1648,7 +2036,10 @@
 
           <div class="field-group compact-field">
             <label class="field-label" for="auth-password">密码</label>
-            <input type="password" id="auth-password" class="text-input" autocomplete="current-password" placeholder="至少 8 位，含字母和数字" required>
+            <div class="secret-input-row">
+              <input type="password" id="auth-password" class="text-input" autocomplete="current-password" placeholder="至少 8 位，含字母和数字" required>
+              <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="auth-password" aria-label="切换密码显示">显示</button>
+            </div>
             <div id="auth-pwd-strength" class="pwd-strength-box is-hidden" aria-live="polite">
               <div class="pwd-strength-bars">
                 <span class="pwd-strength-seg" data-seg="1"></span>
@@ -1661,7 +2052,10 @@
 
           <div id="auth-password-confirm-wrap" class="field-group compact-field is-hidden">
             <label class="field-label" for="auth-password-confirm">确认密码</label>
-            <input type="password" id="auth-password-confirm" class="text-input" autocomplete="new-password" placeholder="再次输入密码以确认">
+            <div class="secret-input-row">
+              <input type="password" id="auth-password-confirm" class="text-input" autocomplete="new-password" placeholder="再次输入密码以确认">
+              <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="auth-password-confirm" aria-label="切换确认密码显示">显示</button>
+            </div>
           </div>
 
           <div class="stage-actions drawer-actions">
@@ -1779,11 +2173,32 @@
             <div class="account-pwd-divider">修改登录密码（留空则仅保存基础资料）</div>
             <div class="field-group compact-field">
               <label class="field-label" for="profile-current-password">当前密码</label>
-              <input type="password" id="profile-current-password" class="text-input" autocomplete="current-password" placeholder="修改密码时必填">
+              <div class="secret-input-row">
+                <input type="password" id="profile-current-password" class="text-input" autocomplete="current-password" placeholder="修改密码时必填">
+                <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="profile-current-password" aria-label="切换当前密码显示">显示</button>
+              </div>
             </div>
             <div class="field-group compact-field">
               <label class="field-label" for="profile-new-password">新密码</label>
-              <input type="password" id="profile-new-password" class="text-input" autocomplete="new-password" placeholder="至少 8 位，含字母和数字">
+              <div class="secret-input-row">
+                <input type="password" id="profile-new-password" class="text-input" autocomplete="new-password" placeholder="至少 8 位，含字母和数字">
+                <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="profile-new-password" aria-label="切换新密码显示">显示</button>
+              </div>
+              <div id="profile-pwd-strength" class="pwd-strength-box is-hidden" aria-live="polite">
+                <div class="pwd-strength-bars">
+                  <span class="pwd-strength-seg" data-seg="1"></span>
+                  <span class="pwd-strength-seg" data-seg="2"></span>
+                  <span class="pwd-strength-seg" data-seg="3"></span>
+                </div>
+                <span id="profile-pwd-strength-label" class="pwd-strength-label">密码强度：待输入</span>
+              </div>
+            </div>
+            <div class="field-group compact-field">
+              <label class="field-label" for="profile-new-password-confirm">确认新密码</label>
+              <div class="secret-input-row">
+                <input type="password" id="profile-new-password-confirm" class="text-input" autocomplete="new-password" placeholder="再次输入新密码以确认">
+                <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="profile-new-password-confirm" aria-label="切换确认新密码显示">显示</button>
+              </div>
             </div>
             <div class="field-group compact-field">
               <label class="fl-switch-row" for="profile-revoke-others">
@@ -1795,6 +2210,7 @@
               </label>
             </div>
             <button type="submit" id="btn-profile-save" class="btn-secondary btn-full">保存资料与安全设置</button>
+            <div id="profile-form-msg" class="ai-test-result is-hidden" aria-live="polite"></div>
           </form>
 
           <div class="account-sub-card account-privacy-pref">
@@ -1858,7 +2274,7 @@
           </div>
         </div>
 
-        <!-- 页签 4：在线设备 -->
+        <!-- 页签 4：在线设备与安全动态 -->
         <div id="account-panel-sessions" class="account-tab-panel" role="tabpanel">
           <div class="account-sub-card">
             <div class="account-sessions-bar">
@@ -1869,6 +2285,14 @@
               <button type="button" id="btn-revoke-other-sessions" class="btn-danger-outline btn-xs">一键下线其他全部设备</button>
             </div>
             <div id="account-sessions-list" class="account-sessions-list"></div>
+          </div>
+
+          <div class="account-sub-card">
+            <div class="account-card-head">
+              <span class="field-label" style="margin:0;">近期安全动态</span>
+              <button type="button" id="btn-refresh-security-logs" class="btn-outline btn-xs">刷新</button>
+            </div>
+            <div id="account-security-logs-list" class="account-security-log-list"></div>
           </div>
         </div>
 
@@ -1891,14 +2315,21 @@
     </div>
 
     <div class="drawer-body">
+      <div id="ai-drawer-policy-notice" class="ai-policy-notice is-hidden" aria-live="polite"></div>
+
       <!-- 已保存档案快切 -->
       <section class="drawer-section">
         <div class="drawer-section-head">
-          <span class="field-label">已保存模型档案</span>
+          <span class="field-label">可用 AI 服务与模型档案</span>
           <button type="button" id="btn-ai-new-profile" class="link-btn">+ 新建空白档案</button>
         </div>
         <div id="ai-drawer-configs-list" class="drawer-configs-list"></div>
       </section>
+
+      <div id="ai-custom-disabled-notice" class="ai-custom-disabled-notice is-hidden">
+        <strong>当前由管理员统一托管 AI 服务</strong>
+        <p class="box-hint">无需填写个人 API Key，请直接从上方选用管理员下发的托管通道即可开箱即用。</p>
+      </div>
 
       <!-- 现代化参数表单（上下文窗口 / 思考深度） -->
       <form id="ai-config-form" class="drawer-form">

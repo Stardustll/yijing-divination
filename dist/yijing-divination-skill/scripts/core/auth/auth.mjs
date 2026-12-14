@@ -2,6 +2,9 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 
 const SCRYPT_KEYLEN = 64;
 const SESSION_COOKIE_NAME = 'yijing_session';
+const RESERVED_USERNAMES = new Set(['local', 'system', 'cli', '__global_default__', '__global_ai__']);
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const DUMMY_PASSWORD_HASH = `scrypt$${'00'.repeat(16)}$${'00'.repeat(SCRYPT_KEYLEN)}`;
 
 /**
  * 使用随机 16 字节盐值与 Node 原生 scrypt 对密码执行单向哈希（返回 scrypt$<saltHex>$<derivedHex>）。
@@ -31,18 +34,48 @@ export function verifyPassword(password, storedHash) {
   const parts = storedHash.split('$');
   if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
   const [, saltHex, derivedHex] = parts;
-  if (!saltHex || !derivedHex || derivedHex.length % 2 !== 0) return false;
+  if (!saltHex || !derivedHex || derivedHex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(derivedHex)) return false;
   const expected = Buffer.from(derivedHex, 'hex');
+  if (expected.length === 0) return false;
   const actual = scryptSync(String(password), saltHex, expected.length);
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 /**
- * 对原始会话 Token 计算 SHA-256 十六进制摘要（数据库仅存储摘要，不留存明文 Token）。
+ * 校验用户名规范：2~32 位非空白非控制字符，禁止包含 @（防与邮箱登录撞车）及系统保留标识。
  *
- * @param {string} token 原始会话 Token
- * @returns {string} SHA-256 十六进制字符串
+ * @param {string} username 待校验的用户名
+ * @returns {string} 错误提示；空串表示通过
  */
+export function validateUsername(username) {
+  const value = String(username || '').trim();
+  if (value.length < 2 || value.length > 32 || /\s/.test(value) || /[\u0000-\u001f\u007f]/.test(value)) {
+    return '用户名须为 2~32 位非空白字符';
+  }
+  if (value.includes('@')) {
+    return '用户名不能包含 @ 字符，请使用独立用户名';
+  }
+  if (RESERVED_USERNAMES.has(value.toLowerCase())) {
+    return '该用户名为系统保留标识，请更换其他用户名';
+  }
+  return '';
+}
+
+/**
+ * 校验邮箱格式及长度上限（254 字符）。
+ *
+ * @param {string} email 待校验的邮箱地址
+ * @returns {string} 错误提示；空串表示通过
+ */
+export function validateEmail(email) {
+  const value = String(email || '').trim();
+  if (!value) return '';
+  if (value.length > 254 || !EMAIL_RE.test(value)) {
+    return '邮箱格式不正确';
+  }
+  return '';
+}
+
 /**
  * 校验用户设置的密码强度：至少 8 位，且同时包含字母和数字。
  *
@@ -55,6 +88,44 @@ export function validatePasswordStrength(password) {
     return '密码至少 8 位，且需同时包含字母和数字';
   }
   return '';
+}
+
+/**
+ * 根据显式设备标签与 User-Agent 解析可读设备名称（如 macOS · Chrome、Android WebView）。
+ *
+ * @param {string} [explicitLabel] 客户端传入的设备标签
+ * @param {string} [userAgent] HTTP User-Agent 头
+ * @returns {string} 规范化后的可读设备标签（≤120 字符）
+ */
+export function resolveDeviceLabel(explicitLabel = '', userAgent = '') {
+  const label = String(explicitLabel || '').trim();
+  const ua = String(userAgent || '').trim();
+  if (label && label.toLowerCase() !== 'web') {
+    return label.slice(0, 120);
+  }
+  if (!ua) {
+    return (label || 'web').slice(0, 120);
+  }
+  let os = '';
+  if (/iPhone|iPad|iPod/i.test(ua)) os = /iPad/i.test(ua) ? 'iPad' : 'iPhone';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let client = '';
+  if (/Tauri/i.test(ua)) client = '桌面端';
+  else if (/; wv\)/i.test(ua) || /YijingAndroid/i.test(ua)) client = 'WebView';
+  else if (/Edg\//i.test(ua)) client = 'Edge';
+  else if (/Firefox\//i.test(ua)) client = 'Firefox';
+  else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) client = 'Chrome';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) client = 'Safari';
+  else if (/curl\//i.test(ua)) client = 'curl';
+  else if (/node|undici/i.test(ua)) client = 'Node CLI';
+
+  if (os && client) return `${os} · ${client}`;
+  if (os || client) return os || client;
+  return (label || 'web').slice(0, 120);
 }
 
 /**

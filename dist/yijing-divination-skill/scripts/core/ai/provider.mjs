@@ -2,6 +2,7 @@
  * 多服务商现代化 AI 调用层：支持 OpenAI 兼容、Anthropic、Gemini 三大协议的同步补全、SSE 流式输出、在线模型拉取与连通探测。
  * 遵循现代推理与旗舰模型规范：默认不发送过时的 temperature 与人工输出截断限制，以 contextWindow / reasoningEffort 与 AbortSignal 为核心控制面。
  */
+import { sanitizeSecretText } from '../db/schema.mjs';
 
 export const CONTEXT_WINDOW_PRESETS = [
   { id: '1m', label: '1M', tokens: 1048576, note: '超长上下文（DeepSeek / Gemini / GPT-4.1+ / Qwen-Long 等）' },
@@ -190,22 +191,29 @@ function normalizeRuntimeConfig(raw) {
     model: String(raw.model || preset.defaultModel || '').trim(),
     contextWindow,
     reasoningEffort,
-    isActive: Boolean(raw.isActive)
+    isActive: Boolean(raw.isActive),
+    isGlobal: Boolean(raw.isGlobal),
+    isManaged: Boolean(raw.isManaged || raw.isGlobal),
+    source: raw.source || (raw.isManaged || raw.isGlobal ? 'managed' : 'personal')
   };
 }
 
 /**
  * 解析当前生效的 AI 服务配置：优先使用请求覆盖（支持配置 ID 或完整对象），其次读取数据库激活配置，最后回退至环境变量。
+ * 命中管理员托管配置时强制锁定库中服务商、协议、端点地址与密钥，禁止调用方覆盖或重定向；强制托管模式下忽略个人配置与环境变量。
  *
  * @param {object|null} db createDatabase() 返回的数据库实例
  * @param {object|number|string} [overrideConfig] 可选单次调用覆盖配置或配置 ID
  * @returns {object|null} 归一化后的可用配置（含明文密钥），未配置时返回 null
  */
 export function resolveActiveAiConfig(db, overrideConfig) {
+  const forceManaged = Boolean(db?.isForceManaged?.());
   if (overrideConfig !== undefined && overrideConfig !== null) {
     if (typeof overrideConfig === 'number' || typeof overrideConfig === 'string') {
       const byId = db?.getAiConfigById(Number(overrideConfig), { includeSecret: true });
-      return byId ? normalizeRuntimeConfig(byId) : null;
+      if (!byId) return null;
+      if (forceManaged && !byId.isManaged && !byId.isGlobal) return null;
+      return normalizeRuntimeConfig(byId);
     }
     if (typeof overrideConfig === 'object') {
       const refId = overrideConfig.id ?? overrideConfig.configId;
@@ -217,6 +225,17 @@ export function resolveActiveAiConfig(db, overrideConfig) {
       const storedWithSecret = stored?.id && db
         ? db.getAiConfigById(stored.id, { includeSecret: true })
         : null;
+
+      if (storedWithSecret && (storedWithSecret.isManaged || storedWithSecret.isGlobal)) {
+        return normalizeRuntimeConfig({
+          ...storedWithSecret,
+          ...(overrideConfig.reasoningEffort !== undefined ? { reasoningEffort: overrideConfig.reasoningEffort } : {})
+        });
+      }
+
+      if (forceManaged) {
+        return null;
+      }
 
       const incomingKey = String(overrideConfig.apiKey || '').trim();
       const useStoredKey = (!incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey)) && storedWithSecret;
@@ -234,7 +253,10 @@ export function resolveActiveAiConfig(db, overrideConfig) {
           ...(storedWithSecret || {}),
           ...overrides,
           id: refId ?? storedWithSecret?.id ?? null,
-          apiKey: useStoredKey ? storedWithSecret.apiKey : incomingKey
+          apiKey: useStoredKey ? storedWithSecret.apiKey : incomingKey,
+          source: 'personal',
+          isGlobal: false,
+          isManaged: false
         });
       }
       if (storedWithSecret) {
@@ -246,6 +268,9 @@ export function resolveActiveAiConfig(db, overrideConfig) {
   const dbActive = db?.getActiveAiConfig({ includeSecret: true });
   if (dbActive) {
     return normalizeRuntimeConfig(dbActive);
+  }
+  if (forceManaged) {
+    return null;
   }
 
   const envProvider = process.env.YIJING_AI_PROVIDER?.trim();
@@ -261,7 +286,10 @@ export function resolveActiveAiConfig(db, overrideConfig) {
       model: envModel,
       contextWindow: process.env.YIJING_AI_CONTEXT_WINDOW,
       reasoningEffort: process.env.YIJING_AI_REASONING_EFFORT,
-      isActive: true
+      isActive: true,
+      source: 'env',
+      isGlobal: false,
+      isManaged: false
     });
   }
 
@@ -454,7 +482,7 @@ export async function callAiCompletion(config, options) {
   }
 
   if (!res.ok) {
-    throw new Error(`AI 服务请求失败 (HTTP ${res.status}): ${rawText.slice(0, 300)}`);
+    throw new Error(`AI 服务请求失败 (HTTP ${res.status}): ${sanitizeSecretText(rawText).slice(0, 300)}`);
   }
 
   let data;
@@ -520,7 +548,7 @@ export async function streamAiCompletion(config, options) {
   }
 
   if (!res.ok) {
-    throw new Error(`AI 流式请求失败 (HTTP ${res.status}): ${errText.slice(0, 300)}`);
+    throw new Error(`AI 流式请求失败 (HTTP ${res.status}): ${sanitizeSecretText(errText).slice(0, 300)}`);
   }
 
   const contentType = res.headers.get('content-type') || '';
@@ -652,7 +680,7 @@ export async function fetchProviderModels(config) {
       const res = await fetch(`${cleanBase}/models${keyQuery}`, { signal: AbortSignal.timeout(12000) });
       if (!res.ok) {
         const text = await res.text();
-        return { ok: false, models: fallbackModels, source: 'preset', error: `Gemini 模型拉取失败 (HTTP ${res.status}): ${text.slice(0, 180)}` };
+        return { ok: false, models: fallbackModels, source: 'preset', error: `Gemini 模型拉取失败 (HTTP ${res.status}): ${sanitizeSecretText(text).slice(0, 180)}` };
       }
       const data = await res.json();
       const rawList = Array.isArray(data.models) ? data.models : [];
@@ -679,7 +707,7 @@ export async function fetchProviderModels(config) {
       });
       if (!res.ok) {
         const text = await res.text();
-        return { ok: true, models: fallbackModels, source: 'preset', error: `Anthropic 远端拉取失败 (HTTP ${res.status})，已回退预设推荐列表: ${text.slice(0, 140)}` };
+        return { ok: true, models: fallbackModels, source: 'preset', error: `Anthropic 远端拉取失败 (HTTP ${res.status})，已回退预设推荐列表: ${sanitizeSecretText(text).slice(0, 140)}` };
       }
       const data = await res.json();
       const models = dedupeModels((Array.isArray(data.data) ? data.data : []).map((m) => m.id || m.name));
@@ -722,9 +750,9 @@ export async function fetchProviderModels(config) {
       }
     }
 
-    return { ok: false, models: fallbackModels, source: 'preset', error: `拉取模型列表失败（${lastError}）` };
+    return { ok: false, models: fallbackModels, source: 'preset', error: `拉取模型列表失败（${sanitizeSecretText(lastError)}）` };
   } catch (err) {
-    return { ok: false, models: fallbackModels, source: 'preset', error: `拉取模型列表失败（${err.message}）` };
+    return { ok: false, models: fallbackModels, source: 'preset', error: `拉取模型列表失败（${sanitizeSecretText(err.message)}）` };
   }
 }
 
@@ -772,7 +800,7 @@ export async function testAiConnection(config) {
       model: runtimeConfig.model,
       latencyMs: Date.now() - start,
       reply: '',
-      error: err.message
+      error: sanitizeSecretText(err.message)
     };
   }
 }

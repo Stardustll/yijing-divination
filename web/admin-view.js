@@ -13,6 +13,78 @@ const ADMIN_PROPOSAL_SOURCE_LABELS = {
   statistical: '确定性统计优化器'
 };
 
+const ADMIN_AI_SCOPE_META = {
+  all_users: {
+    label: '全员共享',
+    tone: 'tone-good',
+    desc: '全站所有用户（含已登录成员与本机访问）均可开箱即用该托管通道。'
+  },
+  selected_users: {
+    label: '定向用户',
+    tone: 'tone-info',
+    desc: '仅下方指定的目标用户可见并使用该托管通道，未命中用户不可见也不可调用。'
+  },
+  admins_only: {
+    label: '仅管理员',
+    tone: 'tone-ochre',
+    desc: '仅系统管理员可见与调用，适合新模型上线前灰度验证。'
+  }
+};
+
+const AI_ACCESS_MODE_META = {
+  managed_targeted: { label: '定向托管', cls: 'tone-info' },
+  managed_global: { label: '全员托管', cls: 'tone-good' },
+  personal: { label: '个人自配', cls: 'tone-ochre' },
+  none: { label: '未配 AI', cls: '' }
+};
+
+const ANN_LEVEL_META = {
+  info: { label: '常规通知', cls: 'tone-info' },
+  success: { label: '更新喜讯', cls: 'tone-good' },
+  warning: { label: '维护提醒', cls: 'tone-warn' },
+  danger: { label: '紧急公告', cls: 'tone-danger' }
+};
+
+const ANN_AUDIENCE_META = {
+  all: '全站访问者',
+  authenticated: '仅已登录用户',
+  users: '仅普通用户'
+};
+
+const ANN_STATUS_META = {
+  active: { label: '生效中', cls: 'is-active' },
+  scheduled: { label: '待生效', cls: 'is-pending' },
+  expired: { label: '已过期', cls: 'is-expired' },
+  disabled: { label: '已停用', cls: 'is-disabled' }
+};
+
+/**
+ * 将 ISO 时间戳转换为 `<input type="datetime-local">` 所需的本地时间字符串。
+ * @param {string|null|undefined} iso - ISO-8601 时间字符串。
+ * @returns {string} `YYYY-MM-DDTHH:mm` 格式字符串或空串。
+ */
+function toLocalDatetimeInputValue(iso) {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
+/**
+ * 计算公告在当前时刻的有效状态枚举。
+ * @param {object} ann - 公告对象。
+ * @returns {'active'|'scheduled'|'expired'|'disabled'} 有效展示状态。
+ */
+function resolveAnnouncementStatus(ann) {
+  if (ann.effectiveStatus && ANN_STATUS_META[ann.effectiveStatus]) return ann.effectiveStatus;
+  if (!ann.enabled) return 'disabled';
+  const now = Date.now();
+  if (ann.startsAt && new Date(ann.startsAt).getTime() > now) return 'scheduled';
+  if (ann.expiresAt && new Date(ann.expiresAt).getTime() <= now) return 'expired';
+  return 'active';
+}
+
 /**
  * 格式化管理员原子回退 409 冲突清单为可读多行文本，便于快速定位版本漂移目标。
  * @param {Array<object>} conflicts - 服务端返回的冲突目标数组。
@@ -46,10 +118,14 @@ export function createAdminController(ctx) {
     TIMING_LABELS,
     OUTCOME_LABELS,
     POSITIVE_FEEDBACK_TAGS,
+    REASONING_LABELS,
+    DEFAULT_AI_PRESETS,
+    FALLBACK_PROVIDER_PRESETS,
     isCurrentUserAdmin,
     getActiveUser,
     escapeHtml,
     renderSafeMarkdown,
+    formatTokenShort,
     formatStrategyParamVal,
     buildVerifyFormHtml,
     buildInviteShareUrl,
@@ -61,7 +137,9 @@ export function createAdminController(ctx) {
     notifyRateLimit,
     handleAuthExpiredSession,
     refreshHeaderStatus,
-    syncCastDefaultsFromStrategy
+    syncCastDefaultsFromStrategy,
+    loadAiConfigs,
+    loadSiteAnnouncements
   } = ctx;
 
   let adminManualEditor = null;
@@ -142,11 +220,15 @@ export function createAdminController(ctx) {
     state.admin.overview = null;
     state.admin.settings = null;
     state.admin.users = [];
+    state.admin.usersTotal = 0;
+    state.admin.userPage = 1;
     state.admin.reviews = [];
     state.admin.reviewsPendingCount = 0;
     state.admin.invites = [];
     state.admin.invitesActiveCount = 0;
     state.admin.invitesTotal = 0;
+    state.admin.invitesStatusCounts = {};
+    state.admin.editingInviteId = null;
     state.admin.recentlyCreatedInvites = [];
     state.admin.readings = [];
     state.admin.readingsTotal = 0;
@@ -156,6 +238,7 @@ export function createAdminController(ctx) {
     state.admin.globalStrategy = null;
     state.admin.auditLogs = [];
     state.admin.auditTotal = 0;
+    state.admin.auditPage = 1;
     state.admin.selectedUserIds = [];
     state.admin.selectedReviewIds = [];
     state.admin.selectedChartIds = [];
@@ -163,6 +246,18 @@ export function createAdminController(ctx) {
     state.admin.expandedDetailUserId = null;
     state.admin.userDetailCache = {};
     state.admin.expandedVerifyChartKey = null;
+    state.admin.aiConfigs = [];
+    state.admin.aiPolicy = null;
+    state.admin.aiStats = null;
+    state.admin.aiFormReasoning = 'auto';
+    state.admin.aiFormScope = 'all_users';
+    state.admin.aiFormTargetUserIds = [];
+    state.admin.aiFetchedModels = [];
+    state.admin.aiFetchedModelsFilter = '';
+    state.admin.aiUserPickerSearch = '';
+    state.admin.announcements = [];
+    state.admin.announcementsTotal = 0;
+    state.admin.announcementsActiveCount = 0;
     adminManualDirty = false;
   };
 
@@ -248,7 +343,7 @@ export function createAdminController(ctx) {
       userInviteAutoApprove: document.getElementById('admin-set-user-invite-auto').checked,
       requireEmailOnRegister: document.getElementById('admin-set-require-email').checked,
       requireReasonOnApproval: document.getElementById('admin-set-require-reason').checked,
-      userInviteQuota: Math.max(0, Math.min(100, Number.parseInt(document.getElementById('admin-set-user-invite-quota').value, 10) || 0))
+      userInviteQuota: Math.max(0, Math.min(1000, Number.parseInt(document.getElementById('admin-set-user-invite-quota').value, 10) || 0))
     };
 
     btn.disabled = true;
@@ -367,6 +462,20 @@ export function createAdminController(ctx) {
    */
   const renderAdminInvites = () => {
     document.getElementById('admin-tab-invites-badge').textContent = String(state.admin.invitesActiveCount);
+    const counts = state.admin.invitesStatusCounts || {};
+    const statusSel = document.getElementById('admin-invite-status-filter');
+    if (statusSel && counts.total !== undefined) {
+      const labels = {
+        all: `全部状态 (${counts.total ?? 0})`,
+        active: `生效中 (${counts.active ?? 0})`,
+        exhausted: `已用完 (${counts.exhausted ?? 0})`,
+        expired: `已过期 (${counts.expired ?? 0})`,
+        revoked: `已吊销 (${counts.revoked ?? 0})`
+      };
+      [...statusSel.options].forEach((opt) => {
+        if (labels[opt.value]) opt.textContent = labels[opt.value];
+      });
+    }
     const container = document.getElementById('admin-invites-list');
     const items = state.admin.invites || [];
 
@@ -385,6 +494,22 @@ export function createAdminController(ctx) {
       const expStr = inv.expiresAt ? String(inv.expiresAt).slice(0, 16).replace('T', ' ') : '永久有效';
       const creator = inv.createdByName || inv.creatorUsername || inv.createdBy || '系统';
       const usages = Array.isArray(inv.usages) ? inv.usages : [];
+      const isEditing = state.admin.editingInviteId === inv.id;
+
+      const editFormHtml = isEditing
+        ? `<form class="admin-invite-edit-form" data-edit-invite-id="${escapeHtml(inv.id)}">`
+          + `<div class="admin-edit-grid">`
+          + `<label class="field-group compact-field"><span class="field-label">次数上限（0=不限）</span><input type="number" name="maxUses" class="text-input mono-input" min="0" max="10000" value="${escapeHtml(maxUses)}"></label>`
+          + `<label class="field-group compact-field"><span class="field-label">重设有效期（天，留空不变，0=永久）</span><input type="number" name="expiresInDays" class="text-input mono-input" min="0" max="3650" placeholder="留空不修改"></label>`
+          + `<label class="field-group compact-field"><span class="field-label">限定邮箱（留空不限）</span><input type="email" name="boundEmail" class="text-input mono-input" value="${escapeHtml(inv.boundEmail || '')}" placeholder="user@example.com"></label>`
+          + `<label class="field-group compact-field"><span class="field-label">备注</span><input type="text" name="note" class="text-input" maxlength="200" value="${escapeHtml(inv.note || '')}" placeholder="备注说明"></label>`
+          + `</div>`
+          + `<div class="admin-user-actions">`
+          + `<button type="submit" class="btn-primary-sm btn-xs">保存修改</button>`
+          + `<button type="button" class="btn-ghost btn-xs btn-admin-inv-edit-cancel">取消</button>`
+          + `</div>`
+          + `</form>`
+        : '';
 
       return `<article class="admin-invite-card${eff !== 'active' ? ' is-inactive-invite' : ''}" data-admin-invite-id="${escapeHtml(inv.id)}" data-admin-invite-code="${escapeHtml(inv.code)}">`
         + `<div class="admin-invite-card-head">`
@@ -413,11 +538,13 @@ export function createAdminController(ctx) {
           ? `<div class="admin-invite-usages"><span class="box-hint">受邀注册：</span>${usages.map((u) => `<span class="admin-cohort-chip">@${escapeHtml(u.username)}</span>`).join('')}</div>`
           : '')
         + `<div class="admin-user-actions">`
+        + `<button type="button" class="btn-outline btn-xs btn-admin-inv-edit">${isEditing ? '收起编辑' : '编辑'}</button>`
         + (eff === 'active'
           ? `<button type="button" class="btn-danger-outline btn-xs btn-admin-inv-revoke">吊销</button>`
           : (inv.status === 'revoked' ? `<button type="button" class="btn-outline btn-xs btn-admin-inv-enable">重新启用</button>` : ''))
         + `<button type="button" class="btn-ghost btn-xs btn-admin-inv-delete">删除</button>`
         + `</div>`
+        + editFormHtml
         + `</article>`;
     }).join('');
   };
@@ -437,6 +564,7 @@ export function createAdminController(ctx) {
       state.admin.invites = Array.isArray(res.items) ? res.items : [];
       state.admin.invitesTotal = Number(res.total ?? state.admin.invites.length);
       state.admin.invitesActiveCount = Number(res.activeCount ?? state.admin.invites.filter((i) => (i.effectiveStatus || i.status) === 'active').length);
+      state.admin.invitesStatusCounts = res.statusCounts || {};
       renderAdminInvites();
     } catch (err) {
       showToast(`读取邀请码列表失败：${err.message}`);
@@ -647,15 +775,26 @@ export function createAdminController(ctx) {
   const loadAdminUsers = async () => {
     if (!isCurrentUserAdmin()) return;
     const params = new URLSearchParams();
-    const { search, role, status } = state.admin.userFilter;
+    const { search, role, status, sortBy } = state.admin.userFilter;
+    const pageSize = state.admin.userPageSize || 24;
+    const page = Math.max(1, Number(state.admin.userPage || 1));
     if (search.trim()) params.set('search', search.trim());
     if (role) params.set('role', role);
     if (status) params.set('status', status);
-    const query = params.toString();
-    const res = await apiJson(`/api/admin/users${query ? `?${query}` : ''}`);
-    state.admin.users = Array.isArray(res) ? res : (Array.isArray(res.items) ? res.items : (Array.isArray(res.users) ? res.users : []));
+    if (sortBy) params.set('sortBy', sortBy);
+    params.set('limit', String(pageSize));
+    params.set('offset', String((page - 1) * pageSize));
+    const res = await apiJson(`/api/admin/users?${params.toString()}`);
+    const list = Array.isArray(res) ? res : (Array.isArray(res.items) ? res.items : (Array.isArray(res.users) ? res.users : []));
+    state.admin.users = list;
+    state.admin.usersTotal = Number.isFinite(res.total) ? res.total : list.length;
+    if (page > 1 && list.length === 0 && state.admin.usersTotal > 0) {
+      state.admin.userPage = Math.max(1, Math.ceil(state.admin.usersTotal / pageSize));
+      return loadAdminUsers();
+    }
     renderAdminUsers();
     renderAdminCohortSummary();
+    if (state.admin.aiFormScope === 'selected_users') renderAdminAiTargetPicker();
   };
 
   /**
@@ -716,11 +855,14 @@ export function createAdminController(ctx) {
   const loadAdminAuditLogs = async () => {
     if (!isCurrentUserAdmin()) return;
     const f = state.admin.auditFilter;
+    const pageSize = state.admin.auditPageSize || 50;
+    const page = Math.max(1, Number(state.admin.auditPage || 1));
     const params = new URLSearchParams();
     if (f.action) params.set('action', f.action);
     if (f.status) params.set('status', f.status);
     if (f.search.trim()) params.set('search', f.search.trim());
-    params.set('limit', '100');
+    params.set('limit', String(pageSize));
+    params.set('offset', String((page - 1) * pageSize));
 
     try {
       const res = await apiJson(`/api/admin/audit-logs?${params.toString()}`);
@@ -731,6 +873,34 @@ export function createAdminController(ctx) {
       state.admin.auditLogs = [];
       state.admin.auditTotal = 0;
       renderAdminAuditLogs(err.message);
+    }
+  };
+
+  /**
+   * 导出当前筛选条件下的安全审计日志为 JSON 文件（最多 500 条）。
+   * @returns {Promise<void>}
+   */
+  const handleAdminExportAuditLogs = async () => {
+    if (!isCurrentUserAdmin()) return;
+    const f = state.admin.auditFilter;
+    const params = new URLSearchParams();
+    if (f.action) params.set('action', f.action);
+    if (f.status) params.set('status', f.status);
+    if (f.search.trim()) params.set('search', f.search.trim());
+    params.set('limit', '500');
+    try {
+      const res = await apiJson(`/api/admin/audit-logs?${params.toString()}`);
+      const payload = { exportedAt: new Date().toISOString(), filter: f, total: res.total ?? 0, items: res.items || [] };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `易道卷宗-安全审计日志-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${payload.items.length} 条审计日志 JSON`);
+    } catch (err) {
+      showToast(`导出审计日志失败：${err.message}`);
     }
   };
 
@@ -799,6 +969,17 @@ export function createAdminController(ctx) {
         + `<td class="audit-detail-cell">${escapeHtml(detailSummary)}</td>`
         + `</tr>`;
     }).join('');
+
+    const pagerEl = document.getElementById('admin-audit-pagination');
+    if (pagerEl) {
+      const pageSize = state.admin.auditPageSize || 50;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const curPage = Math.min(totalPages, Math.max(1, Number(state.admin.auditPage || 1)));
+      pagerEl.classList.toggle('is-hidden', totalPages <= 1);
+      pagerEl.innerHTML = `<button type="button" class="btn-outline btn-xs" data-audit-page="${curPage - 1}"${curPage <= 1 ? ' disabled' : ''}>上一页</button>`
+        + `<span class="box-hint">第 ${curPage} / ${totalPages} 页 · 共 ${total} 条</span>`
+        + `<button type="button" class="btn-outline btn-xs" data-audit-page="${curPage + 1}"${curPage >= totalPages ? ' disabled' : ''}>下一页</button>`;
+    }
   };
 
   /**
@@ -853,7 +1034,7 @@ export function createAdminController(ctx) {
   };
 
   /**
-   * 渲染管理后台顶部 4 格 Bento KPI 卡片。
+   * 渲染管理后台顶部 4 格可点击 Bento KPI 卡片与紧凑系统健康快捷运维条。
    * @returns {void}
    */
   const renderAdminOverview = () => {
@@ -869,6 +1050,29 @@ export function createAdminController(ctx) {
     const avgText = ov.averageScore != null ? `均分 ${Number(ov.averageScore).toFixed(1)}★` : '尚无评分';
     const verifyCoverage = totalReadings > 0 ? `${Math.round((verifiedReadings / totalReadings) * 100)}%` : '0%';
     const activeInvites = ov.activeInvitesCount ?? state.admin.invitesActiveCount ?? 0;
+    const activeSessions = ov.activeSessionsCount ?? 0;
+    const regMode = ov.settings?.registrationMode || state.admin.settings?.registrationMode || 'open';
+    const regModeLabel = REGISTRATION_POLICY_META[regMode]?.label || regMode;
+
+    const aiPolicy = ov.aiPolicy || state.admin.aiPolicy || { enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 0 };
+    const managedAi = ov.managedAi || {};
+    const enabledAiCount = managedAi.enabledConfigs ?? state.admin.aiStats?.enabledManagedConfigs ?? 0;
+    const totalAiCount = managedAi.totalConfigs ?? state.admin.aiStats?.totalManagedConfigs ?? state.admin.aiConfigs.length;
+    const coveredUsers = managedAi.coveredUsers ?? state.admin.aiStats?.coveredByManagedUsers ?? 0;
+    const activeUsersForCov = managedAi.activeUsersTotal ?? activeUsers;
+    const covPct = activeUsersForCov > 0 ? Math.round((coveredUsers / activeUsersForCov) * 100) : 0;
+    const aiCallsToday = managedAi.callsToday ?? state.admin.aiStats?.callsToday ?? 0;
+    const aiReady = Boolean(aiPolicy.enabled && enabledAiCount > 0);
+    const aiKpiValue = !aiPolicy.enabled
+      ? '已暂停'
+      : (managedAi.defaultModel || managedAi.defaultConfigName || (enabledAiCount > 0 ? `${enabledAiCount} 通道` : '未配置'));
+    const aiKpiSub = !aiPolicy.enabled
+      ? `总开关已关闭 · 通道 ${totalAiCount} 个`
+      : (enabledAiCount > 0
+        ? `启用 ${enabledAiCount}/${totalAiCount} · 覆盖 ${coveredUsers}/${activeUsersForCov} (${covPct}%) · 今日 ${aiCallsToday} 次`
+        : '点击前往「AI 下发」配置全站免配 AI →');
+
+    const activeAnnCount = ov.activeAnnouncementsCount ?? state.admin.announcementsActiveCount ?? 0;
 
     state.admin.reviewsPendingCount = Number(pendingUsers);
     const revBadge = document.getElementById('admin-tab-reviews-badge');
@@ -878,12 +1082,33 @@ export function createAdminController(ctx) {
     }
     const invBadge = document.getElementById('admin-tab-invites-badge');
     if (invBadge) invBadge.textContent = String(activeInvites);
+    const aiBadge = document.getElementById('admin-tab-ai-badge');
+    if (aiBadge) {
+      aiBadge.textContent = String(enabledAiCount);
+      aiBadge.className = `subtab-badge${aiReady ? '' : ' is-alert-badge'}`;
+    }
+    const annBadge = document.getElementById('admin-tab-announcements-badge');
+    if (annBadge) annBadge.textContent = String(activeAnnCount);
 
     document.getElementById('admin-kpi-grid').innerHTML =
-      `<div class="kpi-card"><div class="kpi-label">注册用户总数</div><div class="kpi-value">${escapeHtml(totalUsers)}</div><div class="kpi-sub">活跃 ${escapeHtml(activeUsers)} · 禁用 ${escapeHtml(disabledUsers)}${rejectedUsers ? ` · 驳回 ${escapeHtml(rejectedUsers)}` : ''}</div></div>`
-      + `<button type="button" class="kpi-card kpi-card-btn${pendingUsers > 0 ? ' is-pending-alert' : ''}" data-admin-kpi-jump="reviews"><div class="kpi-label">待审核申请数</div><div class="kpi-value">${escapeHtml(pendingUsers)}</div><div class="kpi-sub">${pendingUsers > 0 ? '点击前往「用户审核」立即处理 →' : '当前无积压注册申请'}</div></button>`
-      + `<div class="kpi-card"><div class="kpi-label">全站累计卦例</div><div class="kpi-value">${escapeHtml(totalReadings)}</div><div class="kpi-sub">已验 ${escapeHtml(verifiedReadings)} 条 · 验卦率 ${escapeHtml(verifyCoverage)}</div></div>`
-      + `<div class="kpi-card is-accent"><div class="kpi-label">全站综合准确率</div><div class="kpi-value">${escapeHtml(accText)}</div><div class="kpi-sub">${escapeHtml(avgText)} · 有效邀请码 ${escapeHtml(activeInvites)} 枚</div></div>`;
+      `<button type="button" class="kpi-card kpi-card-btn" data-admin-kpi-jump="users"><div class="kpi-label">注册用户与在线</div><div class="kpi-value">${escapeHtml(totalUsers)}</div><div class="kpi-sub">活跃 ${escapeHtml(activeUsers)} · 在线会话 ${escapeHtml(activeSessions)} · 禁用 ${escapeHtml(disabledUsers)}${rejectedUsers ? ` · 驳回 ${escapeHtml(rejectedUsers)}` : ''}</div></button>`
+      + `<button type="button" class="kpi-card kpi-card-btn${pendingUsers > 0 ? ' is-pending-alert' : ''}" data-admin-kpi-jump="reviews"><div class="kpi-label">待审核申请 · ${escapeHtml(regModeLabel)}</div><div class="kpi-value">${escapeHtml(pendingUsers)}</div><div class="kpi-sub">${pendingUsers > 0 ? '点击前往「审核准入」立即处理 →' : `当前准入模式：${escapeHtml(regModeLabel)} · 无积压`}</div></button>`
+      + `<button type="button" class="kpi-card kpi-card-btn${aiReady ? ' is-accent' : ' is-warn-kpi'}" data-admin-kpi-jump="ai"><div class="kpi-label">统一 AI 托管服务</div><div class="kpi-value kpi-value-compact">${escapeHtml(aiKpiValue)}</div><div class="kpi-sub">${escapeHtml(aiKpiSub)}</div></button>`
+      + `<button type="button" class="kpi-card kpi-card-btn" data-admin-kpi-jump="data"><div class="kpi-label">全站卦例与准确率</div><div class="kpi-value">${escapeHtml(totalReadings)} <span class="kpi-value-inline">(${escapeHtml(accText)})</span></div><div class="kpi-sub">已验 ${escapeHtml(verifiedReadings)} (${escapeHtml(verifyCoverage)}) · ${escapeHtml(avgText)} · 邀请 ${escapeHtml(activeInvites)} · 公告 ${escapeHtml(activeAnnCount)}</div></button>`;
+
+    const quickStatusEl = document.getElementById('admin-quick-ops-status');
+    if (quickStatusEl) {
+      const modeText = state.runtimeMode === 'desktop' ? '桌面模式' : (state.runtimeMode === 'local-app' ? '本机服务' : 'Web 服务');
+      const vaultText = ov.vaultActive ? '密钥静态加密库就绪' : '标准密钥加密';
+      const aiPolicyText = !aiPolicy.enabled
+        ? '托管总开关已关'
+        : (aiPolicy.allowUserCustomAi === false ? '强制统一托管' : '托管已开 · 允许自配');
+      quickStatusEl.innerHTML =
+        `<span class="admin-ops-pill"><span class="status-dot is-online" aria-hidden="true"></span>${escapeHtml(modeText)}</span>`
+        + `<span class="admin-ops-pill">${escapeHtml(vaultText)}</span>`
+        + `<span class="admin-ops-pill ${aiReady ? 'is-good' : 'is-warn'}">AI：${escapeHtml(aiPolicyText)}${aiPolicy.dailyLimitPerUser > 0 ? ` · 日限 ${escapeHtml(aiPolicy.dailyLimitPerUser)} 次` : ''}</span>`
+        + `<span class="admin-ops-pill">生效公告 ${escapeHtml(activeAnnCount)} 条</span>`;
+    }
   };
 
   /**
@@ -892,7 +1117,7 @@ export function createAdminController(ctx) {
    */
   const syncAdminUserSelectionUi = () => {
     const selCount = state.admin.selectedUserIds.length;
-    document.getElementById('admin-tab-users-badge').textContent = String(state.admin.users.length);
+    document.getElementById('admin-tab-users-badge').textContent = String(state.admin.usersTotal || state.admin.users.length);
     document.getElementById('admin-selected-users-text').textContent = selCount > 0
       ? `已选 ${selCount} 位用户（可批量启禁/调整角色、稽核数据或定向决策更新）`
       : '已选 0 位用户（勾选用户即可批量治理、筛选数据或定向推送策略）';
@@ -928,6 +1153,7 @@ export function createAdminController(ctx) {
 
     if (!state.admin.users.length) {
       container.innerHTML = '<div class="folio-box empty-stage" style="grid-column:1/-1;margin:0;"><p class="empty-symbol" aria-hidden="true">䷌</p><h3 class="empty-title">暂无匹配用户</h3><p class="empty-desc">调整上方关键词、角色或状态筛选条件，或点击「+ 新建用户账号」创建新成员。</p><button type="button" class="btn-outline btn-xs btn-admin-reset-user-filters">重置筛选条件</button></div>';
+      document.getElementById('admin-users-pagination')?.classList.add('is-hidden');
       return;
     }
 
@@ -936,10 +1162,12 @@ export function createAdminController(ctx) {
       const isAdminUser = u.role === 'admin';
       const isDisabled = u.status === 'disabled';
       const isPending = u.status === 'pending';
+      const isRejected = u.status === 'rejected';
       const stMeta = USER_STATUS_META[u.status] || USER_STATUS_META.active;
       const isSelf = me && me.id === u.id;
       const accStr = u.accuracyRate != null ? `${Math.round(u.accuracyRate * 100)}%` : '—';
       const stratVer = u.activeStrategyVersion ?? 1;
+      const onlineSessions = Number(u.activeSessionsCount ?? 0);
       const initial = (u.displayName || u.username || '易').slice(0, 1).toUpperCase();
       const detailOpen = state.admin.expandedDetailUserId === u.id;
       const detailData = detailOpen ? state.admin.userDetailCache[u.id] : null;
@@ -947,6 +1175,8 @@ export function createAdminController(ctx) {
       const inviteSource = u.inviterName
         ? `由 ${u.inviterName} 邀请`
         : (u.inviteCode ? `邀请码 ${u.inviteCode}` : '自主注册');
+      const aiMode = AI_ACCESS_MODE_META[u.aiAccessMode] || AI_ACCESS_MODE_META.none;
+      const aiLabel = u.aiEffectiveLabel || aiMode.label;
 
       let detailHtml = '';
       if (detailOpen) {
@@ -960,16 +1190,31 @@ export function createAdminController(ctx) {
           detailHtml = `<div class="admin-user-detail-panel">`
             + `<div class="admin-user-detail-grid">`
             + `<div><strong>邀请链：</strong>${inviter ? `上游邀请人 @${escapeHtml(inviter.username)}` : escapeHtml(inviteSource)} · 下游受邀 ${invitedUsers.length} 人 · 创建邀请码 ${userInvites.length} 枚</div>`
-            + (u.bio ? `<div><strong>个人简介：</strong>${escapeHtml(u.bio)}</div>` : '')
             + (u.registerNote ? `<div><strong>注册说明：</strong>${escapeHtml(u.registerNote)}</div>` : '')
-            + (u.reviewNote ? `<div><strong>审核意见：</strong>${escapeHtml(u.reviewNote)}</div>` : '')
             + `</div>`
+            + `<form class="admin-user-edit-form" data-edit-user-id="${escapeHtml(u.id)}">`
+            + `<div class="admin-edit-grid">`
+            + `<label class="field-group compact-field"><span class="field-label">显示昵称</span><input type="text" name="displayName" class="text-input" maxlength="64" required value="${escapeHtml(u.displayName || u.username)}"></label>`
+            + `<label class="field-group compact-field"><span class="field-label">绑定邮箱</span><input type="email" name="email" class="text-input mono-input" maxlength="254" value="${escapeHtml(u.email || '')}" placeholder="留空表示未绑定"></label>`
+            + `<label class="field-group compact-field"><span class="field-label">个人简介</span><input type="text" name="bio" class="text-input" maxlength="500" value="${escapeHtml(u.bio || '')}" placeholder="个人简介"></label>`
+            + `<label class="field-group compact-field"><span class="field-label">审核/治理备注</span><input type="text" name="reviewNote" class="text-input" maxlength="500" value="${escapeHtml(u.reviewNote || '')}" placeholder="审核或管理备注"></label>`
+            + `</div>`
+            + `<div class="admin-user-actions">`
+            + `<button type="submit" class="btn-primary-sm btn-xs">保存用户资料</button>`
+            + `</div>`
+            + `</form>`
             + `<div class="admin-detail-sessions-box">`
             + `<div class="admin-detail-subhead"><span>活跃设备会话（${sessions.length} 台）</span>`
             + `<button type="button" class="btn-danger-outline btn-xs btn-admin-user-kick-sessions"${!sessions.length ? ' disabled' : ''}>强踢全部会话</button></div>`
             + (sessions.length
               ? `<div class="admin-detail-sessions-list">${sessions.map((s) => (
-                `<div class="admin-detail-session-row"><span>${escapeHtml(s.deviceLabel || '终端设备')}</span><span class="mono-text">${escapeHtml(s.ip || '本地')} · ${escapeHtml(String(s.lastSeenAt || s.createdAt || '').slice(0, 16).replace('T', ' '))}</span></div>`
+                `<div class="admin-detail-session-row">`
+                + `<span title="${escapeHtml(s.userAgent || s.deviceLabel || '')}">${escapeHtml(s.deviceLabel || '终端设备')}</span>`
+                + `<div class="admin-detail-session-right">`
+                + `<span class="mono-text">${escapeHtml(s.ip || '本地')} · ${escapeHtml(String(s.lastSeenAt || s.createdAt || '').slice(0, 16).replace('T', ' '))}</span>`
+                + `<button type="button" class="btn-ghost btn-xs btn-admin-user-kick-one-session" data-session-id="${escapeHtml(s.id)}">下线</button>`
+                + `</div>`
+                + `</div>`
               )).join('')}</div>`
               : '<div class="box-hint">当前无活跃登录会话</div>')
             + `</div>`
@@ -981,6 +1226,15 @@ export function createAdminController(ctx) {
         }
       }
 
+      const statusActionsHtml = isPending
+        ? `<button type="button" class="btn-primary-sm btn-xs btn-admin-user-approve">通过</button>`
+          + `<button type="button" class="btn-danger-outline btn-xs btn-admin-user-reject">驳回</button>`
+        : isRejected
+          ? `<button type="button" class="btn-primary-sm btn-xs btn-admin-user-approve">重新通过</button>`
+            + `<button type="button" class="btn-outline btn-xs btn-admin-user-status"${isSelf ? ' disabled title="不可禁用自身"' : ''}>禁用账号</button>`
+          : `<button type="button" class="btn-outline btn-xs btn-admin-user-role"${isSelf ? ' disabled title="不可降权自身"' : ''}>${isAdminUser ? '降为普通' : '升为管理员'}</button>`
+            + `<button type="button" class="btn-outline btn-xs btn-admin-user-status"${isSelf ? ' disabled title="不可禁用自身"' : ''}>${isDisabled ? '启用账号' : '禁用账号'}</button>`;
+
       return `<article class="admin-user-card${isSel ? ' is-selected' : ''}${isDisabled ? ' is-disabled-card' : ''}${detailOpen ? ' is-expanded' : ''}" data-admin-user-id="${escapeHtml(u.id)}">`
         + `<div class="admin-user-card-head">`
         + `<label class="admin-user-check-label">`
@@ -991,6 +1245,8 @@ export function createAdminController(ctx) {
         + `<span class="admin-user-display">${escapeHtml(u.displayName || u.username)}</span>`
         + `<span class="admin-role-badge${isAdminUser ? '' : ' is-user'}">${isAdminUser ? '管理员' : '普通用户'}</span>`
         + `<span class="admin-status-badge ${stMeta.cls}">${stMeta.label}</span>`
+        + (onlineSessions > 0 ? `<span class="rule-tag tone-good">在线 ${onlineSessions}</span>` : '')
+        + `<span class="rule-tag ${aiMode.cls}" title="当前 AI 接入方式">${escapeHtml(aiLabel)}</span>`
         + (isSelf ? '<span class="cat-pill">当前登录</span>' : '')
         + `</div>`
         + `<div class="admin-user-sub">@${escapeHtml(u.username)}${u.email ? ` · ${escapeHtml(u.email)}` : ''}</div>`
@@ -1007,17 +1263,25 @@ export function createAdminController(ctx) {
         + `<div class="admin-user-actions">`
         + `<button type="button" class="btn-outline btn-xs btn-admin-user-detail">${detailOpen ? '收起详情' : '详情与治理'}</button>`
         + `<button type="button" class="btn-outline btn-xs btn-admin-user-data">查看卦录</button>`
-        + (isPending
-          ? `<button type="button" class="btn-primary-sm btn-xs btn-admin-user-approve">通过</button>`
-            + `<button type="button" class="btn-danger-outline btn-xs btn-admin-user-reject">驳回</button>`
-          : `<button type="button" class="btn-outline btn-xs btn-admin-user-role"${isSelf ? ' disabled title="不可降权自身"' : ''}>${isAdminUser ? '降为普通' : '升为管理员'}</button>`
-            + `<button type="button" class="btn-outline btn-xs btn-admin-user-status"${isSelf ? ' disabled title="不可禁用自身"' : ''}>${isDisabled ? '启用账号' : '禁用账号'}</button>`)
+        + statusActionsHtml
         + `<button type="button" class="btn-outline btn-xs btn-admin-user-reset-pwd">重置密码</button>`
         + (!isSelf ? `<button type="button" class="btn-ghost btn-xs btn-admin-user-delete">删除</button>` : '')
         + `</div>`
         + detailHtml
         + `</article>`;
     }).join('');
+
+    const pagerEl = document.getElementById('admin-users-pagination');
+    if (pagerEl) {
+      const pageSize = state.admin.userPageSize || 24;
+      const total = state.admin.usersTotal || state.admin.users.length;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const curPage = Math.min(totalPages, Math.max(1, Number(state.admin.userPage || 1)));
+      pagerEl.classList.toggle('is-hidden', totalPages <= 1);
+      pagerEl.innerHTML = `<button type="button" class="btn-outline btn-xs" data-user-page="${curPage - 1}"${curPage <= 1 ? ' disabled' : ''}>上一页</button>`
+        + `<span class="box-hint">第 ${curPage} / ${totalPages} 页 · 共 ${total} 位用户</span>`
+        + `<button type="button" class="btn-outline btn-xs" data-user-page="${curPage + 1}"${curPage >= totalPages ? ' disabled' : ''}>下一页</button>`;
+    }
   };
 
   /**
@@ -1477,13 +1741,728 @@ export function createAdminController(ctx) {
   };
 
   /**
-   * 切换管理后台六大功能子页签。
-   * @param {'users'|'reviews'|'invites'|'data'|'decision'|'audit'} tabId - 目标子页签标识。
+   * 渲染「AI 下发」表单中的服务商一键预设、上下文窗口与思考深度芯片，并同步选中态。
+   * @returns {void}
+   */
+  const syncAdminAiFormControls = () => {
+    const presets = (state.meta.providerPresets || FALLBACK_PROVIDER_PRESETS)
+      .filter((p) => (p.id || p.provider) !== 'local-rule');
+    const aiPresets = state.meta.aiPresets || DEFAULT_AI_PRESETS;
+    const ctxList = aiPresets.contextWindows || DEFAULT_AI_PRESETS.contextWindows;
+    const reasonList = aiPresets.reasoningEfforts || DEFAULT_AI_PRESETS.reasoningEfforts;
+
+    const presetBar = document.getElementById('admin-ai-preset-bar');
+    if (presetBar && !presetBar.childElementCount) {
+      presetBar.innerHTML = presets.map((p) => (
+        `<button type="button" class="preset-chip" data-admin-ai-preset="${escapeHtml(p.id || p.provider)}">${escapeHtml(p.label || p.name || p.id)}</button>`
+      )).join('');
+    }
+    const ctxBar = document.getElementById('admin-ai-ctx-presets');
+    if (ctxBar && !ctxBar.childElementCount) {
+      ctxBar.innerHTML = ctxList.map((item) => (
+        `<button type="button" class="param-chip" data-admin-ai-ctx="${item.tokens}" title="${escapeHtml(item.note || '')}">${escapeHtml(item.label)}</button>`
+      )).join('');
+    }
+    const reasonBar = document.getElementById('admin-ai-reasoning-presets');
+    if (reasonBar && !reasonBar.childElementCount) {
+      reasonBar.innerHTML = reasonList.map((item) => (
+        `<button type="button" class="param-chip is-text-chip" data-admin-ai-reasoning="${escapeHtml(item.id)}" title="${escapeHtml(item.note || '')}">${escapeHtml(item.label)}</button>`
+      )).join('');
+    }
+
+    const ctxVal = Number.parseInt(document.getElementById('admin-ai-cfg-context-window').value, 10) || 1048576;
+    const reasoning = state.admin.aiFormReasoning || 'auto';
+    const providerVal = document.getElementById('admin-ai-cfg-provider').value;
+    const modelVal = document.getElementById('admin-ai-cfg-model').value.trim();
+
+    document.getElementById('admin-ai-ctx-badge').textContent = formatTokenShort(ctxVal);
+    document.querySelectorAll('#admin-ai-ctx-presets [data-admin-ai-ctx]').forEach((btn) => {
+      btn.classList.toggle('is-active', Number(btn.dataset.adminAiCtx) === ctxVal);
+    });
+
+    const reasonObj = reasonList.find((r) => r.id === reasoning);
+    document.getElementById('admin-ai-reasoning-badge').textContent = reasonObj ? reasonObj.label : (REASONING_LABELS[reasoning] || 'auto');
+    document.getElementById('admin-ai-reasoning-note').textContent = reasonObj?.note || '遵循模型默认推理策略；不兼容该字段的上游接口将自动优雅降级。';
+    document.querySelectorAll('#admin-ai-reasoning-presets [data-admin-ai-reasoning]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.adminAiReasoning === reasoning);
+    });
+    document.querySelectorAll('#admin-ai-preset-bar [data-admin-ai-preset]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.adminAiPreset === providerVal);
+    });
+
+    const preset = presets.find((p) => (p.id || p.provider) === providerVal);
+    const recModels = Array.isArray(preset?.recommendedModels) ? preset.recommendedModels : [];
+    const recEl = document.getElementById('admin-ai-recommended-models');
+    const recKey = `${providerVal}|${recModels.join(',')}`;
+    if (recEl.dataset.recKey !== recKey) {
+      recEl.dataset.recKey = recKey;
+      recEl.innerHTML = recModels.length
+        ? `<span class="scenario-prefix">推荐模型：</span>`
+          + recModels.map((m) => (
+            `<button type="button" class="model-chip${m === modelVal ? ' is-active' : ''}" data-admin-ai-pick-model="${escapeHtml(m)}">${escapeHtml(m)}</button>`
+          )).join('')
+        : '';
+    } else {
+      recEl.querySelectorAll('[data-admin-ai-pick-model]').forEach((btn) => {
+        btn.classList.toggle('is-active', btn.dataset.adminAiPickModel === modelVal);
+      });
+    }
+    document.querySelectorAll('#admin-ai-fetched-models-list [data-admin-ai-pick-model]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.adminAiPickModel === modelVal);
+    });
+  };
+
+  /**
+   * 渲染「AI 下发」表单已拉取的在线模型筛选列表。
+   * @returns {void}
+   */
+  const renderAdminAiFetchedModels = () => {
+    const panel = document.getElementById('admin-ai-fetched-models-panel');
+    const list = state.admin.aiFetchedModels || [];
+    if (!list.length) {
+      panel.classList.add('is-hidden');
+      return;
+    }
+    panel.classList.remove('is-hidden');
+    const q = (state.admin.aiFetchedModelsFilter || '').trim().toLowerCase();
+    const filtered = q ? list.filter((m) => m.toLowerCase().includes(q)) : list;
+    const curModel = document.getElementById('admin-ai-cfg-model').value.trim();
+    document.getElementById('admin-ai-fetched-models-count').textContent = `${filtered.length} / ${list.length} 个`;
+    document.getElementById('admin-ai-fetched-models-list').innerHTML = filtered.length
+      ? filtered.map((m) => (
+        `<button type="button" class="model-chip${m === curModel ? ' is-active' : ''}" data-admin-ai-pick-model="${escapeHtml(m)}">${escapeHtml(m)}</button>`
+      )).join('')
+      : '<span class="box-hint">无匹配模型名称</span>';
+  };
+
+  /**
+   * 渲染托管 AI 定向下发的目标用户芯片与可检索勾选清单。
+   * @returns {void}
+   */
+  const renderAdminAiTargetPicker = () => {
+    const targetIds = state.admin.aiFormTargetUserIds || [];
+    const targetSet = new Set(targetIds);
+    const userMap = new Map(state.admin.users.map((u) => [u.id, u]));
+
+    document.getElementById('admin-ai-target-users-count').textContent = `已选 ${targetIds.length} 人`;
+    const chipsEl = document.getElementById('admin-ai-target-users-chips');
+    chipsEl.innerHTML = targetIds.length
+      ? targetIds.map((uid) => {
+        const u = userMap.get(uid);
+        const label = u ? `${u.displayName || u.username} (@${u.username})` : uid;
+        return `<span class="admin-cohort-chip">${escapeHtml(label)}<button type="button" class="admin-chip-remove" data-admin-ai-rm-user="${escapeHtml(uid)}" aria-label="移除定向用户 ${escapeHtml(label)}">×</button></span>`;
+      }).join('')
+      : '<span class="box-hint">尚未选择定向用户，请从下方勾选或点击「带入用户页已选」。</span>';
+
+    const q = (state.admin.aiUserPickerSearch || '').trim().toLowerCase();
+    const candidates = state.admin.users.filter((u) => {
+      if (!q) return true;
+      return `${u.username || ''} ${u.displayName || ''} ${u.email || ''}`.toLowerCase().includes(q);
+    });
+    const listEl = document.getElementById('admin-ai-target-users-list');
+    if (!candidates.length) {
+      listEl.innerHTML = '<div class="box-hint">暂无匹配用户</div>';
+      return;
+    }
+    listEl.innerHTML = candidates.map((u) => {
+      const checked = targetSet.has(u.id);
+      return `<label class="admin-ai-user-option${checked ? ' is-picked' : ''}">`
+        + `<input type="checkbox" class="admin-checkbox admin-ai-target-checkbox" value="${escapeHtml(u.id)}"${checked ? ' checked' : ''}>`
+        + `<span class="admin-ai-user-opt-name">${escapeHtml(u.displayName || u.username)}</span>`
+        + `<span class="admin-ai-user-opt-sub">@${escapeHtml(u.username)}</span>`
+        + `<span class="admin-role-badge${u.role === 'admin' ? '' : ' is-user'}">${u.role === 'admin' ? '管' : '用户'}</span>`
+        + `</label>`;
+    }).join('');
+  };
+
+  /**
+   * 切换托管 AI 表单的下发范围（全员共享 / 定向用户 / 仅管理员）。
+   * @param {'all_users'|'selected_users'|'admins_only'} scope - 目标下发范围。
+   * @returns {void}
+   */
+  const setAdminAiScope = (scope) => {
+    const nextScope = ADMIN_AI_SCOPE_META[scope] ? scope : 'all_users';
+    state.admin.aiFormScope = nextScope;
+    document.querySelectorAll('[data-admin-ai-scope]').forEach((btn) => {
+      const active = btn.dataset.adminAiScope === nextScope;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-checked', String(active));
+    });
+    document.getElementById('admin-ai-scope-desc').textContent = ADMIN_AI_SCOPE_META[nextScope].desc;
+    const pickerWrap = document.getElementById('admin-ai-target-users-wrap');
+    pickerWrap.classList.toggle('is-hidden', nextScope !== 'selected_users');
+    if (nextScope === 'selected_users') renderAdminAiTargetPicker();
+  };
+
+  /**
+   * 根据服务商预设一键填充管理员托管 AI 表单。
+   * @param {string} presetId - 服务商预设 ID。
+   * @returns {void}
+   */
+  const applyAdminAiPreset = (presetId) => {
+    const presets = state.meta.providerPresets || FALLBACK_PROVIDER_PRESETS;
+    const preset = presets.find((p) => (p.id || p.provider) === presetId);
+    if (!preset) return;
+    const label = preset.label || preset.name || presetId;
+    document.getElementById('admin-ai-cfg-id').value = '';
+    document.getElementById('admin-ai-form-heading').textContent = `新增托管 AI 通道 · ${label}`;
+    document.getElementById('admin-ai-cfg-name').value = `${label} 统一托管`;
+    document.getElementById('admin-ai-cfg-provider').value = preset.provider || preset.id;
+    document.getElementById('admin-ai-cfg-baseurl').value = preset.baseUrl || '';
+    document.getElementById('admin-ai-cfg-model').value = preset.defaultModel || preset.model || '';
+    document.getElementById('admin-ai-cfg-context-window').value = String(preset.defaultContextWindow ?? 1048576);
+    state.admin.aiFormReasoning = preset.defaultReasoningEffort || 'auto';
+    const keyInput = document.getElementById('admin-ai-cfg-apikey');
+    keyInput.value = '';
+    keyInput.placeholder = preset.id === 'ollama' ? '本地 Ollama 可留空' : '请输入服务端托管 API Key';
+    document.getElementById('admin-ai-cfg-enabled').checked = true;
+    document.getElementById('admin-ai-cfg-active').checked = true;
+    document.getElementById('admin-ai-test-result').classList.add('is-hidden');
+    state.admin.aiFetchedModels = [];
+    state.admin.aiFetchedModelsFilter = '';
+    document.getElementById('admin-ai-fetched-models-filter').value = '';
+    renderAdminAiFetchedModels();
+    syncAdminAiFormControls();
+  };
+
+  /**
+   * 重置管理员托管 AI 配置表单为新建状态。
+   * @returns {void}
+   */
+  const resetAdminAiForm = () => {
+    document.getElementById('admin-ai-config-form').reset();
+    document.getElementById('admin-ai-cfg-id').value = '';
+    document.getElementById('admin-ai-form-heading').textContent = '新增托管 AI 通道';
+    document.getElementById('admin-ai-cfg-context-window').value = '1048576';
+    document.getElementById('admin-ai-cfg-apikey').placeholder = 'sk-...';
+    document.getElementById('admin-ai-cfg-enabled').checked = true;
+    document.getElementById('admin-ai-cfg-active').checked = true;
+    document.getElementById('admin-ai-test-result').classList.add('is-hidden');
+    state.admin.aiFormReasoning = 'auto';
+    state.admin.aiFormTargetUserIds = [];
+    state.admin.aiFetchedModels = [];
+    state.admin.aiFetchedModelsFilter = '';
+    document.getElementById('admin-ai-fetched-models-filter').value = '';
+    setAdminAiScope('all_users');
+    renderAdminAiFetchedModels();
+    syncAdminAiFormControls();
+  };
+
+  /**
+   * 将指定托管 AI 配置回填至管理表单以便编辑（密钥栏保持空白并提示掩码）。
+   * @param {object} cfg - 托管 AI 配置记录。
+   * @returns {void}
+   */
+  const populateAdminAiForm = (cfg) => {
+    document.getElementById('admin-ai-cfg-id').value = String(cfg.id);
+    document.getElementById('admin-ai-form-heading').textContent = `编辑托管通道 · ${cfg.name}`;
+    document.getElementById('admin-ai-cfg-name').value = cfg.name || '';
+    document.getElementById('admin-ai-cfg-provider').value = cfg.provider || 'custom';
+    document.getElementById('admin-ai-cfg-baseurl').value = cfg.baseUrl || '';
+    const keyInput = document.getElementById('admin-ai-cfg-apikey');
+    keyInput.value = '';
+    keyInput.placeholder = cfg.apiKey
+      ? `已加密存库：${cfg.apiKey}（留空则保留原密文）`
+      : (cfg.hasApiKey ? '已加密存库（留空则保留原密文）' : '未配置密钥');
+    document.getElementById('admin-ai-cfg-model').value = cfg.model || '';
+    document.getElementById('admin-ai-cfg-context-window').value = String(cfg.contextWindow ?? 1048576);
+    document.getElementById('admin-ai-cfg-desc').value = cfg.description || '';
+    document.getElementById('admin-ai-cfg-enabled').checked = cfg.enabled !== false;
+    document.getElementById('admin-ai-cfg-active').checked = Boolean(cfg.isActive);
+    document.getElementById('admin-ai-test-result').classList.add('is-hidden');
+    state.admin.aiFormReasoning = cfg.reasoningEffort || 'auto';
+    state.admin.aiFormTargetUserIds = Array.isArray(cfg.targetUserIds) ? [...cfg.targetUserIds] : [];
+    state.admin.aiFetchedModels = [];
+    state.admin.aiFetchedModelsFilter = '';
+    document.getElementById('admin-ai-fetched-models-filter').value = '';
+    setAdminAiScope(cfg.distributionScope || 'all_users');
+    renderAdminAiFetchedModels();
+    syncAdminAiFormControls();
+    document.getElementById('admin-ai-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+
+  /**
+   * 将 `state.admin.aiPolicy` 同步至托管策略与配额控件。
+   * @returns {void}
+   */
+  const renderAdminAiPolicy = () => {
+    const p = state.admin.aiPolicy;
+    if (!p) return;
+    document.getElementById('admin-ai-policy-enabled').checked = Boolean(p.enabled);
+    document.getElementById('admin-ai-policy-allow-custom').checked = p.allowUserCustomAi !== false;
+    document.getElementById('admin-ai-policy-daily-limit').value = String(p.dailyLimitPerUser ?? 0);
+  };
+
+  /**
+   * 渲染「AI 下发」覆盖率进度条与 4 格统计指标。
+   * @returns {void}
+   */
+  const renderAdminAiStats = () => {
+    const st = state.admin.aiStats || {};
+    const totalActive = Number(st.activeUsersTotal ?? 0);
+    const covered = Number(st.coveredByManagedUsers ?? 0);
+    const personal = Number(st.usingPersonalAiUsers ?? 0);
+    const uncovered = Number(st.uncoveredUsers ?? Math.max(0, totalActive - covered - personal));
+    const covPct = totalActive > 0 ? Math.min(100, Math.round((covered / totalActive) * 100)) : 0;
+    const errRate = st.errorRate7d != null ? `${Math.round(Number(st.errorRate7d) * 100)}%` : '0%';
+    const avgMs = st.avgLatencyMs7d != null && st.avgLatencyMs7d > 0 ? `${Math.round(Number(st.avgLatencyMs7d))} ms` : '—';
+
+    document.getElementById('admin-ai-coverage-pct').textContent = `托管覆盖 ${covPct}%`;
+    document.getElementById('admin-ai-coverage-text').textContent = `托管覆盖活跃用户 ${covered} / ${totalActive} 位`;
+    document.getElementById('admin-ai-coverage-sub').textContent = `自配 ${personal} 位 · 未覆盖 ${uncovered} 位`;
+    document.getElementById('admin-ai-coverage-fill').style.width = `${covPct}%`;
+
+    document.getElementById('admin-ai-stats-grid').innerHTML =
+      `<div class="admin-ai-stat-cell"><span class="admin-metric-k">启用 / 健康通道</span><span class="admin-metric-v">${escapeHtml(st.enabledManagedConfigs ?? 0)} / ${escapeHtml(st.healthyManagedConfigs ?? 0)}</span></div>`
+      + `<div class="admin-ai-stat-cell"><span class="admin-metric-k">今日 / 7日调用</span><span class="admin-metric-v">${escapeHtml(st.callsToday ?? 0)} / ${escapeHtml(st.calls7d ?? 0)}</span></div>`
+      + `<div class="admin-ai-stat-cell"><span class="admin-metric-k">今日活跃调用人</span><span class="admin-metric-v">${escapeHtml(st.activeUsersToday ?? 0)} 位</span></div>`
+      + `<div class="admin-ai-stat-cell"><span class="admin-metric-k">7日均耗时 / 错误率</span><span class="admin-metric-v">${escapeHtml(avgMs)} · ${escapeHtml(errRate)}</span></div>`;
+  };
+
+  /**
+   * 渲染管理员托管 AI 通道列表卡片。
+   * @returns {void}
+   */
+  const renderAdminAiConfigs = () => {
+    const items = state.admin.aiConfigs || [];
+    const enabledCount = items.filter((c) => c.enabled !== false).length;
+    document.getElementById('admin-tab-ai-badge').textContent = String(enabledCount);
+    document.getElementById('admin-ai-list-summary').textContent = `共 ${items.length} 条通道（已启用 ${enabledCount} 条）`;
+    const listEl = document.getElementById('admin-ai-configs-list');
+
+    if (!items.length) {
+      listEl.innerHTML = '<div class="folio-box empty-stage" style="grid-column:1/-1;margin:0;"><p class="empty-symbol" aria-hidden="true">䷝</p><h3 class="empty-title">尚未配置统一托管 AI 通道</h3><p class="empty-desc">在上方选择服务商预设并填入 API Key，保存后普通用户即可免配置直接使用 AI 解卦。</p></div>';
+      return;
+    }
+
+    listEl.innerHTML = items.map((cfg) => {
+      const enabled = cfg.enabled !== false;
+      const scopeMeta = ADMIN_AI_SCOPE_META[cfg.distributionScope] || ADMIN_AI_SCOPE_META.all_users;
+      const targetUsers = Array.isArray(cfg.targetUsers) ? cfg.targetUsers : [];
+      const targetIds = Array.isArray(cfg.targetUserIds) ? cfg.targetUserIds : [];
+      const scopeLabel = cfg.distributionScope === 'selected_users'
+        ? `${scopeMeta.label} (${targetUsers.length || targetIds.length} 人)`
+        : scopeMeta.label;
+      const ctxShort = formatTokenShort(cfg.contextWindow ?? 1048576);
+      const reasonLbl = REASONING_LABELS[cfg.reasoningEffort || 'auto'] || 'auto';
+
+      let healthBadge = '<span class="rule-tag">尚未探测</span>';
+      if (cfg.lastTestedAt) {
+        const testedTime = String(cfg.lastTestedAt).slice(5, 16).replace('T', ' ');
+        if (cfg.lastTestOk === true || cfg.lastTestOk === 1) {
+          healthBadge = `<span class="rule-tag tone-good" title="最近探测：${escapeHtml(testedTime)}">连通正常 · ${escapeHtml(cfg.lastTestLatencyMs ?? 0)} ms</span>`;
+        } else {
+          healthBadge = `<span class="rule-tag tone-danger" title="${escapeHtml(cfg.lastTestError || '连通异常')}">探测失败 (${escapeHtml(testedTime)})</span>`;
+        }
+      }
+
+      return `<article class="admin-ai-card${cfg.isActive && enabled ? ' is-default-channel' : ''}${!enabled ? ' is-disabled-card' : ''}" data-admin-ai-id="${escapeHtml(cfg.id)}">`
+        + `<div class="admin-ai-card-head">`
+        + `<div class="admin-ai-card-title-row">`
+        + `<strong class="admin-ai-card-name">${escapeHtml(cfg.name)}</strong>`
+        + (cfg.isActive ? '<span class="verify-status-pill is-accurate">默认通道</span>' : '')
+        + `<span class="admin-status-badge ${enabled ? 'is-active' : 'is-disabled'}">${enabled ? '已启用' : '已停用'}</span>`
+        + `<span class="rule-tag ${scopeMeta.tone}">${escapeHtml(scopeLabel)}</span>`
+        + (cfg.encryptedAtRest ? '<span class="rule-tag tone-info">密文存库</span>' : '')
+        + `</div>`
+        + `<div class="admin-ai-card-health">${healthBadge}</div>`
+        + `</div>`
+        + `<div class="admin-ai-card-meta">`
+        + `<span><strong>服务商：</strong>${escapeHtml(cfg.provider)}</span>`
+        + `<span><strong>模型：</strong><code>${escapeHtml(cfg.model)}</code></span>`
+        + `<span><strong>窗口 / 思考：</strong>${escapeHtml(ctxShort)} · ${escapeHtml(reasonLbl)}</span>`
+        + `<span><strong>调用：</strong>今日 ${escapeHtml(cfg.usageToday ?? 0)} 次 · 7日 ${escapeHtml(cfg.usage7d ?? 0)} 次</span>`
+        + `</div>`
+        + `<div class="admin-ai-card-secret-line">`
+        + `<span>基址：<code>${escapeHtml(cfg.baseUrl || '（默认/本地）')}</code></span>`
+        + `<span>密钥：<code>${escapeHtml(cfg.apiKey || (cfg.hasApiKey ? '已加密存库' : '未配置'))}</code></span>`
+        + `</div>`
+        + (cfg.description ? `<p class="admin-ai-card-desc">${escapeHtml(cfg.description)}</p>` : '')
+        + (cfg.lastTestError && !cfg.lastTestOk ? `<div class="admin-ai-card-err">最近错误：${escapeHtml(cfg.lastTestError)}</div>` : '')
+        + (cfg.distributionScope === 'selected_users' && targetUsers.length
+          ? `<div class="admin-invite-usages"><span class="box-hint">定向目标：</span>${targetUsers.map((u) => `<span class="admin-cohort-chip">${escapeHtml(u.displayName || u.username)} (@${escapeHtml(u.username)})</span>`).join('')}</div>`
+          : '')
+        + `<div class="admin-user-actions">`
+        + `<button type="button" class="btn-outline btn-xs btn-admin-ai-test-one">测试连通</button>`
+        + (!cfg.isActive ? `<button type="button" class="btn-primary-sm btn-xs btn-admin-ai-activate">设为默认</button>` : '')
+        + `<button type="button" class="btn-outline btn-xs btn-admin-ai-toggle">${enabled ? '停用' : '启用'}</button>`
+        + `<button type="button" class="btn-outline btn-xs btn-admin-ai-edit">编辑</button>`
+        + `<button type="button" class="btn-ghost btn-xs btn-admin-ai-delete">删除</button>`
+        + `</div>`
+        + `</article>`;
+    }).join('');
+  };
+
+  /**
+   * 拉取托管 AI 通道列表、策略配额与统计指标（对接 `GET /api/admin/ai/configs`）。
+   * @returns {Promise<void>}
+   */
+  const loadAdminAiConfigs = async () => {
+    if (!isCurrentUserAdmin()) return;
+    try {
+      const res = await apiJson('/api/admin/ai/configs');
+      state.admin.aiConfigs = Array.isArray(res.items) ? res.items : (Array.isArray(res.configs) ? res.configs : []);
+      if (res.policy) state.admin.aiPolicy = res.policy;
+      if (res.stats) state.admin.aiStats = res.stats;
+      syncAdminAiFormControls();
+      renderAdminAiPolicy();
+      renderAdminAiStats();
+      renderAdminAiConfigs();
+      if (state.admin.aiFormScope === 'selected_users') renderAdminAiTargetPicker();
+    } catch (err) {
+      showToast(`读取托管 AI 列表失败：${err.message}`);
+    }
+  };
+
+  /**
+   * 保存托管 AI 分发策略与配额（对接 `PUT /api/admin/ai/policy`）。
+   * @returns {Promise<void>}
+   */
+  const handleAdminSaveAiPolicy = async () => {
+    const btn = document.getElementById('btn-admin-save-ai-policy');
+    const msgEl = document.getElementById('admin-ai-policy-msg');
+    const limitVal = Math.max(0, Math.min(10000, Number.parseInt(document.getElementById('admin-ai-policy-daily-limit').value, 10) || 0));
+    const payload = {
+      enabled: document.getElementById('admin-ai-policy-enabled').checked,
+      allowUserCustomAi: document.getElementById('admin-ai-policy-allow-custom').checked,
+      dailyLimitPerUser: limitVal
+    };
+    btn.disabled = true;
+    btn.textContent = '保存中…';
+    try {
+      const res = await apiJson('/api/admin/ai/policy', payload, 'PUT');
+      state.admin.aiPolicy = res.policy || payload;
+      if (res.stats) state.admin.aiStats = res.stats;
+      renderAdminAiPolicy();
+      renderAdminAiStats();
+      msgEl.textContent = '托管策略已生效';
+      showToast('统一 AI 托管策略已更新');
+      await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminAuditLogs(), loadAiConfigs().catch(() => {})]);
+    } catch (err) {
+      msgEl.textContent = `保存失败：${err.message}`;
+      showToast(`保存托管策略失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '保存策略';
+    }
+  };
+
+  /**
+   * 提交新增或编辑托管 AI 通道配置（对接 `POST /api/admin/ai/configs`）。
+   * @param {Event} evt - 表单提交事件。
+   * @returns {Promise<void>}
+   */
+  const handleAdminAiSubmit = async (evt) => {
+    evt.preventDefault();
+    const scope = state.admin.aiFormScope || 'all_users';
+    const targetUserIds = scope === 'selected_users' ? [...state.admin.aiFormTargetUserIds] : [];
+    if (scope === 'selected_users' && !targetUserIds.length) {
+      showToast('定向下发必须至少选择 1 位目标用户');
+      return;
+    }
+    const idVal = document.getElementById('admin-ai-cfg-id').value;
+    const ctxVal = Number.parseInt(document.getElementById('admin-ai-cfg-context-window').value, 10);
+    const payload = {
+      id: idVal ? Number(idVal) : undefined,
+      name: document.getElementById('admin-ai-cfg-name').value.trim(),
+      provider: document.getElementById('admin-ai-cfg-provider').value,
+      baseUrl: document.getElementById('admin-ai-cfg-baseurl').value.trim(),
+      apiKey: document.getElementById('admin-ai-cfg-apikey').value.trim() || undefined,
+      model: document.getElementById('admin-ai-cfg-model').value.trim(),
+      contextWindow: Number.isFinite(ctxVal) && ctxVal >= 4096 ? ctxVal : 1048576,
+      reasoningEffort: state.admin.aiFormReasoning || 'auto',
+      distributionScope: scope,
+      targetUserIds,
+      description: document.getElementById('admin-ai-cfg-desc').value.trim(),
+      enabled: document.getElementById('admin-ai-cfg-enabled').checked,
+      isActive: document.getElementById('admin-ai-cfg-active').checked
+    };
+
+    const btn = document.getElementById('btn-admin-ai-save');
+    btn.disabled = true;
+    btn.textContent = '保存下发中…';
+    try {
+      const res = await apiJson('/api/admin/ai/configs', payload);
+      if (Array.isArray(res.items)) state.admin.aiConfigs = res.items;
+      if (res.policy) state.admin.aiPolicy = res.policy;
+      if (res.stats) state.admin.aiStats = res.stats;
+      if (res.config?.id) populateAdminAiForm(res.config);
+      renderAdminAiPolicy();
+      renderAdminAiStats();
+      renderAdminAiConfigs();
+      showToast(`托管 AI 通道「${payload.name}」已保存并生效`);
+      await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminAuditLogs(), loadAiConfigs().catch(() => {})]);
+    } catch (err) {
+      showToast(`保存托管 AI 通道失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '保存并下发通道';
+    }
+  };
+
+  /**
+   * 探测管理表单草稿的托管 AI 连通性（对接 `POST /api/admin/ai/test`）。
+   * @returns {Promise<void>}
+   */
+  const handleAdminAiTestDraft = async () => {
+    const btn = document.getElementById('btn-admin-ai-test-draft');
+    const resultEl = document.getElementById('admin-ai-test-result');
+    resultEl.className = 'ai-test-result';
+    resultEl.textContent = '正在探测托管通道连通性…';
+    const idVal = document.getElementById('admin-ai-cfg-id').value;
+    const ctxVal = Number.parseInt(document.getElementById('admin-ai-cfg-context-window').value, 10);
+    const payload = {
+      id: idVal ? Number(idVal) : undefined,
+      name: document.getElementById('admin-ai-cfg-name').value.trim() || undefined,
+      provider: document.getElementById('admin-ai-cfg-provider').value,
+      baseUrl: document.getElementById('admin-ai-cfg-baseurl').value.trim(),
+      apiKey: document.getElementById('admin-ai-cfg-apikey').value.trim() || undefined,
+      model: document.getElementById('admin-ai-cfg-model').value.trim(),
+      contextWindow: Number.isFinite(ctxVal) ? ctxVal : 1048576,
+      reasoningEffort: state.admin.aiFormReasoning || 'auto'
+    };
+
+    btn.disabled = true;
+    btn.textContent = '探测中…';
+    try {
+      const res = await apiJson('/api/admin/ai/test', payload);
+      if (res.ok) {
+        resultEl.className = 'ai-test-result is-ok';
+        resultEl.textContent = `连通成功（${res.latencyMs ?? 0} ms）· 模型：${res.model || payload.model} · 回执：${res.reply || 'OK'}`;
+      } else {
+        resultEl.className = 'ai-test-result is-err';
+        resultEl.textContent = `连通失败（${res.latencyMs ?? 0} ms）：${res.error || '请检查基址、模型标识与 API Key'}`;
+      }
+    } catch (err) {
+      resultEl.className = 'ai-test-result is-err';
+      resultEl.textContent = `探测异常：${err.message}`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '测试连通性';
+    }
+  };
+
+  /**
+   * 管理员在线拉取托管 AI 上游可用模型列表（对接 `POST /api/admin/ai/models`）。
+   * @returns {Promise<void>}
+   */
+  const handleAdminAiFetchModels = async () => {
+    const btn = document.getElementById('btn-admin-ai-fetch-models');
+    const idVal = document.getElementById('admin-ai-cfg-id').value;
+    btn.disabled = true;
+    btn.textContent = '拉取中…';
+    try {
+      const res = await apiJson('/api/admin/ai/models', {
+        id: idVal ? Number(idVal) : undefined,
+        provider: document.getElementById('admin-ai-cfg-provider').value,
+        baseUrl: document.getElementById('admin-ai-cfg-baseurl').value.trim(),
+        apiKey: document.getElementById('admin-ai-cfg-apikey').value.trim() || undefined
+      });
+      const list = Array.isArray(res.models) ? res.models : [];
+      state.admin.aiFetchedModels = list;
+      state.admin.aiFetchedModelsFilter = '';
+      document.getElementById('admin-ai-fetched-models-filter').value = '';
+      renderAdminAiFetchedModels();
+      showToast(list.length
+        ? `已拉取 ${list.length} 个可用模型（${res.source === 'remote' ? '在线接口' : '预设推荐'}）`
+        : (res.error || '未拉取到模型列表，请检查 Base URL 与 API Key'));
+    } catch (err) {
+      showToast(`拉取模型列表失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '拉取列表';
+    }
+  };
+
+  /**
+   * 渲染「系统公告」表单实时横幅预览与字符计数。
+   * @returns {void}
+   */
+  const renderAdminAnnLivePreview = () => {
+    const title = document.getElementById('admin-ann-title').value.trim();
+    const content = document.getElementById('admin-ann-content').value.trim();
+    const level = document.getElementById('admin-ann-level').value || 'info';
+    const pinned = document.getElementById('admin-ann-pinned').checked;
+    const dismissible = document.getElementById('admin-ann-dismissible').checked;
+    const meta = ANN_LEVEL_META[level] || ANN_LEVEL_META.info;
+    document.getElementById('admin-ann-char-count').textContent = `${content.length} / 600`;
+
+    document.getElementById('admin-ann-live-preview').innerHTML =
+      `<div class="site-ann-banner is-level-${escapeHtml(level)}${pinned ? ' is-pinned' : ''}">`
+      + `<div class="site-ann-main">`
+      + `<span class="site-ann-badge">${pinned ? '置顶 · ' : ''}${escapeHtml(meta.label)}</span>`
+      + `<div class="site-ann-copy">`
+      + (title ? `<strong class="site-ann-title">${escapeHtml(title)}</strong>` : '')
+      + `<span class="site-ann-text">${escapeHtml(content || '在此输入公告正文，系统将实时预览用户端顶部横幅呈现效果。')}</span>`
+      + `</div>`
+      + `</div>`
+      + (dismissible ? '<span class="site-ann-close-demo" aria-hidden="true">×</span>' : '<span class="box-hint" style="white-space:nowrap;">不可关闭</span>')
+      + `</div>`;
+  };
+
+  /**
+   * 重置「系统公告」编辑表单为新建状态。
+   * @returns {void}
+   */
+  const resetAdminAnnForm = () => {
+    document.getElementById('admin-ann-form').reset();
+    document.getElementById('admin-ann-id').value = '';
+    document.getElementById('admin-ann-form-heading').textContent = '发布系统公告';
+    document.getElementById('btn-admin-ann-save').textContent = '发布系统公告';
+    document.getElementById('admin-ann-enabled').checked = true;
+    document.getElementById('admin-ann-pinned').checked = false;
+    document.getElementById('admin-ann-dismissible').checked = true;
+    renderAdminAnnLivePreview();
+  };
+
+  /**
+   * 回填既有系统公告至编辑表单。
+   * @param {object} ann - 公告记录对象。
+   * @returns {void}
+   */
+  const populateAdminAnnForm = (ann) => {
+    document.getElementById('admin-ann-id').value = String(ann.id);
+    document.getElementById('admin-ann-form-heading').textContent = `编辑公告 · ${ann.title || ann.id}`;
+    document.getElementById('btn-admin-ann-save').textContent = '保存公告修改';
+    document.getElementById('admin-ann-title').value = ann.title || '';
+    document.getElementById('admin-ann-level').value = ann.level || 'info';
+    document.getElementById('admin-ann-audience').value = ann.audience || 'all';
+    document.getElementById('admin-ann-content').value = ann.content || '';
+    document.getElementById('admin-ann-starts-at').value = toLocalDatetimeInputValue(ann.startsAt);
+    document.getElementById('admin-ann-expires-at').value = toLocalDatetimeInputValue(ann.expiresAt);
+    document.getElementById('admin-ann-enabled').checked = Boolean(ann.enabled);
+    document.getElementById('admin-ann-pinned').checked = Boolean(ann.pinned);
+    document.getElementById('admin-ann-dismissible').checked = ann.dismissible !== false;
+    renderAdminAnnLivePreview();
+    document.getElementById('admin-ann-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
+
+  /**
+   * 渲染管理后台「系统公告」卡片列表。
+   * @returns {void}
+   */
+  const renderAdminAnnouncements = () => {
+    document.getElementById('admin-tab-announcements-badge').textContent = String(state.admin.announcementsActiveCount ?? 0);
+    const listEl = document.getElementById('admin-announcements-list');
+    const items = state.admin.announcements || [];
+    if (!items.length) {
+      listEl.innerHTML = '<div class="folio-box empty-stage" style="margin:0;"><p class="empty-symbol" aria-hidden="true">䷫</p><h3 class="empty-title">暂无系统公告</h3><p class="empty-desc">可在上方发布新公告，向全站或指定受众推送顶部横幅提示。</p></div>';
+      return;
+    }
+
+    listEl.innerHTML = items.map((ann) => {
+      const eff = resolveAnnouncementStatus(ann);
+      const stMeta = ANN_STATUS_META[eff] || ANN_STATUS_META.active;
+      const lvMeta = ANN_LEVEL_META[ann.level] || ANN_LEVEL_META.info;
+      const audLabel = ANN_AUDIENCE_META[ann.audience] || ann.audience || '全站访问者';
+      const startStr = ann.startsAt ? String(ann.startsAt).slice(0, 16).replace('T', ' ') : '立即生效';
+      const expStr = ann.expiresAt ? String(ann.expiresAt).slice(0, 16).replace('T', ' ') : '长期有效';
+      const updatedStr = ann.updatedAt ? String(ann.updatedAt).slice(0, 16).replace('T', ' ') : '';
+
+      return `<article class="admin-ann-card${eff !== 'active' ? ' is-inactive-invite' : ''}${ann.pinned ? ' is-pinned-ann' : ''}" data-admin-ann-id="${escapeHtml(ann.id)}">`
+        + `<div class="admin-ann-card-head">`
+        + `<div class="admin-ai-card-title-row">`
+        + (ann.pinned ? '<span class="verify-status-pill is-partial">置顶</span>' : '')
+        + `<span class="rule-tag ${lvMeta.cls}">${escapeHtml(lvMeta.label)}</span>`
+        + `<span class="admin-status-badge ${stMeta.cls}">${stMeta.label}</span>`
+        + `<span class="cat-pill">${escapeHtml(audLabel)}</span>`
+        + (ann.dismissible === false ? '<span class="rule-tag tone-warn">不可关闭</span>' : '')
+        + `</div>`
+        + `<span class="box-hint">${escapeHtml(updatedStr)}</span>`
+        + `</div>`
+        + (ann.title ? `<h4 class="admin-ann-title">${escapeHtml(ann.title)}</h4>` : '')
+        + `<p class="admin-ann-content">${escapeHtml(ann.content || '')}</p>`
+        + `<div class="admin-invite-meta-row">`
+        + `<span>窗口：${escapeHtml(startStr)} → ${escapeHtml(expStr)}</span>`
+        + `<span>发布人：<strong>${escapeHtml(ann.createdByName || ann.createdBy || '管理员')}</strong></span>`
+        + `</div>`
+        + `<div class="admin-user-actions">`
+        + `<button type="button" class="btn-outline btn-xs btn-admin-ann-edit">编辑</button>`
+        + `<button type="button" class="btn-outline btn-xs btn-admin-ann-pin">${ann.pinned ? '取消置顶' : '置顶'}</button>`
+        + `<button type="button" class="btn-outline btn-xs btn-admin-ann-toggle">${ann.enabled ? '停用' : '启用'}</button>`
+        + `<button type="button" class="btn-ghost btn-xs btn-admin-ann-delete">删除</button>`
+        + `</div>`
+        + `</article>`;
+    }).join('');
+  };
+
+  /**
+   * 拉取管理后台系统公告列表（对接 `GET /api/admin/announcements`）。
+   * @returns {Promise<void>}
+   */
+  const loadAdminAnnouncements = async () => {
+    if (!isCurrentUserAdmin()) return;
+    const { status, search } = state.admin.announcementFilter;
+    const params = new URLSearchParams();
+    if (status && status !== 'all') params.set('status', status);
+    if (search.trim()) params.set('search', search.trim());
+    try {
+      const res = await apiJson(`/api/admin/announcements?${params.toString()}`);
+      state.admin.announcements = Array.isArray(res.items) ? res.items : [];
+      state.admin.announcementsTotal = Number(res.total ?? state.admin.announcements.length);
+      state.admin.announcementsActiveCount = Number(res.activeCount ?? state.admin.announcements.filter((a) => resolveAnnouncementStatus(a) === 'active').length);
+      renderAdminAnnouncements();
+    } catch (err) {
+      showToast(`读取系统公告失败：${err.message}`);
+    }
+  };
+
+  /**
+   * 提交发布或修改系统公告（对接 `POST /api/admin/announcements` 与 `PUT /api/admin/announcements/:id`）。
+   * @param {Event} evt - 表单提交事件。
+   * @returns {Promise<void>}
+   */
+  const handleAdminAnnSubmit = async (evt) => {
+    evt.preventDefault();
+    const idVal = document.getElementById('admin-ann-id').value.trim();
+    const content = document.getElementById('admin-ann-content').value.trim();
+    if (!content) {
+      showToast('请填写公告正文内容');
+      return;
+    }
+    const startsRaw = document.getElementById('admin-ann-starts-at').value;
+    const expiresRaw = document.getElementById('admin-ann-expires-at').value;
+    const payload = {
+      title: document.getElementById('admin-ann-title').value.trim(),
+      content,
+      level: document.getElementById('admin-ann-level').value || 'info',
+      audience: document.getElementById('admin-ann-audience').value || 'all',
+      startsAt: startsRaw ? new Date(startsRaw).toISOString() : null,
+      expiresAt: expiresRaw ? new Date(expiresRaw).toISOString() : null,
+      enabled: document.getElementById('admin-ann-enabled').checked,
+      pinned: document.getElementById('admin-ann-pinned').checked,
+      dismissible: document.getElementById('admin-ann-dismissible').checked
+    };
+
+    const btn = document.getElementById('btn-admin-ann-save');
+    btn.disabled = true;
+    btn.textContent = idVal ? '保存中…' : '发布中…';
+    try {
+      const res = idVal
+        ? await apiJson(`/api/admin/announcements/${encodeURIComponent(idVal)}`, payload, 'PUT')
+        : await apiJson('/api/admin/announcements', payload);
+      if (Array.isArray(res.items)) state.admin.announcements = res.items;
+      if (res.activeCount != null) state.admin.announcementsActiveCount = Number(res.activeCount);
+      resetAdminAnnForm();
+      renderAdminAnnouncements();
+      showToast(idVal ? '系统公告已更新（客户端自动重显）' : '系统公告已发布生效');
+      await Promise.all([loadAdminOverviewOnly(), loadAdminAnnouncements(), loadAdminAuditLogs(), loadSiteAnnouncements().catch(() => {})]);
+    } catch (err) {
+      showToast(`保存公告失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = document.getElementById('admin-ann-id').value ? '保存公告修改' : '发布系统公告';
+    }
+  };
+
+  /**
+   * 切换管理后台八大功能子页签。
+   * @param {'users'|'reviews'|'invites'|'ai'|'announcements'|'data'|'decision'|'audit'} tabId - 目标子页签标识。
    * @param {boolean} [autoLoad=true] - 切换后是否自动刷新该子页签数据。
    * @returns {void}
    */
   const switchAdminTab = (tabId, autoLoad = true) => {
-    const nextTab = ['users', 'reviews', 'invites', 'data', 'decision', 'audit'].includes(tabId) ? tabId : 'users';
+    const nextTab = ['users', 'reviews', 'invites', 'ai', 'announcements', 'data', 'decision', 'audit'].includes(tabId) ? tabId : 'users';
     state.admin.tab = nextTab;
     document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
       const active = btn.dataset.adminTab === nextTab;
@@ -1497,11 +2476,18 @@ export function createAdminController(ctx) {
     if (nextTab === 'decision') {
       renderAdminCohortSummary();
       setAdminDecisionMode(state.admin.decisionMode || 'sample');
+    } else if (nextTab === 'ai') {
+      syncAdminAiFormControls();
+      if (state.admin.aiFormScope === 'selected_users') renderAdminAiTargetPicker();
+    } else if (nextTab === 'announcements') {
+      renderAdminAnnLivePreview();
     }
     if (!autoLoad || !isCurrentUserAdmin()) return;
     if (nextTab === 'users') loadAdminUsers();
     else if (nextTab === 'reviews') Promise.all([loadAdminSettings(), loadAdminReviews()]);
     else if (nextTab === 'invites') loadAdminInvites();
+    else if (nextTab === 'ai') loadAdminAiConfigs();
+    else if (nextTab === 'announcements') loadAdminAnnouncements();
     else if (nextTab === 'data') loadAdminReadings();
     else if (nextTab === 'decision') loadAdminOptimizations();
     else if (nextTab === 'audit') loadAdminAuditLogs();
@@ -1520,11 +2506,14 @@ export function createAdminController(ctx) {
         loadAdminSettings(),
         loadAdminReviews(),
         loadAdminInvites(),
+        loadAdminAiConfigs(),
+        loadAdminAnnouncements(),
         loadAdminReadings(),
         loadAdminOptimizations(),
         loadAdminAuditLogs()
       ]);
       renderAdminCohortSummary();
+      renderAdminAnnLivePreview();
       if (state.admin.decisionMode === 'manual') syncAdminManualEditor(false);
     } catch (err) {
       showToast(`加载管理后台失败：${err.message}`);
@@ -1558,20 +2547,53 @@ export function createAdminController(ctx) {
       const jumpCard = evt.target.closest('[data-admin-kpi-jump]');
       if (jumpCard) switchAdminTab(jumpCard.dataset.adminKpiJump);
     });
+    document.getElementById('admin-quick-ops-bar')?.addEventListener('click', (evt) => {
+      const opBtn = evt.target.closest('[data-admin-quick-op]');
+      if (!opBtn) return;
+      const op = opBtn.dataset.adminQuickOp;
+      if (op === 'new-ai') {
+        resetAdminAiForm();
+        switchAdminTab('ai');
+        document.getElementById('admin-ai-cfg-name')?.focus();
+      } else if (op === 'new-ann') {
+        resetAdminAnnForm();
+        switchAdminTab('announcements');
+        document.getElementById('admin-ann-content')?.focus();
+      } else if (op === 'new-invite') {
+        switchAdminTab('invites');
+        document.getElementById('admin-inv-note')?.focus();
+      } else if (op === 'go-reviews') {
+        switchAdminTab('reviews');
+      }
+    });
 
-    // 子页签 1：用户管理筛选、批量治理与新建
+    // 子页签 1：用户管理筛选、排序、分页、批量治理与新建
     let userSearchTimer = null;
     document.getElementById('admin-user-search').addEventListener('input', (evt) => {
       state.admin.userFilter.search = evt.target.value;
+      state.admin.userPage = 1;
       window.clearTimeout(userSearchTimer);
       userSearchTimer = window.setTimeout(() => loadAdminUsers(), 200);
     });
     document.getElementById('admin-user-role-filter').addEventListener('change', (evt) => {
       state.admin.userFilter.role = evt.target.value;
+      state.admin.userPage = 1;
       loadAdminUsers();
     });
     document.getElementById('admin-user-status-filter').addEventListener('change', (evt) => {
       state.admin.userFilter.status = evt.target.value;
+      state.admin.userPage = 1;
+      loadAdminUsers();
+    });
+    document.getElementById('admin-user-sort-filter')?.addEventListener('change', (evt) => {
+      state.admin.userFilter.sortBy = evt.target.value || 'role_created';
+      state.admin.userPage = 1;
+      loadAdminUsers();
+    });
+    document.getElementById('admin-users-pagination')?.addEventListener('click', (evt) => {
+      const btn = evt.target.closest('[data-user-page]');
+      if (!btn || btn.disabled) return;
+      state.admin.userPage = Math.max(1, Number(btn.dataset.userPage) || 1);
       loadAdminUsers();
     });
     document.getElementById('admin-create-user-form').addEventListener('submit', handleAdminCreateUser);
@@ -1619,6 +2641,32 @@ export function createAdminController(ctx) {
     document.getElementById('btn-admin-batch-role-admin').addEventListener('click', () => {
       runAdminBatchUserAction([...state.admin.selectedUserIds], 'set_role', { role: 'admin' });
     });
+    document.getElementById('btn-admin-batch-revoke-sessions')?.addEventListener('click', async () => {
+      if (!state.admin.selectedUserIds.length) {
+        showToast('请先勾选至少一位目标用户');
+        return;
+      }
+      const ok = await openConfirmDialog({
+        title: '批量强踢所选用户会话',
+        message: `确定立即吊销已选 ${state.admin.selectedUserIds.length} 位用户的全部活跃设备会话吗？`,
+        detail: '当前登录管理员将受安全护栏保护自动跳过；其余被选用户将在所有设备立即退出。',
+        confirmText: '确认批量强踢',
+        danger: true
+      });
+      if (ok) runAdminBatchUserAction([...state.admin.selectedUserIds], 'revoke_sessions');
+    });
+    document.getElementById('btn-admin-assign-ai-users')?.addEventListener('click', () => {
+      const picked = [...state.admin.selectedUserIds];
+      if (!picked.length) {
+        showToast('请先勾选至少一位目标用户');
+        return;
+      }
+      state.admin.aiFormTargetUserIds = picked;
+      switchAdminTab('ai');
+      setAdminAiScope('selected_users');
+      document.getElementById('admin-ai-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      showToast(`已带入 ${picked.length} 位定向下发目标用户，请配置并保存托管 AI 通道`);
+    });
     document.getElementById('btn-admin-view-selected-data').addEventListener('click', () => {
       state.admin.dataFilter.userScope = state.admin.selectedUserIds.length ? 'selected' : 'all';
       syncAdminUserSelectionUi();
@@ -1644,12 +2692,42 @@ export function createAdminController(ctx) {
       renderAdminCohortSummary();
     });
 
+    document.getElementById('admin-users-list').addEventListener('submit', async (evt) => {
+      const form = evt.target.closest('.admin-user-edit-form');
+      if (!form) return;
+      evt.preventDefault();
+      const userId = form.dataset.editUserId;
+      const fd = new FormData(form);
+      const displayName = String(fd.get('displayName') || '').trim();
+      const email = String(fd.get('email') || '').trim();
+      const bio = String(fd.get('bio') || '').trim();
+      const reviewNote = String(fd.get('reviewNote') || '').trim();
+      if (!displayName) {
+        showToast('显示昵称不能为空');
+        return;
+      }
+      const submitBtn = form.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        await apiJson(`/api/admin/users/${encodeURIComponent(userId)}`, { displayName, email, bio, reviewNote }, 'PUT');
+        showToast('已更新用户资料');
+        await Promise.all([loadAdminUsers(), loadAdminUserDetail(userId), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`保存用户资料失败：${err.message}`);
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+
     document.getElementById('admin-users-list').addEventListener('click', async (evt) => {
       if (evt.target.closest('.btn-admin-reset-user-filters')) {
-        state.admin.userFilter = { search: '', role: '', status: '' };
+        state.admin.userFilter = { search: '', role: '', status: '', sortBy: 'role_created' };
+        state.admin.userPage = 1;
         document.getElementById('admin-user-search').value = '';
         document.getElementById('admin-user-role-filter').value = '';
         document.getElementById('admin-user-status-filter').value = '';
+        const sortEl = document.getElementById('admin-user-sort-filter');
+        if (sortEl) sortEl.value = 'role_created';
         loadAdminUsers();
         return;
       }
@@ -1748,6 +2826,26 @@ export function createAdminController(ctx) {
           loadAdminAuditLogs();
         } catch (err) {
           showToast(`重置密码失败：${err.message}`);
+        }
+        return;
+      }
+      const kickOneBtn = evt.target.closest('.btn-admin-user-kick-one-session');
+      if (kickOneBtn) {
+        const sessionId = kickOneBtn.dataset.sessionId;
+        const ok = await openConfirmDialog({
+          title: '下线单台设备会话',
+          message: `确定立即吊销「${user.displayName || user.username}」的该台设备会话吗？`,
+          detail: '仅该设备会被强制下线，其他已登录设备不受影响。',
+          confirmText: '确认下线',
+          danger: true
+        });
+        if (!ok) return;
+        try {
+          await apiJson(`/api/admin/users/${encodeURIComponent(userId)}/sessions/${encodeURIComponent(sessionId)}`, undefined, 'DELETE');
+          showToast('已下线该台设备会话');
+          await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminUserDetail(userId), loadAdminAuditLogs()]);
+        } catch (err) {
+          showToast(`下线设备失败：${err.message}`);
         }
         return;
       }
@@ -1951,11 +3049,47 @@ export function createAdminController(ctx) {
     });
     document.getElementById('btn-admin-invites-refresh').addEventListener('click', () => loadAdminInvites());
 
+    document.getElementById('admin-invites-list').addEventListener('submit', async (evt) => {
+      const form = evt.target.closest('.admin-invite-edit-form');
+      if (!form) return;
+      evt.preventDefault();
+      const invId = form.dataset.editInviteId;
+      const fd = new FormData(form);
+      const payload = {
+        maxUses: Number.parseInt(String(fd.get('maxUses') ?? '1'), 10),
+        boundEmail: String(fd.get('boundEmail') || '').trim(),
+        note: String(fd.get('note') || '').trim()
+      };
+      const rawDays = String(fd.get('expiresInDays') || '').trim();
+      if (rawDays !== '') {
+        payload.expiresInDays = Number(rawDays);
+      }
+      try {
+        await apiJson(`/api/admin/invites/${encodeURIComponent(invId)}`, payload, 'PUT');
+        state.admin.editingInviteId = null;
+        showToast('已更新邀请码配置');
+        await Promise.all([loadAdminOverviewOnly(), loadAdminInvites(), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`更新邀请码失败：${err.message}`);
+      }
+    });
+
     document.getElementById('admin-invites-list').addEventListener('click', async (evt) => {
       const card = evt.target.closest('[data-admin-invite-id]');
       if (!card) return;
       const invId = card.dataset.adminInviteId;
       const code = card.dataset.adminInviteCode;
+
+      if (evt.target.closest('.btn-admin-inv-edit')) {
+        state.admin.editingInviteId = state.admin.editingInviteId === invId ? null : invId;
+        renderAdminInvites();
+        return;
+      }
+      if (evt.target.closest('.btn-admin-inv-edit-cancel')) {
+        state.admin.editingInviteId = null;
+        renderAdminInvites();
+        return;
+      }
 
       if (evt.target.closest('.btn-admin-inv-copy-code')) {
         copyTextToClipboard(code, `已复制邀请码：${code}`);
@@ -2330,24 +3464,291 @@ export function createAdminController(ctx) {
       }
     });
 
-    // 子页签 6：安全审计日志筛选与刷新
+    // 子页签 4：AI 服务统一下发与托管池
+    document.getElementById('btn-admin-save-ai-policy').addEventListener('click', handleAdminSaveAiPolicy);
+    document.getElementById('btn-admin-ai-form-reset').addEventListener('click', resetAdminAiForm);
+    document.getElementById('btn-admin-ai-cancel-edit').addEventListener('click', resetAdminAiForm);
+    document.getElementById('btn-admin-ai-refresh').addEventListener('click', () => loadAdminAiConfigs());
+    document.getElementById('admin-ai-config-form').addEventListener('submit', handleAdminAiSubmit);
+    document.getElementById('btn-admin-ai-test-draft').addEventListener('click', handleAdminAiTestDraft);
+    document.getElementById('btn-admin-ai-fetch-models').addEventListener('click', handleAdminAiFetchModels);
+    document.getElementById('btn-admin-ai-toggle-key').addEventListener('click', () => {
+      const input = document.getElementById('admin-ai-cfg-apikey');
+      const isPwd = input.type === 'password';
+      input.type = isPwd ? 'text' : 'password';
+      document.getElementById('btn-admin-ai-toggle-key').textContent = isPwd ? '隐藏' : '显示';
+    });
+    document.getElementById('admin-ai-preset-bar').addEventListener('click', (evt) => {
+      const btn = evt.target.closest('[data-admin-ai-preset]');
+      if (btn) applyAdminAiPreset(btn.dataset.adminAiPreset);
+    });
+    document.getElementById('admin-ai-cfg-provider').addEventListener('change', syncAdminAiFormControls);
+    document.getElementById('admin-ai-cfg-model').addEventListener('input', syncAdminAiFormControls);
+    document.getElementById('admin-ai-cfg-context-window').addEventListener('input', syncAdminAiFormControls);
+    document.getElementById('admin-ai-ctx-presets').addEventListener('click', (evt) => {
+      const btn = evt.target.closest('[data-admin-ai-ctx]');
+      if (!btn) return;
+      document.getElementById('admin-ai-cfg-context-window').value = btn.dataset.adminAiCtx;
+      syncAdminAiFormControls();
+    });
+    document.getElementById('admin-ai-reasoning-presets').addEventListener('click', (evt) => {
+      const btn = evt.target.closest('[data-admin-ai-reasoning]');
+      if (!btn) return;
+      state.admin.aiFormReasoning = btn.dataset.adminAiReasoning;
+      syncAdminAiFormControls();
+    });
+    document.getElementById('admin-ai-recommended-models').addEventListener('click', (evt) => {
+      const btn = evt.target.closest('[data-admin-ai-pick-model]');
+      if (!btn) return;
+      document.getElementById('admin-ai-cfg-model').value = btn.dataset.adminAiPickModel;
+      syncAdminAiFormControls();
+    });
+    document.getElementById('admin-ai-fetched-models-list').addEventListener('click', (evt) => {
+      const btn = evt.target.closest('[data-admin-ai-pick-model]');
+      if (!btn) return;
+      document.getElementById('admin-ai-cfg-model').value = btn.dataset.adminAiPickModel;
+      syncAdminAiFormControls();
+    });
+    document.getElementById('admin-ai-fetched-models-filter').addEventListener('input', (evt) => {
+      state.admin.aiFetchedModelsFilter = evt.target.value;
+      renderAdminAiFetchedModels();
+    });
+    document.querySelectorAll('[data-admin-ai-scope]').forEach((btn) => {
+      btn.addEventListener('click', () => setAdminAiScope(btn.dataset.adminAiScope));
+    });
+    document.getElementById('admin-ai-user-picker-search').addEventListener('input', (evt) => {
+      state.admin.aiUserPickerSearch = evt.target.value;
+      renderAdminAiTargetPicker();
+    });
+    document.getElementById('btn-admin-ai-import-selected-users').addEventListener('click', () => {
+      if (!state.admin.selectedUserIds.length) {
+        showToast('用户管理页尚未勾选任何用户');
+        return;
+      }
+      const merged = new Set([...state.admin.aiFormTargetUserIds, ...state.admin.selectedUserIds]);
+      state.admin.aiFormTargetUserIds = [...merged];
+      renderAdminAiTargetPicker();
+      showToast(`已合并带入 ${state.admin.aiFormTargetUserIds.length} 位目标用户`);
+    });
+    document.getElementById('btn-admin-ai-clear-target-users').addEventListener('click', () => {
+      state.admin.aiFormTargetUserIds = [];
+      renderAdminAiTargetPicker();
+    });
+    document.getElementById('admin-ai-target-users-chips').addEventListener('click', (evt) => {
+      const btn = evt.target.closest('[data-admin-ai-rm-user]');
+      if (!btn) return;
+      const uid = btn.dataset.adminAiRmUser;
+      state.admin.aiFormTargetUserIds = state.admin.aiFormTargetUserIds.filter((id) => id !== uid);
+      renderAdminAiTargetPicker();
+    });
+    document.getElementById('admin-ai-target-users-list').addEventListener('change', (evt) => {
+      const cb = evt.target.closest('.admin-ai-target-checkbox');
+      if (!cb) return;
+      const set = new Set(state.admin.aiFormTargetUserIds);
+      if (cb.checked) set.add(cb.value);
+      else set.delete(cb.value);
+      state.admin.aiFormTargetUserIds = [...set];
+      renderAdminAiTargetPicker();
+    });
+    document.getElementById('admin-ai-configs-list').addEventListener('click', async (evt) => {
+      const card = evt.target.closest('[data-admin-ai-id]');
+      if (!card) return;
+      const cfgId = Number(card.dataset.adminAiId);
+      const cfg = state.admin.aiConfigs.find((c) => Number(c.id) === cfgId);
+      if (!cfg) return;
+
+      if (evt.target.closest('.btn-admin-ai-edit')) {
+        populateAdminAiForm(cfg);
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ai-test-one')) {
+        const btn = evt.target.closest('.btn-admin-ai-test-one');
+        btn.disabled = true;
+        btn.textContent = '探测中…';
+        try {
+          const res = await apiJson(`/api/admin/ai/configs/${cfgId}/test`, {});
+          if (Array.isArray(res.items)) state.admin.aiConfigs = res.items;
+          if (res.stats) state.admin.aiStats = res.stats;
+          renderAdminAiStats();
+          renderAdminAiConfigs();
+          const r = res.result || res;
+          showToast(r.ok
+            ? `「${cfg.name}」探测成功（${r.latencyMs ?? 0} ms）`
+            : `「${cfg.name}」探测失败：${r.error || '请检查地址或密钥'}`);
+          loadAdminAuditLogs();
+        } catch (err) {
+          showToast(`探测失败：${err.message}`);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '测试连通';
+        }
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ai-activate')) {
+        try {
+          const res = await apiJson(`/api/admin/ai/configs/${cfgId}/activate`, {});
+          if (Array.isArray(res.items)) state.admin.aiConfigs = res.items;
+          if (res.policy) state.admin.aiPolicy = res.policy;
+          if (res.stats) state.admin.aiStats = res.stats;
+          renderAdminAiStats();
+          renderAdminAiConfigs();
+          showToast(`已将「${cfg.name}」设为默认托管通道`);
+          await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminAuditLogs(), loadAiConfigs().catch(() => {})]);
+        } catch (err) {
+          showToast(`设默认失败：${err.message}`);
+        }
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ai-toggle')) {
+        const nextEnabled = cfg.enabled === false;
+        try {
+          const res = await apiJson(`/api/admin/ai/configs/${cfgId}`, { enabled: nextEnabled }, 'PUT');
+          if (Array.isArray(res.items)) state.admin.aiConfigs = res.items;
+          if (res.policy) state.admin.aiPolicy = res.policy;
+          if (res.stats) state.admin.aiStats = res.stats;
+          renderAdminAiStats();
+          renderAdminAiConfigs();
+          showToast(`已${nextEnabled ? '启用' : '停用'}托管通道「${cfg.name}」`);
+          await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminAuditLogs(), loadAiConfigs().catch(() => {})]);
+        } catch (err) {
+          showToast(`切换启停失败：${err.message}`);
+        }
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ai-delete')) {
+        const ok = await openConfirmDialog({
+          title: '删除托管 AI 通道',
+          message: `确定永久移除托管通道「${cfg.name}」吗？`,
+          detail: `模型：${cfg.model || '未设置'}。已选择该通道的用户将自动切换至其余可用托管通道，不影响历史解卦记录。`,
+          confirmText: '确认删除通道',
+          danger: true
+        });
+        if (!ok) return;
+        try {
+          const res = await apiJson(`/api/admin/ai/configs/${cfgId}`, undefined, 'DELETE');
+          if (Array.isArray(res.items)) state.admin.aiConfigs = res.items;
+          if (res.policy) state.admin.aiPolicy = res.policy;
+          if (res.stats) state.admin.aiStats = res.stats;
+          if (Number(document.getElementById('admin-ai-cfg-id').value) === cfgId) resetAdminAiForm();
+          renderAdminAiStats();
+          renderAdminAiConfigs();
+          showToast(`已删除托管通道「${cfg.name}」`);
+          await Promise.all([loadAdminOverviewOnly(), loadAdminUsers(), loadAdminAuditLogs(), loadAiConfigs().catch(() => {})]);
+        } catch (err) {
+          showToast(`删除托管通道失败：${err.message}`);
+        }
+      }
+    });
+
+    // 子页签 5：系统公告与用户横幅下发
+    document.getElementById('admin-ann-form').addEventListener('submit', handleAdminAnnSubmit);
+    document.getElementById('btn-admin-ann-new').addEventListener('click', () => {
+      resetAdminAnnForm();
+      document.getElementById('admin-ann-content')?.focus();
+    });
+    document.getElementById('btn-admin-ann-reset').addEventListener('click', resetAdminAnnForm);
+    ['admin-ann-title', 'admin-ann-content', 'admin-ann-level', 'admin-ann-pinned', 'admin-ann-dismissible'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input', renderAdminAnnLivePreview);
+    });
+    document.querySelectorAll('[data-ann-expire-hours]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const hours = Number(btn.dataset.annExpireHours || 0);
+        const input = document.getElementById('admin-ann-expires-at');
+        input.value = hours > 0 ? toLocalDatetimeInputValue(new Date(Date.now() + hours * 3600000).toISOString()) : '';
+      });
+    });
+    document.getElementById('admin-ann-status-filter').addEventListener('change', (evt) => {
+      state.admin.announcementFilter.status = evt.target.value;
+      loadAdminAnnouncements();
+    });
+    let annSearchTimer = null;
+    document.getElementById('admin-ann-search').addEventListener('input', (evt) => {
+      state.admin.announcementFilter.search = evt.target.value;
+      window.clearTimeout(annSearchTimer);
+      annSearchTimer = window.setTimeout(() => loadAdminAnnouncements(), 200);
+    });
+    document.getElementById('btn-admin-ann-refresh').addEventListener('click', () => loadAdminAnnouncements());
+    document.getElementById('admin-announcements-list').addEventListener('click', async (evt) => {
+      const card = evt.target.closest('[data-admin-ann-id]');
+      if (!card) return;
+      const annId = card.dataset.adminAnnId;
+      const ann = state.admin.announcements.find((a) => String(a.id) === String(annId));
+      if (!ann) return;
+
+      if (evt.target.closest('.btn-admin-ann-edit')) {
+        populateAdminAnnForm(ann);
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ann-pin')) {
+        try {
+          await apiJson(`/api/admin/announcements/${encodeURIComponent(annId)}`, { pinned: !ann.pinned }, 'PUT');
+          showToast(ann.pinned ? '已取消公告置顶' : '已置顶该公告');
+          await Promise.all([loadAdminAnnouncements(), loadAdminAuditLogs(), loadSiteAnnouncements().catch(() => {})]);
+        } catch (err) {
+          showToast(`更新置顶状态失败：${err.message}`);
+        }
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ann-toggle')) {
+        try {
+          await apiJson(`/api/admin/announcements/${encodeURIComponent(annId)}`, { enabled: !ann.enabled }, 'PUT');
+          showToast(ann.enabled ? '已停用该系统公告' : '已启用该系统公告');
+          await Promise.all([loadAdminOverviewOnly(), loadAdminAnnouncements(), loadAdminAuditLogs(), loadSiteAnnouncements().catch(() => {})]);
+        } catch (err) {
+          showToast(`切换公告状态失败：${err.message}`);
+        }
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ann-delete')) {
+        const ok = await openConfirmDialog({
+          title: '删除系统公告',
+          message: `确定永久删除公告「${ann.title || String(ann.content || '').slice(0, 24)}」吗？`,
+          detail: '删除后全站用户端将不再显示该公告。',
+          confirmText: '确认删除',
+          danger: true
+        });
+        if (!ok) return;
+        try {
+          await apiJson(`/api/admin/announcements/${encodeURIComponent(annId)}`, undefined, 'DELETE');
+          if (document.getElementById('admin-ann-id').value === String(annId)) resetAdminAnnForm();
+          showToast('已删除系统公告');
+          await Promise.all([loadAdminOverviewOnly(), loadAdminAnnouncements(), loadAdminAuditLogs(), loadSiteAnnouncements().catch(() => {})]);
+        } catch (err) {
+          showToast(`删除公告失败：${err.message}`);
+        }
+      }
+    });
+
+    // 子页签 8：安全审计日志筛选、分页、导出与刷新
     document.getElementById('admin-audit-action-filter').addEventListener('change', (evt) => {
       state.admin.auditFilter.action = evt.target.value;
+      state.admin.auditPage = 1;
       loadAdminAuditLogs();
     });
     document.getElementById('admin-audit-status-filter').addEventListener('change', (evt) => {
       state.admin.auditFilter.status = evt.target.value;
+      state.admin.auditPage = 1;
       loadAdminAuditLogs();
     });
     let auditSearchTimer = null;
     document.getElementById('admin-audit-search').addEventListener('input', (evt) => {
       state.admin.auditFilter.search = evt.target.value;
+      state.admin.auditPage = 1;
       window.clearTimeout(auditSearchTimer);
       auditSearchTimer = window.setTimeout(() => loadAdminAuditLogs(), 200);
     });
+    document.getElementById('admin-audit-pagination')?.addEventListener('click', (evt) => {
+      const btn = evt.target.closest('[data-audit-page]');
+      if (!btn || btn.disabled) return;
+      state.admin.auditPage = Math.max(1, Number(btn.dataset.auditPage) || 1);
+      loadAdminAuditLogs();
+    });
+    document.getElementById('btn-admin-audit-export')?.addEventListener('click', handleAdminExportAuditLogs);
     document.getElementById('btn-admin-audit-refresh').addEventListener('click', () => loadAdminAuditLogs());
     document.getElementById('btn-admin-audit-reset').addEventListener('click', () => {
       state.admin.auditFilter = { action: '', status: '', search: '' };
+      state.admin.auditPage = 1;
       document.getElementById('admin-audit-action-filter').value = '';
       document.getElementById('admin-audit-status-filter').value = '';
       document.getElementById('admin-audit-search').value = '';
@@ -2363,6 +3764,8 @@ export function createAdminController(ctx) {
     loadAdminOverviewOnly,
     loadAdminDashboard,
     loadAdminUsers,
+    loadAdminAiConfigs,
+    loadAdminAnnouncements,
     loadAdminReadings,
     loadAdminOptimizations,
     loadAdminAuditLogs,
