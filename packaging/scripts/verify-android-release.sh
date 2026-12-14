@@ -4,7 +4,16 @@ set -euo pipefail
 apk=${1:?Usage: verify-android-release.sh APK}
 : "${ANDROID_HOME:?Missing Android SDK}" "${EXPECTED_CERT_SHA256:?Missing trusted release certificate fingerprint}"
 : "${RELEASE_VERSION:?Missing release version}" "${VERSION_CODE:?Missing release version code}"
-sdk_tools="$ANDROID_HOME/build-tools/34.0.0"
+sdk_tools=""
+if [[ -d "$ANDROID_HOME/build-tools" ]]; then
+  while IFS= read -r ver; do
+    if [[ -x "$ANDROID_HOME/build-tools/$ver/apksigner" || -f "$ANDROID_HOME/build-tools/$ver/apksigner.bat" ]]; then
+      sdk_tools="$ANDROID_HOME/build-tools/$ver"
+      break
+    fi
+  done < <(ls -1 "$ANDROID_HOME/build-tools" | sort -Vr)
+fi
+[[ -n "$sdk_tools" ]] || { echo "Missing Android build-tools under $ANDROID_HOME/build-tools" >&2; exit 1; }
 signer="$sdk_tools/apksigner"
 aapt="$sdk_tools/aapt"
 if [[ -f "$signer.bat" ]]; then signer="$signer.bat"; aapt="$aapt.exe"; fi

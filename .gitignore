@@ -37,6 +37,7 @@ packaging/tauri/src-tauri/gen/
 .yijing-keyring.key
 
 # 本地任务与临时工作目录
+artifacts/
 temp/
 task-*/
 .claude/

@@ -230,9 +230,15 @@ export function buildSkillRelease(version) {
  */
 function copyDesktopAppPayload(appTargetDir, cloudUrl = '') {
   mkdirSync(join(appTargetDir, 'packaging', 'desktop'), { recursive: true });
-  cpSync(join(PROJECT_ROOT, 'src'), join(appTargetDir, 'src'), { recursive: true });
-  cpSync(join(PROJECT_ROOT, 'web'), join(appTargetDir, 'web'), { recursive: true });
-  cpSync(join(PROJECT_ROOT, 'skill'), join(appTargetDir, 'skill'), { recursive: true });
+  const copyFilter = (srcPath) => {
+    const name = srcPath.split(/[/\\]/).pop() || '';
+    if (name === 'node_modules' || name === '.git' || name === '.DS_Store' || name === 'Thumbs.db') return false;
+    if (/\.(db|db-wal|db-shm|log)$/i.test(name)) return false;
+    return true;
+  };
+  cpSync(join(PROJECT_ROOT, 'src'), join(appTargetDir, 'src'), { recursive: true, filter: copyFilter });
+  cpSync(join(PROJECT_ROOT, 'web'), join(appTargetDir, 'web'), { recursive: true, filter: copyFilter });
+  cpSync(join(PROJECT_ROOT, 'skill'), join(appTargetDir, 'skill'), { recursive: true, filter: copyFilter });
   cpSync(
     join(PROJECT_ROOT, 'packaging', 'desktop', 'launcher.mjs'),
     join(appTargetDir, 'packaging', 'desktop', 'launcher.mjs')
