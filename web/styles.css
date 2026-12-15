@@ -9061,3 +9061,45 @@ body.is-access-gated .app-shell {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ==========================================================================
+   曜墨暗色主题补充精修：分类折叠区、小白验卦引导、门禁通行证与国风头像印章
+   ========================================================================== */
+html[data-theme="dark"] .category-more-panel,
+html[data-theme="dark"] .feedback-advanced-details,
+html[data-theme="dark"] .verify-guide-details,
+html[data-theme="dark"] .profile-avatar-box,
+html[data-theme="dark"] .profile-security-details,
+html[data-theme="dark"] .admin-ac-usages-log,
+html[data-theme="dark"] .admin-ac-preset-btn {
+  background: #171513;
+  border-color: var(--border-line);
+}
+
+html[data-theme="dark"] .verify-tag-live-hint {
+  background: rgba(122, 178, 206, 0.14);
+  color: var(--ink-primary);
+}
+
+html[data-theme="dark"] .site-gate-card {
+  border-color: var(--border-strong);
+}
+
+html[data-theme="dark"] .account-access-pass-card {
+  background: #171513;
+  border-color: rgba(116, 190, 155, 0.45);
+}
+
+html[data-theme="dark"] .admin-ac-preset-btn:hover,
+html[data-theme="dark"] .avatar-preset-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+
+html[data-theme="dark"] .profile-avatar-preview {
+  border-color: var(--border-strong);
+}
+
+html[data-theme="dark"] .avatar-preset-badge.is-preset-taiji {
+  box-shadow: inset 0 0 0 1px rgba(234, 226, 206, 0.24);
+}
