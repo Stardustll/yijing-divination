@@ -91,25 +91,26 @@
 </picture>
 </div>
 
-- **设置页**：主题切换、AI 配置入口、按范围导出加密备份或明文 JSON（可选包含 API Key）并导入恢复、运行模式、数据存储与版本信息；登录和账号中心通过顶部账号按钮单独打开。
-- **管理后台**：RBAC、用户审核、邀请码、封禁与强踢会话；操作审计带来源 IP 和 `X-Request-Id`；全站备份自动脱敏。
-- **工程**：主程序没有运行时 npm 依赖；镜像以非 root 用户运行并带健康探针，数据写入独立的 `/data` 卷；CI 覆盖 Linux / Windows / macOS / Android。
+- **三派排盘与引导**：京房纳甲六爻、梅花易数与周易古筮纯本地计算；内置 18 类问事精细分类、「自占 / 代占」区分与精简版小白友好验卦指南。
+- **个性设置与多端**：支持「宣纸 / 曜墨」双主题、8 套古典预设或本地上传头像、按范围导出加密/明文备份；覆及 Web/PWA、Tauri 2 桌面端、Android APK、CLI 与 Agent Skill。
+- **门禁、托管 AI 与后台**：9 大后台面板覆盖 RBAC、注册审核、邀请码、**强制登录门禁与限次访问码**、平台统一 AI 下发、系统公告、数据稽核、定向策略优化及带追踪 ID 的操作审计；全站备份自动脱敏。
+- **模块化零依赖工程**：核心零第三方运行时依赖，服务端与前端按业务域模块化拆分；Docker 镜像以非 root 用户运行并持久化 `/data` 卷，CI 覆盖 Linux / Windows / macOS / Android。
 
 <details>
 <summary><strong>展开看每项能力的具体实现</strong></summary>
 
 <br />
 
-- **京房纳甲六爻**：摇钱或手动录爻，输出世应、纳甲、六亲、六神、旬空、月破。
-- **梅花易数**：时间、数字或汉字笔画起卦，看本卦、互卦、变卦与体用生克。
-- **周易古筮**：大衍十八变，按朱熹七法取占，附卦爻辞与《十翼》传文。
+- **京房纳甲六爻**：摇钱或手动录爻，输出世应、纳甲、六亲、六神、旬空、月破、三合局及进退神，支持自占/代占取用区分。
+- **梅花易数**：时间、数字或汉字笔画起卦，看本卦、互卦（含乾坤互变规则）、变卦与体用生克权衡。
+- **周易古筮**：大衍十八变，按朱熹七法取占，附本变互错综、卦爻辞与《十翼》传文。
 - **历法**：Meeus 太阳视黄经算二十四节气，立春换年、交节换月；真太阳时含经度差与均时差；支持早/晚子时两种换日口径。
-- **经文**：64 卦 384 爻、彖传、大象、纳甲装卦数据全部内置，程序运行中不会修改原典。
-- **多端**：浏览器 / PWA、Tauri 2 桌面端（系统 WebView + Node sidecar）、Android WebView、CLI 与 Agent Skill。
-- **账号**：注册策略管理，可个人签发邀请码。
-- **同步**：Last-Write-Wins 增量合并，删除走墓碑，重复请求幂等；AI 配置连同 API Key 一起同步：首次全量补齐，之后只传变更；服务端收到后加密入库。登录时自动合并本机与云端数据，冲突可一次性选择保留云端或本机。
-- **AI**：DeepSeek（`deepseek-flash` / `deepseek-v4-pro`）、OpenAI、Gemini、Claude、通义千问、智谱、Kimi、Ollama 及任意 OpenAI 兼容接口，SSE 流式输出，可同盘追问。
-- **密钥**：API Key 同步写入服务端时用 `AES-256-GCM` 加密，主密钥首次启动自动生成；列表和默认导出只返回掩码，设置页导出时可显式勾选包含明文 Key；管理员看不到用户私有配置。
+- **经文与分类**：64 卦 384 爻、彖传、大象、纳甲装卦数据全部内置；支持 18 类精细问事分类（含综合/其他）及自动识别，并配有清晰度提示与小白 3 步验卦复盘。
+- **多端与离线**：浏览器 / PWA（Service Worker `v24`，不预缓存动态权限数据）、Tauri 2 桌面端（系统 WebView + Node sidecar）、Android WebView（原生文件选择与 SAF 导出）、CLI 与 Agent Skill。
+- **账号与门禁**：开放/审核/邀请/关闭 5 种注册策略、个人邀请码与头像自定义（8 种预设 + 160×160 画布安全上传）；支持**强制登录访问门禁**与**限次访问码**（访客会话独立沙箱隔离，到期或注销自动销毁）。
+- **同步与备份**：Last-Write-Wins 增量合并，删除走墓碑，重复请求幂等；AI 配置连同 API Key 加密同步（首次全量、后续增量），登录时支持一次冲突决策。
+- **AI 与托管**：支持平台统一托管 AI 下发（含并发槽位与权限守卫）或用户自配（DeepSeek / OpenAI / Gemini / Claude / 通义千问 / 智谱 / Kimi / Ollama 等 SSE 流式输出），支持同盘追问与人工/样本定向策略演进。
+- **密钥与安全**：主密钥配合宿主密钥环与 `AES-256-GCM` 静态加密（`ai_configs.api_key` 与 `sync_state.auth_token`）；列表与默认备份只返回掩码，明文导出需显式确认与令牌/回环校验；管理员不可读取用户私有配置。
 
 </details>
 
@@ -178,11 +179,13 @@ npm run selfcheck   # 历法、概率与古例自检
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `npm run cli -- --help` | 命令行排盘、查经、验卦、运维 |
+| `npm run cli -- --help` | 命令行排盘、查经、验卦、运维（含门禁/访问码） |
 | `npm run build:offline` | 构建纯静态离线版到 `dist/web-offline/` |
+| `npm run build:android-assets` | 同步离线前端资源到 Android 工程 |
 | `npm run desktop` | 轻量桌面启动器（不需要 Rust） |
 | `npm run desktop:tauri` | Tauri 2 桌面端开发模式 |
 | `npm run build:release -- --target win-x64` | 按目标平台打包（`win-x64` / `macos-arm64` / `macos-x64` / `linux-x64` / `skill`） |
+| `npm run check:skill-bundle` | 打包并校验 `dist/yijing-divination-skill` 是否与仓库一致 |
 | `npm run install-skill` | 打包并安装 Agent Skill 到已检测的工具 |
 
 要求：
@@ -249,17 +252,17 @@ npm run selfcheck   # 历法、概率与古例自检
 ```text
 yijing-divination/
 ├── src/
-│   ├── core/          # 历法、起卦、六爻、梅花、周易计算核
+│   ├── core/          # 历法、起卦、六爻、梅花、周易计算核与问事分类
 │   ├── data/          # 64 卦经文、纳甲、干支等静态数据
-│   ├── db/            # SQLite 数据层（多租户、审计、同步、策略）
+│   ├── db/            # SQLite 数据层（Schema v5、多租户、审计、同步、访问码）
 │   ├── ai/            # 多服务商调用、解卦提示词、策略优化
-│   ├── auth/          # scrypt 密码哈希与会话
-│   ├── server/        # 密钥加密、限流、运行模式
+│   ├── auth/          # scrypt 密码哈希、会话与头像校验
+│   ├── server/        # 路由分域（auth / ai-strategy / admin）、密钥加密、限流、模式
 │   ├── sync/          # 跨端增量同步
 │   ├── installer/     # 本机 AI 工具探测与 Skill 安装
-│   ├── cli.mjs        # 命令行入口
-│   └── server.mjs     # HTTP / SSE 服务
-├── web/               # 前端工作台（原生 HTML/CSS/ESM + PWA）
+│   ├── cli.mjs        # 命令行入口（含运维与门禁指令）
+│   └── server.mjs     # HTTP / SSE 入口、安全中间件与静态分发
+├── web/               # 模块化原生前端工作台（workbench/ledger/strategy/admin/skill + PWA sw.js）
 ├── packaging/
 │   ├── tauri/         # Tauri 2 桌面壳
 │   ├── android/       # Android WebView 工程

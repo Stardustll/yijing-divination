@@ -16,11 +16,11 @@ flowchart LR
         C["CLI / Agent Skill"]
     end
 
-    subgraph Server["服务端（src/server.mjs）"]
-        S1["安全响应头、CORS 白名单<br/>请求体上限 2 MB"]
-        S2["滑动窗口限流<br/>429 + Retry-After"]
-        S3["scrypt 鉴权、会话、RBAC<br/>审计日志"]
-        S4["/api/health、/api/ready<br/>备份导出"]
+    subgraph Server["服务端（src/server.mjs + src/server/*）"]
+        S1["安全响应头、CORS 白名单、SSRF 守卫<br/>请求体上限 2 MB"]
+        S2["滑动窗口限流（认证/API 分域）<br/>429 + Retry-After"]
+        S3["scrypt 鉴权、会话、门禁与访问码<br/>RBAC、公告与审计日志"]
+        S4["/api/health、/api/ready<br/>全站脱敏备份导出"]
     end
 
     subgraph Core["计算与存储"]
@@ -30,10 +30,10 @@ flowchart LR
         DB[("SQLite（WAL）<br/>AES-256-GCM 加密的 AI Key")]
     end
 
-    subgraph AI["AI 解卦"]
-        A1["多服务商 SSE 流式输出"]
-        A2["验卦反馈"]
-        A3["策略优化（可审阅、可回滚）"]
+    subgraph AI["AI 解卦与托管"]
+        A1["多服务商 / 统一托管 SSE 流式输出"]
+        A2["3 步验卦复盘与偏差校准"]
+        A3["策略优化（人工/样本定向，可回滚）"]
     end
 
     W & D & M --> S1 --> S2 --> S3 --> Core
@@ -185,13 +185,25 @@ node src/cli.mjs --strategy-tune '{"liuyaoWeights":{"xunkongPenalty":1.6}}' --na
 node src/cli.mjs --proposals --search "旬空" --format json
 node src/cli.mjs --proposal-rollback 1
 
-# 运维
+# 运维与账号治理
 node src/cli.mjs --create-admin ops_admin "StrongPass#2026" --display-name "运维管理员"
 node src/cli.mjs --promote-admin alice
+node src/cli.mjs --list-users --format json
+node src/cli.mjs --approve-user bob
+node src/cli.mjs --disable-user bob
+node src/cli.mjs --enable-user bob
+node src/cli.mjs --reset-password bob "NewPass#2026"
 node src/cli.mjs --create-invite 3 --prefix VIP --format json
 node src/cli.mjs --list-pending-users --format json
 node src/cli.mjs --audit-logs 30 --action auth --format json
 node src/cli.mjs --backup ./backup-snapshot.json
+
+# 访问门禁与限次访问码（应急恢复 / 访客分流）
+node src/cli.mjs --set-access-policy --require-login 1 --allow-access-code 1 --session-hours 24
+node src/cli.mjs --create-access-code 2 --max-uses 10 --hours 72 --prefix GUEST --note "体验试算"
+node src/cli.mjs --list-access-codes --format json
+node src/cli.mjs --revoke-access-code acs_xxx
+node src/cli.mjs --disable-login-gate    # 紧急关闭强制登录门禁
 ```
 
 本地/桌面未设置 `YIJING_ADMIN_PASSWORD` 时不会自动创建管理员；需要管理后台时用 `node src/cli.mjs --create-admin <用户名> <密码>` 建号。
@@ -277,7 +289,7 @@ node src/cli.mjs --uninstall-skill claude-code
 项目里有两种 JSON 备份，作用不同：
 
 - **个人数据备份**：设置页按范围导出卦录、验卦、AI 解卦、策略版本和 AI 配置。默认导出加密备份，也可以明确选择明文 JSON；只有同时勾选 AI 配置时才会把明文 API Key 放进备份。登录账号后走 `/api/account/export`，桌面或本地运行版未登录时走仅限回环同源的 `/api/account/local-export`。导入会按更新时间合并数据，不是覆盖整个 SQLite 文件。
-- **管理员全站备份**：`GET /api/admin/backup` 和 `node src/cli.mjs --backup` 导出用户、邀请、卦录、验卦、解卦、策略、全局 AI 配置和最近审计日志；不包含密码哈希、会话令牌或用户私有 AI 配置，也不能单独恢复密钥环。
+- **管理员全站备份**：`GET /api/admin/backup` 和 `node src/cli.mjs --backup` 导出用户、邀请码、访问码、卦录、验卦、解卦、策略、托管/全局 AI 配置、系统公告和最近审计日志；已自动排除密码哈希、会话令牌、用户私有 AI 配置与临时 `guest_acs_*` 访客记录，也不能单独恢复密钥环。
 
 如果要做完整的实例迁移或灾备，先停服务，再同时复制 SQLite 数据库和宿主密钥文件；只复制 JSON 备份或只复制数据库，都不足以恢复已加密的 AI Key。
 
@@ -293,15 +305,15 @@ node src/cli.mjs --uninstall-skill claude-code
 | 分类 | 接口 |
 | :--- | :--- |
 | 探针 | `GET /api/health`、`GET /api/ready` |
-| 元数据 | `GET /api/meta`、`GET /data/:file.json`、`GET /api/hexagram/:number` |
-| 排盘与导出 | `POST /api/cast-step`、`POST /api/divine`、`POST /api/export-html` |
+| 元数据与公告 | `GET /api/meta`、`GET /api/announcements`、`GET /data/:file.json`、`GET /api/hexagram/:number`、`GET\|POST\|PUT\|DELETE /api/client/server`（非云端模式） |
+| 排盘与导出 | `POST /api/cast-step`、`POST /api/classify`、`POST /api/divine`、`POST /api/export-html` |
 | 卦录与验卦 | `GET /api/readings`、`GET\|DELETE /api/readings/:chartId`、`POST /api/readings/import`、`PUT /api/readings/:chartId/verify`、`GET /api/analytics` |
 | AI | `GET /api/ai/presets`、`GET\|POST /api/ai/configs`、`POST /api/ai/configs/:id/activate`、`DELETE /api/ai/configs/:id`、`POST /api/ai/models`、`POST /api/ai/test`、`POST /api/ai/interpret` |
 | 策略 | `GET\|PUT /api/strategy/current`、`POST /api/strategy/manual`、`GET /api/strategy/versions`、`POST /api/strategy/versions/:id/activate`、`GET /api/strategy/optimizations`、`POST /api/strategy/optimize`、`POST /api/strategy/optimizations/:id/(apply\|reject\|rollback)` |
-| 账号 | `GET /api/auth/policy`、`POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/me`、`PUT /api/auth/profile`、`GET /api/auth/sessions`、`POST /api/auth/sessions/revoke-others`、`DELETE /api/auth/sessions/:id`、`GET\|POST /api/account/invites`、`DELETE /api/account/invites/:id`、`GET /api/account/export`、`POST /api/account/import`、`POST /api/account/clear-data`、`DELETE /api/account` |
+| 账号与门禁 | `GET /api/auth/policy`、`POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/logout`、`POST /api/auth/access-code/(redeem\|logout)`、`GET /api/auth/me`、`PUT /api/auth/profile`、`GET /api/auth/sessions`、`POST /api/auth/sessions/revoke-others`、`DELETE /api/auth/sessions/:id`、`GET /api/account/security-logs`、`GET\|POST /api/account/invites`、`DELETE /api/account/invites/:id`、`GET /api/account/export`、`POST /api/account/import`、`GET /api/account/local-export`、`POST /api/account/local-import`、`POST /api/account/clear-data`、`DELETE /api/account` |
 | 同步 | `POST /api/sync/merge`、`GET /api/sync/snapshot`、`GET /api/sync/status`、`POST /api/sync/connect`、`POST /api/sync/preview`、`POST /api/sync/run`、`POST /api/sync/disconnect` |
 | Skill | `GET /api/skill/harnesses`、`POST /api/skill/install`、`POST\|DELETE /api/skill/uninstall` |
-| 管理员 | `GET /api/admin/overview`、`GET\|PUT /api/admin/settings`、`GET /api/admin/reviews`、`GET\|POST /api/admin/users`、`POST /api/admin/users/batch-action`、`POST /api/admin/users/:id/(approve\|reject)`、`GET\|DELETE /api/admin/users/:id/data`、`DELETE /api/admin/users/:id/sessions`、`GET /api/admin/users/:id/export`、`PUT\|DELETE /api/admin/users/:id`、`GET\|POST /api/admin/invites`、`PUT\|DELETE /api/admin/invites/:id`、`GET /api/admin/readings`、`POST /api/admin/readings/(batch-delete\|export)`、`GET\|DELETE /api/admin/readings/:chartId`、`PUT /api/admin/readings/:chartId/verify`、`GET /api/admin/strategy/optimizations`、`POST /api/admin/strategy/optimize`、`POST /api/admin/strategy/manual`、`POST /api/admin/strategy/optimizations/:id/(apply\|reject\|rollback)`、`GET /api/admin/audit-logs`、`GET /api/admin/backup` |
+| 管理员 | `GET /api/admin/overview`、`GET\|PUT /api/admin/settings`、`GET /api/admin/reviews`、`GET\|POST\|PUT /api/admin/ai/policy`、`POST /api/admin/ai/(test\|models)`、`GET\|POST /api/admin/ai/configs`、`PUT\|DELETE /api/admin/ai/configs/:id`、`POST /api/admin/ai/configs/:id/(activate\|test)`、`GET\|POST /api/admin/announcements`、`PUT\|DELETE /api/admin/announcements/:id`、`GET\|POST /api/admin/users`、`POST /api/admin/users/batch-action`、`POST /api/admin/users/:id/(approve\|reject)`、`GET\|DELETE /api/admin/users/:id/data`、`DELETE /api/admin/users/:id/sessions`、`DELETE /api/admin/users/:id/sessions/:sid`、`GET /api/admin/users/:id/export`、`PUT\|DELETE /api/admin/users/:id`、`GET\|POST /api/admin/invites`、`PUT\|DELETE /api/admin/invites/:id`、`GET\|POST /api/admin/access-codes`、`PUT\|DELETE /api/admin/access-codes/:id`、`GET /api/admin/readings`、`POST /api/admin/readings/(batch-delete\|export)`、`GET\|DELETE /api/admin/readings/:chartId`、`PUT /api/admin/readings/:chartId/verify`、`GET /api/admin/strategy/optimizations`、`POST /api/admin/strategy/optimize`、`POST /api/admin/strategy/manual`、`POST /api/admin/strategy/optimizations/:id/(apply\|reject\|rollback)`、`GET /api/admin/audit-logs`、`GET /api/admin/backup` |
 
 </details>
 
@@ -322,6 +334,7 @@ node src/cli.mjs --uninstall-skill claude-code
 6. **审计**：定期看 `audit_logs`，关注高频 `auth.login_failed`；用 `GET /api/admin/backup` 或 `node src/cli.mjs --backup` 归档快照。
 
 
+<a id="downloads"></a>
 ## 发行包
 
 三个工作流共同完成验证、构建和发布：
@@ -361,14 +374,14 @@ yijing-divination/
 ├── src/
 │   ├── core/                                        # 历法、起卦、六爻、梅花、周易
 │   ├── data/                                        # 经传、纳甲、干支静态数据
-│   ├── db/                                          # SQLite 数据层
-│   ├── auth/                                        # scrypt 密码哈希与会话
-│   ├── server/                                      # 密钥加密、限流、路由
+│   ├── db/                                          # SQLite 数据层（Schema v5、多租户、访问码）
+│   ├── auth/                                        # scrypt 密码哈希、会话与头像校验
+│   ├── server/                                      # auth / ai-strategy / admin 路由、密钥环与限流
 │   ├── sync/                                        # 增量同步
 │   ├── ai/                                          # 模型调用、解卦、策略优化
 │   ├── installer/                                   # 本机 Skill 安装
-│   └── cli.mjs / server.mjs                         # 入口
-├── web/                                             # 前端工作台与 PWA
+│   └── cli.mjs / server.mjs                         # CLI 与 HTTP / SSE 入口
+├── web/                                             # 分域前端模块（workbench/ledger/strategy/admin/skill + PWA）
 ├── packaging/
 │   ├── tauri/                                       # Tauri 2 桌面壳
 │   ├── desktop/launcher.mjs                         # 轻量桌面启动器

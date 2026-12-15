@@ -6,6 +6,20 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **强制登录门禁与限次访问码（Schema v5）**：支持管理员通过后台及 CLI 开启“必须登录访问”（`requireLoginToAccess`）并签发限次访问码（`allowAccessCode`，原子递增使用计数）；访客凭访问码进入独立 `guest_acs_*` 沙箱，支持 `X-Access-Pass` 与 `HttpOnly` Cookie 跨端协同，过期、退出、撤销或删除时自动清理孤儿数据；CLI 新增 `--disable-login-gate`、`--set-access-policy`、`--create-access-code`、`--list-access-codes`、`--revoke-access-code`。
+- **用户自定义头像与后台面板扩展**：用户设置支持 8 套古典预设头像或本地裁剪上传（160×160 画布、`<= 160 KB` PNG/JPEG/WebP Data URL）及侧栏显示开关，服务端通过 `validateAvatarUrl` 严格过滤 SVG 与外链；管理后台重构为 9 大独立工作区（用户管理 / 审核准入 / 邀请码 / 访问码 / AI 下发 / 系统公告 / 数据稽核 / 定向决策 / 审计日志），全站备份新增 `accessCodes` 并排除临时访客记录。
+
+### 优化与安全
+
+- **起卦分类与小白验卦体验优化**：梳理 18 类问事分类与移动端搜索框尺寸；移除验卦表单重复的准确度星级与应期标签，补充小白向 3 步验卦说明。
+- **门禁缓存与鉴权限流精调**：Service Worker 升级至 `v24`，从 `install` 预缓存中移除 `/data/*.json` 并新增 `CLEAR_PROTECTED_CACHE` 清理策略；基础资料/头像更新（`PUT /api/auth/profile`）改走 `apiLimiter`（300 次/分钟），仅修改密码时计入 `authLimiter`（30 次/分钟）；修复跨端 `X-Access-Pass` 持久化与桌面端门禁同步登录。
+
+### 重构
+
+- **前后端模块化分域拆分与曜墨暗色精修**：将 `src/server.mjs` 路由按域拆分为 `src/server/auth-routes.mjs`、`src/server/ai-strategy-routes.mjs` 与 `src/server/admin-routes.mjs`；将 `web/app.js` 视图拆分为 `web/workbench-view.js`、`web/ledger-view.js` 与 `web/skill-view.js`；精修 `html[data-theme="dark"]` 曜墨暗色主题样式与对比度。
+
 ---
 
 ## [1.3.2] - 2026-12-14

@@ -31,14 +31,16 @@
 
 ### 后端与核心（`src/`）
 
-- 标准 ESM，函数保持扁平，不做没有业务意义的抽象和兜底。
+- 标准 ESM，函数保持扁平，不做没有业务意义的抽象和兜底；服务端路由按域拆分维护在 `src/server/auth-routes.mjs`、`src/server/ai-strategy-routes.mjs` 与 `src/server/admin-routes.mjs`。
 - 改表结构时递增 `src/db/schema.mjs` 的 `SCHEMA_VERSION`，并在 `initDatabaseSchema` 里补对应迁移；不要只改 `CREATE TABLE`。
 - 顶层函数写 JSDoc，`src/`、`web/`、`skill/scripts/` 都算。
-- 新增或修改 HTTP 接口时，安全响应头、2 MB 体积上限、RBAC 守卫和审计日志要一起覆盖。
+- 新增或修改 HTTP 接口时，安全响应头、2 MB 体积上限、RBAC / 访问门禁守卫和审计日志要一起覆盖。
+- 编写跨平台 `node:test` 测试时注意：`t.after()` 按 FIFO 顺序执行，须先关闭 SQLite 连接及 HTTP 服务（并调用 `closeAllConnections?.()`），再清理临时目录，避免 Windows `EBUSY`。
 
 ### 前端（`web/`）
 
-- 原生 HTML + CSS + ES Modules，不加构建步骤，不引 CDN。
+- 原生 HTML + CSS + ES Modules，不加构建步骤，不引 CDN；主视图按域拆分在 `web/workbench-view.js`、`web/ledger-view.js`、`web/strategy-view.js`、`web/admin-view.js` 与 `web/skill-view.js`。
+- 新增或调整 `web/` 下的 JS/CSS/静态模块时，同步更新 `web/sw.js` 中的 `STATIC_ASSETS` 与 `CACHE_NAME` 版本号，切勿将 `/data/*.json` 加入 `install` 预缓存。
 - 不用 `backdrop-filter` 和 `transition: all`；抽屉和侧栏里不用 `position: sticky`，开关时保持 CLS 为 0。
 - 不用原生 `confirm` / `alert` / `prompt`，走内置确认对话框。
 - 1440 / 1024 / 768 / 390 四个断点和明暗主题下都不能横向溢出。
