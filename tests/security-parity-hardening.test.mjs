@@ -13,6 +13,7 @@ import { callAiCompletion, streamAiCompletion, validateAiUpstreamUrl } from '../
 import { buildCalendarInfo } from '../src/core/calendar.mjs';
 import { divine } from '../src/core/divine.mjs';
 import { createDatabase } from '../src/db/database.mjs';
+import { SCHEMA_VERSION } from '../src/db/schema.mjs';
 import { isEncryptedSecret } from '../src/server/crypto-vault.mjs';
 import { createAppServer } from '../src/server.mjs';
 import { resolveClientServerSettings } from '../web/client-server.mjs';
@@ -194,7 +195,7 @@ test('安全加固-2：联合主键 (owner_id, chart_id) 租户隔离、v2->v3 �
   try {
     const pkCols = rawV3.prepare('PRAGMA table_info(readings)').all().filter((c) => c.pk > 0);
     assert.equal(pkCols.length, 2, 'v2 旧库应已重建为 (owner_id, chart_id) 联合主键');
-    assert.equal(Number(rawV3.prepare('PRAGMA user_version').get().user_version), 3, '升级后 user_version 应为 3');
+    assert.equal(Number(rawV3.prepare('PRAGMA user_version').get().user_version), SCHEMA_VERSION, `升级后 user_version 应为 ${SCHEMA_VERSION}`);
   } finally {
     rawV3.close();
   }

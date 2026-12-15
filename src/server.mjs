@@ -16,8 +16,10 @@ import {
   saveClientServerSettings
 } from './server/client-server-settings.mjs';
 import {
+  buildAccessPassCookie,
   buildSessionCookie,
   DUMMY_PASSWORD_HASH,
+  extractAccessPassToken,
   extractAuthToken,
   generateSessionToken,
   hashPassword,
@@ -223,9 +225,9 @@ function buildCorsHeaders(req, corsWhitelist = []) {
   return {
     'Access-Control-Allow-Origin': origin,
     ...(allowCredentials ? { 'Access-Control-Allow-Credentials': 'true' } : {}),
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Request-Id',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Request-Id, X-Access-Pass',
     'Access-Control-Expose-Headers': 'X-Request-Id, Retry-After, X-RateLimit-Remaining, X-RateLimit-Reset, Content-Disposition',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     Vary: 'Origin'
   };
 }
@@ -641,7 +643,7 @@ export function createAppServer(options = {}) {
     const rateLimitHeaders = {};
 
     if (pathname.startsWith('/api/') && pathname !== '/api/health' && pathname !== '/api/ready') {
-      const isAuthSensitive = (method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register' || pathname === '/api/account/clear-data'))
+      const isAuthSensitive = (method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register' || pathname === '/api/auth/access-code/redeem' || pathname === '/api/account/clear-data'))
         || (method === 'DELETE' && pathname === '/api/account')
         || (method === 'PUT' && pathname === '/api/auth/profile')
         || (method === 'GET' && pathname === '/api/auth/policy' && Boolean(url.searchParams.get('invite') || url.searchParams.get('inviteCode') || url.searchParams.get('code')));
@@ -715,7 +717,13 @@ export function createAppServer(options = {}) {
       const db = activeDb;
       const authToken = extractAuthToken(req);
       const authUser = authToken ? db.getSessionUser(authToken) : null;
-      const ownerId = authUser ? authUser.id : 'local';
+      const authPolicy = db.getAuthPolicy();
+      const rawAccessPassToken = extractAccessPassToken(req);
+      const accessPass = !authUser && authPolicy.allowAccessCode && rawAccessPassToken
+        ? db.getAccessCodeSession(rawAccessPassToken)
+        : null;
+      const hasSiteAccess = !authPolicy.requireLoginToAccess || Boolean(authUser) || Boolean(accessPass);
+      const ownerId = authUser ? authUser.id : (accessPass ? `guest_${accessPass.id}` : 'local');
       const scopedDb = db.forOwner(ownerId, authUser?.role);
       const allowPrivateAiUrl = runtimeMode !== 'cloud-server'
         || authUser?.role === 'admin'
@@ -881,6 +889,26 @@ export function createAppServer(options = {}) {
         }, { 'Cache-Control': 'no-store', ...(switched ? { 'Set-Cookie': buildSessionCookie('', 0, { secure: isSecureRequest(req, trustProxy) }) } : {}) });
         return;
       }
+
+      const isGateAllowedPath = pathname === '/api/meta'
+        || pathname === '/api/auth/policy'
+        || pathname === '/api/auth/me'
+        || pathname === '/api/auth/login'
+        || pathname === '/api/auth/register'
+        || pathname === '/api/auth/logout'
+        || pathname === '/api/auth/access-code/redeem'
+        || pathname === '/api/auth/access-code/logout'
+        || (method === 'POST' && pathname === '/api/sync/connect')
+        || ((method === 'GET' || method === 'HEAD') && !pathname.startsWith('/api/') && !pathname.startsWith('/data/'));
+      if (!hasSiteAccess && !isGateAllowedPath) {
+        replyJson(401, {
+          error: authPolicy.allowAccessCode ? '本站已开启访问控制，请先登录账号或输入访问码' : '本站已开启访问控制，请先登录账号',
+          code: 'LOGIN_REQUIRED',
+          allowAccessCode: Boolean(authPolicy.allowAccessCode)
+        });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/announcements') {
         const remoteSync = getDesktopRemoteSync();
         if (remoteSync) {
@@ -900,6 +928,34 @@ export function createAppServer(options = {}) {
         const browserServerUrl = requestOrigin && ['http:', 'https:'].includes(requestOrigin.protocol)
           && requestOrigin.host.toLowerCase() === url.host.toLowerCase()
           ? requestOrigin.origin : `${protocol}//${url.host}`;
+        if (!hasSiteAccess) {
+          replyJson(200, {
+            ok: true,
+            accessRequired: true,
+            serverVersion: SERVER_VERSION,
+            protocolVersion: SYNC_PROTOCOL_VERSION,
+            runtimeMode,
+            cloudServerUrl: supportsLocalHarnessInstall ? cloudServerUrl : browserServerUrl,
+            ...(supportsLocalHarnessInstall ? { clientServer: {
+              defaultServerUrl, serverUrl: cloudServerUrl, customServerUrl,
+              usesDefault: customServerUrl === null, sync: db.getSyncState()
+            } } : {}),
+            auth: { authenticated: false, user: null },
+            accessPass: null,
+            policy: authPolicy,
+            supportsLocalHarnessInstall,
+            capabilities: {
+              auth: true,
+              sync: true,
+              aiProxy: true,
+              admin: true,
+              accessCode: Boolean(authPolicy.allowAccessCode),
+              localHarnessInstall: supportsLocalHarnessInstall,
+              vaultEncrypted
+            }
+          });
+          return;
+        }
         const remoteSync = getDesktopRemoteSync();
         let announcements = db.listActiveAnnouncements({ user: authUser });
         let aiStatus = buildAiStatus(scopedDb);
@@ -927,7 +983,9 @@ export function createAppServer(options = {}) {
             usesDefault: customServerUrl === null, sync: db.getSyncState()
           } } : {}),
           auth: { authenticated: Boolean(authUser), user: authUser },
-          policy: db.getAuthPolicy(),
+          accessPass,
+          accessRequired: false,
+          policy: authPolicy,
           aiPolicy,
           announcements,
           sync: db.getSyncState(),
@@ -937,6 +995,7 @@ export function createAppServer(options = {}) {
             sync: true,
             aiProxy: true,
             admin: true,
+            accessCode: Boolean(authPolicy.allowAccessCode),
             localHarnessInstall: supportsLocalHarnessInstall,
             vaultEncrypted
           },
@@ -1077,10 +1136,14 @@ export function createAppServer(options = {}) {
             inviteCode: user.inviteCode
           }
         });
+        const secureCookie = isSecureRequest(req, trustProxy);
+        if (rawAccessPassToken) db.revokeAccessCodeSession(rawAccessPassToken);
+        const cookieHeaders = [buildSessionCookie(token, SESSION_MAX_AGE_SEC, { secure: secureCookie })];
+        if (rawAccessPassToken) cookieHeaders.push(buildAccessPassCookie('', 0, { secure: secureCookie }));
         replyJson(
           200,
           { ok: true, pendingApproval: false, status: 'active', user, token, sessionId: session.id, claimed },
-          { 'Set-Cookie': buildSessionCookie(token, SESSION_MAX_AGE_SEC, { secure: isSecureRequest(req, trustProxy) }) }
+          { 'Set-Cookie': cookieHeaders.length > 1 ? cookieHeaders : cookieHeaders[0] }
         );
         return;
       }
@@ -1173,7 +1236,57 @@ export function createAppServer(options = {}) {
           targetId: session.id,
           detail: { deviceLabel, claimedLocalData: claimed !== null }
         });
-        replyJson(200, { ok: true, user, token, sessionId: session.id, claimed }, { 'Set-Cookie': buildSessionCookie(token, SESSION_MAX_AGE_SEC, { secure: isSecureRequest(req, trustProxy) }) });
+        const secureCookie = isSecureRequest(req, trustProxy);
+        if (rawAccessPassToken) db.revokeAccessCodeSession(rawAccessPassToken);
+        const cookieHeaders = [buildSessionCookie(token, SESSION_MAX_AGE_SEC, { secure: secureCookie })];
+        if (rawAccessPassToken) cookieHeaders.push(buildAccessPassCookie('', 0, { secure: secureCookie }));
+        replyJson(
+          200,
+          { ok: true, user, token, sessionId: session.id, claimed },
+          { 'Set-Cookie': cookieHeaders.length > 1 ? cookieHeaders : cookieHeaders[0] }
+        );
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/auth/access-code/redeem') {
+        const body = await parseJsonBody();
+        const code = String(body.code || body.accessCode || '').trim();
+        const redeemed = db.redeemAccessCode({ code, ip: clientIp, userAgent });
+        if (rawAccessPassToken) db.revokeAccessCodeSession(rawAccessPassToken);
+        writeAudit({
+          action: 'auth.access_code_redeem',
+          actorId: redeemed.accessPass.id,
+          actorUsername: redeemed.accessPass.code,
+          targetType: 'access_code',
+          targetId: redeemed.accessPass.accessCodeId,
+          detail: {
+            code: redeemed.accessPass.code,
+            usedCount: redeemed.accessPass.usedCount,
+            maxUses: redeemed.accessPass.maxUses,
+            remainingUses: redeemed.accessPass.remainingUses,
+            expiresAt: redeemed.accessPass.expiresAt
+          }
+        });
+        replyJson(
+          200,
+          { ok: true, accessPass: redeemed.accessPass, passToken: redeemed.passToken },
+          { 'Set-Cookie': buildAccessPassCookie(redeemed.passToken, redeemed.maxAgeSec, { secure: isSecureRequest(req, trustProxy) }) }
+        );
+        return;
+      }
+      if (method === 'POST' && pathname === '/api/auth/access-code/logout') {
+        if (rawAccessPassToken) {
+          const del = db.revokeAccessCodeSession(rawAccessPassToken);
+          if (accessPass || del.deleted) {
+            writeAudit({
+              action: 'auth.access_code_logout',
+              actorId: accessPass?.id || null,
+              actorUsername: accessPass?.code || null,
+              targetType: 'access_code',
+              targetId: accessPass?.accessCodeId || null
+            });
+          }
+        }
+        replyJson(200, { ok: true }, { 'Set-Cookie': buildAccessPassCookie('', 0, { secure: isSecureRequest(req, trustProxy) }) });
         return;
       }
       if (method === 'POST' && pathname === '/api/auth/logout') {
@@ -1211,6 +1324,8 @@ export function createAppServer(options = {}) {
         replyJson(200, {
           authenticated: Boolean(authUser),
           user: authUser,
+          accessPass,
+          accessRequired: !hasSiteAccess,
           stats,
           policy,
           runtimeMode,
@@ -1674,7 +1789,7 @@ export function createAppServer(options = {}) {
         const body = await parseJsonBody();
         const activeStrategy = scopedDb.getActiveStrategy();
         const chart = divine({ ...body, strategy: body.strategy || activeStrategy });
-        const canPersist = runtimeMode !== 'cloud-server' || Boolean(authUser);
+        const canPersist = runtimeMode !== 'cloud-server' || Boolean(authUser || accessPass);
         const shouldSave = body.save !== false && canPersist;
         if (shouldSave) {
           scopedDb.saveReading(chart, activeStrategy?.id ?? chart.strategy?.id ?? null);
@@ -1683,8 +1798,8 @@ export function createAppServer(options = {}) {
         return;
       }
       if (method === 'POST' && pathname === '/api/export-html') {
-        if (runtimeMode === 'cloud-server' && !authUser) {
-          replyJson(401, { error: '云端服务模式请先登录账号' });
+        if (runtimeMode === 'cloud-server' && !authUser && !accessPass) {
+          replyJson(401, { error: '云端服务模式请先登录账号或输入访问码' });
           return;
         }
         const body = await parseJsonBody();
@@ -1706,13 +1821,14 @@ export function createAppServer(options = {}) {
         return;
       }
 
-      // 云端服务模式对私密持久化数据接口强制要求登录认证
+      // 云端服务模式对私密持久化数据接口强制要求登录认证（含访问码隔离访客会话）
       if (
         runtimeMode === 'cloud-server'
         && !authUser
+        && !accessPass
         && (pathname.startsWith('/api/readings') || pathname === '/api/analytics' || pathname.startsWith('/api/ai/') || pathname.startsWith('/api/strategy/'))
       ) {
-        replyJson(401, { error: '云端服务模式请先登录账号' });
+        replyJson(401, { error: '云端服务模式请先登录账号或输入访问码' });
         return;
       }
 
@@ -2999,6 +3115,80 @@ export function createAppServer(options = {}) {
               detail: { code: result.code }
             });
             replyJson(200, { ok: true, deleted: true, id: inviteId });
+            return;
+          }
+        }
+        if (method === 'GET' && pathname === '/api/admin/access-codes') {
+          const result = db.listAccessCodesAdmin({
+            status: url.searchParams.get('status') || undefined,
+            search: url.searchParams.get('search') || undefined,
+            limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : 100,
+            offset: url.searchParams.get('offset') ? Number(url.searchParams.get('offset')) : 0
+          });
+          replyJson(200, { ok: true, ...result });
+          return;
+        }
+        if (method === 'POST' && pathname === '/api/admin/access-codes') {
+          const body = await parseJsonBody();
+          const items = db.createAccessCodes({
+            createdBy: authUser.id,
+            count: body.count ?? 1,
+            prefix: body.prefix || 'AK',
+            maxUses: body.maxUses ?? 1,
+            expiresInDays: body.expiresInDays,
+            sessionHours: body.sessionHours,
+            note: body.note || ''
+          });
+          writeAudit({
+            action: 'access_code.create',
+            targetType: 'access_code',
+            targetId: items[0]?.id || null,
+            detail: {
+              count: items.length,
+              codes: items.map((i) => i.code),
+              maxUses: items[0]?.maxUses,
+              sessionHours: items[0]?.sessionHours
+            }
+          });
+          replyJson(200, { ok: true, items, accessCode: items[0] });
+          return;
+        }
+        const adminAccessCodeMatch = pathname.match(/^\/api\/admin\/access-codes\/([^/]+)$/);
+        if (adminAccessCodeMatch) {
+          const accessCodeId = adminAccessCodeMatch[1];
+          if (method === 'PUT' || method === 'PATCH') {
+            const before = db.getAccessCodeById(accessCodeId);
+            if (!before) {
+              replyJson(404, { error: `未找到访问码 ID: ${accessCodeId}` });
+              return;
+            }
+            const body = await parseJsonBody();
+            const accessCode = db.updateAccessCodeAdmin(accessCodeId, body);
+            const actionName = body.status === 'revoked' && before.status !== 'revoked' ? 'access_code.revoke' : 'access_code.update';
+            writeAudit({
+              action: actionName,
+              targetType: 'access_code',
+              targetId: accessCodeId,
+              detail: {
+                code: accessCode.code,
+                status: accessCode.status,
+                maxUses: accessCode.maxUses,
+                usedCount: accessCode.usedCount,
+                sessionHours: accessCode.sessionHours
+              }
+            });
+            replyJson(200, { ok: true, accessCode });
+            return;
+          }
+          if (method === 'DELETE') {
+            const result = db.deleteAccessCodeAdmin(accessCodeId);
+            writeAudit({
+              action: 'access_code.delete',
+              targetType: 'access_code',
+              targetId: accessCodeId,
+              detail: { code: result.code }
+            });
+            replyJson(200, { ok: true, deleted: true, id: accessCodeId });
             return;
           }
         }

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import {
+  generateSessionToken,
   hashPassword,
   hashToken,
   resolveDeviceLabel,
@@ -11,6 +12,7 @@ import { hasVaultKey } from '../server/crypto-vault.mjs';
 import { getKeyringStatus } from '../server/keyring.mjs';
 import {
   escapeSqlLike,
+  formatAccessCodeRow,
   formatAuditLogRow,
   formatInvitationRow,
   formatUserRow,
@@ -19,6 +21,7 @@ import {
   normalizeAuthPolicy,
   normalizeIdList,
   USER_WITH_REFS_SELECT,
+  VALID_ACCESS_CODE_STATUSES,
   VALID_BATCH_USER_ACTIONS,
   VALID_INVITE_STATUSES,
   VALID_ROLES,
@@ -506,6 +509,377 @@ export function createAccountRepo({
     }
     sqlite.prepare('DELETE FROM invitation_usages WHERE invitation_id = ?').run(id);
     sqlite.prepare('DELETE FROM invitations WHERE id = ?').run(id);
+    return { deleted: true, id, code: current.code };
+  });
+
+  const loadAccessCodeUsagesMap = (accessCodeIds) => {
+    const map = new Map();
+    if (!accessCodeIds || accessCodeIds.length === 0) return map;
+    const rows = sqlite.prepare(`
+      SELECT id, access_code_id, code, ip, user_agent, used_at
+      FROM access_code_usages
+      WHERE access_code_id IN (${accessCodeIds.map(() => '?').join(',')})
+      ORDER BY id DESC
+    `).all(...accessCodeIds);
+    for (const r of rows) {
+      if (!map.has(r.access_code_id)) map.set(r.access_code_id, []);
+      const list = map.get(r.access_code_id);
+      if (list.length < 20) {
+        list.push({
+          id: Number(r.id),
+          ip: r.ip || null,
+          deviceLabel: resolveDeviceLabel('', r.user_agent || ''),
+          usedAt: r.used_at
+        });
+      }
+    }
+    return map;
+  };
+
+  const loadAccessCodeActiveSessionsMap = (accessCodeIds, nowIso) => {
+    const map = new Map();
+    if (!accessCodeIds || accessCodeIds.length === 0) return map;
+    const rows = sqlite.prepare(`
+      SELECT access_code_id, COUNT(*) AS cnt
+      FROM access_code_sessions
+      WHERE access_code_id IN (${accessCodeIds.map(() => '?').join(',')}) AND expires_at > ?
+      GROUP BY access_code_id
+    `).all(...accessCodeIds, nowIso);
+    for (const r of rows) {
+      map.set(r.access_code_id, Number(r.cnt || 0));
+    }
+    return map;
+  };
+
+  const getAccessCodeById = (id) => {
+    const row = sqlite.prepare(`
+      SELECT a.*, COALESCE(u.display_name, u.username) AS created_by_name
+      FROM access_codes a
+      LEFT JOIN users u ON u.id = a.created_by
+      WHERE a.id = ?
+    `).get(id);
+    if (!row) return null;
+    const nowIso = new Date().toISOString();
+    const usages = loadAccessCodeUsagesMap([row.id]).get(row.id) || [];
+    const activeSessionsCount = loadAccessCodeActiveSessionsMap([row.id], nowIso).get(row.id) || 0;
+    return formatAccessCodeRow(row, usages, activeSessionsCount);
+  };
+
+  const createAccessCodes = ({
+    createdBy,
+    count = 1,
+    prefix = 'AK',
+    maxUses = 1,
+    expiresInDays = null,
+    sessionHours = null,
+    note = ''
+  }) => runInTransaction(() => {
+    const total = Number(count);
+    if (!Number.isInteger(total) || total < 1 || total > 20) {
+      throw new Error('单次生成访问码数量须在 1~20 之间');
+    }
+    const parsedMaxUses = maxUses === undefined || maxUses === null || maxUses === '' ? 1 : Number(maxUses);
+    if (!Number.isInteger(parsedMaxUses) || parsedMaxUses < 0 || parsedMaxUses > 10000) {
+      throw new Error('访问码允许次数须为 0~10000 的整数（0 表示不限次数）');
+    }
+    const defaultHours = Number(getAuthPolicy().accessCodeSessionHours || 24);
+    const parsedHours = sessionHours === undefined || sessionHours === null || sessionHours === ''
+      ? defaultHours
+      : Number(sessionHours);
+    if (!Number.isInteger(parsedHours) || parsedHours < 1 || parsedHours > 720) {
+      throw new Error('单次通行有效期须为 1~720 之间的整数小时');
+    }
+    let expiresAt = null;
+    if (expiresInDays !== undefined && expiresInDays !== null && expiresInDays !== '' && Number(expiresInDays) !== 0) {
+      const days = Number(expiresInDays);
+      if (!Number.isFinite(days) || days < 0 || days > 3650) {
+        throw new Error('有效期天数须为 0~3650 之间的数字（0 表示永久有效）');
+      }
+      expiresAt = new Date(Date.now() + days * 86400000).toISOString();
+    }
+    const cleanPrefix = String(prefix || 'AK').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12) || 'AK';
+    const cleanNote = String(note || '').trim().slice(0, 200);
+    const createdIds = [];
+    for (let i = 0; i < total; i++) {
+      let code = generateInviteCode(cleanPrefix);
+      while (sqlite.prepare('SELECT id FROM access_codes WHERE UPPER(code) = ?').get(code)) {
+        code = generateInviteCode(cleanPrefix);
+      }
+      const id = `ac_${randomBytes(10).toString('hex')}`;
+      const now = nextTimestamp();
+      sqlite.prepare(`
+        INSERT INTO access_codes (
+          id, code, created_by, max_uses, used_count, session_hours, note,
+          status, expires_at, last_used_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 0, ?, ?, 'active', ?, NULL, ?, ?)
+      `).run(id, code, String(createdBy || 'cli'), parsedMaxUses, parsedHours, cleanNote, expiresAt, now, now);
+      createdIds.push(id);
+    }
+    return createdIds.map((id) => getAccessCodeById(id));
+  });
+
+  const listAccessCodesAdmin = ({ status, search, limit = 100, offset = 0 } = {}) => {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const rows = sqlite.prepare(`
+      SELECT a.*, COALESCE(u.display_name, u.username) AS created_by_name
+      FROM access_codes a
+      LEFT JOIN users u ON u.id = a.created_by
+      ORDER BY a.created_at DESC
+    `).all();
+    const ids = rows.map((r) => r.id);
+    const usagesMap = loadAccessCodeUsagesMap(ids);
+    const sessionsMap = loadAccessCodeActiveSessionsMap(ids, nowIso);
+    const allItems = rows.map((r) => formatAccessCodeRow(
+      r,
+      usagesMap.get(r.id) || [],
+      sessionsMap.get(r.id) || 0,
+      nowMs
+    ));
+    const statusCounts = { active: 0, exhausted: 0, expired: 0, revoked: 0, total: allItems.length };
+    for (const item of allItems) {
+      if (statusCounts[item.effectiveStatus] !== undefined) {
+        statusCounts[item.effectiveStatus] += 1;
+      }
+    }
+    const kw = String(search || '').trim().toLowerCase();
+    const statusFilter = String(status || '').trim().toLowerCase();
+    const filtered = allItems.filter((item) => {
+      if (statusFilter && statusFilter !== 'all' && item.effectiveStatus !== statusFilter) return false;
+      if (kw) {
+        const hay = `${item.code} ${item.note} ${item.createdByName || ''} ${item.createdBy}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 100));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    return {
+      total: filtered.length,
+      activeCount: statusCounts.active,
+      statusCounts,
+      limit: safeLimit,
+      offset: safeOffset,
+      items: filtered.slice(safeOffset, safeOffset + safeLimit)
+    };
+  };
+
+  const redeemAccessCode = ({ code, ip = null, userAgent = null }) => runInTransaction(() => {
+    const policy = getAuthPolicy();
+    if (!policy.allowAccessCode) {
+      const err = new Error('当前站点未开启访问码通行，请登录账号');
+      err.statusCode = 403;
+      err.code = 'ACCESS_CODE_DISABLED';
+      throw err;
+    }
+    const normalized = String(code || '').trim().toUpperCase();
+    if (!normalized) {
+      const err = new Error('请输入有效的访问码');
+      err.statusCode = 400;
+      err.code = 'ACCESS_CODE_REQUIRED';
+      throw err;
+    }
+    const row = sqlite.prepare('SELECT * FROM access_codes WHERE UPPER(code) = ? LIMIT 1').get(normalized);
+    if (!row) {
+      const err = new Error('访问码无效或不存在');
+      err.statusCode = 403;
+      err.code = 'ACCESS_CODE_INVALID';
+      throw err;
+    }
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const formatted = formatAccessCodeRow(row, [], 0, nowMs);
+    if (formatted.effectiveStatus === 'revoked') {
+      const err = new Error('该访问码已被管理员吊销');
+      err.statusCode = 403;
+      err.code = 'ACCESS_CODE_REVOKED';
+      throw err;
+    }
+    if (formatted.effectiveStatus === 'expired') {
+      const err = new Error('该访问码已过期');
+      err.statusCode = 403;
+      err.code = 'ACCESS_CODE_EXPIRED';
+      throw err;
+    }
+    if (formatted.effectiveStatus === 'exhausted') {
+      const err = new Error('该访问码访问次数已用尽');
+      err.statusCode = 403;
+      err.code = 'ACCESS_CODE_EXHAUSTED';
+      throw err;
+    }
+
+    const updatedAt = nextTimestamp();
+    const bump = sqlite.prepare(`
+      UPDATE access_codes
+      SET used_count = used_count + 1,
+          last_used_at = ?,
+          updated_at = ?
+      WHERE id = ?
+        AND status = 'active'
+        AND (expires_at IS NULL OR expires_at > ?)
+        AND (max_uses = 0 OR used_count < max_uses)
+    `).run(nowIso, updatedAt, row.id, nowIso);
+    if (bump.changes !== 1) {
+      const err = new Error('该访问码已不可用或访问次数已用尽');
+      err.statusCode = 403;
+      err.code = 'ACCESS_CODE_EXHAUSTED';
+      throw err;
+    }
+
+    const safeIp = ip ? String(ip).slice(0, 64) : null;
+    const safeUa = userAgent ? String(userAgent).slice(0, 240) : '';
+    sqlite.prepare(`
+      INSERT INTO access_code_usages (access_code_id, code, ip, user_agent, used_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(row.id, row.code, safeIp, safeUa, nowIso);
+
+    const sessionHours = Math.max(1, Math.min(720, Number(row.session_hours || policy.accessCodeSessionHours || 24)));
+    let expiresAtMs = nowMs + sessionHours * 3600000;
+    if (row.expires_at) {
+      const codeExpMs = Date.parse(row.expires_at);
+      if (Number.isFinite(codeExpMs)) expiresAtMs = Math.min(expiresAtMs, codeExpMs);
+    }
+    const expiresAt = new Date(expiresAtMs).toISOString();
+    const { token: passToken, tokenHash } = generateSessionToken();
+    const sessId = `acs_${randomBytes(8).toString('hex')}`;
+    sqlite.prepare('DELETE FROM access_code_sessions WHERE access_code_id = ? AND expires_at <= ?').run(row.id, nowIso);
+    sqlite.prepare(`
+      INSERT INTO access_code_sessions (token_hash, id, access_code_id, code, ip, user_agent, last_seen_at, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(tokenHash, sessId, row.id, row.code, safeIp, safeUa, nowIso, expiresAt, nowIso);
+
+    const latestRow = sqlite.prepare('SELECT * FROM access_codes WHERE id = ?').get(row.id);
+    const maxUses = Number(latestRow.max_uses ?? 1);
+    const usedCount = Number(latestRow.used_count ?? 0);
+    return {
+      passToken,
+      maxAgeSec: Math.max(60, Math.floor((expiresAtMs - nowMs) / 1000)),
+      accessPass: {
+        id: sessId,
+        accessCodeId: row.id,
+        code: row.code,
+        note: row.note || '',
+        maxUses,
+        usedCount,
+        remainingUses: maxUses === 0 ? null : Math.max(0, maxUses - usedCount),
+        sessionHours,
+        expiresAt,
+        createdAt: nowIso
+      }
+    };
+  });
+
+  const getAccessCodeSession = (passToken) => {
+    if (!passToken) return null;
+    const tokenHash = hashToken(passToken);
+    const row = sqlite.prepare(`
+      SELECT s.token_hash, s.id, s.access_code_id, s.code, s.last_seen_at, s.expires_at, s.created_at,
+        a.note, a.max_uses, a.used_count, a.session_hours, a.status AS code_status, a.expires_at AS code_expires_at
+      FROM access_code_sessions s
+      JOIN access_codes a ON a.id = s.access_code_id
+      WHERE s.token_hash = ?
+    `).get(tokenHash);
+    if (!row) return null;
+    const nowMs = Date.now();
+    const sessionExpMs = Date.parse(row.expires_at);
+    const codeExpired = Boolean(row.code_expires_at && Date.parse(row.code_expires_at) <= nowMs);
+    if (!Number.isFinite(sessionExpMs) || sessionExpMs <= nowMs || row.code_status !== 'active' || codeExpired) {
+      sqlite.prepare('DELETE FROM access_code_sessions WHERE token_hash = ?').run(tokenHash);
+      return null;
+    }
+    const lastSeenMs = row.last_seen_at ? Date.parse(row.last_seen_at) : 0;
+    if (!lastSeenMs || nowMs - lastSeenMs > 30000) {
+      sqlite.prepare('UPDATE access_code_sessions SET last_seen_at = ? WHERE token_hash = ?').run(new Date(nowMs).toISOString(), tokenHash);
+    }
+    const maxUses = Number(row.max_uses ?? 1);
+    const usedCount = Number(row.used_count ?? 0);
+    return {
+      id: row.id,
+      accessCodeId: row.access_code_id,
+      code: row.code,
+      note: row.note || '',
+      maxUses,
+      usedCount,
+      remainingUses: maxUses === 0 ? null : Math.max(0, maxUses - usedCount),
+      sessionHours: Number(row.session_hours ?? 24),
+      expiresAt: row.expires_at,
+      createdAt: row.created_at
+    };
+  };
+
+  const revokeAccessCodeSession = (passToken) => {
+    if (!passToken) return { deleted: false };
+    const res = sqlite.prepare('DELETE FROM access_code_sessions WHERE token_hash = ?').run(hashToken(passToken));
+    return { deleted: res.changes > 0 };
+  };
+
+  const updateAccessCodeAdmin = (id, patch = {}) => runInTransaction(() => {
+    const current = sqlite.prepare('SELECT * FROM access_codes WHERE id = ?').get(id);
+    if (!current) {
+      throw new Error(`未找到访问码 ID: ${id}`);
+    }
+    const sets = [];
+    const params = [];
+    let forceClearSessions = false;
+    if (patch.status !== undefined) {
+      if (!VALID_ACCESS_CODE_STATUSES.has(patch.status)) {
+        throw new Error('无效的访问码状态（仅支持 active 或 revoked）');
+      }
+      sets.push('status = ?');
+      params.push(patch.status);
+      if (patch.status === 'revoked') forceClearSessions = true;
+    }
+    if (patch.maxUses !== undefined) {
+      const parsedMax = Number(patch.maxUses);
+      if (!Number.isInteger(parsedMax) || parsedMax < 0 || parsedMax > 10000) {
+        throw new Error('访问码允许次数须为 0~10000 的整数');
+      }
+      sets.push('max_uses = ?');
+      params.push(parsedMax);
+    }
+    if (patch.sessionHours !== undefined && patch.sessionHours !== null && patch.sessionHours !== '') {
+      const parsedHours = Number(patch.sessionHours);
+      if (!Number.isInteger(parsedHours) || parsedHours < 1 || parsedHours > 720) {
+        throw new Error('单次通行有效期须为 1~720 之间的整数小时');
+      }
+      sets.push('session_hours = ?');
+      params.push(parsedHours);
+    }
+    if (patch.expiresInDays !== undefined) {
+      if (patch.expiresInDays === null || patch.expiresInDays === '' || Number(patch.expiresInDays) === 0) {
+        sets.push('expires_at = NULL');
+      } else {
+        const days = Number(patch.expiresInDays);
+        if (!Number.isFinite(days) || days < 0 || days > 3650) {
+          throw new Error('有效期天数须为 0~3650 之间的数字');
+        }
+        sets.push('expires_at = ?');
+        params.push(new Date(Date.now() + days * 86400000).toISOString());
+      }
+    }
+    if (patch.note !== undefined) {
+      sets.push('note = ?');
+      params.push(String(patch.note || '').trim().slice(0, 200));
+    }
+    if (sets.length > 0) {
+      sets.push('updated_at = ?');
+      params.push(nextTimestamp(), id);
+      sqlite.prepare(`UPDATE access_codes SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    }
+    if (forceClearSessions) {
+      sqlite.prepare('DELETE FROM access_code_sessions WHERE access_code_id = ?').run(id);
+    }
+    return getAccessCodeById(id);
+  });
+
+  const deleteAccessCodeAdmin = (id) => runInTransaction(() => {
+    const current = sqlite.prepare('SELECT id, code FROM access_codes WHERE id = ?').get(id);
+    if (!current) {
+      throw new Error(`未找到访问码 ID: ${id}`);
+    }
+    sqlite.prepare('DELETE FROM access_code_sessions WHERE access_code_id = ?').run(id);
+    sqlite.prepare('DELETE FROM access_code_usages WHERE access_code_id = ?').run(id);
+    sqlite.prepare('DELETE FROM access_codes WHERE id = ?').run(id);
     return { deleted: true, id, code: current.code };
   });
 
@@ -1106,6 +1480,11 @@ export function createAccountRepo({
     const activeSessionsCount = Number(
       sqlite.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE expires_at > ?').get(nowIso).cnt
     );
+    const acRow = sqlite.prepare(`
+      SELECT COUNT(*) AS active_access_codes
+      FROM access_codes
+      WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?) AND (max_uses = 0 OR used_count < max_uses)
+    `).get(nowIso);
 
     const optRow = sqlite.prepare("SELECT COUNT(*) AS cnt FROM optimization_runs WHERE scope_type = 'admin_cohort'").get();
     const verifiedReadings = Number(readingRow?.verified_readings || 0);
@@ -1128,6 +1507,7 @@ export function createAccountRepo({
       activeSessionsCount,
       activeInvitesCount: Number(invRow?.active_invites || 0),
       totalInviteUsages: Number(invRow?.total_usages || 0),
+      accessCodesActiveCount: Number(acRow?.active_access_codes || 0),
       settings: getAuthPolicy(),
       aiPolicy: getAiPolicy(),
       managedAi: getManagedAiOverviewSummary(),
@@ -1585,6 +1965,14 @@ export function createAccountRepo({
     listInvitationsAdmin,
     updateInvitationAdmin,
     deleteInvitationAdmin,
+    getAccessCodeById,
+    createAccessCodes,
+    listAccessCodesAdmin,
+    redeemAccessCode,
+    getAccessCodeSession,
+    revokeAccessCodeSession,
+    updateAccessCodeAdmin,
+    deleteAccessCodeAdmin,
     getAccountInvitesOverview,
     createAccountInvite,
     revokeAccountInvite,

@@ -99,7 +99,13 @@ const AUDIT_ACTION_META = {
   'invite.revoke': { label: '吊销邀请码', tone: 'danger' },
   'invite.delete': { label: '删除邀请码', tone: 'danger' },
   'invite.redeem': { label: '核销邀请码', tone: 'sync' },
-  'admin.settings_update': { label: '更新注册策略', tone: 'strategy' },
+  'auth.access_code_redeem': { label: '访问码通行', tone: 'auth' },
+  'auth.access_code_logout': { label: '退出访问码', tone: 'auth' },
+  'access_code.create': { label: '签发访问码', tone: 'auth' },
+  'access_code.update': { label: '更新访问码', tone: 'strategy' },
+  'access_code.revoke': { label: '吊销访问码', tone: 'danger' },
+  'access_code.delete': { label: '删除访问码', tone: 'danger' },
+  'admin.settings_update': { label: '更新注册与门禁策略', tone: 'strategy' },
   'admin.user_create': { label: '新建用户', tone: 'auth' },
   'admin.user_update': { label: '变更用户', tone: 'strategy' },
   'admin.user_approve': { label: '审核通过', tone: 'auth' },
@@ -466,6 +472,9 @@ const state = {
   authPolicy: null,
   invitePreview: null,
   pendingUrlInviteCode: '',
+  accessPass: null,
+  accessGateRequired: false,
+  gateTab: 'login',
   accountDrawerOpen: false,
   accountDrawerSettleTimer: null,
   accountSessions: [],
@@ -513,6 +522,13 @@ const state = {
     invitesStatusCounts: {},
     editingInviteId: null,
     recentlyCreatedInvites: [],
+    accessCodes: [],
+    accessCodesActiveCount: 0,
+    accessCodesTotal: 0,
+    accessCodesStatusCounts: {},
+    editingAccessCodeId: null,
+    recentlyCreatedAccessCodes: [],
+    expandedAccessCodeUsagesId: null,
     readings: [],
     readingsTotal: 0,
     optimizations: [],
@@ -542,6 +558,10 @@ const state = {
       search: ''
     },
     inviteFilter: {
+      status: 'all',
+      search: ''
+    },
+    accessCodesFilter: {
       status: 'all',
       search: ''
     },
@@ -631,6 +651,7 @@ const adminCtrl = createAdminController({
   formatStrategyParamVal,
   buildVerifyFormHtml,
   buildInviteShareUrl,
+  buildAccessCodeShareUrl,
   copyTextToClipboard,
   apiJson,
   showToast,
@@ -653,7 +674,7 @@ const adminCtrl = createAdminController({
 export function isBrowserStorageMode() {
   if (!state.backendAvailable || window.__YIJING_PLATFORM__ === 'android-apk') return true;
   if (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app') return false;
-  return !state.storagePrefs.user;
+  return !state.storagePrefs.user && !state.accessPass;
 }
 
 /**
@@ -665,6 +686,7 @@ export function getStorageLabel() {
     return state.storagePrefs.user && state.cloudServerUrl ? '本机暂存（云端同步）' : '本机暂存';
   }
   if (state.storagePrefs.user || state.serverSyncState?.connected) return '云端账号';
+  if (state.accessPass) return '访问码访客';
   return '本机数据库';
 }
 
@@ -890,6 +912,17 @@ export function buildInviteShareUrl(code) {
   const base = state.cloudServerUrl || (window.location.origin && window.location.origin !== 'null' ? window.location.origin : '');
   const cleanCode = encodeURIComponent(String(code || '').trim());
   return base ? `${base.replace(/\/+$/, '')}/?invite=${cleanCode}` : `?invite=${cleanCode}`;
+}
+
+/**
+ * 构建带 `?access=CODE` 的网站访问码直达链接（基于当前站点源地址或预配置云端地址）。
+ * @param {string} code - 网站访问码字符串。
+ * @returns {string} 含 `?access=CODE` 的可分享直达链接。
+ */
+export function buildAccessCodeShareUrl(code) {
+  const base = state.cloudServerUrl || (window.location.origin && window.location.origin !== 'null' ? window.location.origin : '');
+  const cleanCode = encodeURIComponent(String(code || '').trim());
+  return base ? `${base.replace(/\/+$/, '')}/?access=${cleanCode}` : `?access=${cleanCode}`;
 }
 
 /**
@@ -1180,12 +1213,20 @@ export async function apiJson(url, payload, method, opts = {}) {
       throw err;
     }
     if (res.status === 401) {
-      const isAuthEntry = /\/api\/auth\/(login|register)/.test(url);
-      if (!isAuthEntry && !opts.skipAuthReset && state.storagePrefs.token === requestSession) {
+      const isAuthEntry = /\/api\/auth\/(login|register|access-code\/redeem)/.test(url);
+      if (data.code === 'LOGIN_REQUIRED' && !isAuthEntry && !opts.skipAuthReset) {
+        state.accessPass = null;
+        state.accessGateRequired = true;
+        if (data.allowAccessCode !== undefined) {
+          state.authPolicy = { ...(state.authPolicy || {}), requireLoginToAccess: true, allowAccessCode: Boolean(data.allowAccessCode) };
+        }
+        openSiteAccessGate({ message: data.error || '访问凭证已失效，请重新验证身份' });
+      } else if (!isAuthEntry && !opts.skipAuthReset && state.storagePrefs.token === requestSession) {
         handleAuthExpiredSession();
       }
-      const err = new Error(isAuthEntry ? (data.error || '用户名或密码错误') : '登录凭证已失效，请重新登录');
+      const err = new Error(isAuthEntry ? (data.error || '验证失败，请核对后重试') : (data.error || '登录凭证已失效，请重新登录'));
       err.status = 401;
+      if (data.code) err.code = data.code;
       throw err;
     }
     const err = new Error(data.error || `请求未能完成（HTTP ${res.status}）`);
@@ -1916,6 +1957,12 @@ export function refreshAccountStatus() {
     btn.setAttribute('aria-label', `账号中心：${displayName}`);
     dot.classList.remove('is-hidden');
     label.textContent = displayName;
+  } else if (state.accessPass) {
+    btn.classList.add('is-logged-in');
+    btn.title = `访问码访客 · ${state.accessPass.code}`;
+    btn.setAttribute('aria-label', `访问码访客：${state.accessPass.code}`);
+    dot.classList.remove('is-hidden');
+    label.textContent = '访问码访客';
   } else {
     btn.classList.remove('is-logged-in');
     btn.title = '登录 / 注册';
@@ -1935,12 +1982,31 @@ export function refreshAccountStatus() {
   const ledgerBadge = document.getElementById('ledger-storage-badge');
   if (ledgerBadge) ledgerBadge.textContent = getStorageLabel();
 
-  document.getElementById('account-drawer-title').textContent = activeUser ? '用户中心' : '登录 / 注册';
+  document.getElementById('account-drawer-title').textContent = activeUser ? '用户中心' : (state.accessPass ? '访客通行 / 登录' : '登录 / 注册');
   document.getElementById('account-drawer-sub').textContent = activeUser
     ? (isAdmin ? '当前为系统管理员账号 · 全站治理与无感云端同步已就绪' : '已登录云端账号 · 所有卦录、验卦与策略无感自动同步')
-    : (isDesktop
-      ? '未登录时记录自动保存于本机数据库，登录后自动无感同步至云端'
-      : '未登录时记录自动保存于本机浏览器，登录后自动无感同步至云端');
+    : (state.accessPass
+      ? `正在凭访问码「${state.accessPass.code}」访问受控空间，也可随时登录正式账号`
+      : (isDesktop
+        ? '未登录时记录自动保存于本机数据库，登录后自动无感同步至云端'
+        : '未登录时记录自动保存于本机浏览器，登录后自动无感同步至云端'));
+
+  const accessPassCard = document.getElementById('account-access-pass-card');
+  if (accessPassCard) {
+    const showPass = !activeUser && Boolean(state.accessPass);
+    accessPassCard.classList.toggle('is-hidden', !showPass);
+    if (showPass) {
+      document.getElementById('account-access-pass-code').textContent = state.accessPass.code || '—';
+      const remainText = state.accessPass.remainingUses === null || state.accessPass.remainingUses === undefined
+        ? '剩余次数：不限'
+        : `剩余次数：${state.accessPass.remainingUses} / ${state.accessPass.maxUses} 次`;
+      document.getElementById('account-access-pass-uses').textContent = remainText;
+      const expText = state.accessPass.expiresAt
+        ? `有效期至：${String(state.accessPass.expiresAt).slice(0, 16).replace('T', ' ')}`
+        : '有效期：长期有效';
+      document.getElementById('account-access-pass-expires').textContent = expText;
+    }
+  }
 
   const guestPanel = document.getElementById('account-guest-panel');
   const userPanel = document.getElementById('account-user-panel');
@@ -2706,6 +2772,21 @@ export function parseUrlInviteCode() {
 }
 
 /**
+ * 解析当前浏览器 URL query 或 hash 中的网站访问码参数（兼容 `?access=CODE` 与 `?accessCode=CODE`）。
+ * @returns {string} 提取并去除空白的访问码，未携带时返回空字符串。
+ */
+export function parseUrlAccessCode() {
+  const searchParams = new URLSearchParams(window.location.search || '');
+  const fromSearch = (searchParams.get('access') || searchParams.get('accessCode') || '').trim();
+  if (fromSearch) return fromSearch;
+  const hashStr = String(window.location.hash || '').replace(/^#/, '');
+  if (!hashStr) return '';
+  const qIdx = hashStr.indexOf('?');
+  const hashParams = new URLSearchParams(qIdx >= 0 ? hashStr.slice(qIdx + 1) : hashStr);
+  return (hashParams.get('access') || hashParams.get('accessCode') || '').trim();
+}
+
+/**
  * 拉取全站注册与邀请政策（可选附带邀请码实时预检），并驱动注册表单与受邀横幅动态渲染。
  * @param {string} [inviteCode=''] - 可选待预检的邀请码。
  * @returns {Promise<{policy: object|null, invitePreview: object|null}>} 策略与邀请码预检结果。
@@ -2729,7 +2810,356 @@ export async function fetchAuthPolicy(inviteCode = '') {
     state.invitePreview = null;
   }
   renderAuthPolicyAndInviteUi();
+  if (state.accessGateRequired) renderSiteGatePolicyUi();
   return { policy: state.authPolicy, invitePreview: state.invitePreview };
+}
+
+/**
+ * 根据当前全站注册与门禁策略更新全屏访问门禁页的标签显隐、策略横幅、受邀横幅与必填提示。
+ * @returns {void}
+ */
+export function renderSiteGatePolicyUi() {
+  const gate = document.getElementById('site-access-gate');
+  if (!gate) return;
+  const policy = state.authPolicy || {};
+  const preview = state.invitePreview;
+  const allowAccessCode = Boolean(policy.allowAccessCode);
+  const regMode = policy.registrationMode || 'open';
+  const modeMeta = REGISTRATION_POLICY_META[regMode] || REGISTRATION_POLICY_META.open;
+
+  const regTabBtn = document.getElementById('btn-gate-tab-register');
+  const acTabBtn = document.getElementById('btn-gate-tab-access');
+  regTabBtn?.classList.toggle('is-hidden', regMode === 'closed');
+  acTabBtn?.classList.toggle('is-hidden', !allowAccessCode);
+
+  const descEl = document.getElementById('site-gate-desc');
+  if (descEl) {
+    descEl.textContent = allowAccessCode
+      ? '本站开启了访问控制，可登录注册账号或凭管理员签发的限次访问码进入。'
+      : '本站已开启强制登录访问控制，请先登录或注册账号后使用全部功能。';
+  }
+
+  const isReg = state.gateTab === 'register';
+  const policyEl = document.getElementById('site-gate-policy-banner');
+  const inviteEl = document.getElementById('site-gate-invite-banner');
+  if (policyEl) {
+    if (isReg && state.authPolicy) {
+      policyEl.className = `auth-policy-banner tone-${modeMeta.tone}`;
+      policyEl.innerHTML = `<span class="auth-policy-tag">${escapeHtml(modeMeta.label)}</span><span>${escapeHtml(modeMeta.desc)}</span>`;
+    } else {
+      policyEl.classList.add('is-hidden');
+    }
+  }
+  if (inviteEl) {
+    if (isReg && preview) {
+      if (preview.valid) {
+        const approveTag = preview.autoApprove ? '免审直通' : '提交后需审核';
+        const roleTag = preview.role === 'admin' ? ' · 授予管理员角色' : '';
+        const remainPart = preview.remainingUses != null && preview.remainingUses > 0 ? ` · 剩余 ${preview.remainingUses} 次` : '';
+        inviteEl.className = 'auth-invite-banner is-valid';
+        inviteEl.innerHTML = `<div class="auth-invite-banner-head"><strong>邀请码有效 · ${escapeHtml(preview.code)}</strong><span class="verify-status-pill is-accurate">${approveTag}</span></div>`
+          + `<div class="auth-invite-banner-sub">${preview.inviterName ? `由 <strong>${escapeHtml(preview.inviterName)}</strong> 邀请` : '有效专属邀请码'}${roleTag}${remainPart}</div>`;
+        if (preview.boundEmail && !document.getElementById('gate-reg-email').value.trim()) {
+          document.getElementById('gate-reg-email').value = preview.boundEmail;
+        }
+      } else {
+        inviteEl.className = 'auth-invite-banner is-invalid';
+        inviteEl.innerHTML = `<div class="auth-invite-banner-head"><strong>邀请码不可用 · ${escapeHtml(preview.code || '')}</strong><span class="verify-status-pill is-inaccurate">无效</span></div>`
+          + `<div class="auth-invite-banner-sub">${escapeHtml(preview.reason || '邀请码不存在、已过期或已用尽')}</div>`;
+      }
+    } else {
+      inviteEl.classList.add('is-hidden');
+    }
+  }
+
+  const emailRequired = Boolean(policy.requireEmailOnRegister || preview?.boundEmail);
+  document.getElementById('gate-reg-email-label').textContent = emailRequired ? '邮箱（必填）' : '邮箱（可选）';
+  document.getElementById('gate-reg-invite-label').textContent = regMode === 'invite_only' ? '邀请码（必填）' : '邀请码（可选）';
+  const willNeedApproval = isReg && (
+    regMode === 'approval'
+    || (regMode === 'invite_or_approval' && !(preview?.valid && preview.autoApprove))
+    || (regMode === 'invite_only' && preview?.valid && !preview.autoApprove)
+  );
+  document.getElementById('gate-reg-note-wrap').classList.toggle('is-hidden', !willNeedApproval);
+  document.getElementById('gate-reg-note-label').textContent = policy.requireReasonOnApproval
+    ? '申请说明 / 注册备注（必填）'
+    : '申请说明 / 注册备注（可选）';
+  const regBtn = document.getElementById('btn-gate-register-submit');
+  if (regBtn) {
+    if (regMode === 'closed') {
+      regBtn.disabled = true;
+      regBtn.textContent = '系统当前暂停开放注册';
+    } else {
+      regBtn.disabled = false;
+      regBtn.textContent = willNeedApproval ? '提交注册申请（待审核）' : '注册并进入';
+    }
+  }
+}
+
+/**
+ * 切换全站访问门禁页内的验证方式页签（账号登录 / 注册账号 / 访问码访问）。
+ * @param {'login'|'register'|'access'} tab - 目标页签标识。
+ * @returns {void}
+ */
+export function setSiteGateTab(tab) {
+  const allowAccess = Boolean(state.authPolicy?.allowAccessCode);
+  const regClosed = state.authPolicy?.registrationMode === 'closed';
+  let next = tab;
+  if (next === 'access' && !allowAccess) next = 'login';
+  if (next === 'register' && regClosed) next = 'login';
+  if (!['login', 'register', 'access'].includes(next)) next = 'login';
+  state.gateTab = next;
+
+  document.querySelectorAll('[data-gate-tab]').forEach((btn) => {
+    const active = btn.dataset.gateTab === next;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+  });
+  document.getElementById('gate-login-form')?.classList.toggle('is-hidden', next !== 'login');
+  document.getElementById('gate-register-form')?.classList.toggle('is-hidden', next !== 'register');
+  document.getElementById('gate-access-form')?.classList.toggle('is-hidden', next !== 'access');
+  document.getElementById('site-gate-pending-receipt')?.classList.add('is-hidden');
+  renderSiteGatePolicyUi();
+}
+
+/**
+ * 显示全站强制访问控制门禁页并锁定底层主应用视图，支持按 URL 参数自动预填邀请码或访问码。
+ * @param {{ tab?: 'login'|'register'|'access', inviteCode?: string, accessCode?: string, message?: string }} [options={}] - 门禁打开配置。
+ * @returns {void}
+ */
+export function openSiteAccessGate(options = {}) {
+  const gate = document.getElementById('site-access-gate');
+  if (!gate) return;
+  state.accessGateRequired = true;
+  document.body.classList.add('is-access-gated');
+  gate.classList.remove('is-hidden');
+  gate.setAttribute('aria-hidden', 'false');
+
+  if (options.inviteCode) {
+    const regInvEl = document.getElementById('gate-reg-invite-code');
+    if (regInvEl) regInvEl.value = options.inviteCode;
+  }
+  if (options.accessCode) {
+    const acEl = document.getElementById('gate-access-code-input');
+    if (acEl) acEl.value = String(options.accessCode).trim().toUpperCase();
+  }
+
+  const targetTab = options.tab
+    || (options.accessCode && state.authPolicy?.allowAccessCode ? 'access' : (options.inviteCode ? 'register' : 'login'));
+  setSiteGateTab(targetTab);
+
+  if (options.message) {
+    const msgId = state.gateTab === 'access'
+      ? 'gate-access-msg'
+      : (state.gateTab === 'register' ? 'gate-register-msg' : 'gate-login-msg');
+    const msgEl = document.getElementById(msgId);
+    if (msgEl) {
+      msgEl.className = 'ai-test-result is-warn-alert';
+      msgEl.textContent = options.message;
+    }
+  }
+}
+
+/**
+ * 处理门禁页「账号登录」提交，验证通过后保存会话、清理门禁地址参数并重载进入主应用。
+ * @param {Event} evt - 表单提交事件。
+ * @returns {Promise<void>}
+ */
+export async function handleGateLoginSubmit(evt) {
+  evt.preventDefault();
+  if (state.authSubmitting) return;
+  const account = document.getElementById('gate-login-account').value.trim();
+  const password = document.getElementById('gate-login-password').value;
+  const btn = document.getElementById('btn-gate-login-submit');
+  const msgEl = document.getElementById('gate-login-msg');
+  if (!account || !password) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = '请输入用户名或邮箱及密码';
+    return;
+  }
+
+  state.authSubmitting = true;
+  btn.disabled = true;
+  msgEl.className = 'ai-test-result';
+  msgEl.textContent = '正在验证登录…';
+  try {
+    const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+    const res = await apiJson(`${base}/api/auth/login`, { account, password }, 'POST', { token: '' });
+    if (!res.token || !res.user?.id) throw new Error('登录服务未返回有效会话');
+    const accountServer = base || window.location.origin;
+    state.storagePrefs = saveStoragePrefs({
+      token: res.token,
+      user: res.user,
+      accountServer,
+      pendingSyncCount: 0
+    });
+    if (window.history?.replaceState && (window.location.search.includes('access=') || window.location.search.includes('invite='))) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('access');
+      cleanUrl.searchParams.delete('accessCode');
+      cleanUrl.searchParams.delete('invite');
+      window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
+    }
+    window.location.reload();
+  } catch (err) {
+    msgEl.className = `ai-test-result ${err.code === 'ACCOUNT_PENDING' || err.code === 'ACCOUNT_LOCKED' ? 'is-warn-alert' : 'is-err'}`;
+    msgEl.textContent = err.message || '登录失败';
+  } finally {
+    state.authSubmitting = false;
+    btn.disabled = false;
+  }
+}
+
+/**
+ * 处理门禁页「注册账号」提交（支持审核回执展示或免审直通重载进入主应用）。
+ * @param {Event} evt - 表单提交事件。
+ * @returns {Promise<void>}
+ */
+export async function handleGateRegisterSubmit(evt) {
+  evt.preventDefault();
+  if (state.authSubmitting) return;
+  const username = document.getElementById('gate-reg-username').value.trim();
+  const displayName = document.getElementById('gate-reg-display-name').value.trim();
+  const email = document.getElementById('gate-reg-email').value.trim();
+  const inviteCode = document.getElementById('gate-reg-invite-code').value.trim();
+  const registerNote = document.getElementById('gate-reg-note').value.trim();
+  const password = document.getElementById('gate-reg-password').value;
+  const passwordConfirm = document.getElementById('gate-reg-password-confirm').value;
+  const btn = document.getElementById('btn-gate-register-submit');
+  const msgEl = document.getElementById('gate-register-msg');
+
+  if (state.authPolicy?.registrationMode === 'closed') {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = '系统当前暂停开放注册，请联系管理员';
+    return;
+  }
+  if (!username) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = '请输入 2-32 位用户名';
+    return;
+  }
+  const pwdErr = validatePasswordStrength(password);
+  if (pwdErr) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = pwdErr;
+    return;
+  }
+  if (password !== passwordConfirm) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = '两次输入的密码不一致，请核对后重试';
+    return;
+  }
+  if (state.authPolicy?.requireEmailOnRegister && !email) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = '当前全站策略要求注册时必须填写绑定邮箱';
+    return;
+  }
+  if (state.authPolicy?.registrationMode === 'invite_only' && !inviteCode) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = '当前仅限邀请码注册，请填写有效邀请码';
+    return;
+  }
+
+  state.authSubmitting = true;
+  btn.disabled = true;
+  msgEl.className = 'ai-test-result';
+  msgEl.textContent = '正在提交注册…';
+  try {
+    const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+    const res = await apiJson(`${base}/api/auth/register`, {
+      username,
+      email: email || undefined,
+      displayName: displayName || username,
+      password,
+      inviteCode: inviteCode || undefined,
+      registerNote: registerNote || undefined
+    }, 'POST', { token: '' });
+
+    if (res.pendingApproval) {
+      document.getElementById('gate-register-form').classList.add('is-hidden');
+      document.getElementById('site-gate-policy-banner').classList.add('is-hidden');
+      document.getElementById('site-gate-invite-banner').classList.add('is-hidden');
+      document.getElementById('site-gate-pending-msg').textContent = res.message || '注册申请已提交，请等待管理员审核通过后登录。';
+      document.getElementById('site-gate-pending-detail').innerHTML = `<div>申请账号：<strong>@${escapeHtml(res.user?.username || username)}</strong></div>`;
+      document.getElementById('site-gate-pending-receipt').classList.remove('is-hidden');
+      return;
+    }
+
+    if (!res.token || !res.user?.id) throw new Error('注册未返回有效会话');
+    const accountServer = base || window.location.origin;
+    state.storagePrefs = saveStoragePrefs({ token: res.token, user: res.user, accountServer, pendingSyncCount: 0 });
+    if (window.history?.replaceState && (window.location.search.includes('access=') || window.location.search.includes('invite='))) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('access');
+      cleanUrl.searchParams.delete('accessCode');
+      cleanUrl.searchParams.delete('invite');
+      window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
+    }
+    window.location.reload();
+  } catch (err) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = err.message || '注册失败';
+  } finally {
+    state.authSubmitting = false;
+    btn.disabled = false;
+  }
+}
+
+/**
+ * 处理门禁页「访问码访问」核销提交，校验通过即刻进入访客隔离工作空间并重载页面。
+ * @param {Event} evt - 表单提交事件。
+ * @returns {Promise<void>}
+ */
+export async function handleGateAccessCodeSubmit(evt) {
+  evt.preventDefault();
+  if (state.authSubmitting) return;
+  const code = document.getElementById('gate-access-code-input').value.trim().toUpperCase();
+  const btn = document.getElementById('btn-gate-access-submit');
+  const msgEl = document.getElementById('gate-access-msg');
+  if (!code) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = '请输入管理员签发的网站访问码';
+    return;
+  }
+
+  state.authSubmitting = true;
+  btn.disabled = true;
+  msgEl.className = 'ai-test-result';
+  msgEl.textContent = '正在核验访问码…';
+  try {
+    const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+    const res = await apiJson(`${base}/api/auth/access-code/redeem`, { code }, 'POST', { token: '' });
+    if (!res.accessPass) throw new Error('服务端未下发访问通行证');
+    state.accessPass = res.accessPass;
+    if (window.history?.replaceState && (window.location.search.includes('access=') || window.location.search.includes('accessCode='))) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('access');
+      cleanUrl.searchParams.delete('accessCode');
+      window.history.replaceState({}, '', `${cleanUrl.pathname}${cleanUrl.search}${cleanUrl.hash}`);
+    }
+    window.location.reload();
+  } catch (err) {
+    msgEl.className = 'ai-test-result is-err';
+    msgEl.textContent = err.message || '访问码无效或已达到次数上限';
+  } finally {
+    state.authSubmitting = false;
+    btn.disabled = false;
+  }
+}
+
+/**
+ * 注销当前访客持有的网站访问码通行证，退回门禁验证状态或默认本机访客态。
+ * @returns {Promise<void>}
+ */
+export async function handleAccessPassLogout() {
+  try {
+    const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
+    await apiJson(`${base}/api/auth/access-code/logout`, {}, 'POST', { token: '', skipAuthReset: true });
+  } catch {
+    // 网络异常时继续清理并刷新以校验最新服务端门禁态
+  }
+  state.accessPass = null;
+  window.location.reload();
 }
 
 /**
@@ -6301,6 +6731,47 @@ export async function initApp() {
     fetchAuthPolicy(document.getElementById('auth-invite-code').value.trim());
   });
   document.getElementById('btn-auth-back-login').addEventListener('click', () => setAuthFormMode('login'));
+  document.getElementById('btn-access-pass-logout')?.addEventListener('click', handleAccessPassLogout);
+
+  // 全站访问门禁页事件绑定
+  document.getElementById('btn-gate-theme-toggle')?.addEventListener('click', () => {
+    applyThemePreference(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+  });
+  document.getElementById('site-access-gate')?.addEventListener('click', (evt) => {
+    const toggleBtn = evt.target.closest('[data-toggle-pwd]');
+    if (toggleBtn) {
+      const input = document.getElementById(toggleBtn.dataset.togglePwd);
+      if (!input) return;
+      const isPwd = input.type === 'password';
+      input.type = isPwd ? 'text' : 'password';
+      toggleBtn.textContent = isPwd ? '隐藏' : '显示';
+      return;
+    }
+    const tabBtn = evt.target.closest('[data-gate-tab]');
+    if (tabBtn) {
+      setSiteGateTab(tabBtn.dataset.gateTab);
+      if (tabBtn.dataset.gateTab === 'register') {
+        fetchAuthPolicy(document.getElementById('gate-reg-invite-code')?.value.trim() || '');
+      }
+    }
+  });
+  document.getElementById('gate-reg-password')?.addEventListener('input', (evt) => {
+    evaluatePasswordStrength(evt.target.value, {
+      boxId: 'gate-reg-pwd-strength',
+      labelId: 'gate-reg-pwd-strength-label',
+      alwaysShowWhenNonEmpty: true
+    });
+  });
+  document.getElementById('gate-reg-invite-code')?.addEventListener('blur', (evt) => {
+    if (state.gateTab === 'register') fetchAuthPolicy(evt.target.value.trim());
+  });
+  document.getElementById('btn-gate-check-invite')?.addEventListener('click', () => {
+    fetchAuthPolicy(document.getElementById('gate-reg-invite-code')?.value.trim() || '');
+  });
+  document.getElementById('btn-gate-back-login')?.addEventListener('click', () => setSiteGateTab('login'));
+  document.getElementById('gate-login-form')?.addEventListener('submit', handleGateLoginSubmit);
+  document.getElementById('gate-register-form')?.addEventListener('submit', handleGateRegisterSubmit);
+  document.getElementById('gate-access-form')?.addEventListener('submit', handleGateAccessCodeSubmit);
   document.getElementById('auth-password').addEventListener('input', (evt) => evaluatePasswordStrength(evt.target.value));
   document.getElementById('profile-new-password')?.addEventListener('input', (evt) => {
     evaluatePasswordStrength(evt.target.value, {
@@ -7263,9 +7734,12 @@ export async function initApp() {
     let meta;
     try {
       meta = await apiJson('/api/meta');
-      if (!meta?.runtimeMode || !Array.isArray(meta.hexagramsSummary)) throw new Error('不是易道卷宗服务');
+      if (!meta?.runtimeMode || (!meta.accessRequired && !Array.isArray(meta.hexagramsSummary))) throw new Error('不是易道卷宗服务');
       state.backendAvailable = true;
       state.runtimeMode = meta.runtimeMode;
+      state.authPolicy = meta.policy || null;
+      state.accessPass = meta.accessPass || null;
+      state.accessGateRequired = Boolean(meta.accessRequired);
       state.clientServer = resolveClientServerSettings({
         platform: window.__YIJING_PLATFORM__, runtimeMode: state.runtimeMode, origin: window.location.origin,
         defaultServerUrl: normalizeServerUrl(meta.cloudServerUrl || ''), desktopSettings: meta.clientServer
@@ -7281,6 +7755,20 @@ export async function initApp() {
         state.localClient = createLocalDataClient();
       }
       if (meta.sync) state.serverSyncState = meta.sync;
+
+      if (meta.accessRequired) {
+        const urlAccess = parseUrlAccessCode();
+        const urlInvite = parseUrlInviteCode();
+        openSiteAccessGate({
+          accessCode: urlAccess,
+          inviteCode: urlInvite
+        });
+        if (urlInvite) {
+          fetchAuthPolicy(urlInvite).catch(() => {});
+        }
+        return;
+      }
+      document.body.classList.remove('is-access-gated');
     } catch {
       state.backendAvailable = false;
       state.runtimeMode = 'offline';
@@ -7393,9 +7881,12 @@ export async function initApp() {
       }, 60000);
     }
 
-    // URL 邀请码自动接管（?invite=CODE 或 hash）：未登录时自动打开登录抽屉并切至注册态预检邀请码
+    // URL 邀请码或访问码自动接管（?invite=CODE / ?access=CODE）：未登录且未持访问通行证时引导验证
     const urlInvite = parseUrlInviteCode();
-    if (urlInvite && !getActiveUser()) {
+    const urlAccess = parseUrlAccessCode();
+    if (urlAccess && !getActiveUser() && !state.accessPass && state.authPolicy?.allowAccessCode) {
+      openSiteAccessGate({ tab: 'access', accessCode: urlAccess });
+    } else if (urlInvite && !getActiveUser()) {
       state.pendingUrlInviteCode = urlInvite;
       await openAccountDrawer({ authMode: 'register', inviteCode: urlInvite });
     } else if (isCurrentUserAdmin()) {

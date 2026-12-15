@@ -129,6 +129,7 @@ export function createAdminController(ctx) {
     formatStrategyParamVal,
     buildVerifyFormHtml,
     buildInviteShareUrl,
+    buildAccessCodeShareUrl,
     copyTextToClipboard,
     apiJson,
     showToast,
@@ -230,6 +231,13 @@ export function createAdminController(ctx) {
     state.admin.invitesStatusCounts = {};
     state.admin.editingInviteId = null;
     state.admin.recentlyCreatedInvites = [];
+    state.admin.accessCodes = [];
+    state.admin.accessCodesActiveCount = 0;
+    state.admin.accessCodesTotal = 0;
+    state.admin.accessCodesStatusCounts = {};
+    state.admin.editingAccessCodeId = null;
+    state.admin.recentlyCreatedAccessCodes = [];
+    state.admin.expandedAccessCodeUsagesId = null;
     state.admin.readings = [];
     state.admin.readingsTotal = 0;
     state.admin.optimizations = [];
@@ -327,6 +335,14 @@ export function createAdminController(ctx) {
     document.getElementById('admin-set-require-email').checked = Boolean(s.requireEmailOnRegister);
     document.getElementById('admin-set-require-reason').checked = Boolean(s.requireReasonOnApproval);
     document.getElementById('admin-set-user-invite-quota').value = String(s.userInviteQuota ?? 5);
+    const reqLoginEl = document.getElementById('admin-set-require-login');
+    if (reqLoginEl) reqLoginEl.checked = Boolean(s.requireLoginToAccess);
+    const allowAcEl = document.getElementById('admin-set-allow-access-code');
+    if (allowAcEl) allowAcEl.checked = Boolean(s.allowAccessCode);
+    const acHoursEl = document.getElementById('admin-set-access-session-hours');
+    if (acHoursEl) acHoursEl.value = String(s.accessCodeSessionHours ?? 24);
+    const acWarnEl = document.getElementById('admin-access-code-policy-warn');
+    if (acWarnEl) acWarnEl.classList.toggle('is-hidden', Boolean(s.allowAccessCode));
   };
 
   /**
@@ -337,13 +353,17 @@ export function createAdminController(ctx) {
     const btn = document.getElementById('btn-admin-save-settings');
     const msgEl = document.getElementById('admin-settings-msg');
     const activeModeBtn = document.querySelector('[data-admin-policy-mode].is-active');
+    const rawAcHours = Number.parseInt(document.getElementById('admin-set-access-session-hours')?.value || '24', 10);
     const payload = {
       registrationMode: activeModeBtn ? activeModeBtn.dataset.adminPolicyMode : 'open',
       allowUserInvite: document.getElementById('admin-set-allow-user-invite').checked,
       userInviteAutoApprove: document.getElementById('admin-set-user-invite-auto').checked,
       requireEmailOnRegister: document.getElementById('admin-set-require-email').checked,
       requireReasonOnApproval: document.getElementById('admin-set-require-reason').checked,
-      userInviteQuota: Math.max(0, Math.min(1000, Number.parseInt(document.getElementById('admin-set-user-invite-quota').value, 10) || 0))
+      userInviteQuota: Math.max(0, Math.min(1000, Number.parseInt(document.getElementById('admin-set-user-invite-quota').value, 10) || 0)),
+      requireLoginToAccess: Boolean(document.getElementById('admin-set-require-login')?.checked),
+      allowAccessCode: Boolean(document.getElementById('admin-set-allow-access-code')?.checked),
+      accessCodeSessionHours: Math.max(1, Math.min(720, Number.isFinite(rawAcHours) ? rawAcHours : 24))
     };
 
     btn.disabled = true;
@@ -621,6 +641,184 @@ export function createAdminController(ctx) {
     } finally {
       btn.disabled = false;
       btn.textContent = '立即生成邀请码';
+    }
+  };
+
+  /**
+   * 渲染管理后台「网站访问码管理」列表卡片（支持查看剩余次数、活跃通行证、最近访问记录与行内编辑）。
+   * @returns {void}
+   */
+  const renderAdminAccessCodes = () => {
+    const badgeEl = document.getElementById('admin-tab-access-codes-badge');
+    if (badgeEl) badgeEl.textContent = String(state.admin.accessCodesActiveCount ?? 0);
+    const allowAccessCode = Boolean((state.admin.settings || state.authPolicy)?.allowAccessCode);
+    const warnEl = document.getElementById('admin-access-code-policy-warn');
+    if (warnEl) warnEl.classList.toggle('is-hidden', allowAccessCode);
+
+    const counts = state.admin.accessCodesStatusCounts || {};
+    const statusSel = document.getElementById('admin-ac-status-filter');
+    if (statusSel && counts.total !== undefined) {
+      const labels = {
+        all: `全部状态 (${counts.total ?? 0})`,
+        active: `生效中 (${counts.active ?? 0})`,
+        exhausted: `次数已用尽 (${counts.exhausted ?? 0})`,
+        expired: `已过期 (${counts.expired ?? 0})`,
+        revoked: `已吊销 (${counts.revoked ?? 0})`
+      };
+      [...statusSel.options].forEach((opt) => {
+        if (labels[opt.value]) opt.textContent = labels[opt.value];
+      });
+    }
+
+    const container = document.getElementById('admin-access-codes-list');
+    if (!container) return;
+    const items = state.admin.accessCodes || [];
+    if (!items.length) {
+      container.innerHTML = '<div class="folio-box empty-stage" style="grid-column:1/-1;margin:0;"><p class="empty-symbol" aria-hidden="true">䷀</p><h3 class="empty-title">暂无匹配的网站访问码</h3><p class="empty-desc">可在上方签发面向访客的限次通行访问码，自由控制可用次数与单次通行时长。</p></div>';
+      return;
+    }
+
+    container.innerHTML = items.map((ac) => {
+      const eff = ac.effectiveStatus || ac.status || 'active';
+      const stMeta = INVITE_STATUS_META[eff] || INVITE_STATUS_META.active;
+      const maxUses = Number(ac.maxUses ?? 1);
+      const usedCount = Number(ac.usedCount ?? 0);
+      const maxLabel = maxUses === 0 ? '不限' : String(maxUses);
+      const remainLabel = maxUses === 0 ? '不限余量' : `剩 ${Math.max(0, maxUses - usedCount)} 次`;
+      const pct = maxUses > 0 ? Math.min(100, Math.round((usedCount / maxUses) * 100)) : (usedCount > 0 ? 100 : 0);
+      const expStr = ac.expiresAt ? String(ac.expiresAt).slice(0, 16).replace('T', ' ') : '永久有效';
+      const creator = ac.createdByName || ac.createdBy || '管理员';
+      const usages = Array.isArray(ac.usages) ? ac.usages : [];
+      const isEditing = state.admin.editingAccessCodeId === ac.id;
+      const showUsages = state.admin.expandedAccessCodeUsagesId === ac.id;
+
+      const editFormHtml = isEditing
+        ? `<form class="admin-access-code-edit-form" data-edit-ac-id="${escapeHtml(ac.id)}">`
+          + `<div class="admin-edit-grid">`
+          + `<label class="field-group compact-field"><span class="field-label">允许次数（0=不限）</span><input type="number" name="maxUses" class="text-input mono-input" min="0" max="10000" value="${escapeHtml(maxUses)}"></label>`
+          + `<label class="field-group compact-field"><span class="field-label">单次通行时长（小时）</span><input type="number" name="sessionHours" class="text-input mono-input" min="1" max="720" value="${escapeHtml(ac.sessionHours ?? 24)}"></label>`
+          + `<label class="field-group compact-field"><span class="field-label">重设有效期（天，留空不变，0=永久）</span><input type="number" name="expiresInDays" class="text-input mono-input" min="0" max="3650" placeholder="留空不修改"></label>`
+          + `<label class="field-group compact-field"><span class="field-label">备注</span><input type="text" name="note" class="text-input" maxlength="200" value="${escapeHtml(ac.note || '')}" placeholder="备注说明"></label>`
+          + `</div>`
+          + `<div class="admin-user-actions">`
+          + `<button type="submit" class="btn-primary-sm btn-xs">保存修改</button>`
+          + `<button type="button" class="btn-ghost btn-xs btn-admin-ac-edit-cancel">取消</button>`
+          + `</div>`
+          + `</form>`
+        : '';
+
+      const usagesHtml = showUsages && usages.length
+        ? `<div class="admin-ac-usages-log">${usages.map((u) => (
+          `<div class="admin-ac-usage-row"><span>${escapeHtml(String(u.usedAt || '').slice(0, 19).replace('T', ' '))}</span><span>${escapeHtml(u.ip || '未知 IP')} · ${escapeHtml(u.deviceLabel || 'Web')}</span></div>`
+        )).join('')}</div>`
+        : '';
+
+      return `<article class="admin-invite-card${eff !== 'active' ? ' is-inactive-invite' : ''}" data-admin-ac-id="${escapeHtml(ac.id)}" data-admin-ac-code="${escapeHtml(ac.code)}">`
+        + `<div class="admin-invite-card-head">`
+        + `<div class="admin-invite-code-group">`
+        + `<code class="invite-code-mono is-lg">${escapeHtml(ac.code)}</code>`
+        + `<span class="admin-status-badge ${stMeta.cls}">${stMeta.label}</span>`
+        + `<span class="rule-tag tone-info">单次 ${escapeHtml(ac.sessionHours ?? 24)}h</span>`
+        + (ac.activeSessionsCount > 0 ? `<span class="rule-tag tone-good">在线访客 ${escapeHtml(ac.activeSessionsCount)}</span>` : '')
+        + `</div>`
+        + `<div class="admin-invite-copy-btns">`
+        + `<button type="button" class="btn-outline btn-xs btn-admin-ac-copy-code">复制访问码</button>`
+        + `<button type="button" class="btn-secondary btn-xs btn-admin-ac-copy-link">复制直达链接</button>`
+        + `</div>`
+        + `</div>`
+        + `<div class="admin-invite-progress-row">`
+        + `<span class="box-hint">已用次数：<strong>${usedCount} / ${maxLabel}</strong>（${escapeHtml(remainLabel)}）</span>`
+        + `<div class="invite-progress-bar"><span class="invite-progress-fill" style="width:${pct}%"></span></div>`
+        + `<span class="box-hint">到期：${escapeHtml(expStr)}</span>`
+        + `</div>`
+        + `<div class="admin-invite-meta-row">`
+        + `<span>签发：<strong>${escapeHtml(creator)}</strong></span>`
+        + (ac.lastUsedAt ? `<span>最近访问：${escapeHtml(String(ac.lastUsedAt).slice(0, 16).replace('T', ' '))}</span>` : '')
+        + (ac.note ? `<span>备注：${escapeHtml(ac.note)}</span>` : '')
+        + `</div>`
+        + `<div class="admin-user-actions">`
+        + `<button type="button" class="btn-outline btn-xs btn-admin-ac-edit">${isEditing ? '收起编辑' : '调整次数 / 设置'}</button>`
+        + (usages.length ? `<button type="button" class="btn-ghost btn-xs btn-admin-ac-usages">${showUsages ? '收起记录' : `访问记录 (${usages.length})`}</button>` : '')
+        + (eff === 'active'
+          ? `<button type="button" class="btn-danger-outline btn-xs btn-admin-ac-revoke">吊销并踢出</button>`
+          : (ac.status === 'revoked' ? `<button type="button" class="btn-outline btn-xs btn-admin-ac-enable">重新启用</button>` : ''))
+        + `<button type="button" class="btn-ghost btn-xs btn-admin-ac-delete">删除</button>`
+        + `</div>`
+        + usagesHtml
+        + editFormHtml
+        + `</article>`;
+    }).join('');
+  };
+
+  /**
+   * 拉取管理后台「网站访问码管理」列表（对接 `GET /api/admin/access-codes`）。
+   * @returns {Promise<void>}
+   */
+  const loadAdminAccessCodes = async () => {
+    if (!isCurrentUserAdmin()) return;
+    const { status, search } = state.admin.accessCodesFilter;
+    const params = new URLSearchParams();
+    if (status && status !== 'all') params.set('status', status);
+    if (search.trim()) params.set('search', search.trim());
+    try {
+      const res = await apiJson(`/api/admin/access-codes?${params.toString()}`);
+      state.admin.accessCodes = Array.isArray(res.items) ? res.items : [];
+      state.admin.accessCodesTotal = Number(res.total ?? state.admin.accessCodes.length);
+      state.admin.accessCodesActiveCount = Number(res.activeCount ?? state.admin.accessCodes.filter((i) => (i.effectiveStatus || i.status) === 'active').length);
+      state.admin.accessCodesStatusCounts = res.statusCounts || {};
+      renderAdminAccessCodes();
+    } catch (err) {
+      showToast(`读取访问码列表失败：${err.message}`);
+    }
+  };
+
+  /**
+   * 处理管理员批量签发网站访问码提交并高亮回执直达链接。
+   * @param {Event} evt - 表单提交事件。
+   * @returns {Promise<void>}
+   */
+  const handleAdminCreateAccessCodes = async (evt) => {
+    evt.preventDefault();
+    const btn = document.getElementById('btn-admin-create-access-codes');
+    const count = Math.max(1, Math.min(20, Number.parseInt(document.getElementById('admin-ac-count').value, 10) || 1));
+    const prefix = document.getElementById('admin-ac-prefix').value.trim() || 'AK';
+    const rawMaxUses = Number.parseInt(document.getElementById('admin-ac-max-uses').value, 10);
+    const maxUses = Number.isFinite(rawMaxUses) ? Math.max(0, Math.min(10000, rawMaxUses)) : 5;
+    const expiresInDays = Number.parseInt(document.getElementById('admin-ac-expires').value, 10);
+    const rawHours = document.getElementById('admin-ac-session-hours').value.trim();
+    const sessionHours = rawHours !== '' ? Number.parseInt(rawHours, 10) : undefined;
+    const note = document.getElementById('admin-ac-note').value.trim();
+
+    btn.disabled = true;
+    btn.textContent = '生成中…';
+    try {
+      const res = await apiJson('/api/admin/access-codes', {
+        count,
+        prefix,
+        maxUses,
+        expiresInDays: Number.isFinite(expiresInDays) && expiresInDays > 0 ? expiresInDays : undefined,
+        sessionHours: Number.isFinite(sessionHours) ? sessionHours : undefined,
+        note: note || undefined
+      });
+      const created = Array.isArray(res.items) ? res.items : (res.accessCode ? [res.accessCode] : []);
+      state.admin.recentlyCreatedAccessCodes = created;
+      const box = document.getElementById('admin-ac-created-box');
+      const listEl = document.getElementById('admin-ac-created-list');
+      listEl.innerHTML = created.map((ac) => (
+        `<div class="admin-inv-created-chip">`
+        + `<code class="invite-code-mono">${escapeHtml(ac.code)}</code>`
+        + `<button type="button" class="link-btn btn-copy-created-ac-link" data-code="${escapeHtml(ac.code)}">复制链接</button>`
+        + `</div>`
+      )).join('');
+      box.classList.remove('is-hidden');
+      document.getElementById('admin-ac-note').value = '';
+      showToast(`已成功签发 ${created.length} 枚网站访问码`);
+      await Promise.all([loadAdminOverviewOnly(), loadAdminAccessCodes(), loadAdminAuditLogs()]);
+    } catch (err) {
+      showToast(`生成访问码失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '立即生成访问码';
     }
   };
 
@@ -1082,6 +1280,9 @@ export function createAdminController(ctx) {
     }
     const invBadge = document.getElementById('admin-tab-invites-badge');
     if (invBadge) invBadge.textContent = String(activeInvites);
+    const activeAccessCodes = ov.accessCodesActiveCount ?? state.admin.accessCodesActiveCount ?? 0;
+    const acBadge = document.getElementById('admin-tab-access-codes-badge');
+    if (acBadge) acBadge.textContent = String(activeAccessCodes);
     const aiBadge = document.getElementById('admin-tab-ai-badge');
     if (aiBadge) {
       aiBadge.textContent = String(enabledAiCount);
@@ -2461,7 +2662,7 @@ export function createAdminController(ctx) {
    * @returns {void}
    */
   const switchAdminTab = (tabId, autoLoad = true) => {
-    const nextTab = ['users', 'reviews', 'invites', 'ai', 'announcements', 'data', 'decision', 'audit'].includes(tabId) ? tabId : 'users';
+    const nextTab = ['users', 'reviews', 'invites', 'access-codes', 'ai', 'announcements', 'data', 'decision', 'audit'].includes(tabId) ? tabId : 'users';
     state.admin.tab = nextTab;
     document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
       const active = btn.dataset.adminTab === nextTab;
@@ -2485,6 +2686,7 @@ export function createAdminController(ctx) {
     if (nextTab === 'users') loadAdminUsers();
     else if (nextTab === 'reviews') Promise.all([loadAdminSettings(), loadAdminReviews()]);
     else if (nextTab === 'invites') loadAdminInvites();
+    else if (nextTab === 'access-codes') Promise.all([loadAdminSettings(), loadAdminAccessCodes()]);
     else if (nextTab === 'ai') loadAdminAiConfigs();
     else if (nextTab === 'announcements') loadAdminAnnouncements();
     else if (nextTab === 'data') loadAdminReadings();
@@ -2505,6 +2707,7 @@ export function createAdminController(ctx) {
         loadAdminSettings(),
         loadAdminReviews(),
         loadAdminInvites(),
+        loadAdminAccessCodes(),
         loadAdminAiConfigs(),
         loadAdminAnnouncements(),
         loadAdminReadings(),
@@ -2923,6 +3126,11 @@ export function createAdminController(ctx) {
       });
     });
     document.getElementById('btn-admin-save-settings').addEventListener('click', handleAdminSaveSettings);
+    document.getElementById('btn-admin-goto-access-codes')?.addEventListener('click', () => switchAdminTab('access-codes'));
+    document.getElementById('btn-admin-ac-goto-policy')?.addEventListener('click', () => {
+      switchAdminTab('reviews');
+      document.getElementById('admin-set-allow-access-code')?.focus();
+    });
 
     document.getElementById('admin-review-status-filter').addEventListener('change', (evt) => {
       state.admin.reviewFilter.status = evt.target.value;
@@ -3133,6 +3341,128 @@ export function createAdminController(ctx) {
           await Promise.all([loadAdminOverviewOnly(), loadAdminInvites(), loadAdminAuditLogs()]);
         } catch (err) {
           showToast(`删除邀请码失败：${err.message}`);
+        }
+      }
+    });
+
+    // 子页签：网站访问码管理
+    document.getElementById('admin-access-code-create-form')?.addEventListener('submit', handleAdminCreateAccessCodes);
+    document.getElementById('admin-access-code-create-form')?.addEventListener('click', (evt) => {
+      const presetBtn = evt.target.closest('.admin-ac-preset-btn');
+      if (!presetBtn) return;
+      const input = document.getElementById('admin-ac-max-uses');
+      if (input) input.value = presetBtn.dataset.acUses ?? '1';
+    });
+    document.getElementById('btn-admin-copy-new-ac')?.addEventListener('click', () => {
+      const links = (state.admin.recentlyCreatedAccessCodes || []).map((ac) => `${ac.code}  ${buildAccessCodeShareUrl(ac.code)}`);
+      if (links.length) copyTextToClipboard(links.join('\n'), `已复制全部 ${links.length} 条访问码直达链接`);
+    });
+    document.getElementById('btn-admin-close-new-ac')?.addEventListener('click', () => {
+      document.getElementById('admin-ac-created-box')?.classList.add('is-hidden');
+    });
+    document.getElementById('admin-ac-created-list')?.addEventListener('click', (evt) => {
+      const btn = evt.target.closest('.btn-copy-created-ac-link');
+      if (btn) copyTextToClipboard(buildAccessCodeShareUrl(btn.dataset.code), `已复制访问码直达链接（${btn.dataset.code}）`);
+    });
+    document.getElementById('admin-ac-status-filter')?.addEventListener('change', (evt) => {
+      state.admin.accessCodesFilter.status = evt.target.value;
+      loadAdminAccessCodes();
+    });
+    let acSearchTimer = null;
+    document.getElementById('admin-ac-search')?.addEventListener('input', (evt) => {
+      state.admin.accessCodesFilter.search = evt.target.value;
+      window.clearTimeout(acSearchTimer);
+      acSearchTimer = window.setTimeout(() => loadAdminAccessCodes(), 200);
+    });
+    document.getElementById('btn-admin-ac-refresh')?.addEventListener('click', () => loadAdminAccessCodes());
+
+    document.getElementById('admin-access-codes-list')?.addEventListener('submit', async (evt) => {
+      const form = evt.target.closest('.admin-access-code-edit-form');
+      if (!form) return;
+      evt.preventDefault();
+      const acId = form.dataset.editAcId;
+      const fd = new FormData(form);
+      const payload = {
+        maxUses: Number.parseInt(String(fd.get('maxUses') ?? '1'), 10),
+        sessionHours: Number.parseInt(String(fd.get('sessionHours') ?? '24'), 10),
+        note: String(fd.get('note') || '').trim()
+      };
+      const rawDays = String(fd.get('expiresInDays') || '').trim();
+      if (rawDays !== '') payload.expiresInDays = Number(rawDays);
+      try {
+        await apiJson(`/api/admin/access-codes/${encodeURIComponent(acId)}`, payload, 'PATCH');
+        state.admin.editingAccessCodeId = null;
+        showToast('已更新访问码设置');
+        await Promise.all([loadAdminOverviewOnly(), loadAdminAccessCodes(), loadAdminAuditLogs()]);
+      } catch (err) {
+        showToast(`更新访问码失败：${err.message}`);
+      }
+    });
+
+    document.getElementById('admin-access-codes-list')?.addEventListener('click', async (evt) => {
+      const card = evt.target.closest('[data-admin-ac-id]');
+      if (!card) return;
+      const acId = card.dataset.adminAcId;
+      const code = card.dataset.adminAcCode;
+
+      if (evt.target.closest('.btn-admin-ac-edit')) {
+        state.admin.editingAccessCodeId = state.admin.editingAccessCodeId === acId ? null : acId;
+        renderAdminAccessCodes();
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ac-edit-cancel')) {
+        state.admin.editingAccessCodeId = null;
+        renderAdminAccessCodes();
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ac-usages')) {
+        state.admin.expandedAccessCodeUsagesId = state.admin.expandedAccessCodeUsagesId === acId ? null : acId;
+        renderAdminAccessCodes();
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ac-copy-code')) {
+        copyTextToClipboard(code, `已复制访问码：${code}`);
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ac-copy-link')) {
+        copyTextToClipboard(buildAccessCodeShareUrl(code), `已复制访问码直达链接（${code}）`);
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ac-revoke')) {
+        try {
+          await apiJson(`/api/admin/access-codes/${encodeURIComponent(acId)}`, { status: 'revoked' }, 'PATCH');
+          showToast(`已吊销访问码 ${code} 并清除活跃通行`);
+          await Promise.all([loadAdminOverviewOnly(), loadAdminAccessCodes(), loadAdminAuditLogs()]);
+        } catch (err) {
+          showToast(`吊销访问码失败：${err.message}`);
+        }
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ac-enable')) {
+        try {
+          await apiJson(`/api/admin/access-codes/${encodeURIComponent(acId)}`, { status: 'active' }, 'PATCH');
+          showToast(`已重新启用访问码 ${code}`);
+          await Promise.all([loadAdminOverviewOnly(), loadAdminAccessCodes(), loadAdminAuditLogs()]);
+        } catch (err) {
+          showToast(`启用访问码失败：${err.message}`);
+        }
+        return;
+      }
+      if (evt.target.closest('.btn-admin-ac-delete')) {
+        const ok = await openConfirmDialog({
+          title: '删除网站访问码',
+          message: `确定永久删除访问码「${code}」吗？`,
+          detail: '删除后该访问码及其全部访客通行会话将立即失效。',
+          confirmText: '确认删除',
+          danger: true
+        });
+        if (!ok) return;
+        try {
+          await apiJson(`/api/admin/access-codes/${encodeURIComponent(acId)}`, undefined, 'DELETE');
+          showToast(`已删除访问码 ${code}`);
+          await Promise.all([loadAdminOverviewOnly(), loadAdminAccessCodes(), loadAdminAuditLogs()]);
+        } catch (err) {
+          showToast(`删除访问码失败：${err.message}`);
         }
       }
     });

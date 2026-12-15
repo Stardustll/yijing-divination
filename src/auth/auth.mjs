@@ -2,6 +2,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 
 const SCRYPT_KEYLEN = 64;
 const SESSION_COOKIE_NAME = 'yijing_session';
+const ACCESS_PASS_COOKIE_NAME = 'yijing_access_pass';
 const RESERVED_USERNAMES = new Set(['local', 'system', 'cli', '__global_default__', '__global_ai__']);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const DUMMY_PASSWORD_HASH = `scrypt$${'00'.repeat(16)}$${'00'.repeat(SCRYPT_KEYLEN)}`;
@@ -191,4 +192,47 @@ export function buildSessionCookie(token, maxAgeSec = 2592000, { secure = false 
   const safeMaxAge = token && Number(maxAgeSec) > 0 ? Math.floor(Number(maxAgeSec)) : 0;
   const encoded = token && safeMaxAge > 0 ? encodeURIComponent(token) : '';
   return `${SESSION_COOKIE_NAME}=${encoded}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${safeMaxAge}${secure ? '; Secure' : ''}`;
+}
+
+/**
+ * 从 HTTP 请求头或 Cookie 中提取网站访问码通行 Token（优先 X-Access-Pass，其次 Cookie: yijing_access_pass）。
+ *
+ * @param {import('node:http').IncomingMessage|{ headers?: Record<string, string> }} req HTTP 请求对象
+ * @returns {string|null} 提取到的 64 位十六进制通行 Token，未携带或格式无效时返回 null
+ */
+export function extractAccessPassToken(req) {
+  const headers = req?.headers || {};
+  const headerToken = String(headers['x-access-pass'] || '').trim();
+  if (/^[0-9a-f]{64}$/i.test(headerToken)) {
+    return headerToken.toLowerCase();
+  }
+
+  const cookieHeader = String(headers.cookie || '');
+  if (cookieHeader) {
+    for (const pair of cookieHeader.split(';')) {
+      const idx = pair.indexOf('=');
+      if (idx === -1) continue;
+      const key = pair.slice(0, idx).trim();
+      if (key === ACCESS_PASS_COOKIE_NAME) {
+        const val = pair.slice(idx + 1).trim();
+        if (/^[0-9a-f]{64}$/i.test(val)) return val.toLowerCase();
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 构造网站访问码通行证 Cookie 响应头字符串（HttpOnly; Path=/; SameSite=Lax；HTTPS 可加 Secure）。
+ *
+ * @param {string} token 通行 Token（传入空字符串可立即清除 Cookie）
+ * @param {number} [maxAgeSec=86400] 有效期秒数（默认 24 小时）
+ * @param {{ secure?: boolean }} [options] 可选属性，`secure` 为 true 时附加 Secure
+ * @returns {string} Set-Cookie 头值
+ */
+export function buildAccessPassCookie(token, maxAgeSec = 86400, { secure = false } = {}) {
+  const safeMaxAge = token && Number(maxAgeSec) > 0 ? Math.floor(Number(maxAgeSec)) : 0;
+  const encoded = token && safeMaxAge > 0 ? encodeURIComponent(token) : '';
+  return `${ACCESS_PASS_COOKIE_NAME}=${encoded}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${safeMaxAge}${secure ? '; Secure' : ''}`;
 }

@@ -13,6 +13,123 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
+  <!-- 全站强制访问控制门禁遮罩（仅在管理员启用「必须登录才能访问网站」且未登录/未持有效访问码时展示） -->
+  <section id="site-access-gate" class="site-access-gate is-hidden" role="dialog" aria-modal="true" aria-labelledby="site-gate-title" aria-hidden="true">
+    <div class="site-gate-card">
+      <div class="site-gate-head">
+        <div class="site-gate-brand">
+          <span class="seal-stamp" aria-hidden="true">易</span>
+          <div>
+            <div class="brand-title">易道卷宗</div>
+            <div class="brand-sub">六爻 · 梅花 · 周易</div>
+          </div>
+        </div>
+        <button type="button" id="btn-gate-theme-toggle" class="btn-icon-pill" aria-label="切换宣纸/曜墨主题" title="切换主题">
+          <span class="theme-icon" aria-hidden="true">◐</span>
+          <span>主题</span>
+        </button>
+      </div>
+
+      <h1 id="site-gate-title" class="site-gate-title">本站已开启访问控制</h1>
+      <p id="site-gate-desc" class="site-gate-desc">请先登录账号后继续访问本站全部功能。</p>
+
+      <div id="site-gate-tabs" class="fl-segmented site-gate-tabs" role="tablist" aria-label="访问验证方式">
+        <button type="button" id="btn-gate-tab-login" class="fl-segment-btn is-active" role="tab" aria-selected="true" data-gate-tab="login">账号登录</button>
+        <button type="button" id="btn-gate-tab-register" class="fl-segment-btn" role="tab" aria-selected="false" data-gate-tab="register">注册账号</button>
+        <button type="button" id="btn-gate-tab-access" class="fl-segment-btn is-hidden" role="tab" aria-selected="false" data-gate-tab="access">访问码访问</button>
+      </div>
+
+      <div id="site-gate-policy-banner" class="auth-policy-banner is-hidden" aria-live="polite"></div>
+      <div id="site-gate-invite-banner" class="auth-invite-banner is-hidden" aria-live="polite"></div>
+
+      <div id="site-gate-pending-receipt" class="auth-pending-receipt is-hidden" aria-live="polite">
+        <div class="auth-pending-icon" aria-hidden="true">审</div>
+        <h2 class="auth-pending-title">注册申请已提交 · 等待管理员审核</h2>
+        <p id="site-gate-pending-msg" class="auth-pending-desc">您的账号资料已安全提交，审核通过后即可使用该用户名与密码登录。</p>
+        <div id="site-gate-pending-detail" class="auth-pending-detail"></div>
+        <button type="button" id="btn-gate-back-login" class="btn-secondary btn-full">返回账号登录</button>
+      </div>
+
+      <form id="gate-login-form" class="site-gate-form">
+        <div class="field-group compact-field">
+          <label class="field-label" for="gate-login-account">用户名或邮箱</label>
+          <input type="text" id="gate-login-account" class="text-input" autocomplete="username" placeholder="输入用户名或绑定邮箱" required>
+        </div>
+        <div class="field-group compact-field">
+          <label class="field-label" for="gate-login-password">密码</label>
+          <div class="secret-input-row">
+            <input type="password" id="gate-login-password" class="text-input" autocomplete="current-password" placeholder="输入登录密码" required>
+            <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="gate-login-password" aria-label="切换密码显示">显示</button>
+          </div>
+        </div>
+        <button type="submit" id="btn-gate-login-submit" class="btn-primary btn-full">登录并进入</button>
+        <div id="gate-login-msg" class="ai-test-result is-hidden" aria-live="polite"></div>
+      </form>
+
+      <form id="gate-register-form" class="site-gate-form is-hidden">
+        <div class="form-grid-2">
+          <div class="field-group compact-field">
+            <label class="field-label" for="gate-reg-username">用户名（必填）</label>
+            <input type="text" id="gate-reg-username" class="text-input mono-input" autocomplete="username" placeholder="2-32 位非空白字符">
+          </div>
+          <div class="field-group compact-field">
+            <label class="field-label" for="gate-reg-display-name">显示昵称</label>
+            <input type="text" id="gate-reg-display-name" class="text-input" placeholder="例：松烟居士">
+          </div>
+        </div>
+        <div class="field-group compact-field">
+          <label class="field-label" id="gate-reg-email-label" for="gate-reg-email">邮箱（可选）</label>
+          <input type="email" id="gate-reg-email" class="text-input mono-input" autocomplete="email" placeholder="name@example.com">
+        </div>
+        <div class="field-group compact-field">
+          <label class="field-label" id="gate-reg-invite-label" for="gate-reg-invite-code">邀请码（可选）</label>
+          <div class="model-input-row">
+            <input type="text" id="gate-reg-invite-code" class="text-input mono-input" autocomplete="off" placeholder="输入受邀代码，失焦自动核验">
+            <button type="button" id="btn-gate-check-invite" class="btn-outline btn-fetch-models">核验</button>
+          </div>
+        </div>
+        <div id="gate-reg-note-wrap" class="field-group compact-field is-hidden">
+          <label class="field-label" id="gate-reg-note-label" for="gate-reg-note">申请说明 / 注册备注（可选）</label>
+          <textarea id="gate-reg-note" class="textarea-input auth-note-textarea" maxlength="240" placeholder="简述研习背景或使用说明，便于管理员快速审核"></textarea>
+        </div>
+        <div class="field-group compact-field">
+          <label class="field-label" for="gate-reg-password">密码</label>
+          <div class="secret-input-row">
+            <input type="password" id="gate-reg-password" class="text-input" autocomplete="new-password" placeholder="至少 8 位，含字母和数字">
+            <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="gate-reg-password" aria-label="切换密码显示">显示</button>
+          </div>
+          <div id="gate-reg-pwd-strength" class="pwd-strength-box is-hidden" aria-live="polite">
+            <div class="pwd-strength-bars">
+              <span class="pwd-strength-seg" data-seg="1"></span>
+              <span class="pwd-strength-seg" data-seg="2"></span>
+              <span class="pwd-strength-seg" data-seg="3"></span>
+            </div>
+            <span id="gate-reg-pwd-strength-label" class="pwd-strength-label">密码强度：待输入</span>
+          </div>
+        </div>
+        <div class="field-group compact-field">
+          <label class="field-label" for="gate-reg-password-confirm">确认密码</label>
+          <div class="secret-input-row">
+            <input type="password" id="gate-reg-password-confirm" class="text-input" autocomplete="new-password" placeholder="再次输入密码以确认">
+            <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="gate-reg-password-confirm" aria-label="切换确认密码显示">显示</button>
+          </div>
+        </div>
+        <button type="submit" id="btn-gate-register-submit" class="btn-primary btn-full">注册并登录</button>
+        <div id="gate-register-msg" class="ai-test-result is-hidden" aria-live="polite"></div>
+      </form>
+
+      <form id="gate-access-form" class="site-gate-form is-hidden">
+        <div class="field-group compact-field">
+          <label class="field-label" for="gate-access-code-input">网站访问码</label>
+          <input type="text" id="gate-access-code-input" class="text-input mono-input site-gate-code-input" autocomplete="off" placeholder="例：AK-XXXXXXXX" maxlength="40" required>
+        </div>
+        <p id="gate-access-hint" class="box-hint" style="margin:0;">凭管理员签发的访问码临时通行；每次验证将计入 1 次访问消耗，且访客数据与其他用户完全隔离。</p>
+        <button type="submit" id="btn-gate-access-submit" class="btn-primary btn-full">验证访问码并进入</button>
+        <div id="gate-access-msg" class="ai-test-result is-hidden" aria-live="polite"></div>
+      </form>
+    </div>
+  </section>
+
   <div class="app-shell" id="app-shell">
     <!-- FlClash 风格左侧可折叠圆角导航栏（桌面端 > 768px 显示） -->
     <aside class="app-sidebar" id="app-sidebar" aria-label="主侧边导航栏">
@@ -1020,6 +1137,10 @@
             <span>邀请码</span>
             <span id="admin-tab-invites-badge" class="subtab-badge">0</span>
           </button>
+          <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="access-codes">
+            <span>访问码</span>
+            <span id="admin-tab-access-codes-badge" class="subtab-badge">0</span>
+          </button>
           <button type="button" class="subtab-btn" role="tab" aria-selected="false" data-admin-tab="ai">
             <span>AI 下发</span>
             <span id="admin-tab-ai-badge" class="subtab-badge">0</span>
@@ -1189,7 +1310,38 @@
               <label class="field-label" for="admin-set-user-invite-quota" style="margin:0;">普通用户个人邀请码配额上限</label>
               <input type="number" id="admin-set-user-invite-quota" class="text-input mono-input custom-token-input" min="0" max="1000" step="1" value="5">
               <span class="box-hint">设为 0 表示仅管理员可生成邀请码（上限 1000）</span>
-              <span id="admin-settings-msg" class="box-hint" aria-live="polite"></span>
+            </div>
+
+            <div class="admin-policy-subblock">
+              <div class="admin-policy-subhead">
+                <div>
+                  <h4 class="sub-block-title" style="margin:0 0 2px;">网站访问门禁控制</h4>
+                  <p class="box-hint" style="margin:0;">开启强制登录后，未登录访客须先验证身份方可浏览与起卦；可按需放行管理员签发的限次访问码。</p>
+                </div>
+                <button type="button" id="btn-admin-goto-access-codes" class="btn-outline btn-xs">管理访问码 →</button>
+              </div>
+              <div class="admin-policy-switches-grid">
+                <label class="fl-switch-row admin-policy-switch-item" for="admin-set-require-login">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-set-require-login" class="fl-switch-input">
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>必须登录才能访问网站</span>
+                </label>
+                <label class="fl-switch-row admin-policy-switch-item" for="admin-set-allow-access-code">
+                  <span class="fl-switch">
+                    <input type="checkbox" id="admin-set-allow-access-code" class="fl-switch-input">
+                    <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                  </span>
+                  <span>允许凭访问码临时访问</span>
+                </label>
+              </div>
+              <div class="admin-policy-quota-row">
+                <label class="field-label" for="admin-set-access-session-hours" style="margin:0;">访问码单次通行有效时长（小时）</label>
+                <input type="number" id="admin-set-access-session-hours" class="text-input mono-input custom-token-input" min="1" max="720" step="1" value="24">
+                <span class="box-hint">每次核销后通行证有效期（1~720 小时，默认 24 小时）</span>
+                <span id="admin-settings-msg" class="box-hint" aria-live="polite"></span>
+              </div>
             </div>
           </section>
 
@@ -1315,6 +1467,95 @@
           </section>
 
           <div id="admin-invites-list" class="admin-invites-grid"></div>
+        </div>
+
+        <!-- 管理子页签：网站访问码管理（按次限制访问） -->
+        <div id="admin-panel-access-codes" class="admin-tab-panel" role="tabpanel">
+          <div id="admin-access-code-policy-warn" class="admin-ai-policy-warn is-hidden" role="status">
+            <span>当前全站尚未开启「允许凭访问码临时访问」开关（访客暂无法凭访问码进入）。可前往「审核准入 → 网站访问门禁控制」一键开启。</span>
+            <button type="button" id="btn-admin-ac-goto-policy" class="btn-outline btn-xs">前往开启 →</button>
+          </div>
+
+          <section class="folio-box admin-invite-create-card">
+            <div class="box-header compact-header">
+              <div>
+                <h3 class="box-title">生成网站访问码</h3>
+                <p class="box-hint">签发面向未登录访客的临时通行访问码，可自由设置允许访问次数、码有效期与单次通行时长；每次验证扣减 1 次。</p>
+              </div>
+            </div>
+
+            <form id="admin-access-code-create-form" class="admin-invite-form">
+              <div class="admin-invite-form-grid">
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ac-count">生成数量（1~20）</label>
+                  <input type="number" id="admin-ac-count" class="text-input mono-input" min="1" max="20" value="1">
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ac-prefix">访问码前缀</label>
+                  <input type="text" id="admin-ac-prefix" class="text-input mono-input" maxlength="8" value="AK" placeholder="AK">
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ac-max-uses">允许访问次数（0 = 不限）</label>
+                  <div class="admin-ac-uses-input-wrap">
+                    <input type="number" id="admin-ac-max-uses" class="text-input mono-input" min="0" max="10000" value="5">
+                    <div class="admin-ac-uses-presets" role="group" aria-label="快捷次数预设">
+                      <button type="button" class="btn-ghost btn-xs admin-ac-preset-btn" data-ac-uses="1">1次</button>
+                      <button type="button" class="btn-ghost btn-xs admin-ac-preset-btn" data-ac-uses="5">5次</button>
+                      <button type="button" class="btn-ghost btn-xs admin-ac-preset-btn" data-ac-uses="20">20次</button>
+                      <button type="button" class="btn-ghost btn-xs admin-ac-preset-btn" data-ac-uses="0">不限</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ac-expires">访问码有效期</label>
+                  <select id="admin-ac-expires" class="select-input">
+                    <option value="1">1 天</option>
+                    <option value="7" selected>7 天</option>
+                    <option value="30">30 天</option>
+                    <option value="0">永久有效</option>
+                  </select>
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ac-session-hours">单次通行时长（小时，留空沿用全局）</label>
+                  <input type="number" id="admin-ac-session-hours" class="text-input mono-input" min="1" max="720" placeholder="默认沿用全局（如 24）">
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="admin-ac-note">备注说明（可选）</label>
+                  <input type="text" id="admin-ac-note" class="text-input" maxlength="120" placeholder="如：体验试用 / 研修班临时查阅">
+                </div>
+              </div>
+              <div class="admin-invite-form-bottom">
+                <button type="submit" id="btn-admin-create-access-codes" class="btn-primary-sm">立即生成访问码</button>
+              </div>
+            </form>
+
+            <div id="admin-ac-created-box" class="admin-inv-created-box is-hidden" aria-live="polite">
+              <div class="admin-inv-created-head">
+                <strong>新签发网站访问码已就绪</strong>
+                <div class="admin-selection-actions">
+                  <button type="button" id="btn-admin-copy-new-ac" class="btn-primary-sm btn-xs">一键复制全部访问链接</button>
+                  <button type="button" id="btn-admin-close-new-ac" class="btn-ghost btn-xs">收起</button>
+                </div>
+              </div>
+              <div id="admin-ac-created-list" class="admin-inv-created-list"></div>
+            </div>
+          </section>
+
+          <section class="folio-box admin-toolbar-box">
+            <div class="admin-filter-bar">
+              <select id="admin-ac-status-filter" class="select-input admin-compact-select" aria-label="按访问码状态筛选">
+                <option value="all">全部状态</option>
+                <option value="active">生效中</option>
+                <option value="exhausted">次数已用尽</option>
+                <option value="expired">已过期</option>
+                <option value="revoked">已吊销</option>
+              </select>
+              <input type="search" id="admin-ac-search" class="text-input admin-search-input" placeholder="检索访问码、创建者或备注…">
+              <button type="button" id="btn-admin-ac-refresh" class="btn-outline btn-xs">刷新列表</button>
+            </div>
+          </section>
+
+          <div id="admin-access-codes-list" class="admin-invites-grid"></div>
         </div>
 
         <!-- 管理子页签 4：AI 服务统一下发与托管池 -->
@@ -2017,6 +2258,21 @@
     <div class="drawer-body">
       <!-- 未登录态：动态策略驱动账号登录 / 注册 -->
       <section id="account-guest-panel" class="drawer-form">
+        <div id="account-access-pass-card" class="account-access-pass-card is-hidden" aria-live="polite">
+          <div class="account-access-pass-head">
+            <span class="admin-status-badge is-active">访问码通行中</span>
+            <code id="account-access-pass-code" class="invite-code-mono">AK-XXXX</code>
+          </div>
+          <div class="account-access-pass-meta">
+            <span id="account-access-pass-uses">剩余次数：—</span>
+            <span id="account-access-pass-expires">有效期至：—</span>
+          </div>
+          <div class="account-access-pass-actions">
+            <span class="box-hint" style="margin:0;">当前处于受限访客空间；登录正式账号可解锁永久云端同步。</span>
+            <button type="button" id="btn-access-pass-logout" class="btn-outline btn-xs">退出访问码</button>
+          </div>
+        </div>
+
         <div class="auth-mode-tabs" role="tablist" aria-label="账号登录或注册">
           <button type="button" id="btn-auth-mode-login" class="subtab-btn is-active" role="tab" aria-selected="true" data-auth-mode="login">账号登录</button>
           <button type="button" id="btn-auth-mode-register" class="subtab-btn" role="tab" aria-selected="false" data-auth-mode="register">注册新账号</button>

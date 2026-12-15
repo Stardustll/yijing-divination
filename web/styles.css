@@ -8622,3 +8622,226 @@ html[data-theme="dark"] .site-ann-banner {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   全站访问控制门禁页、访问码通行卡与管理后台访问码样式
+   ========================================================================== */
+body.is-access-gated {
+  overflow: hidden;
+}
+
+body.is-access-gated .app-shell {
+  display: none;
+}
+
+.site-access-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 16px;
+  overflow-y: auto;
+  background: var(--bg-paper);
+}
+
+.site-access-gate.is-hidden {
+  display: none;
+}
+
+.site-gate-card {
+  width: 100%;
+  max-width: 460px;
+  padding: 24px 24px 22px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-bento);
+  box-shadow: var(--surface-inner-glow), var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.site-gate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.site-gate-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.site-gate-title {
+  margin: 2px 0 0;
+  font-size: 1.24rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  letter-spacing: 0.02em;
+}
+
+.site-gate-desc {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.site-gate-tabs {
+  display: flex;
+  width: 100%;
+  padding: 4px;
+  border-radius: var(--radius-panel);
+}
+
+.site-gate-tabs .fl-segment-btn {
+  flex: 1 1 0;
+  font-size: 0.83rem;
+  padding: 7px 8px;
+}
+
+.site-gate-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.site-gate-form.is-hidden {
+  display: none;
+}
+
+.site-gate-code-input {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.account-access-pass-card {
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  background: var(--bg-paper);
+  border: 1px solid var(--jade);
+  border-radius: var(--radius-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-access-pass-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.account-access-pass-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 0.81rem;
+  color: var(--ink-secondary);
+}
+
+.account-access-pass-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-line);
+}
+
+.admin-policy-subblock {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-policy-subhead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.admin-ac-uses-input-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-ac-uses-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.admin-ac-preset-btn {
+  padding: 2px 7px;
+  font-size: 0.74rem;
+  border: 1px solid var(--border-line);
+  border-radius: 6px;
+  background: var(--bg-paper);
+}
+
+.admin-ac-preset-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-card);
+}
+
+.admin-access-code-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-line);
+}
+
+.admin-ac-usages-log {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-line);
+  border-radius: var(--radius-control);
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+}
+
+.admin-ac-usage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding-bottom: 3px;
+  border-bottom: 1px dotted var(--border-line);
+}
+
+.admin-ac-usage-row:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+@media (max-width: 640px) {
+  .site-gate-card {
+    padding: 18px 16px;
+  }
+
+  .site-gate-form .form-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -6,13 +6,14 @@ import { decryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-
 export const DEFAULT_OWNER = 'local';
 
 /** 当前数据库 schema 版本；修改表结构时递增并补对应迁移。 */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 export const GLOBAL_STRATEGY_OWNER = '__global_default__';
 export const GLOBAL_AI_OWNER = '__global_ai__';
 export const VALID_ROLES = new Set(['user', 'admin']);
 export const VALID_USER_STATUSES = new Set(['active', 'pending', 'rejected', 'disabled']);
 export const VALID_REGISTRATION_MODES = new Set(['open', 'approval', 'invite_only', 'invite_or_approval', 'closed']);
 export const VALID_INVITE_STATUSES = new Set(['active', 'revoked']);
+export const VALID_ACCESS_CODE_STATUSES = new Set(['active', 'revoked']);
 export const VALID_BATCH_USER_ACTIONS = new Set(['approve', 'reject', 'enable', 'disable', 'set_role', 'revoke_sessions']);
 export const VALID_SCOPE_TYPES = new Set(['self', 'admin_cohort']);
 export const VALID_TARGET_SCOPES = new Set(['global_default', 'selected_users', 'all_users']);
@@ -220,28 +221,33 @@ export function normalizeIdList(val) {
 }
 
 /**
- * 读取全站默认注册与邀请策略配置（支持环境变量 YIJING_REGISTRATION_MODE 覆盖初始注册模式）。
+ * 读取全站默认注册、邀请与网站访问控制策略配置（支持环境变量覆盖初始模式）。
  *
- * @returns {{ registrationMode: string, allowUserInvite: boolean, userInviteQuota: number, userInviteAutoApprove: boolean, requireEmailOnRegister: boolean, requireReasonOnApproval: boolean }} 默认策略对象
+ * @returns {{ registrationMode: string, allowUserInvite: boolean, userInviteQuota: number, userInviteAutoApprove: boolean, requireEmailOnRegister: boolean, requireReasonOnApproval: boolean, requireLoginToAccess: boolean, allowAccessCode: boolean, accessCodeSessionHours: number }} 默认策略对象
  */
 export function getDefaultAuthPolicy() {
   const envMode = String(process.env.YIJING_REGISTRATION_MODE || '').trim().toLowerCase();
+  const envRequireLogin = String(process.env.YIJING_REQUIRE_LOGIN_TO_ACCESS || '').trim() === '1';
+  const envAllowAccessCode = String(process.env.YIJING_ALLOW_ACCESS_CODE || '').trim() === '1';
   return {
     registrationMode: VALID_REGISTRATION_MODES.has(envMode) ? envMode : 'open',
     allowUserInvite: true,
     userInviteQuota: 5,
     userInviteAutoApprove: true,
     requireEmailOnRegister: false,
-    requireReasonOnApproval: false
+    requireReasonOnApproval: false,
+    requireLoginToAccess: envRequireLogin,
+    allowAccessCode: envAllowAccessCode,
+    accessCodeSessionHours: 24
   };
 }
 
 /**
- * 校验并归一化全站注册与邀请策略对象。
+ * 校验并归一化全站注册、邀请与网站访问控制策略对象。
  *
  * @param {object} raw 待合并的策略补丁或持久化数据
  * @param {object} [base] 基线策略对象
- * @returns {{ registrationMode: string, allowUserInvite: boolean, userInviteQuota: number, userInviteAutoApprove: boolean, requireEmailOnRegister: boolean, requireReasonOnApproval: boolean }} 归一化后的策略对象
+ * @returns {{ registrationMode: string, allowUserInvite: boolean, userInviteQuota: number, userInviteAutoApprove: boolean, requireEmailOnRegister: boolean, requireReasonOnApproval: boolean, requireLoginToAccess: boolean, allowAccessCode: boolean, accessCodeSessionHours: number }} 归一化后的策略对象
  */
 export function normalizeAuthPolicy(raw = {}, base = getDefaultAuthPolicy()) {
   const modeCandidate = raw.registrationMode !== undefined ? String(raw.registrationMode).trim().toLowerCase() : base.registrationMode;
@@ -256,13 +262,24 @@ export function normalizeAuthPolicy(raw = {}, base = getDefaultAuthPolicy()) {
     }
     quota = num;
   }
+  let accessSessionHours = Number(base.accessCodeSessionHours || 24);
+  if (raw.accessCodeSessionHours !== undefined && raw.accessCodeSessionHours !== null && raw.accessCodeSessionHours !== '') {
+    const hrs = Number(raw.accessCodeSessionHours);
+    if (!Number.isInteger(hrs) || hrs < 1 || hrs > 720) {
+      throw new Error('访问码单次通行有效期须为 1~720 之间的整数小时');
+    }
+    accessSessionHours = hrs;
+  }
   return {
     registrationMode: modeCandidate,
     allowUserInvite: raw.allowUserInvite !== undefined ? Boolean(raw.allowUserInvite) : Boolean(base.allowUserInvite),
     userInviteQuota: quota,
     userInviteAutoApprove: raw.userInviteAutoApprove !== undefined ? Boolean(raw.userInviteAutoApprove) : Boolean(base.userInviteAutoApprove),
     requireEmailOnRegister: raw.requireEmailOnRegister !== undefined ? Boolean(raw.requireEmailOnRegister) : Boolean(base.requireEmailOnRegister),
-    requireReasonOnApproval: raw.requireReasonOnApproval !== undefined ? Boolean(raw.requireReasonOnApproval) : Boolean(base.requireReasonOnApproval)
+    requireReasonOnApproval: raw.requireReasonOnApproval !== undefined ? Boolean(raw.requireReasonOnApproval) : Boolean(base.requireReasonOnApproval),
+    requireLoginToAccess: raw.requireLoginToAccess !== undefined ? Boolean(raw.requireLoginToAccess) : Boolean(base.requireLoginToAccess),
+    allowAccessCode: raw.allowAccessCode !== undefined ? Boolean(raw.allowAccessCode) : Boolean(base.allowAccessCode),
+    accessCodeSessionHours: accessSessionHours
   };
 }
 
@@ -353,6 +370,45 @@ export function formatInvitationRow(row, usages = [], nowMs = Date.now()) {
     status: VALID_INVITE_STATUSES.has(row.status) ? row.status : 'active',
     effectiveStatus,
     expiresAt: row.expires_at ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    usages
+  };
+}
+
+/**
+ * 将数据库 access_codes 表行及最近访问明细映射为对外标准访问码对象，并实时计算有效状态与剩余次数。
+ *
+ * @param {object|undefined} row SQLite 查询行
+ * @param {Array<object>} [usages=[]] 该访问码关联的核销明细列表
+ * @param {number} [activeSessionsCount=0] 当前未过期的访问通行会话数
+ * @param {number} [nowMs=Date.now()] 当前毫秒时间戳
+ * @returns {object|null} 格式化访问码对象
+ */
+export function formatAccessCodeRow(row, usages = [], activeSessionsCount = 0, nowMs = Date.now()) {
+  if (!row) return null;
+  const maxUses = Number(row.max_uses ?? 1);
+  const usedCount = Number(row.used_count ?? 0);
+  const isExpired = Boolean(row.expires_at && Date.parse(row.expires_at) <= nowMs);
+  const isExhausted = maxUses > 0 && usedCount >= maxUses;
+  const effectiveStatus = row.status === 'revoked'
+    ? 'revoked'
+    : (isExpired ? 'expired' : (isExhausted ? 'exhausted' : 'active'));
+  return {
+    id: row.id,
+    code: row.code,
+    createdBy: row.created_by,
+    createdByName: row.created_by_name || (row.created_by === 'cli' ? 'CLI 管理员' : row.created_by),
+    maxUses,
+    usedCount,
+    remainingUses: maxUses === 0 ? null : Math.max(0, maxUses - usedCount),
+    sessionHours: Number(row.session_hours ?? 24),
+    note: row.note || '',
+    status: VALID_ACCESS_CODE_STATUSES.has(row.status) ? row.status : 'active',
+    effectiveStatus,
+    expiresAt: row.expires_at ?? null,
+    lastUsedAt: row.last_used_at ?? null,
+    activeSessionsCount: Number(activeSessionsCount || 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     usages
@@ -1380,6 +1436,42 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS access_codes (
+      id TEXT PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      created_by TEXT NOT NULL,
+      max_uses INTEGER NOT NULL DEFAULT 1,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      session_hours INTEGER NOT NULL DEFAULT 24,
+      note TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      expires_at TEXT,
+      last_used_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS access_code_sessions (
+      token_hash TEXT PRIMARY KEY,
+      id TEXT NOT NULL,
+      access_code_id TEXT NOT NULL REFERENCES access_codes(id) ON DELETE CASCADE,
+      code TEXT NOT NULL,
+      ip TEXT,
+      user_agent TEXT,
+      last_seen_at TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS access_code_usages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      access_code_id TEXT NOT NULL REFERENCES access_codes(id) ON DELETE CASCADE,
+      code TEXT NOT NULL,
+      ip TEXT,
+      user_agent TEXT,
+      used_at TEXT NOT NULL
+    );
   `);
 
   if (currentVersion < 1) {
@@ -1437,6 +1529,9 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
     CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_id ON audit_logs(actor_id, id DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_target ON audit_logs(target_type, target_id, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_access_codes_status_created ON access_codes(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_access_code_sessions_code ON access_code_sessions(access_code_id, expires_at);
+    CREATE INDEX IF NOT EXISTS idx_access_code_usages_code ON access_code_usages(access_code_id, id DESC);
   `);
 
   const legacyTempNotNull = Boolean(
