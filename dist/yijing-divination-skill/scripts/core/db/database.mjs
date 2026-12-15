@@ -1772,6 +1772,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     category,
     outcome,
     onlyVerified = false,
+    includeGuests = false,
     search,
     limit = 50,
     offset = 0
@@ -1784,6 +1785,8 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     if (cleanUserIds.length > 0) {
       where.push(`r.owner_id IN (${cleanUserIds.map(() => '?').join(',')})`);
       params.push(...cleanUserIds);
+    } else if (!includeGuests) {
+      where.push("r.owner_id NOT LIKE 'guest_acs_%'");
     }
     if (cleanChartIds.length > 0) {
       where.push(`r.chart_id IN (${cleanChartIds.map(() => '?').join(',')})`);
@@ -2119,7 +2122,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
   const exportAdminBackup = () => {
     const readingRows = sqlite.prepare(`
       SELECT * FROM readings
-      WHERE deleted_at IS NULL
+      WHERE deleted_at IS NULL AND owner_id NOT LIKE 'guest_acs_%'
       ORDER BY created_at DESC
     `).all();
     const readings = readingRows.map((row) => ({
@@ -2142,22 +2145,22 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
     const verifications = sqlite.prepare(`
       SELECT v.* FROM verifications v
       JOIN readings r ON r.chart_id = v.chart_id AND r.owner_id = v.owner_id
-      WHERE v.deleted_at IS NULL AND r.deleted_at IS NULL
+      WHERE v.deleted_at IS NULL AND r.deleted_at IS NULL AND r.owner_id NOT LIKE 'guest_acs_%'
       ORDER BY v.updated_at DESC
     `).all().map((row) => ({ ownerId: row.owner_id, ...formatVerificationRow(row) }));
 
     const interpretations = sqlite.prepare(`
       SELECT ai.* FROM ai_interpretations ai
       JOIN readings r ON r.chart_id = ai.chart_id AND r.owner_id = ai.owner_id
-      WHERE r.deleted_at IS NULL
+      WHERE r.deleted_at IS NULL AND r.owner_id NOT LIKE 'guest_acs_%'
       ORDER BY ai.id ASC
     `).all().map((row) => ({ ownerId: row.owner_id, ...formatInterpretationRow(row) }));
 
-    const strategies = sqlite.prepare('SELECT * FROM strategy_profiles ORDER BY owner_id ASC, version ASC')
+    const strategies = sqlite.prepare("SELECT * FROM strategy_profiles WHERE owner_id NOT LIKE 'guest_acs_%' ORDER BY owner_id ASC, version ASC")
       .all()
       .map((row) => ({ ownerId: row.owner_id, ...formatStrategyRow(row) }));
 
-    const optimizationRuns = sqlite.prepare('SELECT * FROM optimization_runs ORDER BY id DESC')
+    const optimizationRuns = sqlite.prepare("SELECT * FROM optimization_runs WHERE owner_id NOT LIKE 'guest_acs_%' ORDER BY id DESC")
       .all()
       .map(formatOptimizationRow);
 
@@ -2175,6 +2178,7 @@ export function createDatabase(dbPath = getDefaultDbPath(), options = {}) {
       announcements: listAnnouncementsAdmin().items,
       users: listUsersAdmin(),
       invitations: listInvitationsAdmin().items,
+      accessCodes: listAccessCodesAdmin({ limit: 500 }).items,
       readings,
       verifications,
       interpretations,

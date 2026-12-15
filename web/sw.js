@@ -3,7 +3,7 @@
  */
 
 const CACHE_PREFIX = `yijing-folio:${self.registration.scope}:static:`;
-const CACHE_NAME = CACHE_PREFIX + 'v22';
+const CACHE_NAME = CACHE_PREFIX + 'v23';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -19,14 +19,18 @@ const STATIC_ASSETS = [
   './sync-batches.mjs',
   './offline-engine.js',
   './icon.svg',
-  './manifest.webmanifest',
+  './manifest.webmanifest'
+];
+
+const RUNTIME_DATA_ASSETS = [
   './data/trigrams.json',
   './data/hexagrams.json',
   './data/ganzhi-rules.json',
   './data/yongshen-categories.json'
 ];
 
-const cacheable = new Set([...STATIC_ASSETS, './app-config.json'].map(path => new URL(path, self.registration.scope).href));
+const protectedDataUrls = new Set(RUNTIME_DATA_ASSETS.map((path) => new URL(path, self.registration.scope).href));
+const cacheable = new Set([...STATIC_ASSETS, ...RUNTIME_DATA_ASSETS, './app-config.json'].map((path) => new URL(path, self.registration.scope).href));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -44,6 +48,14 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+self.addEventListener('message', (event) => {
+  if (event?.data?.type === 'CLEAR_PROTECTED_CACHE') {
+    event.waitUntil(
+      caches.open(CACHE_NAME).then((cache) => Promise.all([...protectedDataUrls].map((key) => cache.delete(key))))
+    );
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -58,6 +70,11 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req)
       .then(async (res) => {
+        if ((res.status === 401 || res.status === 403) && protectedDataUrls.has(key)) {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.delete(key);
+          return res;
+        }
         if (res.ok && res.type === 'basic') {
           const clone = res.clone();
           const cache = await caches.open(CACHE_NAME);
@@ -65,6 +82,9 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.open(CACHE_NAME).then(cache => cache.match(key)))
+      .catch(async () => {
+        const cache = await caches.open(CACHE_NAME);
+        return cache.match(key);
+      })
   );
 });

@@ -1242,12 +1242,38 @@ export function notifyRateLimit(retryAfterSec) {
 }
 
 /**
+ * 清理 Service Worker 与浏览器 Cache Storage 中受登录门禁保护的数据文件缓存（登出或 401 时复用）。
+ * @returns {void}
+ */
+export function clearProtectedSwCache() {
+  if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+    navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_PROTECTED_CACHE' });
+  }
+  if (typeof window !== 'undefined' && window.caches) {
+    window.caches.keys().then((keys) => {
+      const origin = window.location.origin;
+      const targets = [
+        `${origin}/data/trigrams.json`,
+        `${origin}/data/hexagrams.json`,
+        `${origin}/data/ganzhi-rules.json`,
+        `${origin}/data/yongshen-categories.json`
+      ];
+      return Promise.all(keys.filter((k) => k.startsWith('yijing-folio:')).map((k) => (
+        window.caches.open(k).then((cache) => Promise.all(targets.map((url) => cache.delete(url))))
+      )));
+    }).catch(() => {});
+  }
+}
+
+/**
  * 在检测到登录凭证失效（HTTP 401）时平滑回退至未登录态并完整保留本机记录。
  * @returns {void}
  */
 export function handleAuthExpiredSession() {
-  if (!state.storagePrefs.token && !state.storagePrefs.user) return;
-  state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0 });
+  clearProtectedSwCache();
+  if (!state.storagePrefs.token && !state.storagePrefs.user && !state.storagePrefs.accessPassToken) return;
+  state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', accessPassToken: '', accessPassServer: '', lastSyncedAt: '', pendingSyncCount: 0 });
+  state.accessPass = null;
   state.localClient = createLocalDataClient();
   state.accountStats = null;
   state.accountInvitesData = null;
@@ -1287,6 +1313,11 @@ export async function apiJson(url, payload, method, opts = {}) {
   }
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
+  } else if (opts.skipAccessPass !== true && state.storagePrefs.accessPassToken) {
+    const passOrigin = new URL(state.storagePrefs.accessPassServer || window.location.origin).origin;
+    if (requestOrigin === passOrigin) {
+      headers['X-Access-Pass'] = state.storagePrefs.accessPassToken;
+    }
   }
   const options = {
     method: httpMethod,
@@ -1331,7 +1362,9 @@ export async function apiJson(url, payload, method, opts = {}) {
     if (res.status === 401) {
       const isAuthEntry = /\/api\/auth\/(login|register|access-code\/redeem)/.test(url);
       if (data.code === 'LOGIN_REQUIRED' && !isAuthEntry && !opts.skipAuthReset) {
+        clearProtectedSwCache();
         state.accessPass = null;
+        state.storagePrefs = saveStoragePrefs({ accessPassToken: '', accessPassServer: '' });
         state.accessGateRequired = true;
         if (data.allowAccessCode !== undefined) {
           state.authPolicy = { ...(state.authPolicy || {}), requireLoginToAccess: true, allowAccessCode: Boolean(data.allowAccessCode) };
@@ -3126,16 +3159,62 @@ export async function handleGateLoginSubmit(evt) {
   msgEl.className = 'ai-test-result';
   msgEl.textContent = '正在验证登录…';
   try {
-    const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
-    const res = await apiJson(`${base}/api/auth/login`, { account, password }, 'POST', { token: '' });
-    if (!res.token || !res.user?.id) throw new Error('登录服务未返回有效会话');
-    const accountServer = base || window.location.origin;
-    state.storagePrefs = saveStoragePrefs({
-      token: res.token,
-      user: res.user,
-      accountServer,
-      pendingSyncCount: 0
-    });
+    const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
+    const cloudUrl = state.cloudServerUrl || '';
+    if (isDesktop && cloudUrl) {
+      const res = await apiJson('/api/sync/connect', {
+        remoteUrl: cloudUrl,
+        claimLocalData: true,
+        preview: true,
+        mode: 'login',
+        account,
+        password,
+        autoSync: true
+      }, 'POST', { token: '' });
+      if (!res.sync?.connected || !res.sync.user?.id || !res.sync.remoteUrl) {
+        throw new Error('桌面同步未返回有效的账号绑定回执');
+      }
+      let conflictPolicy = null;
+      let conflictKeys = null;
+      try {
+        const preview = await apiJson('/api/sync/preview', {}, 'POST');
+        if (preview?.conflicts?.total > 0) {
+          conflictPolicy = await promptSyncConflicts(preview.conflicts);
+          conflictKeys = preview.conflicts.keys;
+        }
+      } catch {
+        // 预览不可用时按常规增量同步
+      }
+      const runRes = await apiJson('/api/sync/run', {
+        conflictPolicy: conflictPolicy || undefined,
+        conflictKeys: conflictKeys || undefined
+      }, 'POST');
+      if (!runRes?.ok || !runRes.serverTime) throw new Error('首次同步未完成，请稍后重试');
+      state.serverSyncState = runRes.sync || res.sync;
+      state.storagePrefs = saveStoragePrefs({
+        accountServer: res.sync.remoteUrl,
+        user: res.sync.user,
+        token: '',
+        accessPassToken: '',
+        accessPassServer: '',
+        lastSyncedAt: runRes.serverTime,
+        pendingSyncCount: 0
+      });
+    } else {
+      const base = state.backendAvailable ? '' : cloudUrl;
+      const res = await apiJson(`${base}/api/auth/login`, { account, password }, 'POST', { token: '' });
+      if (!res.token || !res.user?.id) throw new Error('登录服务未返回有效会话');
+      const accountServer = base || window.location.origin;
+      state.storagePrefs = saveStoragePrefs({
+        token: res.token,
+        user: res.user,
+        accountServer,
+        accessPassToken: '',
+        accessPassServer: '',
+        pendingSyncCount: 0
+      });
+    }
+    state.accessPass = null;
     if (window.history?.replaceState && (window.location.search.includes('access=') || window.location.search.includes('invite='))) {
       const cleanUrl = new URL(window.location.href);
       cleanUrl.searchParams.delete('access');
@@ -3208,29 +3287,86 @@ export async function handleGateRegisterSubmit(evt) {
   msgEl.className = 'ai-test-result';
   msgEl.textContent = '正在提交注册…';
   try {
-    const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
-    const res = await apiJson(`${base}/api/auth/register`, {
-      username,
-      email: email || undefined,
-      displayName: displayName || username,
-      password,
-      inviteCode: inviteCode || undefined,
-      registerNote: registerNote || undefined
-    }, 'POST', { token: '' });
+    const isDesktop = state.backendAvailable && (state.runtimeMode === 'desktop' || state.runtimeMode === 'local-app');
+    const cloudUrl = state.cloudServerUrl || '';
+    if (isDesktop && cloudUrl) {
+      const res = await apiJson('/api/sync/connect', {
+        remoteUrl: cloudUrl,
+        claimLocalData: true,
+        preview: true,
+        mode: 'register',
+        username,
+        email: email || undefined,
+        displayName: displayName || username,
+        inviteCode: inviteCode || undefined,
+        registerNote: registerNote || undefined,
+        password,
+        autoSync: true
+      }, 'POST', { token: '' });
+      if (res.pendingApproval) {
+        document.getElementById('gate-register-form').classList.add('is-hidden');
+        document.getElementById('site-gate-policy-banner').classList.add('is-hidden');
+        document.getElementById('site-gate-invite-banner').classList.add('is-hidden');
+        document.getElementById('site-gate-pending-msg').textContent = res.message || '注册申请已提交，请等待管理员审核通过后登录。';
+        document.getElementById('site-gate-pending-detail').innerHTML = `<div>申请账号：<strong>@${escapeHtml(res.user?.username || username)}</strong></div>`;
+        document.getElementById('site-gate-pending-receipt').classList.remove('is-hidden');
+        return;
+      }
+      if (!res.sync?.connected || !res.sync.user?.id || !res.sync.remoteUrl) {
+        throw new Error('桌面同步未返回有效的账号绑定回执');
+      }
+      let conflictPolicy = null;
+      let conflictKeys = null;
+      try {
+        const preview = await apiJson('/api/sync/preview', {}, 'POST');
+        if (preview?.conflicts?.total > 0) {
+          conflictPolicy = await promptSyncConflicts(preview.conflicts);
+          conflictKeys = preview.conflicts.keys;
+        }
+      } catch {
+        // 预览不可用时按常规增量同步
+      }
+      const runRes = await apiJson('/api/sync/run', {
+        conflictPolicy: conflictPolicy || undefined,
+        conflictKeys: conflictKeys || undefined
+      }, 'POST');
+      if (!runRes?.ok || !runRes.serverTime) throw new Error('首次同步未完成，请稍后重试');
+      state.serverSyncState = runRes.sync || res.sync;
+      state.storagePrefs = saveStoragePrefs({
+        accountServer: res.sync.remoteUrl,
+        user: res.sync.user,
+        token: '',
+        accessPassToken: '',
+        accessPassServer: '',
+        lastSyncedAt: runRes.serverTime,
+        pendingSyncCount: 0
+      });
+    } else {
+      const base = state.backendAvailable ? '' : cloudUrl;
+      const res = await apiJson(`${base}/api/auth/register`, {
+        username,
+        email: email || undefined,
+        displayName: displayName || username,
+        password,
+        inviteCode: inviteCode || undefined,
+        registerNote: registerNote || undefined
+      }, 'POST', { token: '' });
 
-    if (res.pendingApproval) {
-      document.getElementById('gate-register-form').classList.add('is-hidden');
-      document.getElementById('site-gate-policy-banner').classList.add('is-hidden');
-      document.getElementById('site-gate-invite-banner').classList.add('is-hidden');
-      document.getElementById('site-gate-pending-msg').textContent = res.message || '注册申请已提交，请等待管理员审核通过后登录。';
-      document.getElementById('site-gate-pending-detail').innerHTML = `<div>申请账号：<strong>@${escapeHtml(res.user?.username || username)}</strong></div>`;
-      document.getElementById('site-gate-pending-receipt').classList.remove('is-hidden');
-      return;
+      if (res.pendingApproval) {
+        document.getElementById('gate-register-form').classList.add('is-hidden');
+        document.getElementById('site-gate-policy-banner').classList.add('is-hidden');
+        document.getElementById('site-gate-invite-banner').classList.add('is-hidden');
+        document.getElementById('site-gate-pending-msg').textContent = res.message || '注册申请已提交，请等待管理员审核通过后登录。';
+        document.getElementById('site-gate-pending-detail').innerHTML = `<div>申请账号：<strong>@${escapeHtml(res.user?.username || username)}</strong></div>`;
+        document.getElementById('site-gate-pending-receipt').classList.remove('is-hidden');
+        return;
+      }
+
+      if (!res.token || !res.user?.id) throw new Error('注册未返回有效会话');
+      const accountServer = base || window.location.origin;
+      state.storagePrefs = saveStoragePrefs({ token: res.token, user: res.user, accountServer, accessPassToken: '', accessPassServer: '', pendingSyncCount: 0 });
     }
-
-    if (!res.token || !res.user?.id) throw new Error('注册未返回有效会话');
-    const accountServer = base || window.location.origin;
-    state.storagePrefs = saveStoragePrefs({ token: res.token, user: res.user, accountServer, pendingSyncCount: 0 });
+    state.accessPass = null;
     if (window.history?.replaceState && (window.location.search.includes('access=') || window.location.search.includes('invite='))) {
       const cleanUrl = new URL(window.location.href);
       cleanUrl.searchParams.delete('access');
@@ -3271,9 +3407,13 @@ export async function handleGateAccessCodeSubmit(evt) {
   msgEl.textContent = '正在核验访问码…';
   try {
     const base = state.backendAvailable ? '' : (state.cloudServerUrl || '');
-    const res = await apiJson(`${base}/api/auth/access-code/redeem`, { code }, 'POST', { token: '' });
+    const res = await apiJson(`${base}/api/auth/access-code/redeem`, { code }, 'POST', { token: '', skipAccessPass: true });
     if (!res.accessPass) throw new Error('服务端未下发访问通行证');
     state.accessPass = res.accessPass;
+    state.storagePrefs = saveStoragePrefs({
+      accessPassToken: String(res.passToken || ''),
+      accessPassServer: base || window.location.origin
+    });
     if (window.history?.replaceState && (window.location.search.includes('access=') || window.location.search.includes('accessCode='))) {
       const cleanUrl = new URL(window.location.href);
       cleanUrl.searchParams.delete('access');
@@ -3301,7 +3441,9 @@ export async function handleAccessPassLogout() {
   } catch {
     // 网络异常时继续清理并刷新以校验最新服务端门禁态
   }
+  clearProtectedSwCache();
   state.accessPass = null;
+  state.storagePrefs = saveStoragePrefs({ accessPassToken: '', accessPassServer: '' });
   window.location.reload();
 }
 
@@ -4101,6 +4243,9 @@ export async function handleProfileUpdate(evt) {
         state.serverSyncState = { ...state.serverSyncState, user: res.user };
       }
       refreshAccountStatus();
+      if (state.currentView === 'admin' && res.user.role === 'admin') {
+        adminCtrl.loadAdminUsers().catch(() => {});
+      }
     }
     document.getElementById('profile-current-password').value = '';
     document.getElementById('profile-new-password').value = '';
@@ -4719,7 +4864,9 @@ export async function handleAuthLogout() {
     }
   }
 
-  state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', lastSyncedAt: '', pendingSyncCount: 0 });
+  clearProtectedSwCache();
+  state.accessPass = null;
+  state.storagePrefs = saveStoragePrefs({ token: '', user: null, accountServer: '', accessPassToken: '', accessPassServer: '', lastSyncedAt: '', pendingSyncCount: 0 });
   // 重新载入后不保留前一账号的工作台、AI 对话或后台未完成的请求。
   window.location.reload();
 }

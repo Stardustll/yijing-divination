@@ -227,3 +227,58 @@ test('界面优化-4：管理后台9列子页签、侧栏设置项、头像编�
   assert.equal(/backdrop-filter/i.test(css), false, '禁止引入 backdrop-filter');
   assert.equal(/transition:\s*all\b/i.test(css), false, '禁止使用 transition: all');
 });
+
+test('用户头像-5：PUT /api/auth/profile 普通资料头像保存走宽松 apiLimiter，仅修改密码计入严格 authLimiter', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'yijing-profile-rl-'));
+  const dbPath = join(workDir, 'rl.sqlite');
+  const server = createAppServer({
+    dbPath,
+    runtimeMode: 'web-server',
+    rateLimit: { windowMs: 60000, authMax: 2, apiMax: 50 }
+  });
+  await new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', resolveListen);
+  });
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  t.after(async () => {
+    await new Promise((resolveClose) => server.close(resolveClose));
+    server.db.close();
+    cleanupDbFiles(dbPath);
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  const reg = await reqJson(baseUrl, '/api/auth/register', {
+    method: 'POST',
+    body: { username: 'avatar_switcher', password: 'UserPass123', displayName: '换头像测试' }
+  });
+  assert.equal(reg.status, 200);
+  const token = reg.data.token;
+
+  // 连续 4 次更新头像与昵称（超过 authMax=2），全部走 apiLimiter 顺利放行
+  for (const preset of ['preset:qian', 'preset:kun', 'preset:cinnabar', 'preset:jade']) {
+    const saveRes = await reqJson(baseUrl, '/api/auth/profile', {
+      method: 'PUT',
+      token,
+      body: { displayName: '换头像测试', avatarUrl: preset }
+    });
+    assert.equal(saveRes.status, 200, `普通改头像不应受 authLimiter(max=2) 拦截: ${preset}`);
+  }
+
+  // 修改密码则消耗 authLimiter 配额（注册用掉 1 次，改密第 2 次仍通过，第 3 次触发 429）
+  const pwd1 = await reqJson(baseUrl, '/api/auth/profile', {
+    method: 'PUT',
+    token,
+    body: { displayName: '换头像测试', currentPassword: 'UserPass123', newPassword: 'UserPass456' }
+  });
+  assert.equal(pwd1.status, 200);
+
+  const rawRes = await fetch(`${baseUrl}/api/auth/profile`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ displayName: '换头像测试', currentPassword: 'UserPass456', newPassword: 'UserPass789' })
+  });
+  assert.equal(rawRes.status, 429, '高频改密应触发严格 authLimiter 返回 429');
+  assert.ok(Number(rawRes.headers.get('retry-after')) >= 1);
+});

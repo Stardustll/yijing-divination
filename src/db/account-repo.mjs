@@ -770,6 +770,21 @@ export function createAccountRepo({
     };
   });
 
+  const purgeGuestOwnerRecords = (ownerId) => {
+    const cleanOwner = String(ownerId || '');
+    if (!cleanOwner.startsWith('guest_acs_')) return;
+    sqlite.prepare('DELETE FROM ai_interpretations WHERE owner_id = ?').run(cleanOwner);
+    sqlite.prepare('DELETE FROM verifications WHERE owner_id = ?').run(cleanOwner);
+    sqlite.prepare('DELETE FROM readings WHERE owner_id = ?').run(cleanOwner);
+    sqlite.prepare('DELETE FROM received_strategy_deployments WHERE owner_id = ?').run(cleanOwner);
+    sqlite.prepare('DELETE FROM strategy_deployments WHERE owner_id = ?').run(cleanOwner);
+    sqlite.prepare('DELETE FROM strategy_profiles WHERE owner_id = ?').run(cleanOwner);
+    sqlite.prepare('DELETE FROM optimization_runs WHERE owner_id = ?').run(cleanOwner);
+    sqlite.prepare('DELETE FROM user_ai_preferences WHERE owner_id = ?').run(cleanOwner);
+    sqlite.prepare('DELETE FROM ai_configs WHERE owner_id = ?').run(cleanOwner);
+    sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ?').run(cleanOwner);
+  };
+
   const getAccessCodeSession = (passToken) => {
     if (!passToken) return null;
     const tokenHash = hashToken(passToken);
@@ -785,7 +800,10 @@ export function createAccountRepo({
     const sessionExpMs = Date.parse(row.expires_at);
     const codeExpired = Boolean(row.code_expires_at && Date.parse(row.code_expires_at) <= nowMs);
     if (!Number.isFinite(sessionExpMs) || sessionExpMs <= nowMs || row.code_status !== 'active' || codeExpired) {
-      sqlite.prepare('DELETE FROM access_code_sessions WHERE token_hash = ?').run(tokenHash);
+      runInTransaction(() => {
+        sqlite.prepare('DELETE FROM access_code_sessions WHERE token_hash = ?').run(tokenHash);
+        purgeGuestOwnerRecords(`guest_${row.id}`);
+      });
       return null;
     }
     const lastSeenMs = row.last_seen_at ? Date.parse(row.last_seen_at) : 0;
@@ -808,11 +826,16 @@ export function createAccountRepo({
     };
   };
 
-  const revokeAccessCodeSession = (passToken) => {
+  const revokeAccessCodeSession = (passToken) => runInTransaction(() => {
     if (!passToken) return { deleted: false };
-    const res = sqlite.prepare('DELETE FROM access_code_sessions WHERE token_hash = ?').run(hashToken(passToken));
+    const tokenHash = hashToken(passToken);
+    const existing = sqlite.prepare('SELECT id FROM access_code_sessions WHERE token_hash = ?').get(tokenHash);
+    const res = sqlite.prepare('DELETE FROM access_code_sessions WHERE token_hash = ?').run(tokenHash);
+    if (existing?.id) {
+      purgeGuestOwnerRecords(`guest_${existing.id}`);
+    }
     return { deleted: res.changes > 0 };
-  };
+  });
 
   const updateAccessCodeAdmin = (id, patch = {}) => runInTransaction(() => {
     const current = sqlite.prepare('SELECT * FROM access_codes WHERE id = ?').get(id);
@@ -868,7 +891,11 @@ export function createAccountRepo({
       sqlite.prepare(`UPDATE access_codes SET ${sets.join(', ')} WHERE id = ?`).run(...params);
     }
     if (forceClearSessions) {
+      const boundSessions = sqlite.prepare('SELECT id FROM access_code_sessions WHERE access_code_id = ?').all(id);
       sqlite.prepare('DELETE FROM access_code_sessions WHERE access_code_id = ?').run(id);
+      for (const s of boundSessions) {
+        purgeGuestOwnerRecords(`guest_${s.id}`);
+      }
     }
     return getAccessCodeById(id);
   });
@@ -878,7 +905,11 @@ export function createAccountRepo({
     if (!current) {
       throw new Error(`未找到访问码 ID: ${id}`);
     }
+    const boundSessions = sqlite.prepare('SELECT id FROM access_code_sessions WHERE access_code_id = ?').all(id);
     sqlite.prepare('DELETE FROM access_code_sessions WHERE access_code_id = ?').run(id);
+    for (const s of boundSessions) {
+      purgeGuestOwnerRecords(`guest_${s.id}`);
+    }
     sqlite.prepare('DELETE FROM access_code_usages WHERE access_code_id = ?').run(id);
     sqlite.prepare('DELETE FROM access_codes WHERE id = ?').run(id);
     return { deleted: true, id, code: current.code };
@@ -1404,10 +1435,40 @@ export function createAccountRepo({
     return Number(res.changes);
   };
 
-  const purgeExpiredSessions = () => {
-    const res = sqlite.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
-    return Number(res.changes);
-  };
+  const purgeExpiredSessions = () => runInTransaction(() => {
+    const nowIso = new Date().toISOString();
+    const res = sqlite.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso);
+    const expiredAccessSessions = sqlite.prepare(`
+      SELECT s.token_hash, s.id
+      FROM access_code_sessions s
+      LEFT JOIN access_codes a ON a.id = s.access_code_id
+      WHERE s.expires_at <= ?
+         OR a.id IS NULL
+         OR a.status != 'active'
+         OR (a.expires_at IS NOT NULL AND a.expires_at <= ?)
+    `).all(nowIso, nowIso);
+    const delStmt = sqlite.prepare('DELETE FROM access_code_sessions WHERE token_hash = ?');
+    for (const s of expiredAccessSessions) {
+      delStmt.run(s.token_hash);
+      purgeGuestOwnerRecords(`guest_${s.id}`);
+    }
+    const activeGuestIds = new Set(
+      sqlite.prepare('SELECT id FROM access_code_sessions').all().map((r) => `guest_${r.id}`)
+    );
+    const orphanOwners = new Set();
+    for (const table of ['readings', 'strategy_profiles', 'ai_configs', 'user_ai_preferences', 'cleared_readings']) {
+      const rows = sqlite.prepare(`SELECT DISTINCT owner_id FROM ${table} WHERE owner_id LIKE 'guest_acs_%'`).all();
+      for (const r of rows) {
+        if (r.owner_id && !activeGuestIds.has(r.owner_id)) {
+          orphanOwners.add(r.owner_id);
+        }
+      }
+    }
+    for (const orphanOwner of orphanOwners) {
+      purgeGuestOwnerRecords(orphanOwner);
+    }
+    return Number(res.changes) + expiredAccessSessions.length;
+  });
 
   const clearUserData = (userId, { includeStrategies = false } = {}) => runInTransaction(() => {
     sqlite.prepare(`INSERT OR REPLACE INTO cleared_readings(owner_id, chart_id, cleared_at)
@@ -1475,7 +1536,7 @@ export function createAccountRepo({
         AVG(CASE WHEN v.accuracy_score IS NOT NULL THEN v.accuracy_score END) AS avg_score
       FROM readings r
       LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
-      WHERE r.deleted_at IS NULL
+      WHERE r.deleted_at IS NULL AND r.owner_id NOT LIKE 'guest_acs_%'
     `).get();
 
     const nowIso = new Date().toISOString();

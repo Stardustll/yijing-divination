@@ -4,7 +4,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createAppServer } from '../src/server.mjs';
+
+const execFileAsync = promisify(execFile);
 
 process.env.YIJING_ADMIN_PASSWORD = process.env.YIJING_ADMIN_PASSWORD || 'AdminPassword#2026';
 
@@ -415,6 +420,8 @@ test('访问门禁-4：前端门禁页、访问码管理界面契约与样式红
   const appJs = readFileSync(join(PROJECT_ROOT, 'web', 'app.js'), 'utf8');
   const adminJs = readFileSync(join(PROJECT_ROOT, 'web', 'admin-view.js'), 'utf8');
   const css = readFileSync(join(PROJECT_ROOT, 'web', 'styles.css'), 'utf8');
+  const swJs = readFileSync(join(PROJECT_ROOT, 'web', 'sw.js'), 'utf8');
+  const localStoreJs = readFileSync(join(PROJECT_ROOT, 'web', 'local-store.js'), 'utf8');
 
   for (const id of [
     'id="site-access-gate"',
@@ -439,10 +446,215 @@ test('访问门禁-4：前端门禁页、访问码管理界面契约与样式红
   assert.match(appJs, /openSiteAccessGate\(/);
   assert.match(appJs, /handleGateAccessCodeSubmit/);
   assert.match(appJs, /code === 'LOGIN_REQUIRED'/);
+  assert.match(appJs, /clearProtectedSwCache/);
+  assert.match(appJs, /headers\['X-Access-Pass'\]/);
+  assert.match(appJs, /export async function handleGateLoginSubmit[\s\S]*?\/api\/sync\/connect/);
+  assert.match(appJs, /export async function handleProfileUpdate[\s\S]*?adminCtrl\.loadAdminUsers/);
+  assert.match(localStoreJs, /accessPassToken/);
   assert.match(adminJs, /\/api\/admin\/access-codes/);
   assert.match(adminJs, /requireLoginToAccess/);
   assert.match(adminJs, /allowAccessCode/);
 
+  const staticBlockMatch = swJs.match(/const STATIC_ASSETS = \[([\s\S]*?)\];/);
+  assert.ok(staticBlockMatch, 'web/sw.js 应定义 STATIC_ASSETS');
+  assert.equal(/\.\/data\//.test(staticBlockMatch[1]), false, 'STATIC_ASSETS 不得强制预缓存受门禁保护的 ./data/*.json');
+  assert.match(swJs, /CLEAR_PROTECTED_CACHE/);
+
   assert.equal(/backdrop-filter/i.test(css), false, '禁止引入 backdrop-filter');
   assert.equal(/transition:\s*all\b/i.test(css), false, '禁止使用 transition: all');
+});
+
+test('访问门禁-5：guest_acs 临时数据不污染后台统计与备份，退出/吊销/删除/过期清理自动净空且全站备份含 accessCodes', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'yijing-guest-hygiene-'));
+  const dbPath = join(workDir, 'hygiene.sqlite');
+  const server = createAppServer({ dbPath, runtimeMode: 'web-server', rateLimit: false });
+  await new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', resolveListen);
+  });
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  t.after(async () => {
+    await new Promise((resolveClose) => server.close(resolveClose));
+    server.db.close();
+    cleanupDbFiles(dbPath);
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  const adminToken = await loginAdmin(baseUrl);
+  await reqJson(baseUrl, '/api/admin/settings', {
+    method: 'PUT',
+    token: adminToken,
+    body: { requireLoginToAccess: true, allowAccessCode: true }
+  });
+
+  // 注册用户写一条正式卦例作为参照基线
+  const regRes = await reqJson(baseUrl, '/api/auth/register', {
+    method: 'POST',
+    body: { username: 'real_member', password: 'UserPass123', displayName: '正式会员' }
+  });
+  assert.equal(regRes.status, 200);
+  const memberDiv = await reqJson(baseUrl, '/api/divine', {
+    method: 'POST',
+    token: regRes.data.token,
+    body: { mode: 'liuyao', lines: [7, 8, 7, 8, 7, 8], question: '正式会员主盘' }
+  });
+  assert.equal(memberDiv.status, 200);
+
+  // 签发访问码并核销两个访客会话，各排一卦
+  const acRes = await reqJson(baseUrl, '/api/admin/access-codes', {
+    method: 'POST',
+    token: adminToken,
+    body: { maxUses: 5, note: '卫生测试码' }
+  });
+  const ac = acRes.data.accessCode;
+  const r1 = await reqJson(baseUrl, '/api/auth/access-code/redeem', { method: 'POST', body: { code: ac.code } });
+  const r2 = await reqJson(baseUrl, '/api/auth/access-code/redeem', { method: 'POST', body: { code: ac.code } });
+  const passA = r1.data.passToken;
+  const passB = r2.data.passToken;
+  const ownerA = `guest_${r1.data.accessPass.id}`;
+  const ownerB = `guest_${r2.data.accessPass.id}`;
+
+  const divA = await reqJson(baseUrl, '/api/divine', {
+    method: 'POST',
+    accessPassToken: passA,
+    body: { mode: 'liuyao', lines: [7, 8, 7, 8, 7, 8], question: '临时访客A卦例' }
+  });
+  const divB = await reqJson(baseUrl, '/api/divine', {
+    method: 'POST',
+    accessPassToken: passB,
+    body: { mode: 'liuyao', lines: [7, 8, 7, 8, 7, 8], question: '临时访客B卦例' }
+  });
+  assert.equal(divA.status, 200);
+  assert.equal(divB.status, 200);
+
+  // 1. 后台概览、数据稽核、全站备份均不混入 guest_acs_* 数据，且备份包含 accessCodes
+  const ovRes = await reqJson(baseUrl, '/api/admin/overview', { token: adminToken });
+  assert.equal(ovRes.status, 200);
+  assert.equal(ovRes.data.totalReadings, 1, '概览 totalReadings 不应计入临时访客卦例');
+
+  const listRes = await reqJson(baseUrl, '/api/admin/readings', { token: adminToken });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.data.items.length, 1);
+  assert.equal(listRes.data.items[0].question, '正式会员主盘');
+
+  const backupRes = await reqJson(baseUrl, '/api/admin/backup', { token: adminToken });
+  assert.equal(backupRes.status, 200);
+  assert.equal(backupRes.data.readings.length, 1);
+  assert.ok(Array.isArray(backupRes.data.accessCodes) && backupRes.data.accessCodes.some((item) => item.id === ac.id));
+
+  // 2. 访客 A 主动退出 -> 仅 ownerA 数据清零，ownerB 仍保留
+  await reqJson(baseUrl, '/api/auth/access-code/logout', { method: 'POST', accessPassToken: passA });
+  const rawCheck = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    assert.equal(Number(rawCheck.prepare('SELECT COUNT(*) AS c FROM readings WHERE owner_id = ?').get(ownerA).c), 0);
+    assert.equal(Number(rawCheck.prepare('SELECT COUNT(*) AS c FROM strategy_profiles WHERE owner_id = ?').get(ownerA).c), 0);
+    assert.equal(Number(rawCheck.prepare('SELECT COUNT(*) AS c FROM readings WHERE owner_id = ?').get(ownerB).c), 1);
+  } finally {
+    rawCheck.close();
+  }
+
+  // 3. 管理员吊销访问码 -> ownerB 连同其策略与卦例立即清除
+  await reqJson(baseUrl, `/api/admin/access-codes/${ac.id}`, {
+    method: 'PATCH',
+    token: adminToken,
+    body: { status: 'revoked' }
+  });
+  const afterRevoke = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    assert.equal(Number(afterRevoke.prepare('SELECT COUNT(*) AS c FROM readings WHERE owner_id = ?').get(ownerB).c), 0);
+    assert.equal(Number(afterRevoke.prepare('SELECT COUNT(*) AS c FROM strategy_profiles WHERE owner_id = ?').get(ownerB).c), 0);
+  } finally {
+    afterRevoke.close();
+  }
+
+  // 4. 构造过期会话 + 孤儿 guest_acs_orphan 数据，purgeExpiredSessions 一并扫净且不伤及正式会员数据
+  await reqJson(baseUrl, `/api/admin/access-codes/${ac.id}`, {
+    method: 'PATCH',
+    token: adminToken,
+    body: { status: 'active' }
+  });
+  const r3 = await reqJson(baseUrl, '/api/auth/access-code/redeem', { method: 'POST', body: { code: ac.code } });
+  const passC = r3.data.passToken;
+  const ownerC = `guest_${r3.data.accessPass.id}`;
+  await reqJson(baseUrl, '/api/divine', {
+    method: 'POST',
+    accessPassToken: passC,
+    body: { mode: 'liuyao', lines: [7, 8, 7, 8, 7, 8], question: '将过期访客C卦例' }
+  });
+  server.db.forOwner('guest_acs_orphan').saveReading({
+    chartId: 'chart_orphan_guest_001',
+    mode: 'liuyao',
+    method: 'manual',
+    question: '历史孤儿访客卦例',
+    hexagrams: { ben: { name: '乾为天' }, bian: { name: '乾为天' } }
+  });
+  const directEdit = new DatabaseSync(dbPath);
+  try {
+    directEdit.prepare('UPDATE access_code_sessions SET expires_at = ? WHERE id = ?')
+      .run('2020-01-01T00:00:00.000Z', r3.data.accessPass.id);
+  } finally {
+    directEdit.close();
+  }
+  const purged = server.db.purgeExpiredSessions();
+  assert.ok(purged >= 1);
+
+  const afterPurge = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    assert.equal(Number(afterPurge.prepare("SELECT COUNT(*) AS c FROM readings WHERE owner_id LIKE 'guest_acs_%'").get().c), 0);
+    assert.equal(Number(afterPurge.prepare("SELECT COUNT(*) AS c FROM strategy_profiles WHERE owner_id LIKE 'guest_acs_%'").get().c), 0);
+    assert.equal(Number(afterPurge.prepare('SELECT COUNT(*) AS c FROM readings WHERE owner_id = ?').get(ownerC).c), 0);
+    assert.equal(Number(afterPurge.prepare('SELECT COUNT(*) AS c FROM readings WHERE owner_id = ?').get(regRes.data.user.id).c), 1, '正式用户数据绝不受影响');
+  } finally {
+    afterPurge.close();
+  }
+});
+
+test('访问门禁-6：CLI 门禁应急开关与访问码签发/列表/吊销命令闭环', async (t) => {
+  const workDir = mkdtempSync(join(tmpdir(), 'yijing-cli-access-'));
+  const dbPath = join(workDir, 'cli.sqlite');
+  t.after(() => {
+    cleanupDbFiles(dbPath);
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  const cliPath = join(PROJECT_ROOT, 'src', 'cli.mjs');
+  const runCli = async (args) => {
+    const { stdout } = await execFileAsync(process.execPath, [cliPath, '--db', dbPath, '--format', 'json', ...args]);
+    return JSON.parse(stdout);
+  };
+
+  const setRes = await runCli([
+    '--set-access-policy',
+    '--require-login', 'on',
+    '--allow-access-code', 'on',
+    '--session-hours', '48'
+  ]);
+  assert.equal(setRes.ok, true);
+  assert.equal(setRes.policy.requireLoginToAccess, true);
+  assert.equal(setRes.policy.allowAccessCode, true);
+  assert.equal(setRes.policy.accessCodeSessionHours, 48);
+
+  const createRes = await runCli([
+    '--create-access-code', '1',
+    '--prefix', 'OPS',
+    '--max-uses', '3',
+    '--expires-days', '5',
+    '--note', 'CLI运维码'
+  ]);
+  assert.equal(createRes.ok, true);
+  assert.ok(createRes.accessCode.code.startsWith('OPS-'));
+  assert.equal(createRes.accessCode.maxUses, 3);
+
+  const listRes = await runCli(['--list-access-codes', '--search', 'OPS']);
+  assert.equal(listRes.ok, true);
+  assert.equal(listRes.items.length, 1);
+
+  const revokeRes = await runCli(['--revoke-access-code', createRes.accessCode.code]);
+  assert.equal(revokeRes.ok, true);
+  assert.equal(revokeRes.accessCode.status, 'revoked');
+
+  const disableRes = await runCli(['--disable-login-gate']);
+  assert.equal(disableRes.ok, true);
+  assert.equal(disableRes.policy.requireLoginToAccess, false);
 });

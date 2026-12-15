@@ -38,7 +38,10 @@ const BOOL_FLAGS = new Set([
   'sync-ai-keys',
   'list-users',
   'list-pending-users',
-  'no-auto-approve'
+  'no-auto-approve',
+  'disable-login-gate',
+  'set-access-policy',
+  'list-access-codes'
 ]);
 
 const OPTIONAL_VALUE_FLAGS = new Set([
@@ -46,7 +49,8 @@ const OPTIONAL_VALUE_FLAGS = new Set([
   'uninstall-skill',
   'audit-logs',
   'backup',
-  'create-invite'
+  'create-invite',
+  'create-access-code'
 ]);
 
 /**
@@ -172,6 +176,11 @@ SQLite 卦簿、直连 AI 解卦与策略优化选项:
   --create-invite [count]               生成邀请码（支持 --prefix / --role / --max-uses / --expires-days / --bound-email / --note / --no-auto-approve）
   --list-pending-users                  列出当前待审核注册账号列表（支持 --format json）
   --audit-logs [limit]                  查询安全审计日志（支持 --action / --actor / --status / --search / --limit / --format json）
+  --disable-login-gate                  应急一键关闭「必须登录才能访问网站」门禁（防锁死恢复）
+  --set-access-policy                   调整门禁策略（须至少搭配 --require-login <on|off> / --allow-access-code <on|off> / --session-hours <1..720>）
+  --create-access-code [count]          签发网站访问码（支持 --prefix / --max-uses / --expires-days / --session-hours / --note）
+  --list-access-codes                   列出网站访问码列表（支持 --status / --search / --limit / --format json）
+  --revoke-access-code <code|id>        立即吊销指定访问码并踢出其全部活跃访客会话与临时数据
   --backup [文件路径]                    导出全站脱敏 JSON 备份（绝不含密码哈希、会话令牌与明文 API 密钥，可搭配 --out）
   -h, --help                            显示本帮助`);
 }
@@ -296,6 +305,11 @@ export async function main(argv = process.argv.slice(2)) {
     || args['enable-user']
     || args['create-invite']
     || args['list-pending-users']
+    || args['disable-login-gate']
+    || args['set-access-policy']
+    || args['create-access-code']
+    || args['list-access-codes']
+    || args['revoke-access-code']
     || args['audit-logs']
     || args.backup
   );
@@ -475,6 +489,136 @@ export async function main(argv = process.argv.slice(2)) {
         const usesText = inv.maxUses === 0 ? '不限次数' : `最多 ${inv.maxUses} 次`;
         console.log(`  - ${inv.code} | 角色=${inv.role} | ${inv.autoApprove ? '免审直通' : '需审核'} | ${usesText} | ${expText}`);
       }
+      return;
+    }
+
+    if (args['disable-login-gate']) {
+      const policy = db.updateAuthPolicy({ requireLoginToAccess: false });
+      db.recordAuditLog({
+        actorUsername: 'cli',
+        action: 'admin.settings_update',
+        targetType: 'settings',
+        targetId: 'auth_policy',
+        detail: { requireLoginToAccess: false, source: 'cli_disable_login_gate' }
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, dbPath: db.dbPath, policy }, null, 2));
+        return;
+      }
+      console.log(`已关闭强制登录访问门禁（requireLoginToAccess=false | SQLite=${db.dbPath}）`);
+      return;
+    }
+
+    if (args['set-access-policy']) {
+      const patch = {};
+      const parseSwitch = (val, flagName) => {
+        if (val === undefined) return undefined;
+        const text = String(val).trim().toLowerCase();
+        if (['on', 'true', '1', 'yes'].includes(text)) return true;
+        if (['off', 'false', '0', 'no'].includes(text)) return false;
+        throw new Error(`参数 ${flagName} 仅支持 on/off 或 true/false（当前为 ${val}）`);
+      };
+      const reqLogin = parseSwitch(args['require-login'], '--require-login');
+      const allowCode = parseSwitch(args['allow-access-code'], '--allow-access-code');
+      if (reqLogin !== undefined) patch.requireLoginToAccess = reqLogin;
+      if (allowCode !== undefined) patch.allowAccessCode = allowCode;
+      if (args['session-hours'] !== undefined) {
+        patch.accessCodeSessionHours = Number(args['session-hours']);
+      }
+      if (Object.keys(patch).length === 0) {
+        throw new Error('用法：node src/cli.mjs --set-access-policy [--require-login <on|off>] [--allow-access-code <on|off>] [--session-hours <1..720>]');
+      }
+      const policy = db.updateAuthPolicy(patch);
+      db.recordAuditLog({
+        actorUsername: 'cli',
+        action: 'admin.settings_update',
+        targetType: 'settings',
+        targetId: 'auth_policy',
+        detail: { ...patch, source: 'cli' }
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, dbPath: db.dbPath, policy }, null, 2));
+        return;
+      }
+      console.log(`已更新门禁策略（SQLite=${db.dbPath}）：强制登录=${policy.requireLoginToAccess ? '开启' : '关闭'} | 访问码=${policy.allowAccessCode ? '允许' : '关闭'} | 默认时长=${policy.accessCodeSessionHours}小时`);
+      return;
+    }
+
+    if (args['create-access-code']) {
+      const countArg = typeof args['create-access-code'] === 'string' && /^\d+$/.test(args['create-access-code'])
+        ? Number(args['create-access-code'])
+        : (args.count ? Number(args.count) : 1);
+      const items = db.createAccessCodes({
+        createdBy: 'cli',
+        count: countArg,
+        prefix: args.prefix || 'AC',
+        maxUses: args['max-uses'] !== undefined ? Number(args['max-uses']) : 1,
+        expiresInDays: args['expires-days'] !== undefined ? Number(args['expires-days']) : null,
+        sessionHours: args['session-hours'] !== undefined ? Number(args['session-hours']) : undefined,
+        note: args.note || ''
+      });
+      db.recordAuditLog({
+        actorUsername: 'cli',
+        action: 'access_code.create',
+        targetType: 'access_code',
+        targetId: items[0]?.id || null,
+        detail: { count: items.length, codes: items.map((i) => i.code), source: 'cli' }
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, items, accessCode: items[0] }, null, 2));
+        return;
+      }
+      console.log(`已签发 ${items.length} 个网站访问码（SQLite=${db.dbPath}）：`);
+      for (const ac of items) {
+        const expText = ac.expiresAt ? `有效期至 ${ac.expiresAt}` : '永久有效';
+        const usesText = ac.maxUses === 0 ? '不限次数' : `最多 ${ac.maxUses} 次`;
+        console.log(`  - ${ac.code} | ${usesText} | 单次 ${ac.sessionHours} 小时 | ${expText}`);
+      }
+      return;
+    }
+
+    if (args['list-access-codes']) {
+      const result = db.listAccessCodesAdmin({
+        status: args.status || undefined,
+        search: args.search || undefined,
+        limit: args.limit ? Number(args.limit) : 50
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, dbPath: db.dbPath, ...result }, null, 2));
+        return;
+      }
+      console.log(`网站访问码清单（共 ${result.total} 条 | SQLite: ${db.dbPath}）：`);
+      for (const ac of result.items) {
+        const uses = ac.maxUses === 0 ? `${ac.usedCount}/不限` : `${ac.usedCount}/${ac.maxUses}`;
+        console.log(`  - ${ac.code} (ID=${ac.id}) | 状态=${ac.effectiveStatus} | 核销=${uses} | 时长=${ac.sessionHours}h | 备注=${ac.note || '-'}`);
+      }
+      return;
+    }
+
+    if (args['revoke-access-code']) {
+      const target = String(args['revoke-access-code'] || '').trim();
+      if (!target) {
+        throw new Error('用法：node src/cli.mjs --revoke-access-code <访问码或ID>');
+      }
+      const listed = db.listAccessCodesAdmin({ limit: 500 });
+      const upperTarget = target.toUpperCase();
+      const found = listed.items.find((item) => item.id === target || item.code.toUpperCase() === upperTarget);
+      if (!found) {
+        throw new Error(`未找到匹配的访问码或 ID: ${target}`);
+      }
+      const updated = db.updateAccessCodeAdmin(found.id, { status: 'revoked' });
+      db.recordAuditLog({
+        actorUsername: 'cli',
+        action: 'access_code.revoke',
+        targetType: 'access_code',
+        targetId: updated.id,
+        detail: { code: updated.code, source: 'cli' }
+      });
+      if (args.format === 'json') {
+        console.log(JSON.stringify({ ok: true, dbPath: db.dbPath, accessCode: updated }, null, 2));
+        return;
+      }
+      console.log(`已吊销访问码 ${updated.code}（ID=${updated.id}），并已清理活跃访客会话（SQLite=${db.dbPath}）`);
       return;
     }
 

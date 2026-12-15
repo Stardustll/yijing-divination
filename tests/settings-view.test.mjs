@@ -49,7 +49,7 @@ test('设置视图：账号登录与中心保持独立，设置只展示应用�
   assert.match(appJs, /encryptBackup\(picked, password\)/, '加密格式应输出加密信封');
   assert.match(appJs, /isEncryptedBackup\(raw\)/, '导入应识别加密备份并提示密码');
   assert.match(appJs, /btn-settings-import-data'\)\.addEventListener\('click'/, '导入按钮应打开文件选择');
-  assert.match(sw, /CACHE_PREFIX \+ 'v22'/, '静态资源改动需更新 Service Worker 缓存版本');
+  assert.match(sw, /CACHE_PREFIX \+ 'v23'/, '静态资源改动需更新 Service Worker 缓存版本');
   assert.match(sw, /'\.\/backup-crypto\.js'/, '备份加密模块必须进入离线缓存');
 
   assert.match(appJs, /resolveClientRuntimeDisplay\(/, '设置页关于信息应通过 resolveClientRuntimeDisplay 实时同步连接态');

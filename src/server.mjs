@@ -646,7 +646,6 @@ export function createAppServer(options = {}) {
     if (pathname.startsWith('/api/') && pathname !== '/api/health' && pathname !== '/api/ready') {
       const isAuthSensitive = (method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register' || pathname === '/api/auth/access-code/redeem' || pathname === '/api/account/clear-data'))
         || (method === 'DELETE' && pathname === '/api/account')
-        || (method === 'PUT' && pathname === '/api/auth/profile')
         || (method === 'GET' && pathname === '/api/auth/policy' && Boolean(url.searchParams.get('invite') || url.searchParams.get('inviteCode') || url.searchParams.get('code')));
       const limiter = isAuthSensitive ? authLimiter : apiLimiter;
       if (limiter) {
@@ -1568,6 +1567,20 @@ export function createAppServer(options = {}) {
         }
         let passwordHash;
         if (body.newPassword !== undefined && String(body.newPassword).length > 0) {
+          if (authLimiter) {
+            const pwdCheck = authLimiter.check(`auth:${clientIp}`);
+            rateLimitHeaders['X-RateLimit-Remaining'] = String(pwdCheck.remaining);
+            rateLimitHeaders['X-RateLimit-Reset'] = String(Math.ceil(pwdCheck.resetAt / 1000));
+            if (!pwdCheck.allowed) {
+              replyJson(429, {
+                error: `修改密码操作过于频繁，请在 ${pwdCheck.retryAfterSec} 秒后重试`,
+                retryAfterSec: pwdCheck.retryAfterSec
+              }, {
+                'Retry-After': String(pwdCheck.retryAfterSec)
+              });
+              return;
+            }
+          }
           const newPwd = String(body.newPassword);
           const passwordError = validatePasswordStrength(newPwd);
           if (passwordError) {
