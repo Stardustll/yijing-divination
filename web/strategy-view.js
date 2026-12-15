@@ -229,14 +229,17 @@ export function createStrategyController(ctx) {
     const totalReadings = a.totalReadings ?? 0;
     const verifiedCount = a.verifiedCount ?? 0;
     const accRate = a.accuracyRate != null ? `${Math.round(a.accuracyRate * 100)}%` : '—';
-    const avgScore = a.averageScore != null ? `均分 ${Number(a.averageScore).toFixed(1)}★` : '尚无星级评分';
+    const od = a.outcomeDistribution || {};
+    const outcomeSummary = verifiedCount > 0
+      ? `准确 ${od.accurate || 0} · 部分 ${od.partial || 0} · 偏差 ${od.inaccurate || 0}`
+      : '尚无已验样本';
     const curVer = state.activeStrategy ? `v${state.activeStrategy.version}` : 'v1';
     const curName = state.activeStrategy?.name || '正统基线策略';
 
     document.getElementById('analytics-kpi-grid').innerHTML =
       `<div class="kpi-card"><div class="kpi-label">累计存录卦例</div><div class="kpi-value">${escapeHtml(totalReadings)}</div><div class="kpi-sub">${escapeHtml(getStorageLabel())}</div></div>`
       + `<div class="kpi-card"><div class="kpi-label">已验卦复盘样本</div><div class="kpi-value">${escapeHtml(verifiedCount)}</div><div class="kpi-sub">待验 ${Math.max(0, totalReadings - verifiedCount)} 条</div></div>`
-      + `<div class="kpi-card is-accent"><div class="kpi-label">综合验卦准确率</div><div class="kpi-value">${escapeHtml(accRate)}</div><div class="kpi-sub">${escapeHtml(avgScore)}</div></div>`
+      + `<div class="kpi-card is-accent"><div class="kpi-label">综合验卦准确率</div><div class="kpi-value">${escapeHtml(accRate)}</div><div class="kpi-sub">${escapeHtml(outcomeSummary)}</div></div>`
       + `<div class="kpi-card"><div class="kpi-label">当前激活策略</div><div class="kpi-value">${escapeHtml(curVer)}</div><div class="kpi-sub">${escapeHtml(curName)}</div></div>`;
 
     const renderBars = (items, toneFn) => {
@@ -305,14 +308,13 @@ export function createStrategyController(ctx) {
 
     const versionTableHtml = byVersion.length
       ? `<div class="strategy-compare-table-wrap"><table class="strategy-compare-table">`
-        + `<thead><tr><th>策略版本</th><th>总卦数</th><th>已验数</th><th>综合准确率</th><th>平均星级</th></tr></thead>`
+        + `<thead><tr><th>策略版本</th><th>总卦数</th><th>已验数</th><th>综合准确率</th></tr></thead>`
         + `<tbody>${byVersion.map((row) => (
           `<tr>`
           + `<td><strong>v${escapeHtml(row.version ?? row.strategyVersionId ?? 1)}</strong> ${row.name ? escapeHtml(row.name) : ''}</td>`
           + `<td>${escapeHtml(row.total ?? row.totalReadings ?? 0)}</td>`
           + `<td>${escapeHtml(row.verified ?? row.verifiedCount ?? 0)}</td>`
           + `<td>${row.accuracyRate != null ? `${Math.round(row.accuracyRate * 100)}%` : '—'}</td>`
-          + `<td>${row.averageScore != null ? `${Number(row.averageScore).toFixed(1)}★` : '—'}</td>`
           + `</tr>`
         )).join('')}</tbody></table></div>`
       : '<p class="box-hint" style="margin:0;">暂无多版本对照样本。</p>';

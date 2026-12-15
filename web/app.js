@@ -266,6 +266,8 @@ const ENUM_LABELS = {
 
 const POSITIVE_FEEDBACK_TAGS = new Set(['用神准确', '应期准确', '细节精准', '体用准确', '外应吻合', '类象精准', '象辞切事', '时位精准']);
 
+const REDUNDANT_TIMING_TAGS = new Set(['应期准确', '应期偏早', '应期偏晚']);
+
 const PRIMARY_CATEGORY_IDS = ['auto', 'career', 'wealth', 'relationship', 'exam', 'health', 'general'];
 
 const CATEGORY_PANEL_GROUPS = [
@@ -278,14 +280,10 @@ const CATEGORY_PANEL_GROUPS = [
 const FEEDBACK_TAG_GROUPS = [
   {
     title: '① 说得准的亮点',
-    tags: ['细节精准', '应期准确', '用神准确', '体用准确', '外应吻合', '类象精准', '象辞切事', '时位精准']
+    tags: ['细节精准', '用神准确', '体用准确', '外应吻合', '类象精准', '象辞切事', '时位精准']
   },
   {
-    title: '② 时间快慢',
-    tags: ['应期偏早', '应期偏晚']
-  },
-  {
-    title: '③ 表达与方向偏差',
+    title: '② 表达与方向偏差',
     tags: ['断语含糊', '过于乐观', '过于悲观', '用神偏差', '流派不合']
   }
 ];
@@ -5172,20 +5170,21 @@ export async function runAiInterpretation({ followUpQuestion = '', allowLocalFal
 export function buildVerifyFormHtml(chartId, verification, adminOwnerId = '', mode = '') {
   const v = verification || {};
   const outcome = v.outcome || 'pending';
-  const score = Number(v.accuracyScore) || 0;
-  const timingMatch = v.timingMatch || 'na';
   const selectedTags = new Set(Array.isArray(v.feedbackTags) ? v.feedbackTags : []);
+  let timingMatch = v.timingMatch || 'na';
+  if (timingMatch === 'na') {
+    if (selectedTags.has('应期偏晚')) timingMatch = 'late';
+    else if (selectedTags.has('应期偏早')) timingMatch = 'early';
+    else if (selectedTags.has('应期准确')) timingMatch = 'exact';
+  }
   const modeTagsMap = state.meta.feedbackTagsByMode || FEEDBACK_TAGS_BY_MODE;
-  const baseTags = (mode && Array.isArray(modeTagsMap[mode]) && modeTagsMap[mode].length)
+  const rawBaseTags = (mode && Array.isArray(modeTagsMap[mode]) && modeTagsMap[mode].length)
     ? modeTagsMap[mode]
     : (state.meta.feedbackTags.length ? state.meta.feedbackTags : DEFAULT_FEEDBACK_TAGS);
-  const allTags = [...baseTags, ...[...selectedTags].filter((t) => !baseTags.includes(t))];
+  const baseTags = rawBaseTags.filter((t) => !REDUNDANT_TIMING_TAGS.has(t));
+  const allTags = [...baseTags, ...[...selectedTags].filter((t) => !baseTags.includes(t) && !REDUNDANT_TIMING_TAGS.has(t))];
   const tagGuide = state.meta.feedbackTagGuide || FEEDBACK_TAG_GUIDE;
   const modeLabel = SCHOOL_CONFIG[mode]?.shortName || '通用';
-
-  const starsHtml = [1, 2, 3, 4, 5].map((n) => (
-    `<button type="button" class="star-btn${n <= score ? ' is-filled' : ''}" data-star-val="${n}" aria-label="${n} 星">★</button>`
-  )).join('');
 
   const knownTagSet = new Set([
     ...FEEDBACK_TAG_GROUPS.flatMap((g) => g.tags),
@@ -5201,7 +5200,7 @@ export function buildVerifyFormHtml(chartId, verification, adminOwnerId = '', mo
         : g.tags.filter((t) => allTags.includes(t))
     })),
     {
-      title: '④ 进阶易学术语（小白可跳过）',
+      title: '③ 进阶易学术语（小白可跳过）',
       isAdvanced: true,
       tags: FEEDBACK_ADVANCED_TAGS.filter((t) => allTags.includes(t))
     }
@@ -5233,17 +5232,13 @@ export function buildVerifyFormHtml(chartId, verification, adminOwnerId = '', mo
 
   const ownerAttr = adminOwnerId ? ` data-verify-owner="${escapeHtml(adminOwnerId)}"` : '';
 
-  return `<div class="verify-form-box" data-verify-chart="${escapeHtml(chartId)}"${ownerAttr} data-verify-mode="${escapeHtml(mode)}" data-star-score="${score}">`
+  return `<div class="verify-form-box" data-verify-chart="${escapeHtml(chartId)}"${ownerAttr} data-verify-mode="${escapeHtml(mode)}">`
     + `<div class="verify-row-top">`
     + `<div class="field-group" style="margin:0;">`
     + `<label class="field-label">应验结论</label>`
     + `<select class="select-input vf-outcome">`
     + Object.entries(OUTCOME_LABELS).map(([k, lbl]) => `<option value="${k}"${outcome === k ? ' selected' : ''}>${lbl}</option>`).join('')
     + `</select>`
-    + `</div>`
-    + `<div class="field-group" style="margin:0;">`
-    + `<span class="field-label">准确度星级</span>`
-    + `<div class="star-rating" role="group" aria-label="准确度 1 至 5 星">${starsHtml}</div>`
     + `</div>`
     + `<div class="field-group" style="margin:0;">`
     + `<label class="field-label">应期对照</label>`
@@ -5260,8 +5255,8 @@ export function buildVerifyFormHtml(chartId, verification, adminOwnerId = '', mo
     + `<summary>3 步小白验卦指南（不知道怎么填点这里）</summary>`
     + `<div class="verify-guide-body">`
     + `<ol class="verify-steps-list">`
-    + `<li><strong>先定准不准与星级：</strong>结果完全对得上选「准确应验」（4-5★）；方向对但细节有出入选「部分应验」（3★）；主要结果没说准选「存在偏差」（1-2★）；还没出结果先留「待验证」。</li>`
-    + `<li><strong>再点 1~3 个亮点或偏差标签：</strong>挑一眼看懂的短签点就行（如「细节很贴合」「实际拖更久」），看不懂的「④ 进阶易学术语」整组直接跳过即可。</li>`
+    + `<li><strong>先选准不准与时间：</strong>结果对得上选「准确」；方向对但细节有出入选「部分应验」；主要结果没说准选「偏差」；还没出结果先留「待验证」。问了时间可顺手选「应期对照」。</li>`
+    + `<li><strong>再点 1~3 个亮点或偏差标签：</strong>挑一眼看懂的短签点就行（如「细节很贴合」「结论太虚」），看不懂的「③ 进阶易学术语」整组直接跳过即可。</li>`
     + `<li><strong>最后写一句结果与时间：</strong>「实际发生事实」写清什么时候发生了什么（例：<em>10 月 12 日通知录用，比预期晚一周</em>）；「用户复盘」写给后续调整的建议即可。</li>`
     + `</ol>`
     + `</div>`
@@ -5293,9 +5288,7 @@ export function renderQuickVerifyPanel() {
   if (!state.currentChart) return;
   const v = state.currentVerification;
   const outcome = v?.outcome || 'pending';
-  const badgeText = v?.accuracyScore
-    ? `${OUTCOME_LABELS[outcome] || outcome} · ${v.accuracyScore}★`
-    : (OUTCOME_LABELS[outcome] || '待验证');
+  const badgeText = OUTCOME_LABELS[outcome] || '待验证';
 
   const badge = document.getElementById('quick-verify-badge');
   badge.className = `verify-status-pill is-${outcome}`;
@@ -5303,7 +5296,7 @@ export function renderQuickVerifyPanel() {
 
   const tabPill = document.getElementById('wb-verify-tab-pill');
   tabPill.className = `subtab-badge is-${outcome}`;
-  tabPill.textContent = outcome === 'pending' ? '待验' : (v?.accuracyScore ? `${v.accuracyScore}★` : OUTCOME_LABELS[outcome]);
+  tabPill.textContent = outcome === 'pending' ? '待验' : (OUTCOME_LABELS[outcome] || outcome);
 
   document.getElementById('quick-verify-body').innerHTML = buildVerifyFormHtml(state.currentChart.chartId, v, '', state.currentChart.mode || '');
 }
@@ -5317,19 +5310,15 @@ export function renderQuickVerifyPanel() {
 export async function submitVerificationForm(formBox, chartId) {
   const saveBtn = formBox.querySelector('.btn-save-verify');
   const outcome = formBox.querySelector('.vf-outcome').value;
-  const accuracyScore = Number(formBox.dataset.starScore) || null;
+  const accuracyScore = null;
   const timingMatch = formBox.querySelector('.vf-timing').value;
   const feedbackTags = [...formBox.querySelectorAll('.tag-toggle-chip.is-selected')].map((el) => el.dataset.feedbackTag);
   const actualEvent = formBox.querySelector('.vf-actual').value.trim();
   const userNotes = formBox.querySelector('.vf-notes').value.trim();
 
   const consistencyWarnings = [];
-  if (outcome === 'pending' && (accuracyScore || feedbackTags.length > 0)) {
-    consistencyWarnings.push('当前结论为「待验证」（不会计入准确率统计），但您已勾选星级或反馈标签。');
-  } else if (outcome === 'accurate' && accuracyScore && accuracyScore < 3) {
-    consistencyWarnings.push(`当前结论为「准确应验」，但准确度星级仅为 ${accuracyScore}★，可能与统计口径冲突。`);
-  } else if (outcome === 'inaccurate' && accuracyScore && accuracyScore >= 4) {
-    consistencyWarnings.push(`当前结论为「存在偏差」，但准确度星级高达 ${accuracyScore}★，可能与统计口径冲突。`);
+  if (outcome === 'pending' && (timingMatch !== 'na' || feedbackTags.length > 0)) {
+    consistencyWarnings.push('当前结论为「待验证」（不会计入准确率统计），但您已填写应期对照或反馈标签。');
   }
   if (consistencyWarnings.length > 0) {
     const proceed = await showAppConfirm({
@@ -5961,7 +5950,6 @@ export function renderLedgerMasterList() {
       ? `${item.benName} 之 ${item.bianName}`
       : `${item.benName}（静卦）`;
     const outcome = item.verification?.outcome || 'pending';
-    const scoreText = item.verification?.accuracyScore ? ` · ${item.verification.accuracyScore}★` : '';
     const aiCount = Number(item.aiCount || item.interpretationCount || 0);
     const stratVer = item.strategyVersion || item.strategyVersionId || 1;
     const createdText = item.createdAt ? String(item.createdAt).slice(0, 16).replace('T', ' ') : '';
@@ -5970,7 +5958,7 @@ export function renderLedgerMasterList() {
     return `<button type="button" class="ledger-row${isSelected ? ' is-selected' : ''}" role="option" aria-selected="${isSelected}" data-ledger-id="${escapeHtml(item.chartId)}">`
       + `<div class="ledger-row-top">`
       + `<span class="ledger-row-hex">${escapeHtml(hexDesc)}</span>`
-      + `<span class="verify-status-pill is-${escapeHtml(outcome)}">${escapeHtml(OUTCOME_LABELS[outcome] || outcome)}${escapeHtml(scoreText)}</span>`
+      + `<span class="verify-status-pill is-${escapeHtml(outcome)}">${escapeHtml(OUTCOME_LABELS[outcome] || outcome)}</span>`
       + `</div>`
       + `<p class="ledger-row-q">${escapeHtml(item.question)}</p>`
       + `<div class="ledger-row-meta">`
@@ -6819,17 +6807,6 @@ export async function initApp() {
   });
 
   document.addEventListener('click', (evt) => {
-    const starBtn = evt.target.closest('.star-btn');
-    if (starBtn) {
-      const formBox = starBtn.closest('.verify-form-box');
-      const val = Number(starBtn.dataset.starVal);
-      formBox.dataset.starScore = String(val);
-      formBox.querySelectorAll('.star-btn').forEach((s) => {
-        s.classList.toggle('is-filled', Number(s.dataset.starVal) <= val);
-      });
-      return;
-    }
-
     const tagChip = evt.target.closest('.tag-toggle-chip');
     if (tagChip) {
       const selected = tagChip.classList.toggle('is-selected');

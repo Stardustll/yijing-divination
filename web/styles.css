@@ -3238,34 +3238,11 @@ details[open] > .collapsible-summary::after {
 
 .verify-row-top {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   align-items: end;
   margin-bottom: 10px;
 }
-
-.star-rating {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 5px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 3px;
-  background: var(--bg-card);
-}
-
-.star-btn {
-  border: none;
-  background: transparent;
-  padding: 0 2px;
-  font-size: 1.12rem;
-  line-height: 1;
-  color: var(--border-strong);
-  transition: color 0.12s ease, transform 0.12s ease;
-}
-
-.star-btn:hover { transform: scale(1.12); }
-.star-btn.is-filled { color: var(--ochre); }
 
 .feedback-groups {
   display: flex;
@@ -6952,15 +6929,6 @@ html[data-theme="dark"] .confirm-modal {
     padding: 6px 8px;
     font-size: 0.78rem;
     line-height: 1.25;
-  }
-
-  .star-btn {
-    min-width: 36px;
-    min-height: 36px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
   }
 
   .drawer-close-btn {

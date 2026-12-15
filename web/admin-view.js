@@ -1326,7 +1326,6 @@ export function createAdminController(ctx) {
         : `${item.benName || '卦盘'}（静卦）`;
       const v = item.verification || null;
       const outcome = v?.outcome || 'pending';
-      const scoreText = v?.accuracyScore ? ` · ${v.accuracyScore}★` : '';
       const timingText = v?.timingMatch && v.timingMatch !== 'na' ? `应期：${TIMING_LABELS[v.timingMatch] || v.timingMatch}` : '';
       const tags = Array.isArray(v?.feedbackTags) ? v.feedbackTags : [];
       const aiCount = Number(item.interpretationsCount ?? item.aiCount ?? 0);
@@ -1345,7 +1344,7 @@ export function createAdminController(ctx) {
         + `<span class="school-pill">${escapeHtml(schoolName)}</span>`
         + `<span class="cat-pill">${escapeHtml(item.categoryName || item.categoryId || '综合')}</span>`
         + `<span class="strategy-mini-badge">v${escapeHtml(stratVer)}</span>`
-        + `<span class="verify-status-pill is-${escapeHtml(outcome)}">${escapeHtml(OUTCOME_LABELS[outcome] || outcome)}${escapeHtml(scoreText)}</span>`
+        + `<span class="verify-status-pill is-${escapeHtml(outcome)}">${escapeHtml(OUTCOME_LABELS[outcome] || outcome)}</span>`
         + (aiCount > 0 ? `<span class="rule-tag tone-good">AI · ${aiCount}</span>` : '')
         + `</div>`
         + `<div class="admin-reading-actions">`
