@@ -8,6 +8,14 @@
 
 ---
 
+## [1.4.3] - 2026-12-15
+
+### 修复
+
+- **macOS DMG 打包稳定性**：CI 改为由 Tauri 仅构建 `.app`，再通过 `packaging/scripts/create-macos-dmg.sh` 直接使用 `hdiutil create -srcfolder` 生成压缩 DMG，规避 `bundle_dmg.sh` 挂载临时读写镜像后在 GitHub Actions runner 上因卷被占用导致 `hdiutil detach` 报 `Resource busy` 的问题；同时通过 `.metadata_never_index` 与 5 次递增退避重试提升打包稳定性。
+
+---
+
 ## [1.4.2] - 2026-12-15
 
 ### 新增

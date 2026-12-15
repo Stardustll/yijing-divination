@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionName = providers.gradleProperty("versionName").orElse("1.4.2").get()
-val appVersionCode = providers.gradleProperty("versionCode").map { it.toInt() }.orElse(10402).get()
+val appVersionName = providers.gradleProperty("versionName").orElse("1.4.3").get()
+val appVersionCode = providers.gradleProperty("versionCode").map { it.toInt() }.orElse(10403).get()
 val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
 
 android {
