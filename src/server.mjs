@@ -24,6 +24,7 @@ import {
   generateSessionToken,
   hashPassword,
   hashToken,
+  validateAvatarUrl,
   validateEmail,
   validatePasswordStrength,
   validateUsername,
@@ -1587,10 +1588,18 @@ export function createAppServer(options = {}) {
           replyJson(400, { error: emailError });
           return;
         }
+        const avatarError = body.avatarUrl !== undefined
+          ? validateAvatarUrl(body.avatarUrl)
+          : '';
+        if (avatarError) {
+          replyJson(400, { error: avatarError });
+          return;
+        }
         const updated = db.updateUserProfile(authUser.id, {
           displayName: body.displayName,
           email: body.email,
           bio: body.bio,
+          avatarUrl: body.avatarUrl,
           passwordHash
         });
         let revokedOtherCount = 0;
@@ -1607,6 +1616,7 @@ export function createAppServer(options = {}) {
         if (body.displayName !== undefined && updated.displayName !== authUser.displayName) changedFields.push('displayName');
         if (body.email !== undefined && updated.email !== authUser.email) changedFields.push('email');
         if (body.bio !== undefined && updated.bio !== authUser.bio) changedFields.push('bio');
+        if (body.avatarUrl !== undefined && updated.avatarUrl !== authUser.avatarUrl) changedFields.push('avatarUrl');
         if (changedFields.length > 0) {
           writeAudit({
             action: 'auth.profile_update',

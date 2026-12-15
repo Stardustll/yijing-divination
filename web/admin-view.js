@@ -130,6 +130,7 @@ export function createAdminController(ctx) {
     buildVerifyFormHtml,
     buildInviteShareUrl,
     buildAccessCodeShareUrl,
+    renderAvatarMarkup,
     copyTextToClipboard,
     apiJson,
     showToast,
@@ -418,7 +419,7 @@ export function createAdminController(ctx) {
     container.innerHTML = items.map((u) => {
       const isSel = selSet.has(u.id);
       const stMeta = USER_STATUS_META[u.status] || USER_STATUS_META.pending;
-      const initial = (u.displayName || u.username || '易').slice(0, 1).toUpperCase();
+      const avatarHtml = renderAvatarMarkup(u, u.displayName || u.username || '易');
       const createdStr = u.createdAt ? String(u.createdAt).slice(0, 19).replace('T', ' ') : '';
       const reviewedStr = u.reviewedAt ? String(u.reviewedAt).slice(0, 19).replace('T', ' ') : '';
       const isPending = u.status === 'pending';
@@ -427,7 +428,7 @@ export function createAdminController(ctx) {
         + `<div class="admin-review-head">`
         + `<label class="admin-user-check-label">`
         + `<input type="checkbox" class="admin-checkbox admin-review-checkbox" value="${escapeHtml(u.id)}"${isSel ? ' checked' : ''} aria-label="选定申请 ${escapeHtml(u.username)}">`
-        + `<span class="admin-user-avatar" aria-hidden="true">${escapeHtml(initial)}</span>`
+        + `<span class="admin-user-avatar" aria-hidden="true">${avatarHtml}</span>`
         + `<div class="admin-user-ident">`
         + `<div class="admin-user-title-row">`
         + `<span class="admin-user-display">${escapeHtml(u.displayName || u.username)}</span>`
@@ -1245,7 +1246,6 @@ export function createAdminController(ctx) {
     const totalReadings = ov.totalReadings ?? 0;
     const verifiedReadings = ov.verifiedReadings ?? 0;
     const accText = ov.globalAccuracyRate != null ? `${Math.round(ov.globalAccuracyRate * 100)}%` : '—';
-    const avgText = ov.averageScore != null ? `均分 ${Number(ov.averageScore).toFixed(1)}★` : '尚无评分';
     const verifyCoverage = totalReadings > 0 ? `${Math.round((verifiedReadings / totalReadings) * 100)}%` : '0%';
     const activeInvites = ov.activeInvitesCount ?? state.admin.invitesActiveCount ?? 0;
     const activeSessions = ov.activeSessionsCount ?? 0;
@@ -1295,7 +1295,7 @@ export function createAdminController(ctx) {
       `<button type="button" class="kpi-card kpi-card-btn" data-admin-kpi-jump="users"><div class="kpi-label">注册用户与在线</div><div class="kpi-value">${escapeHtml(totalUsers)}</div><div class="kpi-sub">活跃 ${escapeHtml(activeUsers)} · 在线会话 ${escapeHtml(activeSessions)} · 禁用 ${escapeHtml(disabledUsers)}${rejectedUsers ? ` · 驳回 ${escapeHtml(rejectedUsers)}` : ''}</div></button>`
       + `<button type="button" class="kpi-card kpi-card-btn${pendingUsers > 0 ? ' is-pending-alert' : ''}" data-admin-kpi-jump="reviews"><div class="kpi-label">待审核申请 · ${escapeHtml(regModeLabel)}</div><div class="kpi-value">${escapeHtml(pendingUsers)}</div><div class="kpi-sub">${pendingUsers > 0 ? '点击前往「审核准入」立即处理 →' : `当前准入模式：${escapeHtml(regModeLabel)} · 无积压`}</div></button>`
       + `<button type="button" class="kpi-card kpi-card-btn${aiReady ? ' is-accent' : ' is-warn-kpi'}" data-admin-kpi-jump="ai"><div class="kpi-label">统一 AI 托管服务</div><div class="kpi-value kpi-value-compact">${escapeHtml(aiKpiValue)}</div><div class="kpi-sub">${escapeHtml(aiKpiSub)}</div></button>`
-      + `<button type="button" class="kpi-card kpi-card-btn" data-admin-kpi-jump="data"><div class="kpi-label">全站卦例与准确率</div><div class="kpi-value">${escapeHtml(totalReadings)} <span class="kpi-value-inline">(${escapeHtml(accText)})</span></div><div class="kpi-sub">已验 ${escapeHtml(verifiedReadings)} (${escapeHtml(verifyCoverage)}) · ${escapeHtml(avgText)} · 邀请 ${escapeHtml(activeInvites)} · 公告 ${escapeHtml(activeAnnCount)}</div></button>`;
+      + `<button type="button" class="kpi-card kpi-card-btn" data-admin-kpi-jump="data"><div class="kpi-label">全站卦例与准确率</div><div class="kpi-value">${escapeHtml(totalReadings)} <span class="kpi-value-inline">(${escapeHtml(accText)})</span></div><div class="kpi-sub">已验 ${escapeHtml(verifiedReadings)} (${escapeHtml(verifyCoverage)}) · 访问码 ${escapeHtml(activeAccessCodes)} · 邀请 ${escapeHtml(activeInvites)} · 公告 ${escapeHtml(activeAnnCount)}</div></button>`;
 
     const quickStatusEl = document.getElementById('admin-quick-ops-status');
     if (quickStatusEl) {
@@ -1440,7 +1440,7 @@ export function createAdminController(ctx) {
         + `<div class="admin-user-card-head">`
         + `<label class="admin-user-check-label">`
         + `<input type="checkbox" class="admin-checkbox admin-user-checkbox" value="${escapeHtml(u.id)}"${isSel ? ' checked' : ''} aria-label="选定用户 ${escapeHtml(u.username)}">`
-        + `<span class="admin-user-avatar${isAdminUser ? ' is-admin' : ''}" aria-hidden="true">${escapeHtml(initial)}</span>`
+        + `<span class="admin-user-avatar${isAdminUser ? ' is-admin' : ''}" aria-hidden="true">${renderAvatarMarkup(u, u.displayName || u.username || '易')}</span>`
         + `<div class="admin-user-ident">`
         + `<div class="admin-user-title-row">`
         + `<span class="admin-user-display">${escapeHtml(u.displayName || u.username)}</span>`
@@ -2764,6 +2764,9 @@ export function createAdminController(ctx) {
       } else if (op === 'new-invite') {
         switchAdminTab('invites');
         document.getElementById('admin-inv-note')?.focus();
+      } else if (op === 'new-access-code') {
+        switchAdminTab('access-codes');
+        document.getElementById('admin-ac-note')?.focus();
       } else if (op === 'go-reviews') {
         switchAdminTab('reviews');
       }

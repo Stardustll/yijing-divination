@@ -6,7 +6,7 @@ import { decryptSecret, hasVaultKey, isEncryptedSecret } from '../server/crypto-
 export const DEFAULT_OWNER = 'local';
 
 /** 当前数据库 schema 版本；修改表结构时递增并补对应迁移。 */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 export const GLOBAL_STRATEGY_OWNER = '__global_default__';
 export const GLOBAL_AI_OWNER = '__global_ai__';
 export const VALID_ROLES = new Set(['user', 'admin']);
@@ -316,6 +316,7 @@ export function formatUserRow(row, includePasswordHash = false) {
     role: VALID_ROLES.has(row.role) ? row.role : 'user',
     status: VALID_USER_STATUSES.has(row.status) ? row.status : 'active',
     bio: row.bio || '',
+    avatarUrl: row.avatar_url || null,
     invitedBy: row.invited_by ?? null,
     inviterName: row.inviter_name || null,
     inviteCode: row.invite_code ?? null,
@@ -1181,6 +1182,7 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
       role TEXT NOT NULL DEFAULT 'user',
       status TEXT NOT NULL DEFAULT 'active',
       bio TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT,
       invited_by TEXT,
       invite_code TEXT,
       register_note TEXT NOT NULL DEFAULT '',
@@ -1490,6 +1492,10 @@ export function initDatabaseSchema(sqlite, runInTransaction) {
   }
   if (currentVersion < 3) {
     migrateReadingsCompositeKey(sqlite, runInTransaction);
+  }
+  if (currentVersion < 5) {
+    const userCols = new Set(sqlite.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+    if (!userCols.has('avatar_url')) sqlite.exec('ALTER TABLE users ADD COLUMN avatar_url TEXT');
   }
   if (currentVersion < SCHEMA_VERSION) {
     sqlite.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);

@@ -237,10 +237,11 @@
             <span id="masthead-strategy-badge" class="strategy-mini-badge">v1</span>
           </button>
           <button type="button" id="btn-account-status" class="account-status-pill" aria-haspopup="dialog" aria-label="账号" title="账号中心">
-            <svg class="account-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg id="masthead-account-icon" class="account-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="8" r="4"></circle>
               <path d="M5 20a7 7 0 0 1 14 0"></path>
             </svg>
+            <span id="masthead-account-avatar" class="masthead-avatar is-hidden" aria-hidden="true"></span>
             <span id="masthead-account-dot" class="status-dot is-account is-hidden" aria-hidden="true"></span>
             <span id="masthead-account-label">登录</span>
           </button>
@@ -1029,6 +1030,16 @@
                   <button type="button" class="settings-theme-btn" data-theme-choice="dark" aria-pressed="false">曜墨</button>
                 </div>
               </div>
+              <div class="settings-row">
+                <div class="settings-row-text">
+                  <strong>侧边导航栏</strong>
+                  <p class="box-hint">桌面端展示文字或收起为紧凑图标栏，只影响当前设备。</p>
+                </div>
+                <div class="settings-theme-options" role="group" aria-label="侧边导航栏">
+                  <button type="button" class="settings-theme-btn settings-sidebar-btn is-active" data-sidebar-choice="expanded" aria-pressed="true">展开图文</button>
+                  <button type="button" class="settings-theme-btn settings-sidebar-btn" data-sidebar-choice="collapsed" aria-pressed="false">紧凑图标</button>
+                </div>
+              </div>
             </section>
 
             <section class="settings-card folio-box" aria-labelledby="settings-ai-title">
@@ -1119,6 +1130,7 @@
             <button type="button" class="btn-primary-sm btn-xs" data-admin-quick-op="new-ai">+ 新增托管 AI</button>
             <button type="button" class="btn-secondary btn-xs" data-admin-quick-op="new-ann">发布系统公告</button>
             <button type="button" class="btn-outline btn-xs" data-admin-quick-op="new-invite">生成邀请码</button>
+            <button type="button" class="btn-outline btn-xs" data-admin-quick-op="new-access-code">生成访问码</button>
             <button type="button" class="btn-outline btn-xs" data-admin-quick-op="go-reviews">处理注册审核</button>
           </div>
         </section>
@@ -2395,13 +2407,14 @@
       <section id="account-user-panel" class="drawer-form account-user-center is-hidden">
         <!-- 顶部身份卡（含实时无感同步状态徽章） -->
         <div class="account-profile-card">
-          <span id="account-avatar" class="account-avatar" aria-hidden="true">易</span>
+          <button type="button" id="account-avatar" class="account-avatar account-avatar-btn" aria-label="点击修改个人头像" title="点击修改个人头像">易</button>
           <div class="account-identity">
             <div class="account-name-row">
               <div id="account-user-name" class="account-user-name">用户昵称</div>
               <span id="account-role-badge" class="admin-role-badge is-hidden">管理员</span>
             </div>
             <div id="account-user-meta" class="account-user-meta">@username</div>
+            <div id="account-user-bio-preview" class="account-user-bio-preview is-hidden"></div>
             <div class="account-live-status-row">
               <span id="account-live-sync-badge" class="account-live-sync-pill">
                 <span id="account-live-sync-dot" class="status-dot is-online" aria-hidden="true"></span>
@@ -2451,57 +2464,81 @@
         <!-- 页签 2：资料与安全 -->
         <div id="account-panel-profile" class="account-tab-panel" role="tabpanel">
           <form id="profile-update-form" class="account-sub-card">
-            <div class="field-group compact-field">
-              <label class="field-label" for="profile-display-name">显示昵称</label>
-              <input type="text" id="profile-display-name" class="text-input" placeholder="输入新的展示昵称">
+            <div class="profile-avatar-box">
+              <div class="profile-avatar-header">
+                <div id="profile-avatar-preview" class="profile-avatar-preview" aria-hidden="true">易</div>
+                <div class="profile-avatar-controls">
+                  <span class="field-label" style="margin:0;">个人头像</span>
+                  <p class="box-hint" style="margin:2px 0 6px;">支持上传 PNG/JPEG/WebP 图片（自动居中裁剪）或直接选用国风印章，点击下方保存生效。</p>
+                  <div class="profile-avatar-btns">
+                    <button type="button" id="btn-profile-avatar-upload" class="btn-outline btn-xs">上传图片</button>
+                    <button type="button" id="btn-profile-avatar-reset" class="btn-ghost btn-xs">恢复默认</button>
+                    <input type="file" id="profile-avatar-file" accept="image/png,image/jpeg,image/webp" class="is-hidden">
+                  </div>
+                </div>
+              </div>
+              <div id="profile-avatar-presets" class="profile-avatar-presets" role="group" aria-label="国风预设头像"></div>
             </div>
-            <div class="field-group compact-field">
-              <label class="field-label" for="profile-email">绑定邮箱</label>
-              <input type="email" id="profile-email" class="text-input mono-input" placeholder="name@example.com">
+
+            <div class="form-grid-2">
+              <div class="field-group compact-field">
+                <label class="field-label" for="profile-display-name">显示昵称</label>
+                <input type="text" id="profile-display-name" class="text-input" placeholder="输入新的展示昵称">
+              </div>
+              <div class="field-group compact-field">
+                <label class="field-label" for="profile-email">绑定邮箱</label>
+                <input type="email" id="profile-email" class="text-input mono-input" placeholder="name@example.com">
+              </div>
             </div>
             <div class="field-group compact-field">
               <label class="field-label" for="profile-bio">个人简介（Bio）</label>
               <textarea id="profile-bio" class="textarea-input auth-note-textarea" maxlength="240" placeholder="记录您的易学研习方向或个人签名（可选）"></textarea>
             </div>
-            <div class="account-pwd-divider">修改登录密码（留空则仅保存基础资料）</div>
-            <div class="field-group compact-field">
-              <label class="field-label" for="profile-current-password">当前密码</label>
-              <div class="secret-input-row">
-                <input type="password" id="profile-current-password" class="text-input" autocomplete="current-password" placeholder="修改密码时必填">
-                <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="profile-current-password" aria-label="切换当前密码显示">显示</button>
-              </div>
-            </div>
-            <div class="field-group compact-field">
-              <label class="field-label" for="profile-new-password">新密码</label>
-              <div class="secret-input-row">
-                <input type="password" id="profile-new-password" class="text-input" autocomplete="new-password" placeholder="至少 8 位，含字母和数字">
-                <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="profile-new-password" aria-label="切换新密码显示">显示</button>
-              </div>
-              <div id="profile-pwd-strength" class="pwd-strength-box is-hidden" aria-live="polite">
-                <div class="pwd-strength-bars">
-                  <span class="pwd-strength-seg" data-seg="1"></span>
-                  <span class="pwd-strength-seg" data-seg="2"></span>
-                  <span class="pwd-strength-seg" data-seg="3"></span>
+
+            <details id="profile-password-section" class="profile-security-details">
+              <summary>修改登录密码与设备安全（留空则仅保存头像与基础资料）</summary>
+              <div class="profile-security-body">
+                <div class="field-group compact-field">
+                  <label class="field-label" for="profile-current-password">当前密码</label>
+                  <div class="secret-input-row">
+                    <input type="password" id="profile-current-password" class="text-input" autocomplete="current-password" placeholder="修改密码时必填">
+                    <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="profile-current-password" aria-label="切换当前密码显示">显示</button>
+                  </div>
                 </div>
-                <span id="profile-pwd-strength-label" class="pwd-strength-label">密码强度：待输入</span>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="profile-new-password">新密码</label>
+                  <div class="secret-input-row">
+                    <input type="password" id="profile-new-password" class="text-input" autocomplete="new-password" placeholder="至少 8 位，含字母和数字">
+                    <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="profile-new-password" aria-label="切换新密码显示">显示</button>
+                  </div>
+                  <div id="profile-pwd-strength" class="pwd-strength-box is-hidden" aria-live="polite">
+                    <div class="pwd-strength-bars">
+                      <span class="pwd-strength-seg" data-seg="1"></span>
+                      <span class="pwd-strength-seg" data-seg="2"></span>
+                      <span class="pwd-strength-seg" data-seg="3"></span>
+                    </div>
+                    <span id="profile-pwd-strength-label" class="pwd-strength-label">密码强度：待输入</span>
+                  </div>
+                </div>
+                <div class="field-group compact-field">
+                  <label class="field-label" for="profile-new-password-confirm">确认新密码</label>
+                  <div class="secret-input-row">
+                    <input type="password" id="profile-new-password-confirm" class="text-input" autocomplete="new-password" placeholder="再次输入新密码以确认">
+                    <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="profile-new-password-confirm" aria-label="切换确认新密码显示">显示</button>
+                  </div>
+                </div>
+                <div class="field-group compact-field" style="margin-bottom:0;">
+                  <label class="fl-switch-row" for="profile-revoke-others">
+                    <span class="fl-switch">
+                      <input type="checkbox" id="profile-revoke-others" class="fl-switch-input" checked>
+                      <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
+                    </span>
+                    <span>改密后自动下线其他所有设备</span>
+                  </label>
+                </div>
               </div>
-            </div>
-            <div class="field-group compact-field">
-              <label class="field-label" for="profile-new-password-confirm">确认新密码</label>
-              <div class="secret-input-row">
-                <input type="password" id="profile-new-password-confirm" class="text-input" autocomplete="new-password" placeholder="再次输入新密码以确认">
-                <button type="button" class="btn-outline btn-secret-toggle" data-toggle-pwd="profile-new-password-confirm" aria-label="切换确认新密码显示">显示</button>
-              </div>
-            </div>
-            <div class="field-group compact-field">
-              <label class="fl-switch-row" for="profile-revoke-others">
-                <span class="fl-switch">
-                  <input type="checkbox" id="profile-revoke-others" class="fl-switch-input" checked>
-                  <span class="fl-switch-track" aria-hidden="true"><span class="fl-switch-thumb"></span></span>
-                </span>
-                <span>改密后自动下线其他所有设备</span>
-              </label>
-            </div>
+            </details>
+
             <button type="submit" id="btn-profile-save" class="btn-secondary btn-full">保存资料与安全设置</button>
             <div id="profile-form-msg" class="ai-test-result is-hidden" aria-live="polite"></div>
           </form>

@@ -101,6 +101,7 @@ const AUDIT_ACTION_META = {
   'invite.redeem': { label: '核销邀请码', tone: 'sync' },
   'auth.access_code_redeem': { label: '访问码通行', tone: 'auth' },
   'auth.access_code_logout': { label: '退出访问码', tone: 'auth' },
+  'auth.profile_update': { label: '更新资料', tone: 'auth' },
   'access_code.create': { label: '签发访问码', tone: 'auth' },
   'access_code.update': { label: '更新访问码', tone: 'strategy' },
   'access_code.revoke': { label: '吊销访问码', tone: 'danger' },
@@ -165,6 +166,17 @@ const REGISTRATION_POLICY_META = {
     tone: 'danger'
   }
 };
+
+const AVATAR_PRESETS = [
+  { id: 'taiji', symbol: '☯', label: '太极' },
+  { id: 'qian', symbol: '☰', label: '乾健' },
+  { id: 'kun', symbol: '☷', label: '坤厚' },
+  { id: 'cinnabar', symbol: '易', label: '朱砂印' },
+  { id: 'indigo', symbol: '爻', label: '青黛' },
+  { id: 'jade', symbol: '卦', label: '翡翠' },
+  { id: 'ochre', symbol: '道', label: '赭金' },
+  { id: 'plum', symbol: '卜', label: '绛梅' }
+];
 
 const USER_STATUS_META = {
   active: { label: '正常', cls: 'is-active' },
@@ -475,6 +487,8 @@ const state = {
   accessPass: null,
   accessGateRequired: false,
   gateTab: 'login',
+  profileAvatarDraft: null,
+  profileAvatarDirty: false,
   accountDrawerOpen: false,
   accountDrawerSettleTimer: null,
   accountSessions: [],
@@ -652,6 +666,7 @@ const adminCtrl = createAdminController({
   buildVerifyFormHtml,
   buildInviteShareUrl,
   buildAccessCodeShareUrl,
+  renderAvatarMarkup,
   copyTextToClipboard,
   apiJson,
   showToast,
@@ -904,6 +919,105 @@ export async function copyTextToClipboard(text, toastMsg = '已复制到剪贴�
 }
 
 /**
+ * 根据用户对象或头像值安全生成头像展示 HTML（支持 PNG/JPEG/WebP Data URL、8 枚国风预设印章或首字兜底）。
+ * @param {object|string|null} userOrAvatar - 用户对象（含 avatarUrl/displayName/username）或直接传入 avatarUrl。
+ * @param {string} [fallbackName='易'] - 未传用户名或头像为空时的文字印章兜底。
+ * @returns {string} 可安全插入 DOM 的头像内部 HTML。
+ */
+export function renderAvatarMarkup(userOrAvatar, fallbackName = '易') {
+  const avatarUrl = typeof userOrAvatar === 'string'
+    ? userOrAvatar.trim()
+    : String(userOrAvatar?.avatarUrl || '').trim();
+  const displayName = userOrAvatar && typeof userOrAvatar === 'object'
+    ? (userOrAvatar.displayName || userOrAvatar.username || fallbackName)
+    : fallbackName;
+  if (avatarUrl.startsWith('preset:')) {
+    const presetId = avatarUrl.slice('preset:'.length);
+    const preset = AVATAR_PRESETS.find((p) => p.id === presetId);
+    if (preset) {
+      return `<span class="avatar-preset-badge is-preset-${escapeHtml(preset.id)}">${escapeHtml(preset.symbol)}</span>`;
+    }
+  }
+  if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(avatarUrl)) {
+    return `<img class="avatar-img" src="${avatarUrl}" alt="${escapeHtml(displayName || '用户')}头像">`;
+  }
+  const initial = String(displayName || '易').trim().slice(0, 1).toUpperCase() || '易';
+  return `<span class="avatar-initial">${escapeHtml(initial)}</span>`;
+}
+
+/**
+ * 将本地上传的图片文件居中裁切为 160×160 正方形并压缩为不超过 155KB 的 Base64 Data URL。
+ * @param {File} file - 用户选中的图片文件。
+ * @returns {Promise<string>} 压缩后的 WebP 或 JPEG Base64 Data URL。
+ */
+export async function compressAvatarImageFile(file) {
+  if (!file || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    throw new Error('请选择 PNG、JPEG 或 WebP 格式的图片文件');
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error('原始图片不能超过 8MB');
+  }
+  const objUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolveImg, rejectImg) => {
+      const el = new Image();
+      el.onload = () => resolveImg(el);
+      el.onerror = () => rejectImg(new Error('无法解析所选图片文件'));
+      el.src = objUrl;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    const side = Math.max(1, Math.min(w, h));
+    const sx = Math.floor((w - side) / 2);
+    const sy = Math.floor((h - side) / 2);
+
+    for (const dim of [160, 112]) {
+      const canvas = document.createElement('canvas');
+      canvas.width = dim;
+      canvas.height = dim;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, dim, dim);
+      let out = canvas.toDataURL('image/webp', 0.86);
+      if (!out.startsWith('data:image/webp')) {
+        out = canvas.toDataURL('image/jpeg', 0.82);
+      }
+      if (out.length <= 155000) return out;
+      const low = canvas.toDataURL('image/jpeg', 0.65);
+      if (low.length <= 155000) return low;
+    }
+    throw new Error('图片压缩后仍超出体积限制，请更换细节更简洁的图片');
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
+}
+
+/**
+ * 渲染个人资料表单顶部的头像实时预览、恢复默认按钮状态及 8 枚国风预设头像选择器。
+ * @returns {void}
+ */
+export function renderProfileAvatarEditor() {
+  const previewEl = document.getElementById('profile-avatar-preview');
+  const presetsEl = document.getElementById('profile-avatar-presets');
+  const resetBtn = document.getElementById('btn-profile-avatar-reset');
+  if (!previewEl || !presetsEl) return;
+
+  const activeUser = getActiveUser();
+  const displayName = activeUser?.displayName || activeUser?.username || '易';
+  const currentAvatar = state.profileAvatarDirty ? state.profileAvatarDraft : (activeUser?.avatarUrl || null);
+  previewEl.innerHTML = renderAvatarMarkup(currentAvatar, displayName);
+  if (resetBtn) resetBtn.disabled = !currentAvatar;
+
+  presetsEl.innerHTML = AVATAR_PRESETS.map((p) => {
+    const val = `preset:${p.id}`;
+    const isSel = currentAvatar === val;
+    return `<button type="button" class="avatar-preset-btn${isSel ? ' is-active' : ''}" data-avatar-preset="${escapeHtml(val)}" aria-pressed="${isSel ? 'true' : 'false'}" title="${escapeHtml(p.label)}">`
+      + `<span class="avatar-preset-badge is-preset-${escapeHtml(p.id)}">${escapeHtml(p.symbol)}</span>`
+      + `<span class="avatar-preset-name">${escapeHtml(p.label)}</span>`
+      + `</button>`;
+  }).join('');
+}
+
+/**
  * 构建完整邀请注册链接（基于当前站点源地址或预配置云端地址）。
  * @param {string} code - 邀请码字符串。
  * @returns {string} 含 `?invite=CODE` 的可分享链接。
@@ -1140,6 +1254,8 @@ export function handleAuthExpiredSession() {
   state.accountSessions = [];
   state.accountSecurityLogs = [];
   state.aiConfigsLoaded = false;
+  state.profileAvatarDraft = null;
+  state.profileAvatarDirty = false;
   adminCtrl.resetAdminRuntimeState();
   refreshAccountStatus();
   loadAiConfigs().catch(() => {});
@@ -1948,6 +2064,8 @@ export function refreshAccountStatus() {
   const isAdmin = isCurrentUserAdmin();
 
   const btn = document.getElementById('btn-account-status');
+  const iconEl = document.getElementById('masthead-account-icon');
+  const avatarEl = document.getElementById('masthead-account-avatar');
   const dot = document.getElementById('masthead-account-dot');
   const label = document.getElementById('masthead-account-label');
   if (activeUser) {
@@ -1955,18 +2073,27 @@ export function refreshAccountStatus() {
     btn.classList.add('is-logged-in');
     btn.title = '账号中心';
     btn.setAttribute('aria-label', `账号中心：${displayName}`);
-    dot.classList.remove('is-hidden');
+    iconEl?.classList.add('is-hidden');
+    if (avatarEl) {
+      avatarEl.innerHTML = renderAvatarMarkup(activeUser, displayName);
+      avatarEl.classList.remove('is-hidden');
+    }
+    dot.classList.add('is-hidden');
     label.textContent = displayName;
   } else if (state.accessPass) {
     btn.classList.add('is-logged-in');
     btn.title = `访问码访客 · ${state.accessPass.code}`;
     btn.setAttribute('aria-label', `访问码访客：${state.accessPass.code}`);
+    iconEl?.classList.remove('is-hidden');
+    avatarEl?.classList.add('is-hidden');
     dot.classList.remove('is-hidden');
     label.textContent = '访问码访客';
   } else {
     btn.classList.remove('is-logged-in');
     btn.title = '登录 / 注册';
     btn.setAttribute('aria-label', '账号登录');
+    iconEl?.classList.remove('is-hidden');
+    avatarEl?.classList.add('is-hidden');
     dot.classList.add('is-hidden');
     label.textContent = '登录';
   }
@@ -2015,12 +2142,23 @@ export function refreshAccountStatus() {
 
   if (activeUser) {
     const displayName = activeUser.displayName || activeUser.username || '易友';
-    document.getElementById('account-avatar').textContent = displayName.slice(0, 1).toUpperCase();
+    const drawerAvatarEl = document.getElementById('account-avatar');
+    if (drawerAvatarEl) drawerAvatarEl.innerHTML = renderAvatarMarkup(activeUser, displayName);
     document.getElementById('account-user-name').textContent = displayName;
     document.getElementById('account-user-meta').textContent = `@${activeUser.username || ''}${activeUser.email ? ` · ${activeUser.email}` : ''}`;
+    const bioPreviewEl = document.getElementById('account-user-bio-preview');
+    if (bioPreviewEl) {
+      const bioText = String(activeUser.bio || '').trim();
+      bioPreviewEl.textContent = bioText;
+      bioPreviewEl.classList.toggle('is-hidden', !bioText);
+    }
     document.getElementById('profile-display-name').value = displayName;
     document.getElementById('profile-email').value = activeUser.email || '';
     document.getElementById('profile-bio').value = activeUser.bio || '';
+    if (!state.profileAvatarDirty) {
+      state.profileAvatarDraft = activeUser.avatarUrl || null;
+    }
+    renderProfileAvatarEditor();
     renderAccountOverviewPanel();
   }
 
@@ -2032,7 +2170,7 @@ export function refreshAccountStatus() {
 
 /**
  * 切换 FlClash 风格左侧导航栏的展开与收起状态，并记住偏好至浏览器本地存储。
- * @param {boolean} collapsed - true 为紧凑图标栏（68px），false 为展开图文栏（204px）。
+ * @param {boolean} collapsed - true 为紧凑图标栏（68px），false 为展开图文栏（216px）。
  * @param {boolean} [persist=true] - 是否写入 localStorage 持久化。
  * @returns {void}
  */
@@ -2042,6 +2180,11 @@ export function applySidebarCollapsed(collapsed, persist = true) {
   const toggleBtn = document.getElementById('btn-sidebar-toggle');
   toggleBtn.setAttribute('aria-expanded', String(!state.sidebarCollapsed));
   toggleBtn.title = state.sidebarCollapsed ? '展开侧栏' : '收起侧栏';
+  document.querySelectorAll('[data-sidebar-choice]').forEach((btn) => {
+    const active = (btn.dataset.sidebarChoice === 'collapsed') === state.sidebarCollapsed;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
   if (persist) {
     try {
       localStorage.setItem(SIDEBAR_STORAGE_KEY, state.sidebarCollapsed ? '1' : '0');
@@ -3942,6 +4085,7 @@ export async function handleProfileUpdate(evt) {
         displayName,
         email,
         bio,
+        avatarUrl: state.profileAvatarDirty ? (state.profileAvatarDraft || '') : undefined,
         currentPassword: currentPassword || undefined,
         newPassword: newPassword || undefined,
         revokeOtherSessions: Boolean(newPassword && revokeOtherSessions)
@@ -3949,7 +4093,9 @@ export async function handleProfileUpdate(evt) {
       'PUT',
       { token: state.storagePrefs.token }
     );
+    state.profileAvatarDirty = false;
     if (res.user) {
+      state.profileAvatarDraft = res.user.avatarUrl || null;
       state.storagePrefs = saveStoragePrefs({ user: res.user });
       if (state.serverSyncState?.connected) {
         state.serverSyncState = { ...state.serverSyncState, user: res.user };
@@ -3960,6 +4106,8 @@ export async function handleProfileUpdate(evt) {
     document.getElementById('profile-new-password').value = '';
     const confirmInput = document.getElementById('profile-new-password-confirm');
     if (confirmInput) confirmInput.value = '';
+    const pwdDetails = document.getElementById('profile-password-section');
+    if (pwdDetails) pwdDetails.open = false;
     evaluatePasswordStrength('', { boxId: 'profile-pwd-strength', labelId: 'profile-pwd-strength-label', alwaysShowWhenNonEmpty: true });
     const extraNote = res.revokedOtherCount > 0 ? `，已自动下线 ${res.revokedOtherCount} 台其他设备` : '';
     showProfileMsg('is-ok', `账号资料与安全设置已保存${extraNote}`);
@@ -6878,6 +7026,40 @@ export async function initApp() {
       revokeBtn.textContent = '下线该设备';
     }
   });
+  document.getElementById('account-avatar')?.addEventListener('click', () => {
+    if (!getActiveUser()) return;
+    switchAccountTab('profile', false);
+    document.getElementById('btn-profile-avatar-upload')?.focus();
+  });
+  const avatarFileInput = document.getElementById('profile-avatar-file');
+  document.getElementById('btn-profile-avatar-upload')?.addEventListener('click', () => avatarFileInput?.click());
+  avatarFileInput?.addEventListener('change', async () => {
+    const file = avatarFileInput.files?.[0];
+    avatarFileInput.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressAvatarImageFile(file);
+      state.profileAvatarDraft = dataUrl;
+      state.profileAvatarDirty = true;
+      renderProfileAvatarEditor();
+      showToast('头像图片已裁剪就绪，点击「保存资料与安全设置」生效');
+    } catch (err) {
+      showToast(err.message || '头像图片处理失败');
+    }
+  });
+  document.getElementById('btn-profile-avatar-reset')?.addEventListener('click', () => {
+    state.profileAvatarDraft = null;
+    state.profileAvatarDirty = true;
+    renderProfileAvatarEditor();
+    showToast('已恢复默认印章头像，保存后生效');
+  });
+  document.getElementById('profile-avatar-presets')?.addEventListener('click', (evt) => {
+    const btn = evt.target.closest('[data-avatar-preset]');
+    if (!btn) return;
+    state.profileAvatarDraft = btn.dataset.avatarPreset || null;
+    state.profileAvatarDirty = true;
+    renderProfileAvatarEditor();
+  });
   document.getElementById('profile-update-form').addEventListener('submit', handleProfileUpdate);
   document.getElementById('btn-auth-logout').addEventListener('click', handleAuthLogout);
 
@@ -6946,6 +7128,9 @@ export async function initApp() {
   });
   document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
     btn.addEventListener('click', () => applyThemePreference(btn.dataset.themeChoice));
+  });
+  document.querySelectorAll('[data-sidebar-choice]').forEach((btn) => {
+    btn.addEventListener('click', () => applySidebarCollapsed(btn.dataset.sidebarChoice === 'collapsed', true));
   });
   document.getElementById('settings-ai-open').addEventListener('click', () => openAiDrawer());
   document.getElementById('btn-settings-export-data').addEventListener('click', () => {

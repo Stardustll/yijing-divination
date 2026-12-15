@@ -5,6 +5,9 @@ const SESSION_COOKIE_NAME = 'yijing_session';
 const ACCESS_PASS_COOKIE_NAME = 'yijing_access_pass';
 const RESERVED_USERNAMES = new Set(['local', 'system', 'cli', '__global_default__', '__global_ai__']);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const VALID_AVATAR_PRESETS = new Set(['taiji', 'qian', 'kun', 'cinnabar', 'indigo', 'jade', 'ochre', 'plum']);
+export const MAX_AVATAR_URL_BYTES = 163840;
+const AVATAR_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 export const DUMMY_PASSWORD_HASH = `scrypt$${'00'.repeat(16)}$${'00'.repeat(SCRYPT_KEYLEN)}`;
 
 /**
@@ -73,6 +76,35 @@ export function validateEmail(email) {
   if (!value) return '';
   if (value.length > 254 || !EMAIL_RE.test(value)) {
     return '邮箱格式不正确';
+  }
+  return '';
+}
+
+/**
+ * 校验用户自定义头像或内置预设标识，仅允许空值、合法 preset:<id> 或不超过 160KB 的 PNG/JPEG/WebP Base64 Data URL。
+ *
+ * @param {string|null|undefined} avatarUrl 待校验的头像字段
+ * @returns {string} 错误提示；空串表示通过
+ */
+export function validateAvatarUrl(avatarUrl) {
+  if (avatarUrl === null || avatarUrl === undefined) return '';
+  const value = String(avatarUrl).trim();
+  if (!value) return '';
+  if (value.startsWith('preset:')) {
+    const presetId = value.slice('preset:'.length);
+    if (!VALID_AVATAR_PRESETS.has(presetId)) {
+      return '未知的头像预设样式';
+    }
+    return '';
+  }
+  if (/^data:image\/svg\+xml/i.test(value) || /^https?:\/\//i.test(value)) {
+    return '头像不支持外链或 SVG 图片，请上传 PNG/JPEG/WebP 或选用国风预设';
+  }
+  if (!AVATAR_DATA_URL_RE.test(value)) {
+    return '头像格式无效，仅支持 PNG/JPEG/WebP 图片或预设头像';
+  }
+  if (Buffer.byteLength(value, 'utf8') > MAX_AVATAR_URL_BYTES) {
+    return '头像图片编码体积超出 160KB 上限，请裁剪或更换更小图片';
   }
   return '';
 }

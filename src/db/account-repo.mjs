@@ -4,6 +4,7 @@ import {
   hashPassword,
   hashToken,
   resolveDeviceLabel,
+  validateAvatarUrl,
   validateEmail,
   validatePasswordStrength,
   validateUsername
@@ -1248,7 +1249,7 @@ export function createAccountRepo({
     };
   };
 
-  const updateUserProfile = (userId, { displayName, email, bio, passwordHash } = {}) => runInTransaction(() => {
+  const updateUserProfile = (userId, { displayName, email, bio, avatarUrl, passwordHash } = {}) => runInTransaction(() => {
     const current = sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     if (!current) {
       throw new Error(`未找到用户账号: ${userId}`);
@@ -1275,6 +1276,13 @@ export function createAccountRepo({
     if (bio !== undefined) {
       sets.push('bio = ?');
       params.push(String(bio || '').trim().slice(0, 500));
+    }
+    if (avatarUrl !== undefined) {
+      const cleanAvatar = avatarUrl === null ? '' : String(avatarUrl).trim();
+      const avatarErr = validateAvatarUrl(cleanAvatar);
+      if (avatarErr) throw new Error(avatarErr);
+      sets.push('avatar_url = ?');
+      params.push(cleanAvatar || null);
     }
     if (passwordHash !== undefined) {
       sets.push('password_hash = ?');
