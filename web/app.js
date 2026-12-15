@@ -266,6 +266,63 @@ const ENUM_LABELS = {
 
 const POSITIVE_FEEDBACK_TAGS = new Set(['用神准确', '应期准确', '细节精准', '体用准确', '外应吻合', '类象精准', '象辞切事', '时位精准']);
 
+const PRIMARY_CATEGORY_IDS = ['auto', 'career', 'wealth', 'relationship', 'exam', 'health', 'general'];
+
+const CATEGORY_PANEL_GROUPS = [
+  { title: '常用与综合', ids: ['auto', 'general', 'custom'] },
+  { title: '事业财帛与学业', ids: ['career', 'wealth', 'cooperation', 'document', 'exam', 'competition'] },
+  { title: '感情家庭与健康', ids: ['relationship', 'marriage_male', 'marriage_female', 'health', 'fertility'] },
+  { title: '生活出行与事务', ids: ['house', 'travel', 'missing', 'lawsuit'] }
+];
+
+const FEEDBACK_TAG_GROUPS = [
+  {
+    title: '① 说得准的亮点',
+    tags: ['细节精准', '应期准确', '用神准确', '体用准确', '外应吻合', '类象精准', '象辞切事', '时位精准']
+  },
+  {
+    title: '② 时间快慢',
+    tags: ['应期偏早', '应期偏晚']
+  },
+  {
+    title: '③ 表达与方向偏差',
+    tags: ['断语含糊', '过于乐观', '过于悲观', '用神偏差', '流派不合']
+  }
+];
+
+const FEEDBACK_ADVANCED_TAGS = [
+  '忽视空破',
+  '忽视进退神',
+  '忽视飞伏',
+  '忽视旺衰',
+  '忽视体党用党',
+  '忽视当位承乘'
+];
+
+const FEEDBACK_TAG_SUBTITLES = {
+  用神准确: '抓对重点',
+  用神偏差: '重点看偏了',
+  应期准确: '时间说得准',
+  应期偏早: '实际更早到',
+  应期偏晚: '实际拖更久',
+  忽视空破: '忽略卡顿阻滞',
+  忽视进退神: '漏看后劲变化',
+  忽视飞伏: '漏看隐藏线索',
+  体用准确: '主客强弱准',
+  忽视旺衰: '漏看底气强弱',
+  忽视体党用党: '漏看整体助力',
+  外应吻合: '环境征兆准',
+  类象精准: '特征描写准',
+  象辞切事: '卦辞贴处境',
+  时位精准: '进退节奏准',
+  忽视当位承乘: '漏看位置隐患',
+  断语含糊: '结论太虚',
+  过于乐观: '低估了风险',
+  过于悲观: '说得太吓人',
+  流派不合: '方法不太搭',
+  细节精准: '细节很贴合'
+};
+
 const DEFAULT_FEEDBACK_TAGS = [...new Set([
   ...FEEDBACK_TAGS_BY_MODE.liuyao,
   ...FEEDBACK_TAGS_BY_MODE.meihua,
@@ -360,6 +417,7 @@ const state = {
   mode: 'liuyao',
   method: 'coins',
   category: 'auto',
+  categoryMoreOpen: false,
   customCategoryName: '',
   customPrimaryYongshen: '世爻',
   subjectRole: 'self',
@@ -1363,6 +1421,55 @@ export function updateCastStrategyHint() {
 }
 
 /**
+ * 渲染起卦页占问分类首行高频芯片、非首行已选置顶芯片与可折叠全量分类面板。
+ * @returns {void}
+ */
+export function renderCategoryGrid() {
+  const grid = document.getElementById('category-grid');
+  if (!grid) return;
+  const categories = state.meta.categories || [];
+  const fullCategoryChips = [
+    { id: 'auto', name: '自动识别' },
+    ...categories,
+    { id: 'general', name: '综合占问' },
+    { id: 'custom', name: '其他/自定义' }
+  ];
+  if (!fullCategoryChips.some((c) => c.id === state.category)) {
+    state.category = 'auto';
+  }
+  const chipMap = new Map(fullCategoryChips.map((c) => [c.id, c]));
+  const primaryItems = PRIMARY_CATEGORY_IDS.map((id) => chipMap.get(id)).filter(Boolean);
+  const pinnedItem = !PRIMARY_CATEGORY_IDS.includes(state.category) ? chipMap.get(state.category) : null;
+  const isExpanded = Boolean(state.categoryMoreOpen);
+
+  const primaryChipsHtml = primaryItems
+    .map((c) => `<button type="button" class="cat-chip${c.id === state.category ? ' is-active' : ''}" data-cat="${escapeHtml(c.id)}">${escapeHtml(c.name)}</button>`)
+    .join('');
+  const pinnedChipHtml = pinnedItem
+    ? `<button type="button" class="cat-chip cat-chip-pinned is-active" data-cat="${escapeHtml(pinnedItem.id)}">${escapeHtml(pinnedItem.name)}</button>`
+    : '';
+  const moreBtnHtml = `<button type="button" id="btn-category-more" class="cat-more-btn" aria-expanded="${isExpanded ? 'true' : 'false'}" aria-controls="category-more-panel">${isExpanded ? '收起 ▴' : '更多占类 ▾'}</button>`;
+
+  const groupedIds = new Set(CATEGORY_PANEL_GROUPS.flatMap((g) => g.ids));
+  const uncategorizedItems = fullCategoryChips.filter((c) => !groupedIds.has(c.id));
+  const groupsHtml = CATEGORY_PANEL_GROUPS.map((group, idx) => {
+    const items = group.ids.map((id) => chipMap.get(id)).filter(Boolean);
+    if (idx === CATEGORY_PANEL_GROUPS.length - 1 && uncategorizedItems.length) {
+      items.push(...uncategorizedItems);
+    }
+    if (!items.length) return '';
+    const chipsHtml = items
+      .map((c) => `<button type="button" class="cat-chip${c.id === state.category ? ' is-active' : ''}" data-cat="${escapeHtml(c.id)}">${escapeHtml(c.name)}</button>`)
+      .join('');
+    return `<div class="category-group"><div class="category-group-title">${escapeHtml(group.title)}</div><div class="category-group-chips">${chipsHtml}</div></div>`;
+  }).join('');
+
+  grid.innerHTML =
+    `<div class="category-primary-row">${primaryChipsHtml}${pinnedChipHtml}${moreBtnHtml}</div>`
+    + `<div id="category-more-panel" class="category-more-panel${isExpanded ? '' : ' is-hidden'}" role="region" aria-label="全部占问分类">${groupsHtml}</div>`;
+}
+
+/**
  * 根据当前占问文本、占类选择与流派，实时刷新确定性分类提示条、一事一问清晰度提醒、自定义用神区与六爻代占/病程区。
  * @returns {void}
  */
@@ -1378,7 +1485,10 @@ export function updateCastInquiryHelpers() {
   const effectiveCat = resolveEffectiveCastCategory();
 
   if (customPanel) customPanel.classList.toggle('is-hidden', state.category !== 'custom');
-  if (liuyaoCtx) liuyaoCtx.classList.toggle('is-hidden', state.mode !== 'liuyao');
+  if (liuyaoCtx) {
+    liuyaoCtx.classList.toggle('is-hidden', state.mode !== 'liuyao');
+    liuyaoCtx.classList.toggle('is-subtle', state.subjectRole === 'self' && effectiveCat !== 'health');
+  }
   if (illnessWrap) illnessWrap.classList.toggle('is-hidden', !(state.mode === 'liuyao' && effectiveCat === 'health'));
 
   if (!clsBar) return;
@@ -5077,16 +5187,49 @@ export function buildVerifyFormHtml(chartId, verification, adminOwnerId = '', mo
     `<button type="button" class="star-btn${n <= score ? ' is-filled' : ''}" data-star-val="${n}" aria-label="${n} 星">★</button>`
   )).join('');
 
-  const tagsHtml = allTags.map((tag) => {
-    const tip = tagGuide[tag] || '';
-    const toneCls = POSITIVE_FEEDBACK_TAGS.has(tag) ? ' is-positive' : ' is-issue';
-    return `<button type="button" class="tag-toggle-chip${toneCls}${selectedTags.has(tag) ? ' is-selected' : ''}" data-feedback-tag="${escapeHtml(tag)}"${tip ? ` title="${escapeHtml(tip)}"` : ''}>${escapeHtml(tag)}</button>`;
-  }).join('');
+  const knownTagSet = new Set([
+    ...FEEDBACK_TAG_GROUPS.flatMap((g) => g.tags),
+    ...FEEDBACK_ADVANCED_TAGS
+  ]);
+  const extraTags = allTags.filter((t) => !knownTagSet.has(t));
+  const groupedDefs = [
+    ...FEEDBACK_TAG_GROUPS.map((g, idx) => ({
+      title: g.title,
+      isAdvanced: false,
+      tags: idx === FEEDBACK_TAG_GROUPS.length - 1
+        ? [...g.tags.filter((t) => allTags.includes(t)), ...extraTags]
+        : g.tags.filter((t) => allTags.includes(t))
+    })),
+    {
+      title: '④ 进阶易学术语（小白可跳过）',
+      isAdvanced: true,
+      tags: FEEDBACK_ADVANCED_TAGS.filter((t) => allTags.includes(t))
+    }
+  ].filter((g) => g.tags.length > 0);
 
-  const tagGuideItemsHtml = allTags
-    .filter((tag) => tagGuide[tag])
-    .map((tag) => `<li><strong>${escapeHtml(tag)}</strong>：${escapeHtml(tagGuide[tag])}</li>`)
-    .join('');
+  const groupsHtml = groupedDefs.map((group) => {
+    const chipsHtml = group.tags.map((tag) => {
+      const tip = tagGuide[tag] || '';
+      const sub = FEEDBACK_TAG_SUBTITLES[tag] || '其他反馈';
+      const toneCls = POSITIVE_FEEDBACK_TAGS.has(tag) ? ' is-positive' : ' is-issue';
+      const isSelected = selectedTags.has(tag);
+      return `<button type="button" class="tag-toggle-chip${toneCls}${isSelected ? ' is-selected' : ''}" data-feedback-tag="${escapeHtml(tag)}" aria-pressed="${isSelected ? 'true' : 'false'}"${tip ? ` title="${escapeHtml(tip)}"` : ''}>`
+        + `<span class="tag-chip-name">${escapeHtml(tag)}</span>`
+        + `<span class="tag-chip-sub">${escapeHtml(sub)}</span>`
+        + `</button>`;
+    }).join('');
+    if (group.isAdvanced) {
+      const advSelectedCount = group.tags.filter((t) => selectedTags.has(t)).length;
+      return `<details class="feedback-advanced-details"${advSelectedCount > 0 ? ' open' : ''}>`
+        + `<summary>${escapeHtml(group.title)}<span class="feedback-adv-count${advSelectedCount > 0 ? '' : ' is-hidden'}">${advSelectedCount > 0 ? `已选 ${advSelectedCount} 项` : ''}</span></summary>`
+        + `<div class="feedback-tag-grid">${chipsHtml}</div>`
+        + `</details>`;
+    }
+    return `<div class="feedback-group">`
+      + `<div class="feedback-group-title">${escapeHtml(group.title)}</div>`
+      + `<div class="feedback-tag-grid">${chipsHtml}</div>`
+      + `</div>`;
+  }).join('');
 
   const ownerAttr = adminOwnerId ? ` data-verify-owner="${escapeHtml(adminOwnerId)}"` : '';
 
@@ -5110,15 +5253,17 @@ export function buildVerifyFormHtml(chartId, verification, adminOwnerId = '', mo
     + `</div>`
     + `</div>`
     + `<div class="field-group" style="margin-bottom:8px;">`
-    + `<span class="field-label">偏差与亮点标签（${escapeHtml(modeLabel)}专属 · 悬停可看释义，用于 AI 策略定向校准）</span>`
-    + `<div class="feedback-tag-grid">${tagsHtml}</div>`
+    + `<span class="field-label">反馈标签（${escapeHtml(modeLabel)} · 点按即选，不懂可跳过进阶组）</span>`
+    + `<div class="feedback-groups">${groupsHtml}</div>`
+    + `<div class="verify-tag-live-hint" aria-live="polite">点按上方任意标签，这里会显示白话说明</div>`
     + `<details class="verify-guide-details">`
-    + `<summary>验卦指南与标签说明</summary>`
+    + `<summary>3 步小白验卦指南（不知道怎么填点这里）</summary>`
     + `<div class="verify-guide-body">`
-    + `<p><strong>结论与星级标尺：</strong>准确应验（建议 4-5★，核心成败与主线吻合）；部分应验（建议 3★，方向对但过程或细节有出入）；存在偏差（建议 1-2★，主线失准）；待验证（尚未出结果，不计入准确率统计）。</p>`
-    + `<p><strong>应期对照口径：</strong>吻合＝落在预测窗口内；偏早/偏晚＝实际节点快于或慢于预测；未应验＝事件未按预测发生；不适用＝非时间类占问。</p>`
-    + `<p><strong>填写建议：</strong>「实际发生事实」写客观时间线与结果（如“10月12日获批，比预期晚一周”）；「用户复盘」写给优化器的改进线索（如“忽视了月破合绊”）。</p>`
-    + (tagGuideItemsHtml ? `<ul class="verify-tag-guide-list">${tagGuideItemsHtml}</ul>` : '')
+    + `<ol class="verify-steps-list">`
+    + `<li><strong>先定准不准与星级：</strong>结果完全对得上选「准确应验」（4-5★）；方向对但细节有出入选「部分应验」（3★）；主要结果没说准选「存在偏差」（1-2★）；还没出结果先留「待验证」。</li>`
+    + `<li><strong>再点 1~3 个亮点或偏差标签：</strong>挑一眼看懂的短签点就行（如「细节很贴合」「实际拖更久」），看不懂的「④ 进阶易学术语」整组直接跳过即可。</li>`
+    + `<li><strong>最后写一句结果与时间：</strong>「实际发生事实」写清什么时候发生了什么（例：<em>10 月 12 日通知录用，比预期晚一周</em>）；「用户复盘」写给后续调整的建议即可。</li>`
+    + `</ol>`
     + `</div>`
     + `</details>`
     + `</div>`
@@ -6384,7 +6529,7 @@ export async function initApp() {
   });
   const applyCastCategory = (catId) => {
     state.category = catId;
-    document.querySelectorAll('.cat-chip').forEach((el) => el.classList.toggle('is-active', el.dataset.cat === catId));
+    renderCategoryGrid();
     updateCastInquiryHelpers();
     updateCastStrategyHint();
   };
@@ -6405,6 +6550,7 @@ export async function initApp() {
   });
   document.getElementById('cast-subject-role')?.addEventListener('change', (evt) => {
     state.subjectRole = evt.target.value;
+    updateCastInquiryHelpers();
   });
   document.getElementById('cast-illness-duration')?.addEventListener('change', (evt) => {
     state.illnessDuration = evt.target.value;
@@ -6423,8 +6569,20 @@ export async function initApp() {
     showToast(`已载入示例场景：${chip.textContent}`);
   });
   document.getElementById('category-grid').addEventListener('click', (evt) => {
+    const moreBtn = evt.target.closest('#btn-category-more');
+    if (moreBtn) {
+      state.categoryMoreOpen = !state.categoryMoreOpen;
+      const panel = document.getElementById('category-more-panel');
+      if (panel) panel.classList.toggle('is-hidden', !state.categoryMoreOpen);
+      moreBtn.setAttribute('aria-expanded', state.categoryMoreOpen ? 'true' : 'false');
+      moreBtn.textContent = state.categoryMoreOpen ? '收起 ▴' : '更多占类 ▾';
+      return;
+    }
     const chip = evt.target.closest('[data-cat]');
     if (!chip) return;
+    if (chip.closest('#category-more-panel')) {
+      state.categoryMoreOpen = false;
+    }
     applyCastCategory(chip.dataset.cat);
   });
   document.getElementById('cast-strategy-hint').addEventListener('click', (evt) => {
@@ -6674,7 +6832,27 @@ export async function initApp() {
 
     const tagChip = evt.target.closest('.tag-toggle-chip');
     if (tagChip) {
-      tagChip.classList.toggle('is-selected');
+      const selected = tagChip.classList.toggle('is-selected');
+      tagChip.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      const formBox = tagChip.closest('.verify-form-box');
+      if (formBox) {
+        const tag = tagChip.dataset.feedbackTag || '';
+        const liveHint = formBox.querySelector('.verify-tag-live-hint');
+        if (liveHint) {
+          const guideMap = state.meta.feedbackTagGuide || FEEDBACK_TAG_GUIDE;
+          const desc = guideMap[tag] || FEEDBACK_TAG_GUIDE[tag] || '';
+          liveHint.textContent = desc
+            ? `${tag}：${desc}`
+            : `已${selected ? '选中' : '取消'}「${tag}」`;
+        }
+        const advDetails = formBox.querySelector('.feedback-advanced-details');
+        const advCountEl = advDetails?.querySelector('.feedback-adv-count');
+        if (advDetails && advCountEl) {
+          const advSelected = advDetails.querySelectorAll('.tag-toggle-chip.is-selected').length;
+          advCountEl.textContent = advSelected > 0 ? `已选 ${advSelected} 项` : '';
+          advCountEl.classList.toggle('is-hidden', advSelected === 0);
+        }
+      }
       return;
     }
 
@@ -7201,19 +7379,7 @@ export async function initApp() {
         .join('');
     }
 
-    const categories = state.meta.categories || [];
-    const fullCategoryChips = [
-      { id: 'auto', name: '自动识别' },
-      ...categories,
-      { id: 'general', name: '综合占问' },
-      { id: 'custom', name: '其他/自定义' }
-    ];
-    if (!fullCategoryChips.some((c) => c.id === state.category)) {
-      state.category = 'auto';
-    }
-    document.getElementById('category-grid').innerHTML = fullCategoryChips
-      .map((c) => `<button type="button" class="cat-chip${c.id === state.category ? ' is-active' : ''}" data-cat="${escapeHtml(c.id)}">${escapeHtml(c.name)}</button>`)
-      .join('');
+    renderCategoryGrid();
     updateCastInquiryHelpers();
     updateCastStrategyHint();
 
