@@ -6,6 +6,10 @@
 
 ## [Unreleased]
 
+---
+
+## [1.4.2] - 2026-12-15
+
 ### 新增
 
 - **强制登录门禁与限次访问码（Schema v5）**：支持管理员通过后台及 CLI 开启“必须登录访问”（`requireLoginToAccess`）并签发限次访问码（`allowAccessCode`，原子递增使用计数）；访客凭访问码进入独立 `guest_acs_*` 沙箱，支持 `X-Access-Pass` 与 `HttpOnly` Cookie 跨端协同，过期、退出、撤销或删除时自动清理孤儿数据；CLI 新增 `--disable-login-gate`、`--set-access-policy`、`--create-access-code`、`--list-access-codes`、`--revoke-access-code`。
@@ -15,6 +19,7 @@
 
 - **起卦分类与小白验卦体验优化**：梳理 18 类问事分类与移动端搜索框尺寸；移除验卦表单重复的准确度星级与应期标签，补充小白向 3 步验卦说明。
 - **门禁缓存与鉴权限流精调**：Service Worker 升级至 `v24`，从 `install` 预缓存中移除 `/data/*.json` 并新增 `CLEAR_PROTECTED_CACHE` 清理策略；基础资料/头像更新（`PUT /api/auth/profile`）改走 `apiLimiter`（300 次/分钟），仅修改密码时计入 `authLimiter`（30 次/分钟）；修复跨端 `X-Access-Pass` 持久化与桌面端门禁同步登录。
+- **多端版本一致性与发布说明完善**：同步多端打包版本号至 `1.4.2`（`10402`），将版本一致性契约测试升级为以 `package.json` 为真源动态校验，并在发行工作流中补充构建时间说明。
 
 ### 重构
 
