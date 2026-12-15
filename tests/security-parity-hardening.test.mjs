@@ -572,7 +572,7 @@ test('离线对齐-6：离线引擎三派策略对齐、12位 chartId 与畸形�
   assert.deepEqual(removed, ['yijing_client_server_v1']);
 });
 
-test('发行与桌面端契约-7：版本号 1.3.1 统一、Android 安全基线、Workflow SHA 锁定与 CSS/SW 契约', () => {
+test('发行与桌面端契约-7：版本号 1.3.2 统一、Android 安全基线、Workflow SHA 锁定与 CSS/SW 契约', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   const tauriConf = JSON.parse(readFileSync(join(ROOT, 'packaging/tauri/src-tauri/tauri.conf.json'), 'utf8'));
   const tauriPkg = JSON.parse(readFileSync(join(ROOT, 'packaging/tauri/package.json'), 'utf8'));
@@ -584,13 +584,13 @@ test('发行与桌面端契约-7：版本号 1.3.1 统一、Android 安全基线
   const releaseYml = readFileSync(join(ROOT, '.github/workflows/release.yml'), 'utf8');
   const styles = readFileSync(join(ROOT, 'web/styles.css'), 'utf8');
 
-  assert.equal(pkg.version, '1.3.1');
-  assert.equal(tauriConf.version, '1.3.1');
-  assert.equal(tauriPkg.version, '1.3.1');
-  assert.match(cargoToml, /version = "1\.3\.1"/);
-  assert.match(cargoLock, /name = "yijing-divination-desktop"\r?\nversion = "1\.3\.1"/);
-  assert.match(gradle, /\.orElse\("1\.3\.1"\)/);
-  assert.match(gradle, /\.orElse\(10301\)/);
+  assert.equal(pkg.version, '1.3.2');
+  assert.equal(tauriConf.version, '1.3.2');
+  assert.equal(tauriPkg.version, '1.3.2');
+  assert.match(cargoToml, /version = "1\.3\.2"/);
+  assert.match(cargoLock, /name = "yijing-divination-desktop"\r?\nversion = "1\.3\.2"/);
+  assert.match(gradle, /\.orElse\("1\.3\.2"\)/);
+  assert.match(gradle, /\.orElse\(10302\)/);
   assert.match(manifest, /android:allowBackup="false"/);
   assert.match(mainKt, /fun saveFile\(/);
   assert.match(mainKt, /onShowFileChooser/);
