@@ -525,7 +525,7 @@ jobs:
           notes="$(cat <<'RELEASE_NOTES' | sed 's/^            //'
             ## 易道卷宗（Yijing Divination）${{ needs.verify.outputs.tag }}
 
-            构建提交：`${{ needs.verify.outputs.commit }}`。发行类型：${{ needs.verify.outputs.cloud_url && '已配置云同步' || '纯离线，无账号同步' }}。
+            构建提交：`${{ needs.verify.outputs.commit }}`。 构建时间：`${{ needs.verify.outputs.build_time }}`。
 
             ### 跨平台原生安装包一览
 
