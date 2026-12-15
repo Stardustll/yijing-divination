@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { versionCode } from '../packaging/scripts/release-policy.mjs';
 import { buildDirectReadingMessages } from '../src/ai/interpreter.mjs';
 import { callAiCompletion, streamAiCompletion, validateAiUpstreamUrl } from '../src/ai/provider.mjs';
 import { buildCalendarInfo } from '../src/core/calendar.mjs';
@@ -573,10 +574,11 @@ test('离线对齐-6：离线引擎三派策略对齐、12位 chartId 与畸形�
   assert.deepEqual(removed, ['yijing_client_server_v1']);
 });
 
-test('发行与桌面端契约-7：版本号 1.3.2 统一、Android 安全基线、Workflow SHA 锁定与 CSS/SW 契约', () => {
+test('发行与桌面端契约-7：多端版本号统一、Android 安全基线、Workflow SHA 锁定与 CSS/SW 契约', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   const tauriConf = JSON.parse(readFileSync(join(ROOT, 'packaging/tauri/src-tauri/tauri.conf.json'), 'utf8'));
   const tauriPkg = JSON.parse(readFileSync(join(ROOT, 'packaging/tauri/package.json'), 'utf8'));
+  const tauriLock = JSON.parse(readFileSync(join(ROOT, 'packaging/tauri/package-lock.json'), 'utf8'));
   const cargoToml = readFileSync(join(ROOT, 'packaging/tauri/src-tauri/Cargo.toml'), 'utf8');
   const cargoLock = readFileSync(join(ROOT, 'packaging/tauri/src-tauri/Cargo.lock'), 'utf8');
   const gradle = readFileSync(join(ROOT, 'packaging/android/app/build.gradle.kts'), 'utf8');
@@ -585,13 +587,18 @@ test('发行与桌面端契约-7：版本号 1.3.2 统一、Android 安全基线
   const releaseYml = readFileSync(join(ROOT, '.github/workflows/release.yml'), 'utf8');
   const styles = readFileSync(join(ROOT, 'web/styles.css'), 'utf8');
 
-  assert.equal(pkg.version, '1.3.2');
-  assert.equal(tauriConf.version, '1.3.2');
-  assert.equal(tauriPkg.version, '1.3.2');
-  assert.match(cargoToml, /version = "1\.3\.2"/);
-  assert.match(cargoLock, /name = "yijing-divination-desktop"\r?\nversion = "1\.3\.2"/);
-  assert.match(gradle, /\.orElse\("1\.3\.2"\)/);
-  assert.match(gradle, /\.orElse\(10302\)/);
+  const expectedVersion = pkg.version;
+  const expectedVersionCode = versionCode(expectedVersion);
+  const escapedVersion = expectedVersion.replace(/\./g, '\\.');
+
+  assert.equal(tauriConf.version, expectedVersion);
+  assert.equal(tauriPkg.version, expectedVersion);
+  assert.equal(tauriLock.version, expectedVersion);
+  assert.equal(tauriLock.packages[''].version, expectedVersion);
+  assert.match(cargoToml, new RegExp(`version = "${escapedVersion}"`));
+  assert.match(cargoLock, new RegExp(`name = "yijing-divination-desktop"\\r?\\nversion = "${escapedVersion}"`));
+  assert.match(gradle, new RegExp(`\\.orElse\\("${escapedVersion}"\\)`));
+  assert.match(gradle, new RegExp(`\\.orElse\\(${expectedVersionCode}\\)`));
   assert.match(manifest, /android:allowBackup="false"/);
   assert.match(mainKt, /fun saveFile\(/);
   assert.match(mainKt, /onShowFileChooser/);

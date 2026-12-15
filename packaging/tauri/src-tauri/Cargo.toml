@@ -1,6 +1,6 @@
 [package]
 name = "yijing-divination-desktop"
-version = "1.3.2"
+version = "1.4.1"
 description = "易道卷宗 · 正统易学排盘与典籍研习桌面端"
 authors = ["Yijing Divination"]
 edition = "2021"

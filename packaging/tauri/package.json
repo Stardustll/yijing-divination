@@ -1,6 +1,6 @@
 {
   "name": "yijing-divination-tauri",
-  "version": "1.3.2",
+  "version": "1.4.1",
   "private": true,
   "type": "module",
   "description": "易道卷宗 Tauri 2 原生跨平台桌面壳工程",
