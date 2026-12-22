@@ -59,6 +59,22 @@ const ANN_STATUS_META = {
 };
 
 /**
+ * 下载已序列化的 JSON 文本。
+ * @param {string} content - JSON 文本内容。
+ * @param {() => string} getFilename - 下载文件名生成函数。
+ * @returns {void}
+ */
+function downloadJsonFile(content, getFilename) {
+  const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = getFilename();
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+/**
  * 将 ISO 时间戳转换为 `<input type="datetime-local">` 所需的本地时间字符串。
  * @param {string|null|undefined} iso - ISO-8601 时间字符串。
  * @returns {string} `YYYY-MM-DDTHH:mm` 格式字符串或空串。
@@ -889,13 +905,7 @@ export function createAdminController(ctx) {
         throw new Error(errData.error || `HTTP ${res.status}`);
       }
       const jsonText = await res.text();
-      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `易道卷宗-用户数据-${username || userId}-${new Date().toISOString().slice(0, 10)}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
+      downloadJsonFile(jsonText, () => `易道卷宗-用户数据-${username || userId}-${new Date().toISOString().slice(0, 10)}.json`);
       showToast(`已导出用户「${username || userId}」的脱敏数据 JSON`);
       loadAdminAuditLogs();
     } catch (err) {
@@ -919,13 +929,7 @@ export function createAdminController(ctx) {
         chartIds: chartIds.length ? chartIds : undefined,
         userIds
       });
-      const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `易道卷宗-所选卦录数据-${new Date().toISOString().slice(0, 10)}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
+      downloadJsonFile(JSON.stringify(res, null, 2), () => `易道卷宗-所选卦录数据-${new Date().toISOString().slice(0, 10)}.json`);
       showToast(`已导出 ${res.total ?? chartIds.length} 条所选卦录数据 JSON`);
       loadAdminAuditLogs();
     } catch (err) {
@@ -1090,13 +1094,7 @@ export function createAdminController(ctx) {
     try {
       const res = await apiJson(`/api/admin/audit-logs?${params.toString()}`);
       const payload = { exportedAt: new Date().toISOString(), filter: f, total: res.total ?? 0, items: res.items || [] };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `易道卷宗-安全审计日志-${new Date().toISOString().slice(0, 10)}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
+      downloadJsonFile(JSON.stringify(payload, null, 2), () => `易道卷宗-安全审计日志-${new Date().toISOString().slice(0, 10)}.json`);
       showToast(`已导出 ${payload.items.length} 条审计日志 JSON`);
     } catch (err) {
       showToast(`导出审计日志失败：${err.message}`);
@@ -1215,13 +1213,7 @@ export function createAdminController(ctx) {
         throw new Error(errData.error || `备份导出失败（HTTP ${res.status}）`);
       }
       const jsonText = await res.text();
-      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `易道卷宗-全站脱敏备份-${new Date().toISOString().slice(0, 10)}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
+      downloadJsonFile(jsonText, () => `易道卷宗-全站脱敏备份-${new Date().toISOString().slice(0, 10)}.json`);
       showToast('已导出全站脱敏备份 JSON（不含密码哈希与会话令牌）');
       loadAdminAuditLogs();
     } catch (err) {

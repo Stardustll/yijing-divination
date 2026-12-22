@@ -300,7 +300,6 @@ export function createSyncRepo({
         versionToId.set(Number(r.version), Number(r.id));
       }
     };
-    refreshVersionMap();
 
     for (const s of Array.isArray(incoming.strategies) ? incoming.strategies : []) {
       const version = Number(s?.version);

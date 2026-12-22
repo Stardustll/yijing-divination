@@ -849,12 +849,9 @@ export function buildTimingCalendarAnchors(calendarInfo, { days = 12, months = 1
 
   const offsetMinutes = Number.isFinite(calendarInfo.utcOffsetMinutes) ? calendarInfo.utcOffsetMinutes : 480;
   const baseYear = calendarInfo.civilTime?.year ?? eff.year;
-  const termSets = new Map();
   const monthBounds = [];
   for (const y of [baseYear - 1, baseYear, baseYear + 1, baseYear + 2]) {
-    const list = getSolarTermsOfYear(y);
-    termSets.set(y, list);
-    for (const t of list) {
+    for (const t of getSolarTermsOfYear(y)) {
       if (t.isMonthBoundary) monthBounds.push(t);
     }
   }
@@ -872,7 +869,7 @@ export function buildTimingCalendarAnchors(calendarInfo, { days = 12, months = 1
     const nextJie = monthBounds[currIdx + m + 1];
     const startParts = formatOffsetDate(jie.utcMs, offsetMinutes);
     const endParts = nextJie ? formatOffsetDate(nextJie.utcMs - MS_PER_DAY, offsetMinutes) : null;
-    const yearTerms = termSets.get(startParts.year) || getSolarTermsOfYear(startParts.year);
+    const yearTerms = getSolarTermsOfYear(startParts.year);
     const lichun = yearTerms.find((t) => t.name === '立春');
     const gzYear = lichun && jie.utcMs < lichun.utcMs ? startParts.year - 1 : startParts.year;
     const yearStemIdx = ((gzYear - 4) % 10 + 10) % 10;
