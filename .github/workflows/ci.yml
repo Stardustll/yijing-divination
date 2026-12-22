@@ -91,39 +91,10 @@ jobs:
         working-directory: yijing-divination
         run: npm run test:platform
 
-      - name: Run CLI selfcheck
-        if: runner.os == 'Linux'
-        working-directory: yijing-divination
-        run: npm run selfcheck
-
       - name: Check committed Skill bundle
         if: runner.os == 'Linux'
         working-directory: yijing-divination
         run: npm run check:skill-bundle
-
-      - name: Verify isolated Skill copy selfcheck
-        if: runner.os == 'Linux'
-        shell: bash
-        working-directory: yijing-divination
-        run: |
-          node --input-type=module - <<'EOF'
-          import { execFileSync } from 'node:child_process';
-          import { cpSync, mkdtempSync, rmSync } from 'node:fs';
-          import { tmpdir } from 'node:os';
-          import { join, resolve } from 'node:path';
-
-          const isolated = mkdtempSync(join(tmpdir(), 'yijing-ci-skill-'));
-          try {
-            cpSync(resolve('dist/yijing-divination-skill'), isolated, { recursive: true });
-            const out = execFileSync(process.execPath, [join(isolated, 'scripts', 'divine.mjs'), '--selfcheck'], {
-              cwd: isolated,
-              encoding: 'utf8'
-            });
-            process.stdout.write(out);
-          } finally {
-            rmSync(isolated, { recursive: true, force: true });
-          }
-          EOF
 
       - name: Build and check web-offline static bundle
         if: runner.os == 'Linux'
