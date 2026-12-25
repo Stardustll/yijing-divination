@@ -1,15 +1,26 @@
 {
   "name": "yijing-divination",
   "version": "1.4.3",
+  "private": true,
   "description": "易学排盘与解卦引擎（京房纳甲六爻、梅花易数、周易古筮与天文历法）",
   "type": "module",
+  "packageManager": "pnpm@11.24.0",
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=24.0.0",
+    "pnpm": ">=11.0.0"
   },
   "scripts": {
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test:v2": "turbo run test",
+    "lint": "turbo run lint",
     "start": "node src/server.mjs",
     "cli": "node src/cli.mjs",
     "test": "node --test --test-timeout=120000 tests/*.test.mjs",
+    "v1:start": "node src/server.mjs",
+    "v1:cli": "node src/cli.mjs",
+    "v1:test": "node --test --test-timeout=120000 tests/*.test.mjs",
+    "v1:selfcheck": "node src/cli.mjs --selfcheck",
     "test:platform": "node --test --test-timeout=120000 tests/desktop-tauri.test.mjs tests/http-api.test.mjs tests/desktop-sync-owner.test.mjs tests/client-server-settings.test.mjs tests/meihua-zhouyi-cli.test.mjs tests/release-policy.test.mjs",
     "selfcheck": "node src/cli.mjs --selfcheck",
     "bundle-skill": "node skill/scripts/bundle-skill.mjs",
@@ -25,5 +36,10 @@
     "build:release": "node packaging/scripts/build-release.mjs",
     "detect-harnesses": "node src/cli.mjs --detect-harnesses",
     "install-skill": "node src/cli.mjs --install-skill detected"
+  },
+  "devDependencies": {
+    "turbo": "^2.5.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.0"
   }
 }

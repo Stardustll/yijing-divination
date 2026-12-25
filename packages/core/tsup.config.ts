@@ -1,0 +1,23 @@
+import { defineConfig } from 'tsup';
+
+export default defineConfig({
+  entry: [
+    'src/index.ts',
+    'src/calendar.ts',
+    'src/casting.ts',
+    'src/liuyao.ts',
+    'src/meihua.ts',
+    'src/zhouyi.ts',
+    'src/divine.ts',
+    'src/strategy.ts',
+    'src/types.ts'
+  ],
+  format: ['esm'],
+  dts: true,
+  clean: true,
+  splitting: true,
+  sourcemap: true,
+  target: 'es2024',
+  platform: 'neutral',
+  treeshake: true
+});

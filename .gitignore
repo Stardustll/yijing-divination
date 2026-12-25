@@ -48,3 +48,10 @@ Thumbs.db
 *.log
 node_modules/
 CLAUDE.md
+
+# v2 Monorepo 构建与测试缓存产物
+.turbo/
+packages/*/dist/
+apps/*/dist/
+*.tsbuildinfo
+coverage/
