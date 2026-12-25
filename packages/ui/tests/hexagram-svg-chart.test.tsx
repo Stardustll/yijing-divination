@@ -1,0 +1,331 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { HexagramSvgChart } from '../src/components/divination/HexagramSvgChart';
+import type { LineAnnotation, SanheGroup } from '../src/components/divination/types';
+
+const SAMPLE_LIUYAO_LINES: LineAnnotation[] = [
+  {
+    position: 1,
+    label: '初九',
+    bit: '1',
+    value: 9,
+    isMoving: true,
+    liushen: '青龙',
+    liuqin: '子孙',
+    ganzhi: '甲子',
+    branch: '子',
+    element: '水',
+    monthStrength: '旺',
+    changed: { bit: '0', liuqin: '父母', ganzhi: '丁巳', branch: '巳', element: '火' },
+    badges: [{ code: 'huitouke', label: '回头克', tone: 'danger' }]
+  },
+  {
+    position: 2,
+    label: '六二',
+    bit: '0',
+    value: 8,
+    isMoving: false,
+    liushen: '朱雀',
+    liuqin: '父母',
+    ganzhi: '甲寅',
+    branch: '寅',
+    element: '木',
+    monthStrength: '相',
+    isXunkong: true,
+    fushen: {
+      liuqin: '妻财',
+      ganzhi: '甲午',
+      branch: '午',
+      element: '火',
+      relationToFei: '飞生伏(长生)',
+      usable: true
+    }
+  },
+  {
+    position: 3,
+    label: '九三',
+    bit: '1',
+    value: 9,
+    isMoving: true,
+    liushen: '勾陈',
+    liuqin: '兄弟',
+    ganzhi: '甲辰',
+    branch: '辰',
+    element: '土',
+    monthStrength: '休',
+    isShi: true,
+    isYuepo: true,
+    changed: { bit: '0', liuqin: '官鬼', ganzhi: '戊申', branch: '申', element: '金' }
+  },
+  {
+    position: 4,
+    label: '六四',
+    bit: '0',
+    value: 8,
+    isMoving: false,
+    liushen: '螣蛇',
+    liuqin: '官鬼',
+    ganzhi: '壬午',
+    branch: '午',
+    element: '火',
+    monthStrength: '囚',
+    isAndong: true
+  },
+  {
+    position: 5,
+    label: '九五',
+    bit: '1',
+    value: 9,
+    isMoving: true,
+    liushen: '白虎',
+    liuqin: '父母',
+    ganzhi: '壬申',
+    branch: '申',
+    element: '金',
+    monthStrength: '旺',
+    changed: { bit: '0', liuqin: '妻财', ganzhi: '癸亥', branch: '亥', element: '水' }
+  },
+  {
+    position: 6,
+    label: '上六',
+    bit: '0',
+    value: 8,
+    isMoving: false,
+    liushen: '玄武',
+    liuqin: '妻财',
+    ganzhi: '壬戌',
+    branch: '戌',
+    element: '土',
+    monthStrength: '死',
+    isYing: true,
+    isRipo: true
+  }
+];
+
+const SAMPLE_SANHE: SanheGroup[] = [
+  {
+    type: '三动成局',
+    complete: true,
+    branches: ['申', '子', '辰'],
+    element: '水',
+    liuqin: '子孙',
+    positions: [1, 3, 5]
+  }
+];
+
+describe('HexagramSvgChart', () => {
+  it('renders liuyao chart with ben/hu/bian, school badges, and interactive shi-ying/moving/fushen/sanhe linkage', async () => {
+    const user = userEvent.setup();
+    const onLineSelect = vi.fn();
+    const onTextRefSelect = vi.fn();
+
+    const { container } = render(
+      <HexagramSvgChart
+        school="liuyao"
+        ben={{
+          fullName: '水火既济',
+          unicode: '䷾',
+          binary: '101010',
+          palace: '坎',
+          palaceElement: '水',
+          palaceRank: '三世'
+        }}
+        bian={{
+          fullName: '地泽临',
+          unicode: '䷒',
+          binary: '000000'
+        }}
+        hu={{
+          fullName: '火水未济',
+          unicode: '䷿',
+          binary: '010101'
+        }}
+        lines={SAMPLE_LIUYAO_LINES}
+        sanhe={SAMPLE_SANHE}
+        onLineSelect={onLineSelect}
+        onTextRefSelect={onTextRefSelect}
+      />
+    );
+
+    // 视觉自上而下排布：第 6 爻在最顶，第 1 爻在最底
+    const renderedRows = Array.from(container.querySelectorAll<HTMLElement>('[data-line-row]')).map(
+      (el) => el.dataset.lineRow
+    );
+    expect(renderedRows).toEqual(['6', '5', '4', '3', '2', '1']);
+    expect(screen.getByTestId('hexagram-hu-panel')).toHaveTextContent('火水未济');
+
+    // 六爻专属标签齐全：六神、伏神、旬空、月破、暗动、日破、三合局
+    expect(screen.getByText('青龙')).toBeInTheDocument();
+    expect(screen.getByText('旬空')).toBeInTheDocument();
+    expect(screen.getByText('月破')).toBeInTheDocument();
+    expect(screen.getByText('暗动')).toBeInTheDocument();
+    expect(screen.getByText('日破')).toBeInTheDocument();
+    expect(screen.getByText(/伏妻财午火/)).toBeInTheDocument();
+
+    // 悬浮第 3 爻（世爻 + 动爻 + 三合局成员）触发：世应联动(6)、三合联动(1,5)、动变高亮(3)
+    const row3 = container.querySelector<HTMLElement>('[data-line-row="3"]')!;
+    await user.hover(row3);
+    expect(row3.dataset.highlightRole).toBe('active');
+    expect(container.querySelector<HTMLElement>('[data-line-row="6"]')?.dataset.highlightRole).toBe(
+      'shi-ying-pair'
+    );
+    expect(container.querySelector<HTMLElement>('[data-line-row="1"]')?.dataset.highlightRole).toBe(
+      'sanhe-member'
+    );
+    expect(container.querySelector<HTMLElement>('[data-line-row="5"]')?.dataset.highlightRole).toBe(
+      'sanhe-member'
+    );
+    expect(
+      container.querySelector<HTMLElement>('[data-changed-line="3"]')?.dataset.changedHighlighted
+    ).toBe('true');
+    expect(
+      container.querySelector<HTMLElement>('[data-sanhe-index="0"]')?.dataset.sanheHighlighted
+    ).toBe('true');
+
+    // 悬浮第 2 爻（含伏神）触发伏神高亮
+    const row2 = container.querySelector<HTMLElement>('[data-line-row="2"]')!;
+    await user.hover(row2);
+    expect(
+      container.querySelector<HTMLElement>('[data-fushen-for="2"]')?.dataset.fushenHighlighted
+    ).toBe('true');
+
+    // 点击行、点击伏神、点击规则徽章分别触发 onLineSelect / onTextRefSelect
+    await user.click(row3);
+    expect(onLineSelect).toHaveBeenCalledWith(3);
+
+    await user.click(container.querySelector<HTMLElement>('[data-fushen-for="2"]')!);
+    expect(onTextRefSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'fushen', position: 2 })
+    );
+
+    await user.click(screen.getByRole('button', { name: '月破' }));
+    expect(onTextRefSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'rule', id: 'yuepo', label: '月破', position: 3 })
+    );
+
+    // 悬浮三合局徽章直接高亮全部成员爻 [1, 3, 5] 而不误触世应联动
+    await user.unhover(row2);
+    const sanheChip = container.querySelector<HTMLElement>('[data-sanhe-index="0"]')!;
+    await user.hover(sanheChip);
+    expect(container.querySelector<HTMLElement>('[data-line-row="1"]')?.dataset.highlightRole).toBe(
+      'sanhe-member'
+    );
+    expect(container.querySelector<HTMLElement>('[data-line-row="3"]')?.dataset.highlightRole).toBe(
+      'sanhe-member'
+    );
+    expect(container.querySelector<HTMLElement>('[data-line-row="5"]')?.dataset.highlightRole).toBe(
+      'sanhe-member'
+    );
+    expect(container.querySelector<HTMLElement>('[data-line-row="6"]')?.dataset.highlightRole).toBe(
+      'none'
+    );
+  });
+
+  it('strictly isolates meihua from liuyao tags and highlights ti-yong trigram group on hover', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <HexagramSvgChart
+        school="meihua"
+        ben={{ fullName: '乾为天', unicode: '䷀', binary: '111111' }}
+        bian={{ fullName: '天风姤', unicode: '䷫', binary: '011111' }}
+        hu={{ fullName: '乾为天', unicode: '䷀', binary: '111111' }}
+        lines={SAMPLE_LIUYAO_LINES}
+        sanhe={SAMPLE_SANHE}
+        meihua={{
+          tiPosition: 'upper',
+          movingLine: 1,
+          huFromChanged: true,
+          tiTrigram: { name: '乾', symbol: '☰', element: '金', strength: '旺' },
+          benYongTrigram: { name: '乾', symbol: '☰', element: '金' },
+          bianYongTrigram: { name: '巽', symbol: '☴', element: '木' },
+          stages: {
+            start: { relation: '体用比和', level: '次吉', tone: 'good' },
+            outcome: { relation: '体克用', level: '小吉', tone: 'neutral' }
+          }
+        }}
+      />
+    );
+
+    // 梅花专属标识存在
+    expect(screen.getByText('上体下用')).toBeInTheDocument();
+    expect(screen.getByText('乾坤无互·互其变卦')).toBeInTheDocument();
+    expect(screen.getByText(/本用：体用比和/)).toBeInTheDocument();
+
+    // 严格派别隔离：即使传入了六爻字段，梅花盘面绝不出现六亲/六神/世应/旬空/月破/暗动/日破/伏神/三合局
+    for (const forbidden of ['青龙', '子孙', '旬空', '月破', '暗动', '日破', '伏妻财', '三合局']) {
+      expect(screen.queryByText(new RegExp(forbidden))).not.toBeInTheDocument();
+    }
+    expect(container.querySelector('[data-shi-ying]')).toBeNull();
+
+    // 悬浮上卦第 5 爻，高亮同经卦（4, 6）体卦组
+    const row5 = container.querySelector<HTMLElement>('[data-line-row="5"]')!;
+    await user.hover(row5);
+    expect(container.querySelector<HTMLElement>('[data-line-row="4"]')?.dataset.highlightRole).toBe(
+      'ti-yong-group'
+    );
+    expect(container.querySelector<HTMLElement>('[data-line-row="6"]')?.dataset.highlightRole).toBe(
+      'ti-yong-group'
+    );
+  });
+
+  it('renders zhouyi chart with zhengying hover linkage, clickable texts, and zero liuyao leakage', async () => {
+    const user = userEvent.setup();
+    const onTextRefSelect = vi.fn();
+
+    const zhouyiLines: LineAnnotation[] = SAMPLE_LIUYAO_LINES.map((item) => ({
+      ...item,
+      dangwei: item.position % 2 === 1,
+      dezhong: item.position === 2 || item.position === 5,
+      zhengying: true,
+      partnerPosition: (item.position <= 3 ? item.position + 3 : item.position - 3) as LineAnnotation['position'],
+      yaoci: `${item.label}：利涉大川`
+    }));
+
+    const { container } = render(
+      <HexagramSvgChart
+        school="zhouyi"
+        ben={{ fullName: '水火既济', unicode: '䷾', binary: '101010' }}
+        bian={{ fullName: '水天需', unicode: '䷄', binary: '111010' }}
+        lines={zhouyiLines}
+        sanhe={SAMPLE_SANHE}
+        zhouyi={{
+          ruleName: '一爻变（占本卦第2爻爻辞）',
+          focusPositions: [2],
+          primaryTexts: [
+            {
+              id: 'yaoci-primary-2',
+              role: '主占·本卦变爻',
+              label: '水火既济·六二',
+              text: '妇丧其茀，勿逐，七日得。',
+              sourceType: 'yaoci',
+              position: 2,
+              hexagramName: '水火既济'
+            }
+          ]
+        }}
+        onTextRefSelect={onTextRefSelect}
+      />
+    );
+
+    expect(screen.getByText('一爻变（占本卦第2爻爻辞）')).toBeInTheDocument();
+    expect(container.querySelector('[data-shi-ying]')).toBeNull();
+    expect(screen.queryByText('青龙')).not.toBeInTheDocument();
+    expect(screen.queryByText('旬空')).not.toBeInTheDocument();
+
+    const row2 = container.querySelector<HTMLElement>('[data-line-row="2"]')!;
+    await user.hover(row2);
+    expect(container.querySelector<HTMLElement>('[data-line-row="5"]')?.dataset.highlightRole).toBe(
+      'zhengying-pair'
+    );
+
+    await user.click(within(container).getByRole('button', { name: /主占·本卦变爻：水火既济·六二/ }));
+    expect(onTextRefSelect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'yaoci',
+        id: 'yaoci-primary-2',
+        position: 2
+      })
+    );
+  });
+});
