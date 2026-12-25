@@ -1,0 +1,13 @@
+@import "tailwindcss";
+@source "../components";
+@source "../theme";
+@import "./tokens.css";
+
+@layer base {
+  body {
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+    font-family: var(--font-family-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+}
