@@ -24,6 +24,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsup && tailwindcss -i ./src/styles/index.css -o ./dist/styles/styles.css --minify",
     "test": "vitest run",
+    "lint": "tsc --noEmit",
     "test:watch": "vitest"
   },
   "peerDependencies": {

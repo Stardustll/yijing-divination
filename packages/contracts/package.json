@@ -47,6 +47,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
+    "lint": "tsc --noEmit",
     "check": "tsc --noEmit && tsc -p tsconfig.build.json && vitest run"
   },
   "dependencies": {
