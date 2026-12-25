@@ -73,4 +73,29 @@ describe('CommandPalette', () => {
     await user.type(input, '不存在的指令xyz');
     expect(screen.getByText('未找到匹配命令')).toBeInTheDocument();
   });
+
+  it('navigates and executes interleaved grouped commands in visual grouped order', () => {
+    const onA = vi.fn();
+    const onB = vi.fn();
+    const onC = vi.fn();
+    const interleaved: CommandItem[] = [
+      { id: 'a', label: '命令 A', group: '起卦', onSelect: onA },
+      { id: 'b', label: '命令 B', group: '外观', onSelect: onB },
+      { id: 'c', label: '命令 C', group: '起卦', onSelect: onC }
+    ];
+
+    render(<CommandPalette commands={interleaved} defaultOpen={true} />);
+    const input = screen.getByRole('combobox', { name: '搜索命令' });
+    const options = screen.getAllByRole('option');
+    expect(options.map((el) => el.textContent)).toEqual(['命令 A', '命令 C', '命令 B']);
+
+    // Visual index 1 is 命令 C (same group as 命令 A), NOT 命令 B
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(options[1]).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    expect(onC).toHaveBeenCalledTimes(1);
+    expect(onB).not.toHaveBeenCalled();
+    expect(onA).not.toHaveBeenCalled();
+  });
 });

@@ -108,6 +108,8 @@ export function CommandPalette({
     return [...map.entries()];
   }, [filtered]);
 
+  const orderedItems = useMemo(() => grouped.flatMap(([, items]) => items), [grouped]);
+
   const executeItem = useCallback(
     (item: CommandItem | undefined) => {
       if (!item || item.disabled) return;
@@ -120,17 +122,17 @@ export function CommandPalette({
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      if (filtered.length > 0) {
-        setActiveIndex((prev) => (prev + 1) % filtered.length);
+      if (orderedItems.length > 0) {
+        setActiveIndex((prev) => (prev + 1) % orderedItems.length);
       }
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      if (filtered.length > 0) {
-        setActiveIndex((prev) => (prev - 1 + filtered.length) % filtered.length);
+      if (orderedItems.length > 0) {
+        setActiveIndex((prev) => (prev - 1 + orderedItems.length) % orderedItems.length);
       }
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      executeItem(filtered[activeIndex]);
+      executeItem(orderedItems[activeIndex]);
     }
   };
 
