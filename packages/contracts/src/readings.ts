@@ -241,15 +241,39 @@ export const ReadingRecordSchema = z.object({
 export type ReadingRecord = z.infer<typeof ReadingRecordSchema>;
 
 /**
- * Classical Ganzhi override used when reproducing historical divination cases.
+ * Classical Ganzhi override used when reproducing historical divination cases (matching calendar.mjs).
  */
 export const GanzhiOverrideSchema = z.object({
-  year: z.string().trim().length(2).optional(),
-  month: z.string().trim().length(2),
-  day: z.string().trim().length(2),
-  hour: z.string().trim().length(2).optional()
-});
+  yearGanZhi: z.string().trim().length(2).optional(),
+  monthBranch: z.string().trim().length(1).optional(),
+  monthGanZhi: z.string().trim().length(2).optional(),
+  dayGanZhi: z.string().trim().length(2).optional(),
+  hourGanZhi: z.string().trim().length(2).optional()
+}).strict().refine(
+  (v) => Boolean(v.yearGanZhi || v.monthBranch || v.monthGanZhi || v.dayGanZhi || v.hourGanZhi),
+  { message: '干支覆盖至少需提供年、月、日、时其中一项' }
+);
 export type GanzhiOverride = z.infer<typeof GanzhiOverrideSchema>;
+
+/**
+ * Canonical proxy-divination subject roles matching liuyao.mjs.
+ */
+export const SubjectRoleSchema = z.enum([
+  'self',
+  'parent',
+  'spouse_wife',
+  'spouse_husband',
+  'child',
+  'sibling',
+  'other'
+]);
+export type SubjectRole = z.infer<typeof SubjectRoleSchema>;
+
+/**
+ * Illness duration classification for Liuyao health readings matching liuyao.mjs.
+ */
+export const IllnessDurationSchema = z.enum(['acute', 'chronic']);
+export type IllnessDuration = z.infer<typeof IllnessDurationSchema>;
 
 const LIUYAO_ZHOUYI_METHODS = new Set<string>(['coins', 'dayan', 'manual']);
 const MEIHUA_METHODS = new Set<string>(['time', 'numbers', 'text', 'manual']);
@@ -281,8 +305,8 @@ export const CreateReadingRequestSchema = z.object({
   useTrueSolarTime: z.boolean().optional(),
   dayBoundary: DayBoundarySchema.optional(),
   ganzhiOverride: GanzhiOverrideSchema.optional(),
-  subjectRole: z.string().trim().max(32).optional(),
-  illnessDuration: z.enum(['recent', 'chronic']).optional(),
+  subjectRole: SubjectRoleSchema.optional(),
+  illnessDuration: IllnessDurationSchema.optional(),
   externalOmen: z.string().trim().max(500).optional(),
   strategyVersionId: z.number().int().positive().optional(),
   save: z.boolean().default(true)

@@ -34,6 +34,8 @@ import {
   DEFAULT_STRATEGY_CONFIG,
   EncryptedBlobEnvelopeSchema,
   FollowUpRequestSchema,
+  GanzhiOverrideSchema,
+  IllnessDurationSchema,
   InterpretRequestSchema,
   InvitationRecordSchema,
   KdfParamsSchema,
@@ -50,6 +52,7 @@ import {
   StrategyConfigSchema,
   StrategyDeploymentRecordSchema,
   StrategyProfileRecordSchema,
+  SubjectRoleSchema,
   SyncConflictDecisionSchema,
   SyncPreflightResponseSchema,
   SyncPushPullRequestSchema,
@@ -179,6 +182,43 @@ describe('Readings, Verifications & Interpretations contracts', () => {
       seed: 'fixed-seed-2026'
     });
     expect(zhouyiDayan.method).toBe('dayan');
+
+    // Classical case Ganzhi override + Liuyao proxy subjectRole & illnessDuration parity
+    const classicalCase = CreateReadingRequestSchema.parse({
+      mode: 'liuyao',
+      method: 'manual',
+      category: 'health',
+      question: '代占父病',
+      lines: [7, 8, 9, 7, 6, 8],
+      ganzhiOverride: { monthBranch: '申', dayGanZhi: '戊午' },
+      subjectRole: 'parent',
+      illnessDuration: 'acute'
+    });
+    expect(classicalCase.ganzhiOverride).toEqual({ monthBranch: '申', dayGanZhi: '戊午' });
+    expect(classicalCase.subjectRole).toBe('parent');
+    expect(classicalCase.illnessDuration).toBe('acute');
+
+    expect(IllnessDurationSchema.options).toEqual(['acute', 'chronic']);
+    expect(SubjectRoleSchema.options).toEqual([
+      'self',
+      'parent',
+      'spouse_wife',
+      'spouse_husband',
+      'child',
+      'sibling',
+      'other'
+    ]);
+    expect(GanzhiOverrideSchema.safeParse({}).success).toBe(false);
+    expect(GanzhiOverrideSchema.safeParse({ month: '甲申', day: '戊午' }).success).toBe(false);
+    expect(CreateReadingRequestSchema.safeParse({
+      mode: 'liuyao',
+      category: 'health',
+      illnessDuration: 'recent'
+    }).success).toBe(false);
+    expect(CreateReadingRequestSchema.safeParse({
+      mode: 'liuyao',
+      subjectRole: 'stranger'
+    }).success).toBe(false);
   });
 
   it('rejects school/method mismatches and malformed manual lines', () => {
