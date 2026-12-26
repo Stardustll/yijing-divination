@@ -308,7 +308,8 @@ describe('E2EE crypto & AWS SigV4 signing', () => {
       decryptBlobEnvelope(envelope, { passphrase: 'correct-horse-battery', expectedAad: 'wrong-aad' })
     ).rejects.toThrow(/AAD/);
 
-    const tampered = { ...envelope, ciphertext: `A${envelope.ciphertext.slice(1)}` };
+    const flippedFirstChar = envelope.ciphertext[0] === 'A' ? 'B' : 'A';
+    const tampered = { ...envelope, ciphertext: `${flippedFirstChar}${envelope.ciphertext.slice(1)}` };
     await expect(
       decryptBlobEnvelope(tampered, { passphrase: 'correct-horse-battery' })
     ).rejects.toThrow(/SHA-256|解密失败/);
