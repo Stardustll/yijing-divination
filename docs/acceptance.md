@@ -1,3 +1,5 @@
+> [返回首页](../README.md) &nbsp;│&nbsp; [v2 架构指南](v2-architecture.md) &nbsp;│&nbsp; [使用与部署](usage.md) &nbsp;│&nbsp; [发布规则](release-policy.md) &nbsp;│&nbsp; **发布验收** &nbsp;│&nbsp; [变更日志](../CHANGELOG.md)
+
 # 发布验收：容器、桌面安装包、Android 真机
 
 验收针对候选发布包和隔离数据库。记录 tag、commit、安装包 SHA-256、设备或操作系统版本及实测结果。能打包、能安装、能同步是三项不同的结论。

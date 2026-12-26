@@ -1,6 +1,8 @@
-# 易道卷宗（Yijing Divination）v2.0 架构指南
+> [返回首页](../README.md) &nbsp;│&nbsp; **v2 架构指南** &nbsp;│&nbsp; [使用与部署](usage.md) &nbsp;│&nbsp; [发布规则](release-policy.md) &nbsp;│&nbsp; [发布验收](acceptance.md) &nbsp;│&nbsp; [变更日志](../CHANGELOG.md)
 
-本文档描述 v2.0 全平台重构后的双仓库拓扑、pnpm Monorepo 分层架构、多通道同步与端到端加密协议、无感 v1.4.3 迁移、三端宿主设计、视觉主题令牌体系及 5 大管理工作区。
+# 易道卷宗（Yijing Divination）v2.1 架构指南
+
+本文档描述 v2.x 全平台重构后的双仓库拓扑、pnpm Monorepo 分层架构、多通道同步与端到端加密协议、无感 v1.4.3 迁移、三端宿主设计、视觉主题令牌体系及 5 大管理工作区。
 
 ---
 

@@ -1,3 +1,5 @@
+> [返回首页](../README.md) &nbsp;│&nbsp; [v2 架构指南](v2-architecture.md) &nbsp;│&nbsp; [使用与部署](usage.md) &nbsp;│&nbsp; **发布规则** &nbsp;│&nbsp; [发布验收](acceptance.md) &nbsp;│&nbsp; [变更日志](../CHANGELOG.md)
+
 # 发布候选包规则
 
 一次发布对应一个已有的 Git 标签及其指向的提交。Release 工作流只负责构建并创建草稿，不会替你完成最终发布；公开发布前按[发行验收](acceptance.md)核对安装包。草稿的 Release notes 由两部分组成：工作流写入的安装、产物和 SHA-256 说明，以及 `gh release create --generate-notes` 根据该标签生成的提交/PR 摘要。`CHANGELOG.md` 不会被工作流自动读入这段说明，需要维护者在需要时手动补充。

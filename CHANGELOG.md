@@ -8,6 +8,28 @@
 
 ---
 
+## [2.1.0] - 2026-12-26
+
+### 新增与体验升级
+
+- **零依赖无 XSS `MarkdownProse` 排版组件**：AI 流式解卦、历史对话、策略诊断与群组优化报告全面改用语义化 Markdown 排版（支持标题、粗斜体、列表、引用、表格、代码块与安全链接过滤，不再裸露原始 `###` / `**`）。
+- **工作台三档容器宽自适应 & `@container` 卦盘精排**：`WorkbenchLayout` 基于 `ResizeObserver` 按实际宽度自动切换宽屏 3 栏（`>= 1040px`）、中等桌面 2 栏（`680px ~ 1039px`，右侧切换 AI/经传）、窄屏单栏（`< 680px`）；`HexagramSvgChart` 采用单一 DOM 双行/单行自适应排版，新增 `ArrowUp`/`ArrowDown` 键盘切爻与严格流派隔离的色标图例条。
+- **全站 24 处下拉框统一主题化**：全部视图原生 `<select>` 替换为 `@yijing/ui` Radix `<Select>`（`z-[60]` 弹层防遮挡），四套主题明暗观感完全统一。
+- **AI 模型列表拉取全链路**：三端宿主与 `HostApiClient` 统一新增 `fetchAiModels`（在线走 `POST /api/v1/ai/models`，离线走 `@yijing/ai` `fetchProviderModels`），设置页新增「拉取模型列表」按钮、来源徽标及模型下拉选择框。
+- **登录后自动同步（可切换纯手动）**：三端宿主新增持久化 `autoSyncEnabled` 开关；开启时登录即拉取且本地修改 1.5s 防抖静默同步，遇冲突仅亮徽标提示而不静默覆盖，关闭后回归纯手动触发；侧栏与移动端顶栏精准区分状态。
+- **卦录防误点「轻量验卦弹窗」与数据安全**：`handleQuickVerify` 重构为轻量验卦 `Dialog`，待验卡片默认不预选结论（禁用保存防误点），支持选结论自动联动推荐分（可取消留空）、应期默认 `'na'` 不猜 `'exact'`、保留全部既有备注/标签/实际应验简记，并支持已验卡片「修改验卦」与「退回待验」；删除改为 `Dialog` 二次确认，搜索增加 250ms 防抖与 `limit: 30` 分页加载更多。
+- **策略工坊与管理台全面打通**：展开完整三派参数调优（`liuyaoWeights`、`meihuaWeights`、`zhouyiStrategy`、`aiReadingStyle` + 自定义解卦准则）、验卦准确率水平柱状图可视化、双引擎 `focusNote` / `preferAi` / 预览或自动应用开关、提案 Diff + `clampedFields` + 可点击证据卦例跳转与「采纳并应用 / 驳回提案」闭环；管理台支持 `selected_users` 定向用户搜索多选与可展开差异明细。
+- **移动端精简顶栏、Hash 路由与关于页双仓库链接**：新增 `md:hidden` 移动端顶部栏（品牌、同步状态点、检索、主题快切、登录/账号），移除工作台内冗余双底栏；支持 `#cast`、`#workbench/<chartId>`、`#ledger`、`#library/<num>`、`#settings/<tab>`、`#admin` Hash 路由；关于页并列提供主仓库、独立 Skills 仓库与在线文档链接。
+- **视觉细节与原语**：四套主题增加径向氛围微光、面板内高光边与纤细滚动条；新增 `RangeSlider`（带默认值一键复位）与 `Skeleton` 骨架屏，KPI 数值统一使用 `tabular-nums`。
+
+### 修复
+
+- **Web 在线同源自动识别与 Cookie 登出**：默认开启 `autoDetectSameOrigin` 自动连接同源 `/api/v1/system/health`，修复仅 Cookie 会话的登出清理流程并升级 Service Worker 缓存版本。
+- **Docker 多架构构建与 CI 稳定性**：`Dockerfile` / `deploy/Dockerfile` 构建阶段切为 `FROM --platform=$BUILDPLATFORM` 消除 QEMU `linux/arm64` 卡死问题，补齐 `workflow_call` 联动发版与 `vitest` 测试隔离/超时设置。
+- **文档链接与版本号统一**：修正 `GITHUB_DOCS_URL` 指向 `Stardustll/yijing-divination`，统一各端 `package.json`、Tauri `Cargo.toml`/`tauri.conf.json`、`apps/server` 与宿主版本至 `2.1.0`。
+
+---
+
 ## [2.0.0] - 2026-12-26
 
 ### 重大架构重构（Breaking Changes）

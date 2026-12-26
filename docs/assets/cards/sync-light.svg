@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="312" viewBox="0 0 1200 312" role="img" aria-label="跨端数据共通与多通道加密同步架构格">
+  
+  <defs>
+    <pattern id="grid-sync-light" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#CBBBA0" stroke-opacity="0.26" stroke-width="0.7"/>
+    </pattern>
+    <linearGradient id="bg-sync-light" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F6F1E7"/>
+      <stop offset="100%" stop-color="#EFE8DA"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="1198" height="310" rx="2" fill="url(#bg-sync-light)" stroke="#8E7D65" stroke-width="2"/>
+  <rect x="1" y="1" width="1198" height="310" rx="2" fill="url(#grid-sync-light)"/>
+  <rect x="10" y="10" width="1180" height="292" rx="0" fill="none" stroke="#BFAEA0" stroke-width="1"/>
+  <g stroke="#A93226" stroke-opacity="0.72" stroke-width="1.6" fill="none">
+    <path d="M 10 22 L 10 10 L 22 10"/>
+    <path d="M 1178 10 L 1190 10 L 1190 22"/>
+    <path d="M 10 290 L 10 302 L 22 302"/>
+    <path d="M 1178 302 L 1190 302 L 1190 290"/>
+  </g>
+  
+    <rect x="28" y="24" width="6" height="14" fill="#A93226"/>
+    <text x="42" y="35.5" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="11" font-weight="700" letter-spacing="2.2" fill="#8B6424">SYNC TOPOLOGY · 多通道数据共通架构</text>
+    <text x="1172" y="35.5" text-anchor="end" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.5" letter-spacing="1.2" fill="#756C60">SYNC V3 · E2EE · .YIJING V2</text>
+    <line x1="10" y1="50" x2="1190" y2="50" stroke="#BFAEA0" stroke-width="0.9"/>
+    <line x1="10" y1="54" x2="1190" y2="54" stroke="#D8CBB4" stroke-width="0.6"/>
+  <text x="172" y="84" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.5" letter-spacing="1.6" fill="#756C60">CLIENTS · 三端本地库</text>
+  <text x="600" y="84" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.5" letter-spacing="1.6" fill="#756C60">CHANNELS · 同步与加密通道</text>
+  <text x="1028" y="84" text-anchor="middle" font-family="'JetBrains Mono','Cascadia Mono','Consolas','SFMono-Regular',monospace" font-size="10.5" letter-spacing="1.6" fill="#756C60">GUARANTEES · 一致性保障</text>
+
+  
+    <rect x="40" y="100" width="264" height="54" fill="#FFFDF8" stroke="#A93226" stroke-width="1.2"/>
+    <rect x="40" y="100" width="5" height="54" fill="#A93226"/>
+    <rect x="45" y="100" width="259" height="24" fill="#F8EBE9" fill-opacity="0.65"/>
+    <text x="56" y="116" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="13.5" font-weight="700" fill="#1D1C1A">Web / PWA 客户端</text>
+    <text x="56" y="142" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#756C60">IndexedDB 离线优先 · 同源自动连线</text>
+  
+    <rect x="40" y="166" width="264" height="54" fill="#FFFDF8" stroke="#2E5266" stroke-width="1.2"/>
+    <rect x="40" y="166" width="5" height="54" fill="#2E5266"/>
+    <rect x="45" y="166" width="259" height="24" fill="#EAF0F3" fill-opacity="0.65"/>
+    <text x="56" y="182" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="13.5" font-weight="700" fill="#1D1C1A">Tauri 2 桌面端</text>
+    <text x="56" y="208" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#756C60">纯 Rust SQLite WAL · OS Keyring</text>
+  
+    <rect x="40" y="232" width="264" height="54" fill="#FFFDF8" stroke="#2B6B50" stroke-width="1.2"/>
+    <rect x="40" y="232" width="5" height="54" fill="#2B6B50"/>
+    <rect x="45" y="232" width="259" height="24" fill="#EAF2EE" fill-opacity="0.65"/>
+    <text x="56" y="248" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="13.5" font-weight="700" fill="#1D1C1A">Capacitor 7 移动端</text>
+    <text x="56" y="274" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#756C60">原生 SQLite · 系统安全密库</text>
+
+  
+    <rect x="448" y="100" width="304" height="54" fill="#FFFDF8" stroke="#2E5266" stroke-width="1.2"/>
+    <rect x="448" y="100" width="5" height="54" fill="#2E5266"/>
+    <rect x="453" y="100" width="299" height="24" fill="#EAF0F3" fill-opacity="0.65"/>
+    <text x="464" y="116" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="13.5" font-weight="700" fill="#1D1C1A">自建服务器 Sync v3</text>
+    <text x="464" y="142" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#756C60">单调 syncSeq 游标 · 预检与推送合并</text>
+  
+    <rect x="448" y="166" width="304" height="54" fill="#FFFDF8" stroke="#2B6B50" stroke-width="1.2"/>
+    <rect x="448" y="166" width="5" height="54" fill="#2B6B50"/>
+    <rect x="453" y="166" width="299" height="24" fill="#EAF2EE" fill-opacity="0.65"/>
+    <text x="464" y="182" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="13.5" font-weight="700" fill="#1D1C1A">WebDAV / S3 端到端加密</text>
+    <text x="464" y="208" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#756C60">PBKDF2 310k + AES-256-GCM + ETag</text>
+  
+    <rect x="448" y="232" width="304" height="54" fill="#FFFDF8" stroke="#8B6424" stroke-width="1.2"/>
+    <rect x="448" y="232" width="5" height="54" fill="#8B6424"/>
+    <rect x="453" y="232" width="299" height="24" fill="#F5EFE3" fill-opacity="0.65"/>
+    <text x="464" y="248" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="13.5" font-weight="700" fill="#1D1C1A">.yijing v2 便携归档</text>
+    <text x="464" y="274" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#756C60">明文 / 口令加密 · 兼容 v1.4.3 导入</text>
+
+  
+    <rect x="896" y="100" width="264" height="54" fill="#FFFDF8" stroke="#A93226" stroke-width="1.2"/>
+    <rect x="896" y="100" width="5" height="54" fill="#A93226"/>
+    <rect x="901" y="100" width="259" height="24" fill="#F8EBE9" fill-opacity="0.65"/>
+    <text x="912" y="116" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="13.5" font-weight="700" fill="#1D1C1A">自动 / 手动可切换</text>
+    <text x="912" y="142" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#756C60">登录即拉取 · 1.5s 防抖静默同步</text>
+  
+    <rect x="896" y="166" width="264" height="54" fill="#FFFDF8" stroke="#2E5266" stroke-width="1.2"/>
+    <rect x="896" y="166" width="5" height="54" fill="#2E5266"/>
+    <rect x="901" y="166" width="259" height="24" fill="#EAF0F3" fill-opacity="0.65"/>
+    <text x="912" y="182" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="13.5" font-weight="700" fill="#1D1C1A">三态冲突仲裁</text>
+    <text x="912" y="208" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#756C60">保留本地 / 采纳云端 / 双份保留</text>
+  
+    <rect x="896" y="232" width="264" height="54" fill="#FFFDF8" stroke="#8B6424" stroke-width="1.2"/>
+    <rect x="896" y="232" width="5" height="54" fill="#8B6424"/>
+    <rect x="901" y="232" width="259" height="24" fill="#F5EFE3" fill-opacity="0.65"/>
+    <text x="912" y="248" font-family="'Noto Serif SC','Source Han Serif SC','Songti SC','STSong','SimSun',Georgia,serif" font-size="13.5" font-weight="700" fill="#1D1C1A">零 CLI 自动迁移</text>
+    <text x="912" y="274" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',system-ui,-apple-system,sans-serif" font-size="11.5" fill="#756C60">挂载旧库启动自动热备份无损升级</text>
+
+  <g stroke="#8E7D65" stroke-width="1.2" fill="none">
+    <path d="M 304 127 H 442"/><path d="M 436 122 L 444 127 L 436 132"/>
+    <path d="M 304 193 H 442"/><path d="M 436 188 L 444 193 L 436 198"/>
+    <path d="M 304 259 H 442"/><path d="M 436 254 L 444 259 L 436 264"/>
+    <path d="M 752 127 H 890"/><path d="M 884 122 L 892 127 L 884 132"/>
+    <path d="M 752 193 H 890"/><path d="M 884 188 L 892 193 L 884 198"/>
+    <path d="M 752 259 H 890"/><path d="M 884 254 L 892 259 L 884 264"/>
+  </g>
+</svg>

@@ -1,6 +1,8 @@
+> [返回首页](../README.md) &nbsp;│&nbsp; [v2 架构指南](v2-architecture.md) &nbsp;│&nbsp; **使用与部署** &nbsp;│&nbsp; [发布规则](release-policy.md) &nbsp;│&nbsp; [发布验收](acceptance.md) &nbsp;│&nbsp; [变更日志](../CHANGELOG.md)
+
 # 使用与部署
 
-[返回项目首页](../README.md) · [快速开始](#quick-start) · [配置](#env) · [部署](#deployment) · [发行包](#downloads)
+[快速开始](#quick-start) · [配置](#env) · [部署](#deployment) · [发行包](#downloads)
 
 ---
 
