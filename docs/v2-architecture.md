@@ -11,7 +11,7 @@ v2.0 彻底拆分「易学排盘与多端应用平台」与「AI Agent 技能分
 | 仓库 | 定位 | 包含内容 | 明确不包含 |
 | --- | --- | --- | --- |
 | **`yijing-divination`（本仓库）** | 跨平台本地优先易学排盘、AI 解卦、验卦演进与自托管同步平台 | Web SPA/PWA、Node 24 API 服务端、Tauri 2 桌面端、Capacitor 7 移动端、纯 TypeScript 核心引擎与共享 UI | **零 CLI 工具、零 Agent Skill 安装器、零宿主机 Harness 扫描** |
-| **[`yijing-divination-skill`](https://github.com/yijing-divination/yijing-divination-skill)** | 面向 Claude Code / Codex / OpenClaw 等 Agent 的独立技能包仓库 | `SKILL.md`、精简典籍参考与独立 CLI 排盘脚本 | Web UI、数据库、自托管服务、桌面/移动客户端 |
+| **[`yijing-divination-skill`](https://github.com/Stardustll/yijing-divination-skill)** | 面向 Claude Code / Codex / OpenClaw 等 Agent 的独立技能包仓库 | `SKILL.md`、精简典籍参考与独立 CLI 排盘脚本 | Web UI、数据库、自托管服务、桌面/移动客户端 |
 
 ---
 
