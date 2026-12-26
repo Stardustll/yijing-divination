@@ -2,6 +2,7 @@ import {
   buildDirectReadingMessages,
   buildDualEngineProposal,
   buildLocalRuleInterpretation,
+  fetchProviderModels,
   maskApiKey,
   normalizeAiRuntimeConfig,
   PROVIDER_PRESETS,
@@ -281,11 +282,34 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     deviceId: options.deviceId
   });
   const tauriFetch = createTauriFetch(bridge);
-  const appVersion = options.appVersion ?? '2.0.0';
+  const appVersion = options.appVersion ?? '2.1.0';
   const nowIso = () => new Date().toISOString();
 
   let initPromise: Promise<void> | null = null;
   let cachedServerUrl: string | null = options.initialServerUrl ?? null;
+  let authenticated = false;
+  let autoSyncEnabled = true;
+  let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let autoSyncInFlight = false;
+  let runtimeSyncState: HostSyncStatus['state'] | null = null;
+  let runtimeSyncError: string | null = null;
+
+  const clearAutoSyncTimer = () => {
+    if (autoSyncTimer !== null) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+  };
+
+  const scheduleAutoSync = () => {
+    if (!autoSyncEnabled || !cachedServerUrl || !authenticated || autoSyncInFlight) return;
+    clearAutoSyncTimer();
+    autoSyncTimer = setTimeout(() => {
+      autoSyncTimer = null;
+      if (!autoSyncEnabled || !cachedServerUrl || !authenticated || autoSyncInFlight) return;
+      void syncBridge.runServerSync().catch(() => undefined);
+    }, 1500);
+  };
 
   const getMetaValue = async (key: string): Promise<string | null> => {
     const rows = await executor.query<{ value: string }>('SELECT value FROM desktop_meta WHERE key = ?', [key]);
@@ -309,6 +333,10 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         await repo.init();
         for (const ddl of DESKTOP_EXTRA_DDL) {
           await executor.execute(ddl);
+        }
+        const savedAutoSync = await getMetaValue('auto_sync_enabled');
+        if (savedAutoSync === '0' || savedAutoSync === 'false') {
+          autoSyncEnabled = false;
         }
         const savedUrl = await getMetaValue('server_url');
         if (savedUrl) {
@@ -638,6 +666,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         chart: chart as unknown as Record<string, unknown>
       };
       await repo.upsertReading(payload);
+      scheduleAutoSync();
       return {
         chartId: payload.chartId,
         createdAt: payload.createdAt,
@@ -661,6 +690,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     async deleteReading(chartId: string): Promise<void> {
       await ensureInitialized();
       await repo.deleteReading(chartId);
+      scheduleAutoSync();
     },
 
     async upsertVerification(
@@ -682,6 +712,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         updatedAt: ts,
         deletedAt: null
       });
+      scheduleAutoSync();
       return mapVerification(saved);
     },
 
@@ -705,6 +736,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       });
       const existing = await repo.listInterpretations(record.chartId);
       const ordinal = existing.findIndex((i) => i.clientUid === saved.clientUid) + 1;
+      scheduleAutoSync();
       return mapInterpretation(saved, ordinal > 0 ? ordinal : existing.length);
     },
 
@@ -754,6 +786,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         createdAt: ts,
         updatedAt: ts
       });
+      scheduleAutoSync();
       return mapStrategy(created);
     },
 
@@ -772,6 +805,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
           });
         }
       }
+      scheduleAutoSync();
       return mapStrategy({ ...target, isActive: true, updatedAt: ts });
     },
 
@@ -881,6 +915,84 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         [JSON.stringify(draftRun), ts]
       );
       return { ...draftRun, id: Number(ins?.lastInsertRowid ?? 1) };
+    },
+
+    async applyOptimization(
+      runId: number
+    ): Promise<{ run: OptimizationRunRecord; strategy: StrategyProfileRecord }> {
+      await ensureInitialized();
+      if (cachedServerUrl && authenticated) {
+        const res = await apiRequest<{ run: OptimizationRunRecord; appliedStrategy: StrategyProfileRecord }>(
+          `/api/v1/strategies/optimizations/${runId}/apply`,
+          { method: 'POST' }
+        );
+        const s = res.appliedStrategy;
+        await repo.upsertStrategy(
+          {
+            version: s.version,
+            name: s.name,
+            isActive: true,
+            config: s.config,
+            changeSummary: s.changeSummary,
+            rationale: s.rationale,
+            evidenceChartIds: s.evidenceChartIds,
+            createdBy: s.createdBy,
+            createdAt: s.createdAt,
+            updatedAt: s.updatedAt
+          },
+          { markDirty: false }
+        );
+        return { run: res.run, strategy: s };
+      }
+      const rows = await executor.query<{ id: number; payload_json: string }>(
+        'SELECT id, payload_json FROM desktop_optimizations WHERE id = ?',
+        [runId]
+      );
+      if (!rows[0]) throw new Error('未找到指定优化提案');
+      const target = { ...(JSON.parse(rows[0].payload_json) as OptimizationRunRecord), id: runId };
+      if (target.status !== 'proposed') {
+        const active = await storage.getActiveStrategy();
+        return { run: target, strategy: active };
+      }
+      const strategy = await storage.saveStrategy({
+        config: target.proposedConfig,
+        changeSummary: `采纳优化提案 #${target.id}`,
+        rationale: target.rationale || '采纳策略优化建议',
+        evidenceChartIds: target.evidenceChartIds,
+        recordProposal: false
+      });
+      target.status = 'applied';
+      target.appliedStrategyId = strategy.id;
+      target.resolvedAt = nowIso();
+      await executor.execute('UPDATE desktop_optimizations SET payload_json = ? WHERE id = ?', [
+        JSON.stringify(target),
+        runId
+      ]);
+      return { run: target, strategy };
+    },
+
+    async rejectOptimization(runId: number): Promise<OptimizationRunRecord> {
+      await ensureInitialized();
+      if (cachedServerUrl && authenticated) {
+        const res = await apiRequest<{ run: OptimizationRunRecord }>(
+          `/api/v1/strategies/optimizations/${runId}/reject`,
+          { method: 'POST' }
+        );
+        return res.run;
+      }
+      const rows = await executor.query<{ id: number; payload_json: string }>(
+        'SELECT id, payload_json FROM desktop_optimizations WHERE id = ?',
+        [runId]
+      );
+      if (!rows[0]) throw new Error('未找到指定优化提案');
+      const target = { ...(JSON.parse(rows[0].payload_json) as OptimizationRunRecord), id: runId };
+      target.status = 'rejected';
+      target.resolvedAt = nowIso();
+      await executor.execute('UPDATE desktop_optimizations SET payload_json = ? WHERE id = ?', [
+        JSON.stringify(target),
+        runId
+      ]);
+      return target;
     },
 
     async listAiConfigs(): Promise<AiConfigRecord[]> {
@@ -1480,6 +1592,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
           items: []
         }))
       ]);
+      authenticated = Boolean(meRes.user);
       return {
         connected: true,
         serverUrl: cachedServerUrl,
@@ -1549,6 +1662,8 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       }
       await bridge.vaultDelete(VAULT_AUTH_TOKEN_KEY);
       await bridge.vaultDelete(VAULT_ACCESS_PASS_KEY);
+      authenticated = false;
+      clearAutoSyncTimer();
       return apiClient.getAuthState();
     },
     async updateProfile(req) {
@@ -1618,6 +1733,29 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         { transport: createTauriAiTransport(bridge) }
       );
     },
+    async fetchAiModels(config) {
+      await ensureInitialized();
+      if (cachedServerUrl) {
+        return apiRequest('/api/v1/ai/models', { method: 'POST', body: JSON.stringify(config) });
+      }
+      if (config.id) {
+        const all = await repo.listAiConfigs({ includeDeleted: false });
+        const idMap = await loadAiIdMap();
+        const found = all.find((c) => idMap[c.name] === config.id);
+        if (found) {
+          const { runtimeInput, transport } = await buildDirectAiTransportForConfig(found);
+          return fetchProviderModels(runtimeInput, { transport });
+        }
+      }
+      return fetchProviderModels(
+        {
+          provider: config.provider ?? 'local-rule',
+          baseUrl: config.baseUrl ?? '',
+          apiKey: config.apiKey ?? ''
+        },
+        { transport: createTauriAiTransport(bridge) }
+      );
+    },
     admin: adminApi
   };
 
@@ -1629,13 +1767,24 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         state.targetConfig && state.targetConfig.provider !== 'server' ? state.targetConfig : null;
       return {
         mode: cachedServerUrl ? 'server' : cloudTarget?.provider ?? 'offline',
-        state: state.lastSyncedAt ? 'synced' : 'idle',
+        state: runtimeSyncState ?? (state.lastSyncedAt ? 'synced' : 'idle'),
         serverUrl: cachedServerUrl,
         lastSyncedAt: state.lastSyncedAt,
         cursor: state.cursor,
         cloudTarget,
-        errorMessage: null
+        errorMessage: runtimeSyncError,
+        autoSyncEnabled
       };
+    },
+
+    async setAutoSyncEnabled(enabled: boolean): Promise<HostSyncStatus> {
+      await ensureInitialized();
+      autoSyncEnabled = enabled;
+      if (!enabled) {
+        clearAutoSyncTimer();
+      }
+      await setMetaValue('auto_sync_enabled', enabled ? '1' : '0');
+      return syncBridge.getStatus();
     },
 
     async setServerUrl(url: string | null): Promise<HostSyncStatus> {
@@ -1645,6 +1794,10 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       cachedServerUrl = normalized;
       await setMetaValue('server_url', normalized);
       if (changed) {
+        authenticated = false;
+        clearAutoSyncTimer();
+        runtimeSyncState = null;
+        runtimeSyncError = null;
         await bridge.vaultDelete(VAULT_AUTH_TOKEN_KEY);
         await bridge.vaultDelete(VAULT_ACCESS_PASS_KEY);
       }
@@ -1682,6 +1835,10 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     async runServerSync(decisions: SyncConflictResolutionItem[] = []): Promise<SyncPushPullResponse> {
       await ensureInitialized();
       if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
+      clearAutoSyncTimer();
+      autoSyncInFlight = true;
+      runtimeSyncState = 'syncing';
+      runtimeSyncError = null;
       await hydrateAiKeysForSync(true);
       try {
         const engine = new ServerSyncEngine({
@@ -1693,6 +1850,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         });
         const result = await engine.sync({ conflictDecisions: decisions, includeAiKeys: true });
         await absorbPulledAiKeysIntoVault();
+        runtimeSyncState = result.report.conflictCount > 0 ? 'conflict' : 'synced';
         return {
           ok: true,
           protocolVersion: result.protocolVersion,
@@ -1709,7 +1867,12 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
           tombstones: [],
           strategyDeployment: result.strategyDeployment
         };
+      } catch (err) {
+        runtimeSyncState = 'error';
+        runtimeSyncError = err instanceof Error ? err.message : String(err);
+        throw err;
       } finally {
+        autoSyncInFlight = false;
         await scrubSqliteAiKeys();
       }
     },

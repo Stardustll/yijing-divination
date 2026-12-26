@@ -25,6 +25,11 @@ import {
   CardTitle,
   CastingRitual,
   Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Switch,
   Tabs,
   TabsContent,
@@ -73,6 +78,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
   const [illnessDuration, setIllnessDuration] = useState<IllnessDuration>('acute');
 
   // 天文历法配置
+  const [timeMode, setTimeMode] = useState<'now' | 'custom'>('now');
   const [datetimeLocal, setDatetimeLocal] = useState<string>(() => toLocalDatetimeInputValue(new Date()));
   const [useTrueSolarTime, setUseTrueSolarTime] = useState(false);
   const [longitude, setLongitude] = useState('116.40');
@@ -103,7 +109,12 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
     try {
       const activeStrategy = await host.storage.getActiveStrategy();
       const parsedLon = Number(longitude);
-      const dtIso = datetimeLocal ? new Date(datetimeLocal).toISOString() : new Date().toISOString();
+      const dtIso =
+        timeMode === 'now'
+          ? new Date().toISOString()
+          : datetimeLocal
+            ? new Date(datetimeLocal).toISOString()
+            : new Date().toISOString();
 
       const chart = divine({
         mode: school,
@@ -262,6 +273,24 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
               onChange={(e) => setQuestion(e.target.value)}
               placeholder="例：本月申请调岗晋升能否顺利落地？或：与合作方签约新项目前景如何？"
             />
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <span className="text-[11px] text-ink-muted">示例：</span>
+              {[
+                '下个月换新工作发展如何？',
+                '这笔合作投资近期能顺利回款吗？',
+                '近来身体疲劳调理何时见好？',
+                '下半年备考能否顺利上岸？'
+              ].map((sample) => (
+                <button
+                  key={sample}
+                  type="button"
+                  onClick={() => setQuestion(sample)}
+                  className="rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 text-[11px] text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary cursor-pointer"
+                >
+                  {sample}
+                </button>
+              ))}
+            </div>
           </div>
 
           {question.trim().length > 0 && clarity.needsClarification && (
@@ -284,20 +313,23 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
               <label htmlFor="cast-category" className="text-xs font-medium text-ink-secondary">
                 占问门类（18 类）
               </label>
-              <select
-                id="cast-category"
+              <Select
                 value={categoryOverride}
-                onChange={(e) => setCategoryOverride(e.target.value as CategoryId | 'auto')}
-                className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-3 text-sm text-ink-primary focus:border-accent-secondary focus:outline-none"
+                onValueChange={(v) => setCategoryOverride(v as CategoryId | 'auto')}
               >
-                <option value="auto">自动识别（{classification.categoryName}）</option>
-                {META.categories.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.name}
-                  </option>
-                ))}
-                <option value="custom">其他 / 自定义门类</option>
-              </select>
+                <SelectTrigger id="cast-category" aria-label="占问门类（18 类）" className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">自动识别（{classification.categoryName}）</SelectItem>
+                  {META.categories.map((cat) => (
+                    <SelectItem key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="custom">其他 / 自定义门类</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             {school === 'liuyao' && (
@@ -305,18 +337,21 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                 <label htmlFor="cast-subject-role" className="text-xs font-medium text-ink-secondary">
                   自占 / 代占主体
                 </label>
-                <select
-                  id="cast-subject-role"
+                <Select
                   value={subjectRole}
-                  onChange={(e) => setSubjectRole(e.target.value as SubjectRole)}
-                  className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-3 text-sm text-ink-primary focus:border-accent-secondary focus:outline-none"
+                  onValueChange={(v) => setSubjectRole(v as SubjectRole)}
                 >
-                  {SUBJECT_ROLE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger id="cast-subject-role" aria-label="自占 / 代占主体" className="h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {SUBJECT_ROLE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             )}
 
@@ -325,18 +360,21 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                 <label htmlFor="cast-illness-duration" className="text-xs font-medium text-ink-secondary">
                   近病 / 久病辨析
                 </label>
-                <select
-                  id="cast-illness-duration"
+                <Select
                   value={illnessDuration}
-                  onChange={(e) => setIllnessDuration(e.target.value as IllnessDuration)}
-                  className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-3 text-sm text-ink-primary focus:border-accent-secondary focus:outline-none"
+                  onValueChange={(v) => setIllnessDuration(v as IllnessDuration)}
                 >
-                  {ILLNESS_DURATION_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger id="cast-illness-duration" aria-label="近病 / 久病辨析" className="h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ILLNESS_DURATION_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             )}
           </div>
@@ -359,18 +397,21 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                   <label htmlFor="cast-custom-yongshen" className="text-xs font-medium text-ink-secondary">
                     指定主用神
                   </label>
-                  <select
-                    id="cast-custom-yongshen"
+                  <Select
                     value={customPrimaryYongshen}
-                    onChange={(e) => setCustomPrimaryYongshen(e.target.value as CustomYongshen)}
-                    className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-3 text-sm text-ink-primary"
+                    onValueChange={(v) => setCustomPrimaryYongshen(v as CustomYongshen)}
                   >
-                    {META.customYongshenOptions.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger id="cast-custom-yongshen" aria-label="指定主用神" className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {META.customYongshenOptions.map((opt) => (
+                        <SelectItem key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
               )}
             </div>
@@ -378,16 +419,51 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
 
           {/* 历法、真太阳时与子时换日口径 */}
           <div className="grid gap-3 rounded-[var(--radius-control)] border border-border-subtle bg-surface-canvas p-3 md:grid-cols-3">
-            <div className="flex flex-col gap-1">
-              <label htmlFor="cast-datetime" className="text-xs font-medium text-ink-secondary">
-                起卦时刻（公历）
-              </label>
-              <Input
-                id="cast-datetime"
-                type="datetime-local"
-                value={datetimeLocal}
-                onChange={(e) => setDatetimeLocal(e.target.value)}
-              />
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="cast-datetime" className="text-xs font-medium text-ink-secondary">
+                  起卦时刻（公历）
+                </label>
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setTimeMode('now')}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium cursor-pointer ${
+                      timeMode === 'now'
+                        ? 'bg-accent-primary-soft text-accent-primary'
+                        : 'text-ink-muted hover:text-ink-primary'
+                    }`}
+                  >
+                    实时当前
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDatetimeLocal(toLocalDatetimeInputValue(new Date()));
+                      setTimeMode('custom');
+                    }}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium cursor-pointer ${
+                      timeMode === 'custom'
+                        ? 'bg-accent-primary-soft text-accent-primary'
+                        : 'text-ink-muted hover:text-ink-primary'
+                    }`}
+                  >
+                    指定时刻
+                  </button>
+                </div>
+              </div>
+              {timeMode === 'now' ? (
+                <div className="flex h-9 items-center rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel px-3 text-xs text-ink-secondary">
+                  提交时自动取当前系统时刻
+                </div>
+              ) : (
+                <Input
+                  id="cast-datetime"
+                  type="datetime-local"
+                  value={datetimeLocal}
+                  onChange={(e) => setDatetimeLocal(e.target.value)}
+                />
+              )}
             </div>
 
             <div className="flex flex-col gap-1">
@@ -432,6 +508,33 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                 onChange={(e) => setLongitude(e.target.value)}
                 placeholder="东经如 116.40"
               />
+              {useTrueSolarTime && (
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {[
+                    { label: '北京', lon: '116.40' },
+                    { label: '上海', lon: '121.47' },
+                    { label: '广州', lon: '113.26' },
+                    { label: '成都', lon: '104.07' },
+                    { label: '西安', lon: '108.94' },
+                    { label: '乌鲁木齐', lon: '87.62' },
+                    { label: '台北', lon: '121.56' },
+                    { label: '香港', lon: '114.17' }
+                  ].map((city) => (
+                    <button
+                      key={city.label}
+                      type="button"
+                      onClick={() => setLongitude(city.lon)}
+                      className={`rounded border px-1.5 py-0.5 text-[10px] cursor-pointer ${
+                        longitude === city.lon
+                          ? 'border-accent-primary-border bg-accent-primary-soft text-accent-primary'
+                          : 'border-border-subtle bg-surface-panel text-ink-muted hover:text-ink-primary'
+                      }`}
+                    >
+                      {city.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </CardContent>

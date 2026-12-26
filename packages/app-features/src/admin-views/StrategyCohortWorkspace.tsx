@@ -1,5 +1,6 @@
 import type {
   AdminCohortAnalyticsResponse,
+  AdminUserSummary,
   OptimizationRunRecord,
   OptimizationTargetScope
 } from '@yijing/contracts';
@@ -12,6 +13,12 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  MarkdownProse,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   useToast
 } from '@yijing/ui';
 import { Rocket, RotateCcw, Sparkles } from 'lucide-react';
@@ -35,6 +42,9 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
   const [runs, setRuns] = useState<OptimizationRunRecord[]>([]);
   const [targetScope, setTargetScope] = useState<OptimizationTargetScope>('global_default');
   const [focusNote, setFocusNote] = useState('');
+  const [availableUsers, setAvailableUsers] = useState<AdminUserSummary[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     const [co, optRes] = await Promise.all([
@@ -49,9 +59,31 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (targetScope !== 'selected_users') return;
+    let cancelled = false;
+    void adminApi.listUsers({ limit: 100 }).then((res) => {
+      if (!cancelled) setAvailableUsers(res.items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [adminApi, targetScope]);
+
+  const toggleTargetUser = (id: string) => {
+    setSelectedUserIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
   const handleRunCohortOpt = async (apply: boolean) => {
+    if (targetScope === 'selected_users' && selectedUserIds.length === 0) {
+      toast({ title: '定向下发至少需要选择 1 位目标用户', tone: 'warn' });
+      return;
+    }
     const res = await adminApi.runCohortOptimization({
       targetScope,
+      userIds: targetScope === 'selected_users' ? selectedUserIds : undefined,
       apply,
       preferAi: true,
       focusNote: focusNote.trim()
@@ -79,7 +111,7 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
           <Card>
             <CardContent className="p-3.5">
               <div className="text-xs text-ink-muted">样本覆盖用户</div>
-              <div className="mt-1 font-mono text-xl font-bold text-ink-primary">
+              <div className="mt-1 font-mono tabular-nums text-xl font-bold text-ink-primary">
                 {cohort.distinctUserIds.length}
               </div>
             </CardContent>
@@ -87,7 +119,7 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
           <Card>
             <CardContent className="p-3.5">
               <div className="text-xs text-ink-muted">群组已验 / 总卦录</div>
-              <div className="mt-1 font-mono text-xl font-bold text-ink-primary">
+              <div className="mt-1 font-mono tabular-nums text-xl font-bold text-ink-primary">
                 {cohort.verifiedCount} / {cohort.totalReadings}
               </div>
             </CardContent>
@@ -95,7 +127,7 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
           <Card>
             <CardContent className="p-3.5">
               <div className="text-xs text-ink-muted">群组综合准确率</div>
-              <div className="mt-1 font-mono text-xl font-bold text-accent-jade">
+              <div className="mt-1 font-mono tabular-nums text-xl font-bold text-accent-jade">
                 {(cohort.accuracyRate * 100).toFixed(1)}%
               </div>
             </CardContent>
@@ -108,32 +140,79 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
           <CardTitle>发起跨用户群组策略进化提案</CardTitle>
           <CardDescription>汇总脱敏验卦标签分布，生成受古法安全范围保护的定向策略部署方案</CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-wrap items-center gap-2 text-xs">
-          <select
-            aria-label="目标下发范围"
-            value={targetScope}
-            onChange={(e) => setTargetScope(e.target.value as OptimizationTargetScope)}
-            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
-          >
-            <option value="global_default">仅更新全局默认策略（global_default）</option>
-            <option value="all_users">同步推送全站用户（all_users）</option>
-            <option value="selected_users">定向用户组（selected_users）</option>
-          </select>
-          <Input
-            aria-label="群组优化重点说明"
-            value={focusNote}
-            onChange={(e) => setFocusNote(e.target.value)}
-            placeholder="例：重点修正近期六爻旬空偏乐观问题"
-            className="max-w-sm"
-          />
-          <Button size="sm" onClick={() => void handleRunCohortOpt(false)}>
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>生成群组提案</span>
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => void handleRunCohortOpt(true)}>
-            <Rocket className="h-3.5 w-3.5" />
-            <span>优化并立即下发</span>
-          </Button>
+        <CardContent className="flex flex-col gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={targetScope}
+              onValueChange={(v) => setTargetScope(v as OptimizationTargetScope)}
+            >
+              <SelectTrigger aria-label="目标下发范围" className="h-9 w-auto min-w-[240px] text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="global_default">仅更新全局默认策略（global_default）</SelectItem>
+                <SelectItem value="all_users">同步推送全站用户（all_users）</SelectItem>
+                <SelectItem value="selected_users">定向用户组（selected_users）</SelectItem>
+              </SelectContent>
+            </Select>
+            <Input
+              aria-label="群组优化重点说明"
+              value={focusNote}
+              onChange={(e) => setFocusNote(e.target.value)}
+              placeholder="例：重点修正近期六爻旬空偏乐观问题"
+              className="max-w-sm"
+            />
+            <Button size="sm" onClick={() => void handleRunCohortOpt(false)}>
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>生成群组提案</span>
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => void handleRunCohortOpt(true)}>
+              <Rocket className="h-3.5 w-3.5" />
+              <span>优化并立即下发</span>
+            </Button>
+          </div>
+
+          {targetScope === 'selected_users' && (
+            <div className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-ink-primary">
+                  选择定向目标用户（已选 {selectedUserIds.length} 人）
+                </span>
+                <Input
+                  aria-label="筛选目标用户"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="搜索用户名或昵称"
+                  className="h-8 max-w-xs"
+                />
+              </div>
+              <div className="grid max-h-40 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+                {availableUsers
+                  .filter((u) => {
+                    const kw = userSearch.trim().toLowerCase();
+                    return !kw || `${u.username} ${u.displayName}`.toLowerCase().includes(kw);
+                  })
+                  .map((u) => (
+                    <label
+                      key={u.id}
+                      className="flex items-center gap-2 rounded border border-border-subtle bg-surface-panel px-2.5 py-1.5 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedUserIds.includes(u.id)}
+                        onChange={() => toggleTargetUser(u.id)}
+                      />
+                      <span className="truncate text-ink-primary">
+                        {u.displayName || u.username}
+                      </span>
+                      <span className="ml-auto font-mono text-[10px] text-ink-muted">
+                        {u.username}
+                      </span>
+                    </label>
+                  ))}
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -145,50 +224,88 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
           {runs.map((run) => (
             <div
               key={run.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3"
+              className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3"
             >
-              <div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono font-bold text-ink-primary">提案 #{run.id}</span>
-                  <Badge tone={run.status === 'applied' ? 'good' : run.status === 'rolled_back' ? 'warn' : 'info'}>
-                    {run.status}
-                  </Badge>
-                  <Badge tone="neutral">{run.analyzerMode}</Badge>
-                  {run.targetScope && <Badge tone="outline">{run.targetScope}</Badge>}
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono font-bold text-ink-primary">提案 #{run.id}</span>
+                    <Badge tone={run.status === 'applied' ? 'good' : run.status === 'rolled_back' ? 'warn' : 'info'}>
+                      {run.status}
+                    </Badge>
+                    <Badge tone="neutral">{run.analyzerMode}</Badge>
+                    {run.targetScope && <Badge tone="outline">{run.targetScope}</Badge>}
+                  </div>
+                  <div className="mt-2">
+                    <MarkdownProse content={run.diagnosisMarkdown || run.rationale} />
+                  </div>
                 </div>
-                <p className="mt-1 text-ink-secondary">{run.rationale || run.diagnosisMarkdown}</p>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {run.status === 'proposed' && (
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        await adminApi.applyCohortProposal(run.id, {
+                          targetScope: run.targetScope ?? 'global_default',
+                          userIds:
+                            run.targetScope === 'selected_users'
+                              ? run.selectedUserIds
+                              : undefined
+                        });
+                        toast({ title: `提案 #${run.id} 已部署生效`, tone: 'good' });
+                        await load();
+                      }}
+                    >
+                      <Rocket className="h-3.5 w-3.5" />
+                      <span>部署</span>
+                    </Button>
+                  )}
+                  {run.status === 'applied' && (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={async () => {
+                        const res = await adminApi.rollbackCohortProposal(run.id);
+                        toast({ title: `已回滚至策略 v${res.restoredVersion}`, tone: 'warn' });
+                        await load();
+                      }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>回滚</span>
+                    </Button>
+                  )}
+                </div>
               </div>
-              <div className="flex items-center gap-1.5">
-                {run.status === 'proposed' && (
-                  <Button
-                    size="sm"
-                    onClick={async () => {
-                      await adminApi.applyCohortProposal(run.id, {
-                        targetScope: run.targetScope ?? 'global_default'
-                      });
-                      toast({ title: `提案 #${run.id} 已部署生效`, tone: 'good' });
-                      await load();
-                    }}
-                  >
-                    <Rocket className="h-3.5 w-3.5" />
-                    <span>部署</span>
-                  </Button>
-                )}
-                {run.status === 'applied' && (
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={async () => {
-                      const res = await adminApi.rollbackCohortProposal(run.id);
-                      toast({ title: `已回滚至策略 v${res.restoredVersion}`, tone: 'warn' });
-                      await load();
-                    }}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>回滚</span>
-                  </Button>
-                )}
-              </div>
+
+              {(run.diff.length > 0 || run.evidenceChartIds.length > 0) && (
+                <details className="rounded border border-border-subtle bg-surface-panel p-2 text-[11px]">
+                  <summary className="cursor-pointer font-medium text-ink-secondary">
+                    展开参数差异（{run.diff.length} 项）与证据卦例（{run.evidenceChartIds.length} 条）
+                  </summary>
+                  {run.diff.length > 0 && (
+                    <div className="mt-2 flex flex-col gap-1 font-mono">
+                      {run.diff.map((d) => (
+                        <div key={d.path} className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-ink-secondary">{d.path}:</span>
+                          <span className="text-ink-muted line-through">{JSON.stringify(d.before)}</span>
+                          <span>→</span>
+                          <span className="font-semibold text-accent-jade">{JSON.stringify(d.after)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {run.evidenceChartIds.length > 0 && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <span className="text-ink-muted">证据：</span>
+                      {run.evidenceChartIds.map((cid) => (
+                        <Badge key={cid} tone="outline">
+                          {cid}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </details>
+              )}
             </div>
           ))}
         </CardContent>

@@ -18,8 +18,9 @@ describe('LibraryView & SettingsStrategyView', () => {
     const matrix = screen.getByTestId('hexagram-matrix');
     expect(matrix.querySelectorAll('[data-hex-number]').length).toBe(64);
 
-    // 筛选乾宫应为 8 卦
-    await user.selectOptions(screen.getByLabelText('按八宫筛选'), '乾');
+    // 筛选乾宫应为 8 卦（使用主题化 Radix Select）
+    await user.click(screen.getByRole('combobox', { name: '按八宫筛选' }));
+    await user.click(screen.getByRole('option', { name: '乾宫八卦' }));
     expect(matrix.querySelectorAll('[data-hex-number]').length).toBe(8);
 
     // 点击第 1 卦乾为天展开经传原文与静态纳甲

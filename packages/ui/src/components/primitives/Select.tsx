@@ -63,7 +63,7 @@ export function SelectContent({
         ref={ref}
         position={position}
         className={cn(
-          'relative z-50 max-h-72 min-w-[8rem] overflow-hidden rounded-[var(--radius-control)] border border-border-strong bg-surface-panel text-ink-primary shadow-popover',
+          'relative z-[60] max-h-72 min-w-[8rem] overflow-hidden rounded-[var(--radius-control)] border border-border-strong bg-surface-panel text-ink-primary shadow-popover',
           position === 'popper' && 'translate-y-1',
           className
         )}

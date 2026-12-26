@@ -1,4 +1,5 @@
 import {
+  DEFAULT_STRATEGY_CONFIG,
   IMMUTABLE_LAWS,
   computeStrategyDiff,
   getMeta
@@ -11,6 +12,7 @@ import type {
   OptimizationRunRecord,
   ReasoningEffort,
   SessionRecord,
+  StrategyConfig,
   StrategyProfileRecord,
   SyncConflictDecision,
   SyncPreflightResponse,
@@ -31,6 +33,14 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  MarkdownProse,
+  RangeSlider,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Switch,
   Tabs,
   TabsContent,
   TabsList,
@@ -66,6 +76,8 @@ import { triggerBrowserDownload } from '../lib/archive';
 import { AVATAR_PRESETS, resizeAvatarFileToDataUrl, resolveAvatarPreset } from '../lib/avatars';
 import { SCHOOL_LABELS } from '../lib/labels';
 
+type SettingsTabValue = 'strategy' | 'appearance' | 'ai' | 'account' | 'sync' | 'about';
+
 /** SettingsStrategyView 设置与策略进化中心属性。 */
 export interface SettingsStrategyViewProps {
   host: AppHostAdapter;
@@ -73,19 +85,24 @@ export interface SettingsStrategyViewProps {
   onAuthChange: (next: HostAuthState) => void;
   onSyncStatusChange?: (next: HostSyncStatus) => void;
   onOpenAuth?: () => void;
-  defaultTab?: 'strategy' | 'appearance' | 'ai' | 'account' | 'sync' | 'about';
+  onOpenChart?: (chartId: string) => void;
+  defaultTab?: SettingsTabValue;
+  activeTab?: SettingsTabValue;
+  onTabChange?: (tab: SettingsTabValue) => void;
 }
 
 const META = getMeta();
-const GITHUB_DOCS_URL = 'https://github.com/yijing-divination/yijing-divination#readme';
+const GITHUB_REPO_URL = 'https://github.com/Stardustll/yijing-divination';
+const GITHUB_DOCS_URL = 'https://github.com/Stardustll/yijing-divination#readme';
+const GITHUB_SKILLS_URL = 'https://github.com/Stardustll/yijing-divination-skill';
 
 /**
  * 综合设置与个人策略进化视图：
- * - 策略与准确率画像（个人验卦统计、版本列表、字段级 Diff、参数微调、统计优化器与一键回滚）
+ * - 策略与准确率画像（个人验卦统计可视化、三派完整参数调优、双引擎提案 Diff 审阅/采纳/驳回与一键回滚）
  * - 四套主题实时预览切换器（宣纸朱砂 / 暗夜曜墨 / 极简素白 / 极简石墨，纯语义令牌渲染）
  * - AI 服务配置（私有渠道 CRUD + 托管渠道只读选择 + 连通测试）
  * - 账号资料（8 款古典头像预设 + 160x160 Canvas 上传裁切 + 多端会话管理）
- * - 多通道同步中心（自建服务器 Sync v3 + 冲突预览弹窗 / WebDAV & S3 E2EE / `.yijing` 备份导入）
+ * - 多通道同步中心（自建服务器 Sync v3 + 自动/手动同步切换 + 冲突预览弹窗 / WebDAV & S3 E2EE / `.yijing` 备份导入）
  * - 关于页面（运行模式、版本号、典籍书目与静态文档链接 — 严禁任何 CLI 或 Skill 安装器 UI）
  *
  * @param props 宿主适配器、鉴权态与回调
@@ -97,20 +114,33 @@ export function SettingsStrategyView({
   onAuthChange,
   onSyncStatusChange,
   onOpenAuth,
-  defaultTab = 'strategy'
+  onOpenChart,
+  defaultTab = 'strategy',
+  activeTab,
+  onTabChange
 }: SettingsStrategyViewProps) {
   const { toast } = useToast();
   const { theme, setTheme, themes } = useTheme();
+  const [internalTab, setInternalTab] = useState<SettingsTabValue>(defaultTab);
+  const currentTab = activeTab ?? internalTab;
+  const setTab = (next: SettingsTabValue) => {
+    if (activeTab === undefined) setInternalTab(next);
+    onTabChange?.(next);
+  };
 
   // 1. 策略与准确率
   const [analytics, setAnalytics] = useState<VerificationAnalytics | null>(null);
   const [strategies, setStrategies] = useState<StrategyProfileRecord[]>([]);
   const [optimizations, setOptimizations] = useState<OptimizationRunRecord[]>([]);
   const [compareVersionId, setCompareVersionId] = useState<number | null>(null);
-  const [editMonthWeight, setEditMonthWeight] = useState(1.0);
-  const [editDayWeight, setEditDayWeight] = useState(1.0);
-  const [editDirectness, setEditDirectness] = useState<'decisive' | 'balanced' | 'cautious'>('balanced');
+  const [editDraft, setEditDraft] = useState<StrategyConfig>(() =>
+    structuredClone(DEFAULT_STRATEGY_CONFIG)
+  );
   const [editStrategyName, setEditStrategyName] = useState('');
+  const [editGuidelinesText, setEditGuidelinesText] = useState('');
+  const [optFocusNote, setOptFocusNote] = useState('');
+  const [optPreferAi, setOptPreferAi] = useState(false);
+  const [optAutoApply, setOptAutoApply] = useState(false);
 
   // 2. AI 配置
   const [aiConfigs, setAiConfigs] = useState<AiConfigRecord[]>([]);
@@ -122,6 +152,9 @@ export function SettingsStrategyView({
   const [aiApiKey, setAiApiKey] = useState('');
   const [aiReasoning, setAiReasoning] = useState<ReasoningEffort>('auto');
   const [aiContextWindow, setAiContextWindow] = useState('131072');
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchedModelsSource, setFetchedModelsSource] = useState<'remote' | 'preset' | null>(null);
+  const [fetchingModels, setFetchingModels] = useState(false);
 
   // 3. 个人资料
   const [displayName, setDisplayName] = useState(authState.user?.displayName ?? '');
@@ -168,9 +201,10 @@ export function SettingsStrategyView({
 
     const activeStrat = strats.find((s) => s.isActive) ?? strats[0];
     if (activeStrat) {
-      setEditMonthWeight(activeStrat.config.liuyaoWeights.monthWeight);
-      setEditDayWeight(activeStrat.config.liuyaoWeights.dayWeight);
-      setEditDirectness(activeStrat.config.aiReadingStyle.directness);
+      setEditDraft(structuredClone(activeStrat.config));
+      setEditGuidelinesText(
+        activeStrat.config.aiReadingStyle.customGuidelines.map((g) => g.rule).join('\n')
+      );
       setEditStrategyName(`调优策略 v${strats.length + 1}`);
       if (strats.length > 1 && compareVersionId === null) {
         const other = strats.find((s) => s.id !== activeStrat.id);
@@ -211,32 +245,77 @@ export function SettingsStrategyView({
   }, [activeStrategy, compareStrategy]);
 
   const handleSaveStrategy = async () => {
+    const customGuidelines = editGuidelinesText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 12)
+      .map((rule, idx) => ({
+        id: `custom-${idx + 1}`,
+        scope: 'all' as const,
+        rule: rule.slice(0, 240),
+        evidenceChartIds: []
+      }));
     await host.storage.saveStrategy({
       name: editStrategyName.trim() || undefined,
-      patch: {
-        liuyaoWeights: { monthWeight: editMonthWeight, dayWeight: editDayWeight },
-        aiReadingStyle: { directness: editDirectness }
+      config: {
+        ...editDraft,
+        aiReadingStyle: {
+          ...editDraft.aiReadingStyle,
+          customGuidelines
+        }
       },
-      changeSummary: `月建=${editMonthWeight} / 日辰=${editDayWeight} / 风格=${editDirectness}`,
+      changeSummary: `月建=${editDraft.liuyaoWeights.monthWeight.toFixed(2)} / 日辰=${editDraft.liuyaoWeights.dayWeight.toFixed(2)} / 梅花结果=${editDraft.meihuaWeights.outcomeWeight.toFixed(2)} / 风格=${editDraft.aiReadingStyle.directness}`,
       recordProposal: false
     });
     toast({ title: '新策略版本已保存并生效', tone: 'good' });
     await loadAll();
   };
 
-  const handleRunOptimizer = async (apply: boolean) => {
+  const handleResetStrategyDraft = () => {
+    setEditDraft(structuredClone(DEFAULT_STRATEGY_CONFIG));
+    setEditGuidelinesText('');
+    toast({ title: '已重置为正统基线参数（点击「保存为新版本」生效）', tone: 'neutral' });
+  };
+
+  const handleRunOptimizer = async (applyOverride?: boolean) => {
+    const shouldApply = applyOverride ?? optAutoApply;
     const run = await host.storage.runOptimization({
       triggerType: 'manual',
-      apply,
-      preferAi: false,
-      focusNote: '基于本地验卦反馈执行策略参数体检'
+      apply: shouldApply,
+      preferAi: optPreferAi,
+      focusNote: optFocusNote.trim() || '基于本地验卦反馈执行策略参数体检'
     });
     toast({
-      title: apply ? '已生成并应用优化策略' : '策略优化诊断完成',
+      title: shouldApply ? '已生成并应用优化策略' : `已生成优化提案 #${run.id}`,
       description: `分析样本 ${run.sampleCount} 份，检测到 ${run.diff.length} 项建议调整`,
       tone: 'good'
     });
     await loadAll();
+  };
+
+  const handleApplyProposal = async (runId: number) => {
+    const res = await host.storage.applyOptimization(runId);
+    toast({ title: `已采纳提案 #${runId}，生效版本 v${res.strategy.version}`, tone: 'good' });
+    await loadAll();
+  };
+
+  const handleRejectProposal = async (runId: number) => {
+    await host.storage.rejectOptimization(runId);
+    toast({ title: `已驳回提案 #${runId}`, tone: 'neutral' });
+    await loadAll();
+  };
+
+  const handleToggleAutoSync = async (enabled: boolean) => {
+    if (!host.syncBridge.setAutoSyncEnabled) return;
+    const next = await host.syncBridge.setAutoSyncEnabled(enabled);
+    setSyncStatus(next);
+    onSyncStatusChange?.(next);
+    toast({
+      title: enabled ? '已开启登录后自动同步' : '已切换为纯手动同步',
+      description: enabled ? '登录即拉取，本地变更 1.5 秒后自动静默同步' : '仅在点击同步按钮时触发上传拉取',
+      tone: 'good'
+    });
   };
 
   const handleRollbackStrategy = async (strategyId: number) => {
@@ -247,12 +326,47 @@ export function SettingsStrategyView({
 
   const handleSelectProviderPreset = (provider: AiProvider) => {
     setAiProvider(provider);
+    setFetchedModels([]);
+    setFetchedModelsSource(null);
     const preset = AI_PROVIDER_PRESETS.find((p) => p.provider === provider);
     if (preset) {
       setAiBaseUrl(preset.defaultBaseUrl);
       setAiModel(preset.defaultModel);
       setAiContextWindow(String(preset.defaultContextWindow));
       if (!aiName.trim()) setAiName(preset.label);
+    }
+  };
+
+  const handleFetchModels = async () => {
+    if (aiProvider === 'local-rule') return;
+    setFetchingModels(true);
+    try {
+      const res = await host.apiClient.fetchAiModels({
+        provider: aiProvider,
+        baseUrl: aiBaseUrl.trim(),
+        apiKey: aiApiKey.trim() || undefined
+      });
+      setFetchedModels(res.models);
+      setFetchedModelsSource(res.source);
+      if (res.models.length > 0 && (!aiModel.trim() || !res.models.includes(aiModel.trim()))) {
+        setAiModel(res.models[0]!);
+      }
+      toast({
+        title:
+          res.source === 'remote'
+            ? `已从远端拉取 ${res.models.length} 个可用模型`
+            : `已加载 ${res.models.length} 个预设推荐模型`,
+        description: res.error ? `远端提示：${res.error}` : undefined,
+        tone: res.ok && res.source === 'remote' ? 'good' : 'warn'
+      });
+    } catch (err) {
+      toast({
+        title: '拉取模型列表失败',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'danger'
+      });
+    } finally {
+      setFetchingModels(false);
     }
   };
 
@@ -475,7 +589,7 @@ export function SettingsStrategyView({
         </p>
       </header>
 
-      <Tabs defaultValue={defaultTab}>
+      <Tabs value={currentTab} onValueChange={(v) => setTab(v as SettingsTabValue)}>
         <TabsList className="w-full flex-wrap justify-start">
           <TabsTrigger value="strategy">
             <Sliders className="h-3.5 w-3.5" />
@@ -510,7 +624,7 @@ export function SettingsStrategyView({
               <Card>
                 <CardContent className="p-4">
                   <div className="text-xs text-ink-muted">累计排盘</div>
-                  <div className="mt-1 font-mono text-2xl font-bold text-ink-primary">
+                  <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-ink-primary">
                     {analytics.totalReadings}
                   </div>
                 </CardContent>
@@ -518,7 +632,7 @@ export function SettingsStrategyView({
               <Card>
                 <CardContent className="p-4">
                   <div className="text-xs text-ink-muted">已验卦数</div>
-                  <div className="mt-1 font-mono text-2xl font-bold text-ink-primary">
+                  <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-ink-primary">
                     {analytics.verifiedCount}
                   </div>
                 </CardContent>
@@ -526,7 +640,7 @@ export function SettingsStrategyView({
               <Card>
                 <CardContent className="p-4">
                   <div className="text-xs text-ink-muted">综合准确率</div>
-                  <div className="mt-1 font-mono text-2xl font-bold text-accent-jade">
+                  <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-accent-jade">
                     {(analytics.accuracyRate * 100).toFixed(1)}%
                   </div>
                 </CardContent>
@@ -534,7 +648,7 @@ export function SettingsStrategyView({
               <Card>
                 <CardContent className="p-4">
                   <div className="text-xs text-ink-muted">平均评分</div>
-                  <div className="mt-1 font-mono text-2xl font-bold text-accent-secondary">
+                  <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-accent-secondary">
                     {analytics.averageScore ? `${analytics.averageScore} / 5` : '—'}
                   </div>
                 </CardContent>
@@ -542,13 +656,83 @@ export function SettingsStrategyView({
             </div>
           )}
 
+          {analytics && analytics.verifiedCount > 0 && (
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Card>
+                <CardHeader className="py-3">
+                  <CardTitle className="text-sm">各流派准确率分布</CardTitle>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-2.5 text-xs">
+                  {analytics.byMode.map((item) => (
+                    <div key={item.mode} className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-ink-primary">{SCHOOL_LABELS[item.mode]}</span>
+                        <span className="font-mono text-ink-secondary">
+                          {(item.accuracyRate * 100).toFixed(1)}%（{item.verified} 条已验）
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-surface-elevated">
+                        <div
+                          className="h-full rounded-full bg-accent-jade transition-all"
+                          style={{ width: `${Math.max(2, Math.round(item.accuracyRate * 100))}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                  <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2 text-[11px] text-ink-muted">
+                    <span>应期分布：</span>
+                    <Badge tone="good">如期 {analytics.timingDistribution.exact}</Badge>
+                    <Badge tone="info">偏早 {analytics.timingDistribution.early}</Badge>
+                    <Badge tone="warn">偏晚 {analytics.timingDistribution.late}</Badge>
+                    <Badge tone="danger">失期 {analytics.timingDistribution.missed}</Badge>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="py-3">
+                  <CardTitle className="text-sm">门类表现与高频复盘标签</CardTitle>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-2.5 text-xs">
+                  {analytics.byCategory.slice(0, 5).map((cat) => (
+                    <div key={cat.categoryId} className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-ink-primary">{cat.categoryName}</span>
+                        <span className="font-mono text-ink-secondary">
+                          {(cat.accuracyRate * 100).toFixed(1)}%（{cat.verified}/{cat.total}）
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
+                        <div
+                          className={`h-full rounded-full ${
+                            cat.accuracyRate >= 0.7 ? 'bg-accent-jade' : 'bg-accent-ochre'
+                          }`}
+                          style={{ width: `${Math.max(2, Math.round(cat.accuracyRate * 100))}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                  {analytics.feedbackTagCounts.length > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-1.5 border-t border-border-subtle pt-2">
+                      {analytics.feedbackTagCounts.slice(0, 8).map((tag) => (
+                        <Badge key={tag.tag} tone="neutral">
+                          {tag.tag} ×{tag.count}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
           <div className="grid gap-4 lg:grid-cols-2">
-            {/* 手动调参 & 优化器 */}
+            {/* 手动调参（完整三派 + 解卦风格） & 双引擎进化 */}
             <Card>
               <CardHeader>
                 <CardTitle>个人策略参数调优与进化</CardTitle>
                 <CardDescription>
-                  所有权重均受古法安全边界严格裁剪，绝不触碰 6 条不可篡改古典铁律
+                  覆盖六爻、梅花、周易三派权重与解卦风格，均受古法安全边界夹紧保护
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-3 text-xs">
@@ -562,70 +746,401 @@ export function SettingsStrategyView({
                     onChange={(e) => setEditStrategyName(e.target.value)}
                   />
                 </div>
-                <div className="flex flex-col gap-1">
-                  <span className="text-ink-secondary">
-                    六爻月建权重：{editMonthWeight.toFixed(2)}（范围 0.50 ~ 2.00）
-                  </span>
-                  <input
-                    aria-label="六爻月建权重"
-                    type="range"
-                    min="0.5"
-                    max="2.0"
-                    step="0.05"
-                    value={editMonthWeight}
-                    onChange={(e) => setEditMonthWeight(Number(e.target.value))}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <span className="text-ink-secondary">
-                    六爻日辰权重：{editDayWeight.toFixed(2)}（范围 0.50 ~ 2.00）
-                  </span>
-                  <input
-                    aria-label="六爻日辰权重"
-                    type="range"
-                    min="0.5"
-                    max="2.0"
-                    step="0.05"
-                    value={editDayWeight}
-                    onChange={(e) => setEditDayWeight(Number(e.target.value))}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label htmlFor="strat-directness" className="text-ink-secondary">
-                    AI 断语直白度
-                  </label>
-                  <select
-                    id="strat-directness"
-                    value={editDirectness}
-                    onChange={(e) =>
-                      setEditDirectness(e.target.value as 'decisive' | 'balanced' | 'cautious')
-                    }
-                    className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
-                  >
-                    <option value="decisive">旗帜鲜明（decisive）</option>
-                    <option value="balanced">顺逆平衡（balanced）</option>
-                    <option value="cautious">审慎风险前置（cautious）</option>
-                  </select>
-                </div>
-                <div className="flex flex-wrap gap-2 pt-2">
+
+                <Tabs defaultValue="liuyao">
+                  <TabsList className="w-full justify-start">
+                    <TabsTrigger value="liuyao">六爻权重</TabsTrigger>
+                    <TabsTrigger value="meihua">梅花权重</TabsTrigger>
+                    <TabsTrigger value="zhouyi">周易开关</TabsTrigger>
+                    <TabsTrigger value="style">解卦风格</TabsTrigger>
+                  </TabsList>
+
+                  <TabsContent value="liuyao" className="flex flex-col gap-2.5 pt-2">
+                    {[
+                      { key: 'monthWeight' as const, label: '六爻月建权重', min: 0.5, max: 2.0 },
+                      { key: 'dayWeight' as const, label: '六爻日辰权重', min: 0.5, max: 2.0 },
+                      { key: 'movingLineWeight' as const, label: '动爻权重', min: 0.6, max: 2.2 },
+                      { key: 'shiYingWeight' as const, label: '世应权重', min: 0.5, max: 2.0 },
+                      { key: 'xunkongPenalty' as const, label: '旬空折损惩罚', min: 0.5, max: 2.0 },
+                      { key: 'yuepoPenalty' as const, label: '月破折损惩罚', min: 0.5, max: 2.0 },
+                      { key: 'andongBonus' as const, label: '暗动加权', min: 0.5, max: 2.0 }
+                    ].map((field) => (
+                      <RangeSlider
+                        key={field.key}
+                        label={field.label}
+                        value={editDraft.liuyaoWeights[field.key]}
+                        defaultValue={DEFAULT_STRATEGY_CONFIG.liuyaoWeights[field.key]}
+                        min={field.min}
+                        max={field.max}
+                        step={0.05}
+                        onChange={(val) =>
+                          setEditDraft((prev) => ({
+                            ...prev,
+                            liuyaoWeights: {
+                              ...prev.liuyaoWeights,
+                              [field.key]: val
+                            }
+                          }))
+                        }
+                      />
+                    ))}
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="strat-classic" className="text-ink-secondary">
+                          经典规则取舍
+                        </label>
+                        <Select
+                          value={editDraft.liuyaoWeights.strictClassicPriority}
+                          onValueChange={(v) =>
+                            setEditDraft((prev) => ({
+                              ...prev,
+                              liuyaoWeights: {
+                                ...prev.liuyaoWeights,
+                                strictClassicPriority: v as 'zengshan' | 'bushi' | 'balanced'
+                              }
+                            }))
+                          }
+                        >
+                          <SelectTrigger id="strat-classic" aria-label="经典规则取舍" className="h-9 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="zengshan">增删卜易优先</SelectItem>
+                            <SelectItem value="bushi">卜筮正宗优先</SelectItem>
+                            <SelectItem value="balanced">折中平衡</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="strat-yingqi" className="text-ink-secondary">
+                          应期推演倾向
+                        </label>
+                        <Select
+                          value={editDraft.liuyaoWeights.yingqiBias}
+                          onValueChange={(v) =>
+                            setEditDraft((prev) => ({
+                              ...prev,
+                              liuyaoWeights: {
+                                ...prev.liuyaoWeights,
+                                yingqiBias: v as 'near_term' | 'balanced' | 'conservative'
+                              }
+                            }))
+                          }
+                        >
+                          <SelectTrigger id="strat-yingqi" aria-label="应期推演倾向" className="h-9 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="near_term">偏近期</SelectItem>
+                            <SelectItem value="balanced">均衡</SelectItem>
+                            <SelectItem value="conservative">审慎偏远</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="meihua" className="flex flex-col gap-2.5 pt-2">
+                    {[
+                      { key: 'outcomeWeight' as const, label: '变卦结果权重', min: 1.0, max: 2.5 },
+                      { key: 'processWeight' as const, label: '互卦过程权重', min: 0.5, max: 2.0 },
+                      { key: 'seasonalQiWeight' as const, label: '时令旺衰权重', min: 0.5, max: 2.0 }
+                    ].map((field) => (
+                      <RangeSlider
+                        key={field.key}
+                        label={field.label}
+                        value={editDraft.meihuaWeights[field.key]}
+                        defaultValue={DEFAULT_STRATEGY_CONFIG.meihuaWeights[field.key]}
+                        min={field.min}
+                        max={field.max}
+                        step={0.05}
+                        onChange={(val) =>
+                          setEditDraft((prev) => ({
+                            ...prev,
+                            meihuaWeights: {
+                              ...prev.meihuaWeights,
+                              [field.key]: val
+                            }
+                          }))
+                        }
+                      />
+                    ))}
+                    <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2">
+                      <span>结合外应参考</span>
+                      <Switch
+                        checked={editDraft.meihuaWeights.useExternalOmen}
+                        onCheckedChange={(checked) =>
+                          setEditDraft((prev) => ({
+                            ...prev,
+                            meihuaWeights: { ...prev.meihuaWeights, useExternalOmen: checked }
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2">
+                      <span>附带错综卦象参看</span>
+                      <Switch
+                        checked={editDraft.meihuaWeights.includeCuoZong}
+                        onCheckedChange={(checked) =>
+                          setEditDraft((prev) => ({
+                            ...prev,
+                            meihuaWeights: { ...prev.meihuaWeights, includeCuoZong: checked }
+                          }))
+                        }
+                      />
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="zhouyi" className="flex flex-col gap-2.5 pt-2">
+                    <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2">
+                      <span>参考互卦与错综卦</span>
+                      <Switch
+                        checked={editDraft.zhouyiStrategy.includeMutualAndOpposite}
+                        onCheckedChange={(checked) =>
+                          setEditDraft((prev) => ({
+                            ...prev,
+                            zhouyiStrategy: {
+                              ...prev.zhouyiStrategy,
+                              includeMutualAndOpposite: checked
+                            }
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2">
+                      <span>侧重彖传与大小象</span>
+                      <Switch
+                        checked={editDraft.zhouyiStrategy.emphasizeXiangzhuan}
+                        onCheckedChange={(checked) =>
+                          setEditDraft((prev) => ({
+                            ...prev,
+                            zhouyiStrategy: {
+                              ...prev.zhouyiStrategy,
+                              emphasizeXiangzhuan: checked
+                            }
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="flex items-center justify-between rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2">
+                      <span>结合现代处境阐发</span>
+                      <Switch
+                        checked={editDraft.zhouyiStrategy.gaodaoModernContext}
+                        onCheckedChange={(checked) =>
+                          setEditDraft((prev) => ({
+                            ...prev,
+                            zhouyiStrategy: {
+                              ...prev.zhouyiStrategy,
+                              gaodaoModernContext: checked
+                            }
+                          }))
+                        }
+                      />
+                    </div>
+                  </TabsContent>
+
+                  <TabsContent value="style" className="flex flex-col gap-2.5 pt-2">
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="strat-directness" className="text-ink-secondary">
+                          AI 断语直白度
+                        </label>
+                        <Select
+                          value={editDraft.aiReadingStyle.directness}
+                          onValueChange={(v) =>
+                            setEditDraft((prev) => ({
+                              ...prev,
+                              aiReadingStyle: {
+                                ...prev.aiReadingStyle,
+                                directness: v as 'decisive' | 'balanced' | 'cautious'
+                              }
+                            }))
+                          }
+                        >
+                          <SelectTrigger id="strat-directness" aria-label="AI 断语直白度" className="h-9 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="decisive">旗帜鲜明（decisive）</SelectItem>
+                            <SelectItem value="balanced">顺逆平衡（balanced）</SelectItem>
+                            <SelectItem value="cautious">审慎风险前置（cautious）</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <label htmlFor="strat-citation" className="text-ink-secondary">
+                          引经深度
+                        </label>
+                        <Select
+                          value={editDraft.aiReadingStyle.classicalCitationDepth}
+                          onValueChange={(v) =>
+                            setEditDraft((prev) => ({
+                              ...prev,
+                              aiReadingStyle: {
+                                ...prev.aiReadingStyle,
+                                classicalCitationDepth: v as 'concise' | 'standard' | 'deep'
+                              }
+                            }))
+                          }
+                        >
+                          <SelectTrigger id="strat-citation" aria-label="引经深度" className="h-9 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="concise">精简直达</SelectItem>
+                            <SelectItem value="standard">标准引证</SelectItem>
+                            <SelectItem value="deep">深考原典</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="strat-guidelines" className="text-ink-secondary">
+                        自定义解卦准则（每行一条，最多 12 条）
+                      </label>
+                      <Textarea
+                        id="strat-guidelines"
+                        rows={3}
+                        value={editGuidelinesText}
+                        onChange={(e) => setEditGuidelinesText(e.target.value)}
+                        placeholder="例：论财局先核子孙原神与财爻旺衰，再言应期。"
+                      />
+                    </div>
+                  </TabsContent>
+                </Tabs>
+
+                <div className="flex flex-wrap gap-2 pt-1">
                   <Button size="sm" onClick={handleSaveStrategy}>
                     保存为新版本
                   </Button>
-                  <Button size="sm" variant="secondary" onClick={() => void handleRunOptimizer(false)}>
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span>生成优化建议</span>
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => void handleRunOptimizer(true)}>
-                    一键优化并应用
+                  <Button size="sm" variant="outline" onClick={handleResetStrategyDraft}>
+                    重置为基线
                   </Button>
                 </div>
 
+                {/* 发起策略优化提案 */}
+                <div className="mt-2 flex flex-col gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3">
+                  <div className="font-semibold text-ink-primary">运行双引擎策略诊断与提案</div>
+                  <Input
+                    aria-label="本次优化聚焦方向"
+                    value={optFocusNote}
+                    onChange={(e) => setOptFocusNote(e.target.value)}
+                    placeholder="可选：填写优化聚焦方向（如：近期事业占应期偏晚）"
+                  />
+                  <div className="flex flex-wrap items-center gap-4 text-[11px] text-ink-secondary">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <Switch checked={optPreferAi} onCheckedChange={setOptPreferAi} aria-label="启用 AI 深度诊断" />
+                      <span>启用 AI 深度诊断</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <Switch checked={optAutoApply} onCheckedChange={setOptAutoApply} aria-label="生成后自动应用" />
+                      <span>生成后自动应用</span>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="secondary" onClick={() => void handleRunOptimizer(false)}>
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>生成优化建议</span>
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => void handleRunOptimizer(true)}>
+                      一键优化并应用
+                    </Button>
+                  </div>
+                </div>
+
+                {/* 提案列表（Markdown 诊断 + Diff + 证据链 + 采纳/驳回） */}
                 {optimizations.length > 0 && (
-                  <div className="mt-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3">
-                    <div className="font-semibold text-ink-primary">
-                      最近优化诊断（#{optimizations[0].id} · {optimizations[0].status}）
-                    </div>
-                    <p className="mt-1 text-ink-secondary">{optimizations[0].diagnosisMarkdown}</p>
+                  <div className="flex flex-col gap-2.5 pt-1">
+                    {optimizations.slice(0, 5).map((run) => {
+                      const clampedFields = Array.isArray(run.metrics?.clampedFields)
+                        ? (run.metrics.clampedFields as string[])
+                        : [];
+                      return (
+                        <div
+                          key={run.id}
+                          className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3"
+                        >
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-ink-primary">
+                                提案 #{run.id}
+                              </span>
+                              <Badge
+                                tone={
+                                  run.status === 'applied'
+                                    ? 'good'
+                                    : run.status === 'rejected'
+                                      ? 'neutral'
+                                      : 'info'
+                                }
+                              >
+                                {run.status}
+                              </Badge>
+                              <Badge tone="outline">{run.analyzerMode}</Badge>
+                            </div>
+                            <span className="font-mono text-[10px] text-ink-muted">
+                              样本 {run.sampleCount} 条
+                            </span>
+                          </div>
+
+                          <MarkdownProse content={run.diagnosisMarkdown} />
+
+                          {run.diff.length > 0 && (
+                            <div className="mt-2 flex flex-col gap-1 rounded border border-border-subtle bg-surface-elevated p-2 font-mono text-[11px]">
+                              {run.diff.map((d) => (
+                                <div key={d.path} className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-ink-secondary">{d.path}:</span>
+                                  <span className="text-ink-muted line-through">
+                                    {JSON.stringify(d.before)}
+                                  </span>
+                                  <span>→</span>
+                                  <span className="font-semibold text-accent-jade">
+                                    {JSON.stringify(d.after)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {clampedFields.length > 0 && (
+                            <p className="mt-1.5 text-[11px] text-accent-ochre">
+                              已安全夹紧越界字段：{clampedFields.join('、')}
+                            </p>
+                          )}
+
+                          {run.evidenceChartIds.length > 0 && (
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="text-ink-muted">证据卦例：</span>
+                              {run.evidenceChartIds.map((cid) => (
+                                <button
+                                  key={cid}
+                                  type="button"
+                                  onClick={() => onOpenChart?.(cid)}
+                                  className="rounded border border-border-subtle bg-surface-elevated px-1.5 py-0.5 font-mono text-accent-secondary hover:border-border-strong cursor-pointer"
+                                >
+                                  {cid}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {run.status === 'proposed' && (
+                            <div className="mt-2.5 flex gap-2 border-t border-border-subtle pt-2">
+                              <Button size="sm" onClick={() => void handleApplyProposal(run.id)}>
+                                采纳并应用
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => void handleRejectProposal(run.id)}
+                              >
+                                驳回提案
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>
@@ -859,18 +1374,21 @@ export function SettingsStrategyView({
                   <label htmlFor="ai-provider" className="text-ink-secondary">
                     服务商预设
                   </label>
-                  <select
-                    id="ai-provider"
+                  <Select
                     value={aiProvider}
-                    onChange={(e) => handleSelectProviderPreset(e.target.value as AiProvider)}
-                    className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+                    onValueChange={(v) => handleSelectProviderPreset(v as AiProvider)}
                   >
-                    {AI_PROVIDER_PRESETS.map((p) => (
-                      <option key={p.provider} value={p.provider}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger id="ai-provider" aria-label="服务商预设" className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {AI_PROVIDER_PRESETS.map((p) => (
+                        <SelectItem key={p.provider} value={p.provider}>
+                          {p.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="flex flex-col gap-1">
                   <label htmlFor="ai-name" className="text-ink-secondary">
@@ -899,33 +1417,74 @@ export function SettingsStrategyView({
 
               <div className="grid gap-2 sm:grid-cols-2">
                 <div className="flex flex-col gap-1">
-                  <label htmlFor="ai-model" className="text-ink-secondary">
-                    模型名称
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="ai-model" className="text-ink-secondary">
+                      模型名称
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={fetchingModels || aiProvider === 'local-rule'}
+                      onClick={() => void handleFetchModels()}
+                      className="h-6 px-2 text-[11px]"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+                      <span>{fetchingModels ? '拉取中…' : '拉取模型列表'}</span>
+                    </Button>
+                  </div>
                   <Input
                     id="ai-model"
                     value={aiModel}
                     onChange={(e) => setAiModel(e.target.value)}
                     placeholder="deepseek-reasoner"
                   />
+                  {fetchedModels.length > 0 && (
+                    <div className="flex flex-col gap-1 pt-1">
+                      <div className="flex items-center gap-1.5">
+                        <Badge tone={fetchedModelsSource === 'remote' ? 'good' : 'warn'}>
+                          {fetchedModelsSource === 'remote'
+                            ? `远端已拉取 ${fetchedModels.length} 个`
+                            : `预设推荐 ${fetchedModels.length} 个`}
+                        </Badge>
+                      </div>
+                      <Select
+                        value={fetchedModels.includes(aiModel) ? aiModel : fetchedModels[0]}
+                        onValueChange={(v) => setAiModel(v)}
+                      >
+                        <SelectTrigger aria-label="从拉取结果选择模型" className="h-8 text-xs">
+                          <SelectValue placeholder="选择可用模型…" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {fetchedModels.map((m) => (
+                            <SelectItem key={m} value={m}>
+                              {m}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-col gap-1">
                   <label htmlFor="ai-reasoning" className="text-ink-secondary">
                     推理深度（Reasoning Effort）
                   </label>
-                  <select
-                    id="ai-reasoning"
+                  <Select
                     value={aiReasoning}
-                    onChange={(e) => setAiReasoning(e.target.value as ReasoningEffort)}
-                    className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+                    onValueChange={(v) => setAiReasoning(v as ReasoningEffort)}
                   >
-                    <option value="auto">自动（auto）</option>
-                    <option value="off">关闭（off）</option>
-                    <option value="low">轻量（low）</option>
-                    <option value="medium">均衡（medium）</option>
-                    <option value="high">深度（high）</option>
-                    <option value="max">极限（max）</option>
-                  </select>
+                    <SelectTrigger id="ai-reasoning" aria-label="推理深度（Reasoning Effort）" className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">自动（auto）</SelectItem>
+                      <SelectItem value="off">关闭（off）</SelectItem>
+                      <SelectItem value="low">轻量（low）</SelectItem>
+                      <SelectItem value="medium">均衡（medium）</SelectItem>
+                      <SelectItem value="high">深度（high）</SelectItem>
+                      <SelectItem value="max">极限（max）</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 
@@ -1163,6 +1722,19 @@ export function SettingsStrategyView({
                     应用
                   </Button>
                 </div>
+                <div className="flex items-center justify-between gap-3 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="font-medium text-ink-primary">登录后自动同步</div>
+                    <div className="text-[11px] text-ink-muted">
+                      开启后登录即拉取，本地修改 1.5 秒防抖自动同步；关闭后仅手动点击同步
+                    </div>
+                  </div>
+                  <Switch
+                    aria-label="登录后自动同步"
+                    checked={syncStatus?.autoSyncEnabled !== false}
+                    onCheckedChange={(checked) => void handleToggleAutoSync(checked)}
+                  />
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="sm" onClick={handlePreflightSync} disabled={!syncStatus?.serverUrl}>
                     <RefreshCw className="h-3.5 w-3.5" />
@@ -1322,15 +1894,35 @@ export function SettingsStrategyView({
                 本软件坚持纯粹典籍研习与理性决策辅助定位：核心天文历法、六十四卦经传、三派排盘引擎均在端侧确定性运行，
                 支持全离线隐私留存或通过自建服务器、WebDAV、S3 端到端加密同步。
               </p>
-              <a
-                href={GITHUB_DOCS_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 self-start font-medium text-accent-secondary hover:underline"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>查阅 GitHub 在线使用文档与开源说明</span>
-              </a>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <a
+                  href={GITHUB_REPO_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-1.5 font-medium text-ink-primary transition-colors hover:border-border-strong hover:text-accent-primary"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>本项目开源仓库（GitHub）</span>
+                </a>
+                <a
+                  href={GITHUB_SKILLS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-1.5 font-medium text-ink-primary transition-colors hover:border-border-strong hover:text-accent-secondary"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>独立易学 Skills 仓库（GitHub）</span>
+                </a>
+                <a
+                  href={GITHUB_DOCS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 self-center font-medium text-accent-secondary hover:underline"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>查阅 GitHub 在线使用文档与开源说明</span>
+                </a>
+              </div>
             </CardContent>
           </Card>
 

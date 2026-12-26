@@ -44,6 +44,7 @@ import type {
   AiConnectionTestResult,
   AiInterpretationRecord,
   AiPolicy,
+  AiProvider,
   AiSseEvent,
   AiStatus,
   AiUsageLogRecord,
@@ -121,6 +122,10 @@ export interface HostLocalStorage {
   activateStrategy: (strategyId: number) => Promise<StrategyProfileRecord>;
   listOptimizations: () => Promise<OptimizationRunRecord[]>;
   runOptimization: (input: RunOptimizationRequest) => Promise<OptimizationRunRecord>;
+  applyOptimization: (
+    runId: number
+  ) => Promise<{ run: OptimizationRunRecord; strategy: StrategyProfileRecord }>;
+  rejectOptimization: (runId: number) => Promise<OptimizationRunRecord>;
 
   listAiConfigs: () => Promise<AiConfigRecord[]>;
   upsertAiConfig: (input: AiConfigUpsertRequest) => Promise<AiConfigRecord>;
@@ -138,6 +143,7 @@ export interface HostSyncStatus {
   cursor: number;
   cloudTarget: CloudSyncTargetConfig | null;
   errorMessage?: string | null;
+  autoSyncEnabled?: boolean;
 }
 
 /** 导入 `.yijing` 档案的汇总计数。 */
@@ -153,6 +159,7 @@ export interface ArchiveImportSummary {
 export interface HostSyncBridge {
   getStatus: () => Promise<HostSyncStatus>;
   setServerUrl: (url: string | null) => Promise<HostSyncStatus>;
+  setAutoSyncEnabled?: (enabled: boolean) => Promise<HostSyncStatus>;
   preflightServerSync: () => Promise<SyncPreflightResponse>;
   runServerSync: (decisions?: SyncConflictResolutionItem[]) => Promise<SyncPushPullResponse>;
   saveCloudTarget: (target: CloudSyncTargetConfig | null, passphrase?: string) => Promise<HostSyncStatus>;
@@ -239,6 +246,15 @@ export interface HostAdminApi {
   ) => Promise<{ ok: boolean; dryRun: boolean; summary: string }>;
 }
 
+/** AI 模型列表拉取结果（支持远端 `/models` 发现或预设回退）。 */
+export interface AiModelsFetchResult {
+  ok: boolean;
+  provider: AiProvider;
+  models: string[];
+  source: 'remote' | 'preset';
+  error?: string;
+}
+
 /** 服务端接口与 AI SSE 流式通道。 */
 export interface HostApiClient {
   isOnline: () => boolean;
@@ -268,6 +284,9 @@ export interface HostApiClient {
   testAiConnection: (
     config: Partial<AiConfigUpsertRequest> & { id?: number }
   ) => Promise<AiConnectionTestResult>;
+  fetchAiModels: (
+    config: Partial<AiConfigUpsertRequest> & { id?: number }
+  ) => Promise<AiModelsFetchResult>;
 
   admin?: HostAdminApi;
 }

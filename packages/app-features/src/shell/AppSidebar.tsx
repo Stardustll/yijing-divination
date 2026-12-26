@@ -73,24 +73,34 @@ export function AppSidebar({
   const avatarPreset = resolveAvatarPreset(authState.user?.avatarUrl);
 
   const syncTone =
-    syncStatus?.state === 'synced'
-      ? 'good'
-      : syncStatus?.state === 'error'
-        ? 'danger'
-        : syncStatus?.mode === 'offline'
-          ? 'neutral'
-          : 'info';
+    syncStatus?.state === 'conflict'
+      ? 'warn'
+      : syncStatus?.state === 'synced'
+        ? 'good'
+        : syncStatus?.state === 'error'
+          ? 'danger'
+          : syncStatus?.mode === 'offline'
+            ? 'neutral'
+            : 'info';
 
   const syncLabel =
     syncStatus?.mode === 'offline'
       ? '纯离线'
-      : syncStatus?.state === 'synced'
-        ? '已同步'
-        : syncStatus?.state === 'syncing'
-          ? '同步中'
-          : syncStatus?.mode === 'server'
-            ? '在线'
-            : syncStatus?.mode?.toUpperCase() ?? '离线';
+      : syncStatus?.state === 'conflict'
+        ? '存在冲突'
+        : syncStatus?.state === 'error'
+          ? '同步异常'
+          : syncStatus?.state === 'syncing'
+            ? '同步中'
+            : syncStatus?.state === 'synced'
+              ? syncStatus.autoSyncEnabled === false
+                ? '已手动同步'
+                : '已自动同步'
+              : syncStatus?.mode === 'server'
+                ? syncStatus.autoSyncEnabled === false
+                  ? '手动同步'
+                  : '在线'
+                : syncStatus?.mode?.toUpperCase() ?? '离线';
 
   return (
     <aside

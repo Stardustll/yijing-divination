@@ -96,7 +96,7 @@ describe('ResizableSplitPane & WorkbenchLayout', () => {
     );
     expect(screen.getAllByRole('separator')).toHaveLength(1);
 
-    // 移动端视口（< 768px）：顶部 Tabs + MobileBottomNav
+    // 移动端视口（< 768px）：默认仅渲染顶部 Tabs，避免与主应用底栏叠压
     rerender(
       <WorkbenchLayout
         forceViewport="mobile"
@@ -106,9 +106,22 @@ describe('ResizableSplitPane & WorkbenchLayout', () => {
       />
     );
 
+    expect(screen.queryByRole('navigation', { name: '移动端工作台导航' })).not.toBeInTheDocument();
+    expect(screen.getByText('移动卦盘内容')).toBeInTheDocument();
+
+    // 显式开启 showMobileBottomNav 时仍支持独立底部导航切换
+    rerender(
+      <WorkbenchLayout
+        forceViewport="mobile"
+        showMobileBottomNav
+        chartPane={<div>移动卦盘内容</div>}
+        classicsPane={<div>移动经传内容</div>}
+        aiPane={<div>移动AI解卦流</div>}
+      />
+    );
+
     const bottomNav = screen.getByRole('navigation', { name: '移动端工作台导航' });
     expect(bottomNav).toBeInTheDocument();
-    expect(screen.getByText('移动卦盘内容')).toBeInTheDocument();
 
     // 点击底部导航切换到 AI 解卦
     const aiBottomBtn = Array.from(bottomNav.querySelectorAll('button')).find((btn) =>
@@ -116,5 +129,20 @@ describe('ResizableSplitPane & WorkbenchLayout', () => {
     )!;
     await user.click(aiBottomBtn);
     expect(screen.getByText('移动AI解卦流')).toBeInTheDocument();
+
+    // 中等/小桌面视口（compact）：自动降级为 2 栏（左卦盘 | 右侧 AI/经传切换）
+    rerender(
+      <WorkbenchLayout
+        forceViewport="compact"
+        chartPane={<div>紧凑卦盘</div>}
+        classicsPane={<div>紧凑经传</div>}
+        aiPane={<div>紧凑AI解卦</div>}
+      />
+    );
+    expect(screen.getAllByRole('separator')).toHaveLength(1);
+    expect(screen.getByText('紧凑卦盘')).toBeInTheDocument();
+    expect(screen.getByText('紧凑AI解卦')).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: '经传典籍' }));
+    expect(screen.getByText('紧凑经传')).toBeInTheDocument();
   });
 });

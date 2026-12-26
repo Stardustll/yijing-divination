@@ -1,6 +1,6 @@
 {
   "name": "@yijing/ui",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Modernized multi-theme Design System and Divination UI component library for Yijing Divination v2.0",
   "type": "module",
   "sideEffects": [

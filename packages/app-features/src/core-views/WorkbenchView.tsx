@@ -1,4 +1,4 @@
-import { exportChartHtml, getMeta, type ChartResult } from '@yijing/core';
+import { exportChartHtml, getHexagramDetail, getMeta, type ChartResult } from '@yijing/core';
 import type {
   AiInterpretationRecord,
   AiSseEvent,
@@ -15,12 +15,21 @@ import {
   CardTitle,
   HexagramSvgChart,
   Input,
+  MarkdownProse,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Sheet,
   SheetContent,
   SheetDescription,
   SheetFooter,
   SheetHeader,
   SheetTitle,
+  Tabs,
+  TabsList,
+  TabsTrigger,
   Textarea,
   WorkbenchLayout,
   useToast,
@@ -71,6 +80,7 @@ export function WorkbenchView({
   const { toast } = useToast();
   const [selectedLine, setSelectedLine] = useState<LinePosition | null>(null);
   const [activeTextRefId, setActiveTextRefId] = useState<string | null>(null);
+  const [classicTab, setClassicTab] = useState<'ben' | 'bian' | 'hu'>('ben');
 
   const [interpretations, setInterpretations] = useState<AiInterpretationRecord[]>([]);
   const [verification, setVerification] = useState<VerificationRecord | null>(null);
@@ -356,25 +366,25 @@ export function WorkbenchView({
   const chartPane = (
     <div className="flex flex-col gap-3">
       {/* 历法与四柱信息条（严格流派隔离：梅花/周易不展示旬空月破） */}
-      <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2 text-xs text-ink-secondary">
-        <span className="font-serif font-semibold text-ink-primary">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2 text-xs text-ink-secondary">
+        <span className="font-serif font-semibold text-ink-primary whitespace-nowrap">
           {chart.calendar.pillars.year.ganzhi}年 {chart.calendar.pillars.month.ganzhi}月{' '}
           {chart.calendar.pillars.day.ganzhi}日 {chart.calendar.pillars.hour.ganzhi}时
         </span>
-        <span>·</span>
-        <span>节气：{chart.calendar.solarTerm.current}</span>
-        <span>·</span>
-        <span>农历：{chart.calendar.lunar.display}</span>
-        {chart.mode === 'liuyao' ? (
-          <>
-            <Badge tone="warn">旬空：{chart.calendar.xunkong.join('')}</Badge>
-            <Badge tone="danger">月破：{chart.calendar.yuepo}</Badge>
-          </>
-        ) : (
-          <Badge tone="info">
-            {chart.calendar.seasonalStrength.season}令 · {chart.calendar.seasonalStrength.旺}旺
-          </Badge>
-        )}
+        <span className="whitespace-nowrap">节气：{chart.calendar.solarTerm.current}</span>
+        <span className="whitespace-nowrap">农历：{chart.calendar.lunar.display}</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {chart.mode === 'liuyao' ? (
+            <>
+              <Badge tone="warn">旬空：{chart.calendar.xunkong.join('')}</Badge>
+              <Badge tone="danger">月破：{chart.calendar.yuepo}</Badge>
+            </>
+          ) : (
+            <Badge tone="info">
+              {chart.calendar.seasonalStrength.season}令 · {chart.calendar.seasonalStrength.旺}旺
+            </Badge>
+          )}
+        </div>
       </div>
 
       <HexagramSvgChart
@@ -398,51 +408,114 @@ export function WorkbenchView({
     </div>
   );
 
+  const activeClassicHex = useMemo(() => {
+    if (!chart) return null;
+    if (classicTab === 'bian' && chart.hexagrams.bian) {
+      return getHexagramDetail(chart.hexagrams.bian.number) ?? null;
+    }
+    if (classicTab === 'hu' && chart.hexagrams.hu) {
+      return getHexagramDetail(chart.hexagrams.hu.number) ?? null;
+    }
+    return null;
+  }, [chart, classicTab]);
+
+  const classicsHexView = activeClassicHex
+    ? {
+        number: activeClassicHex.number,
+        fullName: activeClassicHex.fullName,
+        guaci: activeClassicHex.guaci,
+        tuanzhuan: activeClassicHex.tuanzhuan,
+        daxiang: activeClassicHex.daxiang,
+        guaciPlain: activeClassicHex.guaciPlain,
+        lines: activeClassicHex.staticNajia.map((l) => ({
+          position: l.position,
+          label: l.label,
+          yaoci: l.yaoci,
+          xiaoxiang: l.xiaoxiang
+        }))
+      }
+    : chart.hexagrams.ben;
+
+  const quickFollowUpChips =
+    chart.mode === 'liuyao'
+      ? ['细推应期与关键月日', '深析用神旺衰与忌神制约', '给出具体趋避与行动建议']
+      : chart.mode === 'meihua'
+        ? ['深析体用生克与互卦演变', '结合卦象推演近期关键节点', '给出具体应对与决策建议']
+        : ['结合卦辞爻辞解析当下处境', '推演事态后续转折趋势', '给出立身处事与行动建议'];
+
+  const handleCopyMarkdown = (text: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(
+        () => toast({ title: '已复制解卦 Markdown 全文', tone: 'good' }),
+        () => toast({ title: '复制失败，请手动选中文本复制', tone: 'warn' })
+      );
+    }
+  };
+
   const classicsPane = (
     <div className="flex flex-col gap-4" data-testid="classics-pane">
+      {(chart.hexagrams.bian || chart.hexagrams.hu) && (
+        <Tabs
+          value={classicTab}
+          onValueChange={(v) => setClassicTab(v as 'ben' | 'bian' | 'hu')}
+        >
+          <TabsList className="w-full justify-start">
+            <TabsTrigger value="ben">本卦 · {chart.hexagrams.ben.name}</TabsTrigger>
+            {chart.hexagrams.bian && (
+              <TabsTrigger value="bian">变卦 · {chart.hexagrams.bian.name}</TabsTrigger>
+            )}
+            {chart.hexagrams.hu && (
+              <TabsTrigger value="hu">互卦 · {chart.hexagrams.hu.name}</TabsTrigger>
+            )}
+          </TabsList>
+        </Tabs>
+      )}
+
       {/* 卦辞 / 彖传 / 大象 */}
       <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-serif text-sm font-bold text-ink-primary">
-            《{chart.hexagrams.ben.fullName}》本经原典
+            《{classicsHexView.fullName}》{classicTab === 'ben' ? '本经' : classicTab === 'bian' ? '变卦' : '互卦'}原典
           </h3>
-          <Badge tone="neutral">第 {chart.hexagrams.ben.number} 卦</Badge>
+          <Badge tone="neutral">第 {classicsHexView.number} 卦</Badge>
         </div>
         <dl className="mt-2.5 flex flex-col gap-2 text-xs leading-relaxed">
           <div>
             <dt className="font-semibold text-ink-muted">卦辞</dt>
-            <dd className="mt-0.5 font-serif text-ink-primary">{chart.hexagrams.ben.guaci}</dd>
+            <dd className="mt-0.5 font-serif text-ink-primary">{classicsHexView.guaci}</dd>
           </div>
           <div>
             <dt className="font-semibold text-ink-muted">彖传</dt>
-            <dd className="mt-0.5 font-serif text-ink-secondary">{chart.hexagrams.ben.tuanzhuan}</dd>
+            <dd className="mt-0.5 font-serif text-ink-secondary">{classicsHexView.tuanzhuan}</dd>
           </div>
           <div>
             <dt className="font-semibold text-ink-muted">大象</dt>
-            <dd className="mt-0.5 font-serif text-ink-secondary">{chart.hexagrams.ben.daxiang}</dd>
+            <dd className="mt-0.5 font-serif text-ink-secondary">{classicsHexView.daxiang}</dd>
           </div>
           <div>
             <dt className="font-semibold text-ink-muted">白话古注</dt>
-            <dd className="mt-0.5 text-ink-secondary">{chart.hexagrams.ben.guaciPlain}</dd>
+            <dd className="mt-0.5 text-ink-secondary">{classicsHexView.guaciPlain}</dd>
           </div>
         </dl>
       </div>
 
-      {/* 全部六爻爻辞（点击卦盘爻位自动联动高亮） */}
+      {/* 全部六爻爻辞（本卦支持点击卦盘爻位联动高亮） */}
       <div className="flex flex-col gap-2">
-        <h4 className="font-serif text-xs font-semibold text-ink-muted">六爻爻辞与小象（点击卦盘联动）</h4>
-        {[...chart.hexagrams.ben.lines].reverse().map((lineText) => {
+        <h4 className="font-serif text-xs font-semibold text-ink-muted">
+          六爻爻辞与小象{classicTab === 'ben' ? '（点击卦盘联动）' : ''}
+        </h4>
+        {[...classicsHexView.lines].reverse().map((lineText) => {
           const pos = lineText.position as LinePosition;
-          const isHighlighted = selectedLine === pos;
+          const isHighlighted = classicTab === 'ben' && selectedLine === pos;
           return (
             <div
-              key={pos}
+              key={`${classicTab}-${pos}`}
               ref={(node) => {
-                lineRefs.current[pos] = node;
+                if (classicTab === 'ben') lineRefs.current[pos] = node;
               }}
               data-yaoci-line={pos}
               data-highlighted={isHighlighted ? 'true' : 'false'}
-              onClick={() => handleLineSelect(pos)}
+              onClick={() => classicTab === 'ben' && handleLineSelect(pos)}
               className={`rounded-[var(--radius-control)] border p-2.5 text-xs transition-colors cursor-pointer ${
                 isHighlighted
                   ? 'border-highlight-ring bg-highlight-bg'
@@ -494,17 +567,20 @@ export function WorkbenchView({
     <div className="flex h-full flex-col gap-3" data-testid="ai-pane">
       {/* 原盘锁定指示栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent-secondary-border bg-accent-secondary-soft px-3 py-2 text-xs text-accent-secondary">
-        <span className="inline-flex items-center gap-1.5 font-medium" data-testid="locked-chart-banner">
-          <Lock className="h-3.5 w-3.5" />
-          <span>一事不二占 · 原盘锁定 {chart.chartId}</span>
+        <span
+          className="inline-flex min-w-0 items-center gap-1.5 font-medium"
+          data-testid="locked-chart-banner"
+        >
+          <Lock className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">一事不二占 · 原盘锁定 {chart.chartId}</span>
         </span>
         {isStreaming ? (
-          <Button size="sm" variant="danger" onClick={handleStopStreaming}>
+          <Button size="sm" variant="danger" className="shrink-0" onClick={handleStopStreaming}>
             <Square className="h-3 w-3" />
             <span>停止生成</span>
           </Button>
         ) : (
-          <Button size="sm" onClick={startInterpret}>
+          <Button size="sm" className="shrink-0" onClick={startInterpret}>
             <Sparkles className="h-3.5 w-3.5" />
             <span>{interpretations.length > 0 ? '重新深度解卦' : '开始 AI 解卦'}</span>
           </Button>
@@ -534,9 +610,26 @@ export function WorkbenchView({
               <span className="font-semibold">
                 {turn.role === 'user' ? `同盘追问（${turn.chartId}）` : `${turn.providerName} · ${turn.model}`}
               </span>
-              <span className="font-mono">{turn.createdAt.slice(11, 19)}</span>
+              <div className="flex items-center gap-1.5">
+                {turn.role === 'assistant' && (
+                  <button
+                    type="button"
+                    aria-label="复制解卦内容"
+                    onClick={() => handleCopyMarkdown(turn.content)}
+                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-ink-muted hover:bg-surface-elevated hover:text-ink-primary cursor-pointer"
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>复制</span>
+                  </button>
+                )}
+                <span className="font-mono">{turn.createdAt.slice(11, 19)}</span>
+              </div>
             </div>
-            <div className="whitespace-pre-wrap">{turn.content}</div>
+            {turn.role === 'assistant' ? (
+              <MarkdownProse content={turn.content} />
+            ) : (
+              <div className="whitespace-pre-wrap">{turn.content}</div>
+            )}
           </article>
         ))}
 
@@ -551,16 +644,33 @@ export function WorkbenchView({
                 <div className="mt-1 whitespace-pre-wrap">{streamingReasoning}</div>
               </details>
             )}
-            <div className="whitespace-pre-wrap text-ink-primary">
-              {streamingText || '正在结合原盘与典籍推演中…'}
-            </div>
+            {streamingText ? (
+              <MarkdownProse content={streamingText} />
+            ) : (
+              <div className="text-ink-muted">正在结合原盘与典籍推演中…</div>
+            )}
           </article>
         )}
       </div>
 
+      {/* 流派专属快捷追问建议 */}
+      <div className="flex flex-wrap gap-1.5 border-t border-border-subtle pt-2.5">
+        {quickFollowUpChips.map((chip) => (
+          <button
+            key={chip}
+            type="button"
+            disabled={isStreaming}
+            onClick={() => setFollowUpInput(chip)}
+            className="rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 text-[11px] text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary disabled:opacity-50 cursor-pointer"
+          >
+            {chip}
+          </button>
+        ))}
+      </div>
+
       {/* 锁定原盘多轮追问输入框 */}
       <form
-        className="flex items-center gap-2 border-t border-border-subtle pt-3"
+        className="flex items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           void startFollowUp();
@@ -570,7 +680,7 @@ export function WorkbenchView({
           aria-label="同盘追问输入"
           value={followUpInput}
           onChange={(e) => setFollowUpInput(e.target.value)}
-          placeholder={`围绕原盘 ${chart.chartId} 深入追问（如：应期落在哪周？风险如何规避？）`}
+          placeholder="围绕原盘深入追问（如：应期、风险与建议）…"
           disabled={isStreaming}
         />
         <Button type="submit" disabled={isStreaming || !followUpInput.trim()}>
@@ -660,18 +770,21 @@ export function WorkbenchView({
                   <label htmlFor="verify-timing" className="text-xs font-medium text-ink-secondary">
                     应期吻合度
                   </label>
-                  <select
-                    id="verify-timing"
+                  <Select
                     value={timingMatch}
-                    onChange={(e) => setTimingMatch(e.target.value as TimingMatch)}
-                    className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-3 text-sm text-ink-primary"
+                    onValueChange={(v) => setTimingMatch(v as TimingMatch)}
                   >
-                    {(Object.keys(TIMING_MATCH_LABELS) as TimingMatch[]).map((k) => (
-                      <option key={k} value={k}>
-                        {TIMING_MATCH_LABELS[k]}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger id="verify-timing" aria-label="应期吻合度" className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(Object.keys(TIMING_MATCH_LABELS) as TimingMatch[]).map((k) => (
+                        <SelectItem key={k} value={k}>
+                          {TIMING_MATCH_LABELS[k]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div className="flex flex-col gap-2">

@@ -1,5 +1,5 @@
 import { BookOpen, Compass, Sparkles } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { cn } from '../../lib/cn';
 import { ResizableSplitPane, type SplitPaneItem } from '../primitives/ResizableSplitPane';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../primitives/Tabs';
@@ -25,18 +25,23 @@ export interface WorkbenchLayoutProps {
   onMobileTabChange?: (paneId: WorkbenchPaneId) => void;
   extraMobileNavItems?: MobileNavItem[];
   onExtraMobileNavSelect?: (id: string) => void;
-  forceViewport?: 'desktop' | 'mobile';
+  showMobileBottomNav?: boolean;
+  /** 显式覆盖响应式档位（desktop=3栏 / compact=2栏合并右栏 / mobile=单栏标签页）。 */
+  forceViewport?: 'desktop' | 'compact' | 'mobile';
   className?: string;
 }
 
 const MOBILE_MEDIA_QUERY = '(max-width: 767px)';
+const COMPACT_MIN_WIDTH = 680;
+const DESKTOP_MIN_WIDTH = 1040;
 
 /**
- * 易学现代化响应式工作台容器：
- * 桌面端渲染可拖拽 3 栏（卦盘 | 经传 | AI 解卦）或 2 栏（卦盘 | AI 解卦）分屏并支持单栏专注模式；
- * 窄屏（< 768px）自动切换为移动端标签页 + 底部导航栏（MobileBottomNav）。
+ * 易学现代化响应式工作台容器（基于容器实际宽度三档自适应）：
+ * - 宽屏（>= 1040px）：3 栏可拖拽分屏（卦盘 | 经传 | AI 解卦）；
+ * - 中等/小桌面（680px ~ 1039px）：2 栏可拖拽分屏（左卦盘 | 右侧「AI 解卦 / 经传典籍」切换），避免三栏挤压变形；
+ * - 窄屏/手机（< 680px 或视口 < 768px）：顶部标签页单栏切换，并支持按需显式开启底部导航栏（默认关闭避免双底栏）。
  *
- * @param props 各栏内容、受控专注与移动端切换配置
+ * @param props 各栏内容、受控专注与响应式档位配置
  * @returns 响应式工作台根容器
  */
 export function WorkbenchLayout({
@@ -57,9 +62,12 @@ export function WorkbenchLayout({
   onMobileTabChange,
   extraMobileNavItems = [],
   onExtraMobileNavSelect,
+  showMobileBottomNav = false,
   forceViewport,
   className
 }: WorkbenchLayoutProps) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
   const [matchedMobile, setMatchedMobile] = useState<boolean>(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return false;
@@ -68,6 +76,7 @@ export function WorkbenchLayout({
   });
 
   const [internalMobileTab, setInternalMobileTab] = useState<WorkbenchPaneId>(defaultMobileTab);
+  const [compactRightTab, setCompactRightTab] = useState<'ai' | 'classics'>('ai');
 
   useEffect(() => {
     if (forceViewport !== undefined) return;
@@ -79,7 +88,30 @@ export function WorkbenchLayout({
     return () => mql.removeEventListener('change', onChange);
   }, [forceViewport]);
 
-  const isMobile = forceViewport ? forceViewport === 'mobile' : matchedMobile;
+  useEffect(() => {
+    if (forceViewport !== undefined) return;
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect?.width ?? 0;
+      if (width > 0) setContainerWidth(width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [forceViewport]);
+
+  const viewportTier: 'desktop' | 'compact' | 'mobile' = forceViewport
+    ? forceViewport
+    : matchedMobile
+      ? 'mobile'
+      : containerWidth > 0
+        ? containerWidth < COMPACT_MIN_WIDTH
+          ? 'mobile'
+          : containerWidth < DESKTOP_MIN_WIDTH && classicsPane
+            ? 'compact'
+            : 'desktop'
+        : 'desktop';
+
   const currentMobileTab = activeMobileTab ?? internalMobileTab;
 
   const setMobileTab = (next: WorkbenchPaneId) => {
@@ -90,12 +122,50 @@ export function WorkbenchLayout({
   };
 
   const panes = useMemo<SplitPaneItem[]>(() => {
+    if (viewportTier === 'compact' && classicsPane) {
+      return [
+        {
+          id: 'chart',
+          title: chartTitle,
+          content: chartPane,
+          defaultSize: 54,
+          minSize: 36,
+          headerActions: chartActions
+        },
+        {
+          id: 'side',
+          title: compactRightTab === 'ai' ? aiTitle : classicsTitle,
+          content: (
+            <div className="flex h-full min-h-0 flex-col gap-3">
+              <div className="shrink-0">
+                <Tabs
+                  value={compactRightTab}
+                  onValueChange={(next) => setCompactRightTab(next as 'ai' | 'classics')}
+                >
+                  <TabsList className="grid w-full grid-cols-2">
+                    <TabsTrigger value="ai">{aiTitle}</TabsTrigger>
+                    <TabsTrigger value="classics">{classicsTitle}</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              </div>
+              <div className="min-h-0 flex-1 overflow-auto pr-0.5">
+                {compactRightTab === 'ai' ? aiPane : classicsPane}
+              </div>
+            </div>
+          ),
+          defaultSize: 46,
+          minSize: 32,
+          headerActions: compactRightTab === 'ai' ? aiActions : classicsActions
+        }
+      ];
+    }
+
     const list: SplitPaneItem[] = [
       {
         id: 'chart',
         title: chartTitle,
         content: chartPane,
-        defaultSize: classicsPane ? 38 : 48,
+        defaultSize: classicsPane ? 40 : 48,
         minSize: 24,
         headerActions: chartActions
       }
@@ -114,7 +184,7 @@ export function WorkbenchLayout({
       id: 'ai',
       title: aiTitle,
       content: aiPane,
-      defaultSize: classicsPane ? 34 : 52,
+      defaultSize: classicsPane ? 32 : 52,
       minSize: 24,
       headerActions: aiActions
     });
@@ -128,7 +198,9 @@ export function WorkbenchLayout({
     chartTitle,
     classicsActions,
     classicsPane,
-    classicsTitle
+    classicsTitle,
+    compactRightTab,
+    viewportTier
   ]);
 
   const mobileNavItems = useMemo<MobileNavItem[]>(() => {
@@ -150,14 +222,23 @@ export function WorkbenchLayout({
     }
   };
 
+  const layoutTier =
+    viewportTier === 'mobile'
+      ? '1-pane'
+      : viewportTier === 'compact' || !classicsPane
+        ? '2-pane'
+        : '3-pane';
+
   return (
     <div
-      data-viewport={isMobile ? 'mobile' : 'desktop'}
+      ref={rootRef}
+      data-viewport={viewportTier}
+      data-layout-tier={layoutTier}
       className={cn('flex h-full min-h-0 w-full flex-col bg-surface-canvas text-ink-primary', className)}
     >
       {header && <div className="shrink-0 border-b border-border-subtle bg-surface-rail">{header}</div>}
 
-      {isMobile ? (
+      {viewportTier === 'mobile' ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <Tabs
             value={currentMobileTab}
@@ -184,11 +265,13 @@ export function WorkbenchLayout({
             </TabsContent>
           </Tabs>
 
-          <MobileBottomNav
-            items={mobileNavItems}
-            activeId={currentMobileTab}
-            onSelect={handleMobileNavSelect}
-          />
+          {showMobileBottomNav && (
+            <MobileBottomNav
+              items={mobileNavItems}
+              activeId={currentMobileTab}
+              onSelect={handleMobileNavSelect}
+            />
+          )}
         </div>
       ) : (
         <div className="min-h-0 flex-1 p-3">

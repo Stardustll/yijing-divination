@@ -5,6 +5,7 @@ import type {
   ReadingFollowUpFilter,
   ReadingRecord,
   ReadingSort,
+  TimingMatch,
   VerificationOutcome
 } from '@yijing/contracts';
 import {
@@ -12,7 +13,20 @@ import {
   Button,
   Card,
   CardContent,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Skeleton,
+  Textarea,
   useToast
 } from '@yijing/ui';
 import {
@@ -29,28 +43,47 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
 import { triggerBrowserDownload } from '../lib/archive';
-import { METHOD_LABELS, OUTCOME_META, SCHOOL_SHORT_LABELS } from '../lib/labels';
+import {
+  METHOD_LABELS,
+  OUTCOME_META,
+  SCHOOL_LABELS,
+  SCHOOL_SHORT_LABELS,
+  TIMING_MATCH_LABELS
+} from '../lib/labels';
 
 /** LedgerView 卦录卷宗页属性。 */
 export interface LedgerViewProps {
   host: AppHostAdapter;
   onOpenReading: (chart: ChartResult) => void;
+  refreshKey?: number;
 }
 
 const META = getMeta();
+const PAGE_SIZE = 30;
 
 /**
  * 卦录卷宗管理视图：多条件筛选排序（流派/门类/验卦结果/AI 追问态/关键词）、
  * 卡片/时间线双视图切换、快捷验卦标记、`.yijing` 档案导入导出及古典卷宗 HTML 打印导出。
  *
- * @param props 宿主适配器与打开盘面回调
+ * @param props 宿主适配器、打开盘面回调与外部刷新键
  * @returns 卦录卷宗视图
  */
-export function LedgerView({ host, onOpenReading }: LedgerViewProps) {
+export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewProps) {
   const { toast } = useToast();
   const [items, setItems] = useState<ReadingRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ReadingRecord | null>(null);
+  const [verifyTarget, setVerifyTarget] = useState<ReadingRecord | null>(null);
+  const [draftOutcome, setDraftOutcome] = useState<Exclude<VerificationOutcome, 'pending'> | null>(null);
+  const [draftScore, setDraftScore] = useState<number | null>(null);
+  const [scoreTouched, setScoreTouched] = useState(false);
+  const [draftTiming, setDraftTiming] = useState<TimingMatch>('na');
+  const [draftTags, setDraftTags] = useState<string[]>([]);
+  const [draftActualEvent, setDraftActualEvent] = useState('');
+  const [draftNotes, setDraftNotes] = useState('');
+  const [savingVerify, setSavingVerify] = useState(false);
 
   const [mode, setMode] = useState<DivinationMode | ''>('');
   const [category, setCategory] = useState<CategoryId | ''>('');
@@ -58,31 +91,43 @@ export function LedgerView({ host, onOpenReading }: LedgerViewProps) {
   const [followUp, setFollowUp] = useState<ReadingFollowUpFilter>('all');
   const [sort, setSort] = useState<ReadingSort>('created_desc');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [viewMode, setViewMode] = useState<'cards' | 'timeline'>('cards');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadReadings = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await host.storage.listReadings({
-        mode: mode || undefined,
-        category: category || undefined,
-        outcome: outcome || undefined,
-        followUp,
-        sort,
-        search: search.trim() || undefined,
-        limit: 100
-      });
-      setItems(res.items);
-      setTotal(res.total);
-    } finally {
-      setLoading(false);
-    }
-  }, [category, followUp, host.storage, mode, outcome, search, sort]);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const loadReadings = useCallback(
+    async (append = false, currentOffset = 0) => {
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      try {
+        const res = await host.storage.listReadings({
+          mode: mode || undefined,
+          category: category || undefined,
+          outcome: outcome || undefined,
+          followUp,
+          sort,
+          search: debouncedSearch.trim() || undefined,
+          limit: PAGE_SIZE,
+          offset: currentOffset
+        });
+        setItems((prev) => (append ? [...prev, ...res.items] : res.items));
+        setTotal(res.total);
+      } finally {
+        if (append) setLoadingMore(false);
+        else setLoading(false);
+      }
+    },
+    [category, debouncedSearch, followUp, host.storage, mode, outcome, sort]
+  );
 
   useEffect(() => {
-    void loadReadings();
-  }, [loadReadings]);
+    void loadReadings(false, 0);
+  }, [loadReadings, refreshKey]);
 
   const handleOpen = async (chartId: string) => {
     const detail = await host.storage.getReadingDetail(chartId);
@@ -93,17 +138,80 @@ export function LedgerView({ host, onOpenReading }: LedgerViewProps) {
     onOpenReading(detail.chart as unknown as ChartResult);
   };
 
-  const handleQuickVerify = async (chartId: string, nextOutcome: VerificationOutcome) => {
-    await host.storage.upsertVerification(chartId, {
-      outcome: nextOutcome,
-      accuracyScore: nextOutcome === 'accurate' ? 5 : nextOutcome === 'partial' ? 3 : 1,
-      timingMatch: nextOutcome === 'accurate' ? 'exact' : 'na',
-      actualEvent: '',
-      feedbackTags: [],
-      userNotes: ''
-    });
-    toast({ title: `已快速标记为「${OUTCOME_META[nextOutcome].label}」`, tone: 'good' });
-    await loadReadings();
+  const openVerifyDialog = async (reading: ReadingRecord) => {
+    const existing =
+      reading.verification ??
+      (await host.storage.getReadingDetail(reading.chartId))?.verification ??
+      null;
+    const isVerified = Boolean(existing && existing.outcome !== 'pending');
+    setVerifyTarget(reading);
+    setDraftOutcome(
+      isVerified ? (existing!.outcome as Exclude<VerificationOutcome, 'pending'>) : null
+    );
+    setDraftScore(isVerified ? (existing!.accuracyScore ?? null) : null);
+    setScoreTouched(Boolean(isVerified && existing!.accuracyScore !== null));
+    setDraftTiming(existing?.timingMatch ?? 'na');
+    setDraftTags(existing?.feedbackTags ? [...existing.feedbackTags] : []);
+    setDraftActualEvent(existing?.actualEvent ?? '');
+    setDraftNotes(existing?.userNotes ?? '');
+  };
+
+  const handleSelectOutcome = (next: Exclude<VerificationOutcome, 'pending'>) => {
+    setDraftOutcome(next);
+    if (!scoreTouched) {
+      setDraftScore(next === 'accurate' ? 5 : next === 'partial' ? 3 : 1);
+    }
+  };
+
+  const handleSelectScore = (score: number) => {
+    setScoreTouched(true);
+    setDraftScore((prev) => (prev === score ? null : score));
+  };
+
+  const toggleDraftTag = (tag: string) => {
+    setDraftTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]
+    );
+  };
+
+  const handleSaveVerify = async () => {
+    if (!verifyTarget || !draftOutcome) return;
+    setSavingVerify(true);
+    try {
+      await host.storage.upsertVerification(verifyTarget.chartId, {
+        outcome: draftOutcome,
+        accuracyScore: draftScore,
+        timingMatch: draftTiming,
+        actualEvent: draftActualEvent,
+        feedbackTags: draftTags,
+        userNotes: draftNotes
+      });
+      toast({ title: `已保存验卦结论「${OUTCOME_META[draftOutcome].label}」`, tone: 'good' });
+      setVerifyTarget(null);
+      await loadReadings(false, 0);
+    } finally {
+      setSavingVerify(false);
+    }
+  };
+
+  const handleResetVerifyPending = async () => {
+    if (!verifyTarget) return;
+    setSavingVerify(true);
+    try {
+      await host.storage.upsertVerification(verifyTarget.chartId, {
+        outcome: 'pending',
+        accuracyScore: null,
+        timingMatch: 'na',
+        actualEvent: draftActualEvent,
+        feedbackTags: draftTags,
+        userNotes: draftNotes
+      });
+      toast({ title: '已退回待验状态（原有备注已保留）', tone: 'neutral' });
+      setVerifyTarget(null);
+      await loadReadings(false, 0);
+    } finally {
+      setSavingVerify(false);
+    }
   };
 
   const handleExportHtml = async (chartId: string) => {
@@ -132,10 +240,13 @@ export function LedgerView({ host, onOpenReading }: LedgerViewProps) {
     toast({ title: `已导出卷宗 ${chartId}.html`, tone: 'good' });
   };
 
-  const handleDelete = async (chartId: string) => {
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    const chartId = deleteTarget.chartId;
+    setDeleteTarget(null);
     await host.storage.deleteReading(chartId);
     toast({ title: `已归档删除 ${chartId}`, tone: 'neutral' });
-    await loadReadings();
+    await loadReadings(false, 0);
   };
 
   const handleExportArchive = async () => {
@@ -231,71 +342,106 @@ export function LedgerView({ host, onOpenReading }: LedgerViewProps) {
             />
           </div>
 
-          <select
-            aria-label="按流派筛选"
-            value={mode}
-            onChange={(e) => setMode(e.target.value as DivinationMode | '')}
-            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+          <Select
+            value={mode || '__all__'}
+            onValueChange={(v) => setMode(v === '__all__' ? '' : (v as DivinationMode))}
           >
-            <option value="">全部流派</option>
-            <option value="liuyao">六爻</option>
-            <option value="meihua">梅花</option>
-            <option value="zhouyi">周易</option>
-          </select>
+            <SelectTrigger aria-label="按流派筛选" className="h-9 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">全部流派</SelectItem>
+              <SelectItem value="liuyao">六爻</SelectItem>
+              <SelectItem value="meihua">梅花</SelectItem>
+              <SelectItem value="zhouyi">周易</SelectItem>
+            </SelectContent>
+          </Select>
 
-          <select
-            aria-label="按门类筛选"
-            value={category}
-            onChange={(e) => setCategory(e.target.value as CategoryId | '')}
-            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+          <Select
+            value={category || '__all__'}
+            onValueChange={(v) => setCategory(v === '__all__' ? '' : (v as CategoryId))}
           >
-            <option value="">全部门类</option>
-            {META.categories.map((cat) => (
-              <option key={cat.id} value={cat.id}>
-                {cat.name}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger aria-label="按门类筛选" className="h-9 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">全部门类</SelectItem>
+              {META.categories.map((cat) => (
+                <SelectItem key={cat.id} value={cat.id}>
+                  {cat.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-          <select
-            aria-label="按验卦结论筛选"
-            value={outcome}
-            onChange={(e) => setOutcome(e.target.value as VerificationOutcome | '')}
-            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+          <Select
+            value={outcome || '__all__'}
+            onValueChange={(v) => setOutcome(v === '__all__' ? '' : (v as VerificationOutcome))}
           >
-            <option value="">全部验卦状态</option>
-            <option value="pending">待验</option>
-            <option value="accurate">准确应验</option>
-            <option value="partial">部分应验</option>
-            <option value="inaccurate">存在偏差</option>
-          </select>
+            <SelectTrigger aria-label="按验卦结论筛选" className="h-9 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">全部验卦状态</SelectItem>
+              <SelectItem value="pending">待验</SelectItem>
+              <SelectItem value="accurate">准确应验</SelectItem>
+              <SelectItem value="partial">部分应验</SelectItem>
+              <SelectItem value="inaccurate">存在偏差</SelectItem>
+            </SelectContent>
+          </Select>
 
-          <select
-            aria-label="排序与追问筛选"
+          <Select
             value={`${sort}|${followUp}`}
-            onChange={(e) => {
-              const [s, f] = e.target.value.split('|');
+            onValueChange={(v) => {
+              const [s, f] = v.split('|');
               setSort(s as ReadingSort);
               setFollowUp(f as ReadingFollowUpFilter);
             }}
-            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
           >
-            <option value="created_desc|all">最新起卦 · 全部</option>
-            <option value="created_asc|all">最早起卦 · 全部</option>
-            <option value="verified_desc|all">最近验卦 · 全部</option>
-            <option value="created_desc|needs_verification">待验复盘优先</option>
-            <option value="created_desc|with_ai">已有 AI 解卦</option>
-            <option value="created_desc|with_followup">已有同盘追问</option>
-          </select>
+            <SelectTrigger aria-label="排序与追问筛选" className="h-9 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="created_desc|all">最新起卦 · 全部</SelectItem>
+              <SelectItem value="created_asc|all">最早起卦 · 全部</SelectItem>
+              <SelectItem value="verified_desc|all">最近验卦 · 全部</SelectItem>
+              <SelectItem value="created_desc|needs_verification">待验复盘优先</SelectItem>
+              <SelectItem value="created_desc|with_ai">已有 AI 解卦</SelectItem>
+              <SelectItem value="created_desc|with_followup">已有同盘追问</SelectItem>
+            </SelectContent>
+          </Select>
         </CardContent>
       </Card>
 
       {loading ? (
-        <div className="py-12 text-center text-sm text-ink-muted">正在加载卦录卷宗…</div>
+        <div className="grid gap-3 md:grid-cols-2" aria-label="正在加载卦录卷宗">
+          {[1, 2, 3, 4].map((idx) => (
+            <Card key={idx}>
+              <CardContent className="flex flex-col gap-3 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex gap-1.5">
+                    <Skeleton className="h-5 w-12" />
+                    <Skeleton className="h-5 w-14" />
+                    <Skeleton className="h-5 w-12" />
+                  </div>
+                  <Skeleton className="h-4 w-24" />
+                </div>
+                <Skeleton className="h-5 w-2/3" />
+                <Skeleton className="h-4 w-full" />
+                <div className="flex justify-between border-t border-border-subtle pt-2.5">
+                  <Skeleton className="h-7 w-24" />
+                  <Skeleton className="h-7 w-16" />
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
       ) : items.length === 0 ? (
         <Card>
-          <CardContent className="py-12 text-center text-sm text-ink-muted">
-            暂无符合条件的卦录记录
+          <CardContent className="flex flex-col items-center gap-2 py-14 text-center">
+            <Search className="h-7 w-7 text-ink-muted/60" />
+            <div className="font-serif text-base font-semibold text-ink-primary">暂无符合条件的卦录</div>
+            <p className="text-xs text-ink-muted">可尝试清空筛选关键词，或前往「起卦」新增一卦存档</p>
           </CardContent>
         </Card>
       ) : (
@@ -348,16 +494,14 @@ export function LedgerView({ host, onOpenReading }: LedgerViewProps) {
                         <ExternalLink className="h-3.5 w-3.5" />
                         <span>打开工作台</span>
                       </Button>
-                      {verOutcome === 'pending' && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => void handleQuickVerify(item.chartId, 'accurate')}
-                        >
-                          <CheckCircle className="h-3.5 w-3.5" />
-                          <span>快捷标验</span>
-                        </Button>
-                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void openVerifyDialog(item)}
+                      >
+                        <CheckCircle className="h-3.5 w-3.5" />
+                        <span>{verOutcome === 'pending' ? '快捷标验' : '修改验卦'}</span>
+                      </Button>
                     </div>
                     <div className="flex items-center gap-1">
                       <Button
@@ -372,7 +516,7 @@ export function LedgerView({ host, onOpenReading }: LedgerViewProps) {
                         size="icon"
                         variant="ghost"
                         aria-label={`删除 ${item.chartId}`}
-                        onClick={() => void handleDelete(item.chartId)}
+                        onClick={() => setDeleteTarget(item)}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
@@ -384,6 +528,218 @@ export function LedgerView({ host, onOpenReading }: LedgerViewProps) {
           })}
         </div>
       )}
+
+      {items.length < total && (
+        <div className="flex justify-center pt-2">
+          <Button
+            variant="outline"
+            disabled={loadingMore}
+            onClick={() => void loadReadings(true, items.length)}
+          >
+            {loadingMore ? '正在加载…' : `加载更多（已显示 ${items.length} / ${total} 条）`}
+          </Button>
+        </div>
+      )}
+
+      {/* 轻量验卦弹窗（防误点默认不预选结论，可选评分/应期/标签/备注） */}
+      <Dialog
+        open={verifyTarget !== null}
+        onOpenChange={(open) => !open && setVerifyTarget(null)}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {verifyTarget?.verification && verifyTarget.verification.outcome !== 'pending'
+                ? '修改验卦结论'
+                : '快捷标验'}
+            </DialogTitle>
+            <DialogDescription>
+              {verifyTarget
+                ? `《${verifyTarget.benName}》（${verifyTarget.chartId}）${
+                    verifyTarget.question ? ` · ${verifyTarget.question}` : ''
+                  }`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+
+          {verifyTarget && (
+            <div className="flex flex-col gap-3.5 text-xs">
+              <div className="flex flex-col gap-1.5">
+                <span className="font-medium text-ink-secondary">
+                  应验结论 <span className="text-accent-primary">*</span>
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['accurate', 'partial', 'inaccurate'] as const).map((key) => {
+                    const selected = draftOutcome === key;
+                    return (
+                      <Button
+                        key={key}
+                        size="sm"
+                        variant={selected ? 'primary' : 'outline'}
+                        aria-pressed={selected}
+                        onClick={() => handleSelectOutcome(key)}
+                      >
+                        {OUTCOME_META[key].label}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-ink-secondary">准确度评分（可选）</span>
+                    <span className="font-mono tabular-nums text-[11px] text-ink-muted">
+                      {draftScore !== null ? `${draftScore} 分` : '未评分'}
+                    </span>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <Button
+                        key={n}
+                        size="sm"
+                        variant={draftScore === n ? 'primary' : 'outline'}
+                        aria-label={`评分 ${n} 分`}
+                        aria-pressed={draftScore === n}
+                        className="flex-1 px-0 font-mono tabular-nums"
+                        onClick={() => handleSelectScore(n)}
+                      >
+                        {n}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="ledger-verify-timing" className="font-medium text-ink-secondary">
+                    应期吻合度（可选）
+                  </label>
+                  <Select
+                    value={draftTiming}
+                    onValueChange={(v) => setDraftTiming(v as TimingMatch)}
+                  >
+                    <SelectTrigger
+                      id="ledger-verify-timing"
+                      aria-label="应期吻合度"
+                      className="h-8 text-xs"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(Object.keys(TIMING_MATCH_LABELS) as TimingMatch[]).map((k) => (
+                        <SelectItem key={k} value={k}>
+                          {TIMING_MATCH_LABELS[k]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="font-medium text-ink-secondary">
+                  {SCHOOL_LABELS[verifyTarget.mode]}复盘标签（可选）
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {(META.feedbackTagsByMode[verifyTarget.mode] ?? []).map((tag) => {
+                    const active = draftTags.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        title={META.feedbackTagGuide[tag]}
+                        onClick={() => toggleDraftTag(tag)}
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
+                          active
+                            ? 'border-accent-primary-border bg-accent-primary-solid text-accent-primary-fg'
+                            : 'border-border-subtle bg-surface-elevated text-ink-secondary hover:border-border-strong'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="ledger-verify-actual" className="font-medium text-ink-secondary">
+                  实际应验简记（可选）
+                </label>
+                <Textarea
+                  id="ledger-verify-actual"
+                  rows={2}
+                  value={draftActualEvent}
+                  onChange={(e) => setDraftActualEvent(e.target.value)}
+                  placeholder="简要记录实际发生情况，便于后续策略复盘"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="ledger-verify-notes" className="font-medium text-ink-secondary">
+                  个人复盘备注（可选）
+                </label>
+                <Input
+                  id="ledger-verify-notes"
+                  value={draftNotes}
+                  onChange={(e) => setDraftNotes(e.target.value)}
+                  placeholder="一句话补充关键心得或偏差原因"
+                />
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="flex-wrap items-center justify-between gap-2 sm:justify-between">
+            <div>
+              {verifyTarget?.verification && verifyTarget.verification.outcome !== 'pending' && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={savingVerify}
+                  onClick={() => void handleResetVerifyPending()}
+                >
+                  退回待验
+                </Button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" onClick={() => setVerifyTarget(null)}>
+                取消
+              </Button>
+              <Button
+                disabled={!draftOutcome || savingVerify}
+                onClick={() => void handleSaveVerify()}
+              >
+                {savingVerify ? '保存中…' : '保存验卦'}
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>确认删除该卦录？</DialogTitle>
+            <DialogDescription>
+              {deleteTarget
+                ? `即将删除《${deleteTarget.benName}》（${deleteTarget.chartId}）${
+                    deleteTarget.question ? ` · 占问：${deleteTarget.question}` : ''
+                  }。删除后将在当前列表中归档移除。`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>
+              取消
+            </Button>
+            <Button variant="danger" onClick={() => void handleConfirmDelete()}>
+              确认删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

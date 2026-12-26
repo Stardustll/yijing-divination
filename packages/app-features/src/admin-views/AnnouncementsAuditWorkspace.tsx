@@ -12,6 +12,11 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Textarea,
   useToast
 } from '@yijing/ui';
@@ -103,27 +108,33 @@ export function AnnouncementsAuditWorkspace({ adminApi }: AnnouncementsAuditWork
               placeholder="输入全站通知内容…"
             />
             <div className="grid grid-cols-2 gap-2">
-              <select
-                aria-label="公告级别"
+              <Select
                 value={level}
-                onChange={(e) => setLevel(e.target.value as AnnouncementLevel)}
-                className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+                onValueChange={(v) => setLevel(v as AnnouncementLevel)}
               >
-                <option value="info">通知（info）</option>
-                <option value="success">喜讯（success）</option>
-                <option value="warning">提醒（warning）</option>
-                <option value="danger">重要警示（danger）</option>
-              </select>
-              <select
-                aria-label="可见人群"
+                <SelectTrigger aria-label="公告级别" className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="info">通知（info）</SelectItem>
+                  <SelectItem value="success">喜讯（success）</SelectItem>
+                  <SelectItem value="warning">提醒（warning）</SelectItem>
+                  <SelectItem value="danger">重要警示（danger）</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select
                 value={audience}
-                onChange={(e) => setAudience(e.target.value as AnnouncementAudience)}
-                className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+                onValueChange={(v) => setAudience(v as AnnouncementAudience)}
               >
-                <option value="all">所有人（all）</option>
-                <option value="authenticated">已认证用户（authenticated）</option>
-                <option value="users">注册账号（users）</option>
-              </select>
+                <SelectTrigger aria-label="可见人群" className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">所有人（all）</SelectItem>
+                  <SelectItem value="authenticated">已认证用户（authenticated）</SelectItem>
+                  <SelectItem value="users">注册账号（users）</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <Button size="sm" className="self-start" onClick={handleCreateAnnouncement}>
               <Plus className="h-3.5 w-3.5" />

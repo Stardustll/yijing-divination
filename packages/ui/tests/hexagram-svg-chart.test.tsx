@@ -328,4 +328,42 @@ describe('HexagramSvgChart', () => {
       })
     );
   });
+
+  it('supports ArrowUp/ArrowDown keyboard line navigation and renders school-isolated legend', async () => {
+    const user = userEvent.setup();
+    const onLineSelect = vi.fn();
+
+    const { container, rerender } = render(
+      <HexagramSvgChart
+        school="liuyao"
+        ben={{ fullName: '乾为天', unicode: '䷀', binary: '111111' }}
+        lines={SAMPLE_LIUYAO_LINES}
+        sanhe={SAMPLE_SANHE}
+        onLineSelect={onLineSelect}
+      />
+    );
+
+    const legendLiuyao = screen.getByTestId('hexagram-legend');
+    expect(legendLiuyao.textContent).toContain('世应联动');
+    expect(legendLiuyao.textContent).toContain('三合局');
+    expect(legendLiuyao.textContent).toContain('伏神');
+
+    const row3 = container.querySelector<HTMLElement>('[data-line-row="3"]')!;
+    row3.focus();
+    await user.keyboard('{ArrowUp}');
+    expect(onLineSelect).toHaveBeenLastCalledWith(4);
+    await user.keyboard('{ArrowDown}');
+    expect(onLineSelect).toHaveBeenLastCalledWith(3);
+
+    rerender(
+      <HexagramSvgChart
+        school="meihua"
+        ben={{ fullName: '乾为天', unicode: '䷀', binary: '111111' }}
+        lines={SAMPLE_LIUYAO_LINES}
+      />
+    );
+    const legendMeihua = screen.getByTestId('hexagram-legend');
+    expect(legendMeihua.textContent).toContain('上下经卦同气');
+    expect(legendMeihua.textContent).not.toMatch(/世应|三合|伏神|纳甲|六亲|六神/);
+  });
 });

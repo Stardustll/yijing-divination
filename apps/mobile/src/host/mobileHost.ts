@@ -3,6 +3,7 @@ import {
   buildDualEngineProposal,
   buildLocalRuleInterpretation,
   computeContextBudget,
+  fetchProviderModels,
   maskApiKey,
   normalizeAiRuntimeConfig,
   PROVIDER_PRESETS,
@@ -88,6 +89,7 @@ const VAULT_KEYS = {
   accessPassToken: 'auth.accessPassToken',
   cloudPassphrase: 'sync.cloudPassphrase',
   cloudCredential: 'sync.cloudCredential',
+  autoSyncEnabled: 'sync.autoSyncEnabled',
   optimizations: 'meta.optimizations',
   aiKeyPrefix: 'ai.apiKey.'
 } as const;
@@ -403,7 +405,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       });
   const repo = repoSelection.repository;
   const vault = options.vault ?? createMobileSecureVault();
-  const appVersion = options.appVersion ?? '2.0.0';
+  const appVersion = options.appVersion ?? '2.1.0';
 
   const mobileFetch = createMobileFetch({
     native: options.nativeHttp,
@@ -422,9 +424,32 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     : null;
   let cachedBearerToken: string | null = null;
   let cachedAccessPassToken: string | null = null;
+  let authenticated = false;
+  let autoSyncEnabled = true;
+  let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let autoSyncInFlight = false;
+  let runtimeSyncState: HostSyncStatus['state'] | null = null;
+  let runtimeSyncError: string | null = null;
   let readyPromise: Promise<void> | null = null;
   const aiIdByName = new Map<string, number>();
   let nextAiId = 1;
+
+  const clearAutoSyncTimer = () => {
+    if (autoSyncTimer !== null) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+  };
+
+  const scheduleAutoSync = () => {
+    if (!autoSyncEnabled || !cachedServerUrl || !authenticated || autoSyncInFlight) return;
+    clearAutoSyncTimer();
+    autoSyncTimer = setTimeout(() => {
+      autoSyncTimer = null;
+      if (!autoSyncEnabled || !cachedServerUrl || !authenticated || autoSyncInFlight) return;
+      void syncBridge.runServerSync().catch(() => undefined);
+    }, 1500);
+  };
 
   const ensureAiId = (name: string): number => {
     const existing = aiIdByName.get(name);
@@ -493,11 +518,15 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       readyPromise = (async () => {
         await repo.init();
         await ensureBaselineSeeds();
-        const [savedUrl, savedToken, savedPass] = await Promise.all([
+        const [savedUrl, savedToken, savedPass, savedAutoSync] = await Promise.all([
           vault.get(VAULT_KEYS.serverUrl),
           vault.get(VAULT_KEYS.bearerToken),
-          vault.get(VAULT_KEYS.accessPassToken)
+          vault.get(VAULT_KEYS.accessPassToken),
+          vault.get(VAULT_KEYS.autoSyncEnabled)
         ]);
+        if (savedAutoSync === '0' || savedAutoSync === 'false') {
+          autoSyncEnabled = false;
+        }
         if (options.initialServerUrl) {
           cachedServerUrl = assertSafeSyncUrl(options.initialServerUrl);
           await vault.set(VAULT_KEYS.serverUrl, cachedServerUrl);
@@ -740,6 +769,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         strategyVersion: chart.strategy.version ?? 1,
         chart: chart as unknown as Record<string, unknown>
       });
+      scheduleAutoSync();
       return {
         chartId: saved.chartId,
         createdAt: saved.createdAt,
@@ -763,6 +793,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     async deleteReading(chartId: string): Promise<void> {
       await ensureReady();
       await repo.deleteReading(chartId);
+      scheduleAutoSync();
     },
 
     async upsertVerification(
@@ -788,6 +819,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       if (reading && !reading.deletedAt) {
         await repo.upsertReading({ ...reading, updatedAt: ts });
       }
+      scheduleAutoSync();
       return { ...saved, deletedAt: null };
     },
 
@@ -811,6 +843,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       });
       const allForChart = await repo.listInterpretations(record.chartId);
       const id = allForChart.findIndex((i) => i.clientUid === clientUid) + 1;
+      scheduleAutoSync();
       return {
         ...record,
         id: id > 0 ? id : allForChart.length,
@@ -874,6 +907,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       });
 
       const created = await repo.getStrategy(nextVersion);
+      scheduleAutoSync();
       return mapStrategy(created!);
     },
 
@@ -891,6 +925,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           }
         }
       });
+      scheduleAutoSync();
       return mapStrategy({ ...target, isActive: true, updatedAt: ts });
     },
 
@@ -990,6 +1025,72 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const nextRuns = [run, ...existingRuns].slice(0, 50);
       await vault.set(VAULT_KEYS.optimizations, JSON.stringify(nextRuns));
       return run;
+    },
+
+    async applyOptimization(
+      runId: number
+    ): Promise<{ run: OptimizationRunRecord; strategy: StrategyProfileRecord }> {
+      await ensureReady();
+      if (cachedServerUrl && authenticated) {
+        const res = await apiRequest<{ run: OptimizationRunRecord; appliedStrategy: StrategyProfileRecord }>(
+          `/api/v1/strategies/optimizations/${runId}/apply`,
+          { method: 'POST' }
+        );
+        const s = res.appliedStrategy;
+        await repo.upsertStrategy(
+          {
+            version: s.version,
+            name: s.name,
+            isActive: true,
+            config: s.config,
+            changeSummary: s.changeSummary,
+            rationale: s.rationale,
+            evidenceChartIds: s.evidenceChartIds,
+            createdBy: s.createdBy,
+            createdAt: s.createdAt,
+            updatedAt: s.updatedAt
+          },
+          { markDirty: false }
+        );
+        return { run: res.run, strategy: s };
+      }
+      const existingRuns = await readOptimizations();
+      const target = existingRuns.find((item) => item.id === runId);
+      if (!target) throw new Error('未找到指定优化提案');
+      if (target.status !== 'proposed') {
+        const active = await storage.getActiveStrategy();
+        return { run: target, strategy: active };
+      }
+      const strategy = await storage.saveStrategy({
+        config: target.proposedConfig,
+        changeSummary: `采纳优化提案 #${target.id}`,
+        rationale: target.rationale || '采纳策略优化建议',
+        evidenceChartIds: target.evidenceChartIds,
+        recordProposal: false
+      });
+      target.status = 'applied';
+      target.appliedStrategyId = strategy.id;
+      target.resolvedAt = new Date().toISOString();
+      await vault.set(VAULT_KEYS.optimizations, JSON.stringify(existingRuns));
+      return { run: { ...target }, strategy };
+    },
+
+    async rejectOptimization(runId: number): Promise<OptimizationRunRecord> {
+      await ensureReady();
+      if (cachedServerUrl && authenticated) {
+        const res = await apiRequest<{ run: OptimizationRunRecord }>(
+          `/api/v1/strategies/optimizations/${runId}/reject`,
+          { method: 'POST' }
+        );
+        return res.run;
+      }
+      const existingRuns = await readOptimizations();
+      const target = existingRuns.find((item) => item.id === runId);
+      if (!target) throw new Error('未找到指定优化提案');
+      target.status = 'rejected';
+      target.resolvedAt = new Date().toISOString();
+      await vault.set(VAULT_KEYS.optimizations, JSON.stringify(existingRuns));
+      return { ...target };
     },
 
     async listAiConfigs(): Promise<AiConfigRecord[]> {
@@ -1430,6 +1531,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           () => ({ items: [] })
         )
       ]);
+      authenticated = Boolean(meRes.user);
       return {
         connected: true,
         serverUrl: cachedServerUrl,
@@ -1513,6 +1615,8 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       }
       cachedBearerToken = null;
       cachedAccessPassToken = null;
+      authenticated = false;
+      clearAutoSyncTimer();
       await Promise.all([
         vault.remove(VAULT_KEYS.bearerToken),
         vault.remove(VAULT_KEYS.accessPassToken)
@@ -1607,6 +1711,30 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       return probeAiEndpoint(probeTarget, { transport: aiTransport });
     },
 
+    async fetchAiModels(config) {
+      await ensureReady();
+      if (cachedServerUrl) {
+        return apiRequest('/api/v1/ai/models', {
+          method: 'POST',
+          body: JSON.stringify(config)
+        });
+      }
+      const list = await repo.listAiConfigs({ includeDeleted: false });
+      const stored = config.id ? list.find((c) => aiIdByName.get(c.name) === config.id) : undefined;
+      const vaultKey = stored ? await vault.get(`${VAULT_KEYS.aiKeyPrefix}${stored.name}`) : null;
+      return fetchProviderModels(
+        {
+          provider: config.provider ?? stored?.provider ?? 'local-rule',
+          baseUrl: config.baseUrl ?? stored?.baseUrl ?? '',
+          apiKey:
+            config.apiKey && !config.apiKey.includes('****')
+              ? config.apiKey
+              : (vaultKey ?? stored?.apiKey ?? '')
+        },
+        { transport: aiTransport }
+      );
+    },
+
     admin: adminApi
   };
 
@@ -1620,13 +1748,24 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           : null;
       return {
         mode: cachedServerUrl ? 'server' : cloudTarget?.provider ?? 'offline',
-        state: state.lastSyncedAt ? 'synced' : 'idle',
+        state: runtimeSyncState ?? (state.lastSyncedAt ? 'synced' : 'idle'),
         serverUrl: cachedServerUrl,
         lastSyncedAt: state.lastSyncedAt,
         cursor: state.cursor,
         cloudTarget,
-        errorMessage: null
+        errorMessage: runtimeSyncError,
+        autoSyncEnabled
       };
+    },
+
+    async setAutoSyncEnabled(enabled: boolean): Promise<HostSyncStatus> {
+      await ensureReady();
+      autoSyncEnabled = enabled;
+      if (!enabled) {
+        clearAutoSyncTimer();
+      }
+      await vault.set(VAULT_KEYS.autoSyncEnabled, enabled ? '1' : '0');
+      return syncBridge.getStatus();
     },
 
     async setServerUrl(url: string | null): Promise<HostSyncStatus> {
@@ -1635,6 +1774,10 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         cachedServerUrl = null;
         cachedBearerToken = null;
         cachedAccessPassToken = null;
+        authenticated = false;
+        clearAutoSyncTimer();
+        runtimeSyncState = null;
+        runtimeSyncError = null;
         await Promise.all([
           vault.remove(VAULT_KEYS.serverUrl),
           vault.remove(VAULT_KEYS.bearerToken),
@@ -1674,31 +1817,44 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     ): Promise<SyncPushPullResponse> {
       await ensureReady();
       if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
-      const engine = new ServerSyncEngine({
-        repository: repo,
-        serverUrl: cachedServerUrl,
-        getAuthToken: () => cachedBearerToken ?? '',
-        fetch: mobileFetch,
-        includeAiKeys: true
-      });
-      const result = await engine.sync({ conflictDecisions: decisions });
-      await syncAiVaultKeys();
-      return {
-        ok: true,
-        protocolVersion: result.protocolVersion,
-        nextCursor: result.cursor,
-        serverTime: result.serverTime,
-        changes: {
-          readings: [],
-          verifications: [],
-          interpretations: [],
-          strategies: [],
-          aiConfigs: []
-        },
-        tombstones: [],
-        report: result.report,
-        strategyDeployment: result.strategyDeployment
-      };
+      clearAutoSyncTimer();
+      autoSyncInFlight = true;
+      runtimeSyncState = 'syncing';
+      runtimeSyncError = null;
+      try {
+        const engine = new ServerSyncEngine({
+          repository: repo,
+          serverUrl: cachedServerUrl,
+          getAuthToken: () => cachedBearerToken ?? '',
+          fetch: mobileFetch,
+          includeAiKeys: true
+        });
+        const result = await engine.sync({ conflictDecisions: decisions });
+        await syncAiVaultKeys();
+        runtimeSyncState = result.report.conflictCount > 0 ? 'conflict' : 'synced';
+        return {
+          ok: true,
+          protocolVersion: result.protocolVersion,
+          nextCursor: result.cursor,
+          serverTime: result.serverTime,
+          changes: {
+            readings: [],
+            verifications: [],
+            interpretations: [],
+            strategies: [],
+            aiConfigs: []
+          },
+          tombstones: [],
+          report: result.report,
+          strategyDeployment: result.strategyDeployment
+        };
+      } catch (err) {
+        runtimeSyncState = 'error';
+        runtimeSyncError = err instanceof Error ? err.message : String(err);
+        throw err;
+      } finally {
+        autoSyncInFlight = false;
+      }
     },
 
     async saveCloudTarget(

@@ -5,6 +5,11 @@ import {
   Card,
   CardContent,
   Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Sheet,
   SheetContent,
   SheetDescription,
@@ -17,6 +22,7 @@ import { useEffect, useMemo, useState } from 'react';
 /** LibraryView 64 卦典籍库属性。 */
 export interface LibraryViewProps {
   initialHexagramNumber?: number | null;
+  onSelectHexagram?: (num: number | null) => void;
 }
 
 const META = getMeta();
@@ -29,7 +35,10 @@ const PALACES = ['乾', '兑', '离', '震', '巽', '坎', '艮', '坤'] as cons
  * @param props 可选初始定位卦序（供全局命令面板直达）
  * @returns 典籍库视图
  */
-export function LibraryView({ initialHexagramNumber = null }: LibraryViewProps) {
+export function LibraryView({
+  initialHexagramNumber = null,
+  onSelectHexagram
+}: LibraryViewProps) {
   const [groupMode, setGroupMode] = useState<'wenwang' | 'palace'>('wenwang');
   const [palaceFilter, setPalaceFilter] = useState<string>('');
   const [upperFilter, setUpperFilter] = useState<string>('');
@@ -38,10 +47,13 @@ export function LibraryView({ initialHexagramNumber = null }: LibraryViewProps) 
   const [selectedNumber, setSelectedNumber] = useState<number | null>(initialHexagramNumber);
 
   useEffect(() => {
-    if (initialHexagramNumber) {
-      setSelectedNumber(initialHexagramNumber);
-    }
+    setSelectedNumber(initialHexagramNumber);
   }, [initialHexagramNumber]);
+
+  const selectHex = (num: number | null) => {
+    setSelectedNumber(num);
+    onSelectHexagram?.(num);
+  };
 
   const filtered = useMemo(() => {
     const kw = search.trim().toLowerCase();
@@ -135,47 +147,56 @@ export function LibraryView({ initialHexagramNumber = null }: LibraryViewProps) 
             />
           </div>
 
-          <select
-            aria-label="按八宫筛选"
-            value={palaceFilter}
-            onChange={(e) => setPalaceFilter(e.target.value)}
-            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+          <Select
+            value={palaceFilter || '__all__'}
+            onValueChange={(v) => setPalaceFilter(v === '__all__' ? '' : v)}
           >
-            <option value="">全部八宫</option>
-            {PALACES.map((p) => (
-              <option key={p} value={p}>
-                {p}宫八卦
-              </option>
-            ))}
-          </select>
+            <SelectTrigger aria-label="按八宫筛选" className="h-9 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">全部八宫</SelectItem>
+              {PALACES.map((p) => (
+                <SelectItem key={p} value={p}>
+                  {p}宫八卦
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-          <select
-            aria-label="按上卦筛选"
-            value={upperFilter}
-            onChange={(e) => setUpperFilter(e.target.value)}
-            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+          <Select
+            value={upperFilter || '__all__'}
+            onValueChange={(v) => setUpperFilter(v === '__all__' ? '' : v)}
           >
-            <option value="">全部上卦（外卦）</option>
-            {META.trigrams.map((t) => (
-              <option key={t.name} value={t.name}>
-                上{t.name}（{t.nature}·{t.element}）
-              </option>
-            ))}
-          </select>
+            <SelectTrigger aria-label="按上卦筛选" className="h-9 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">全部上卦（外卦）</SelectItem>
+              {META.trigrams.map((t) => (
+                <SelectItem key={t.name} value={t.name}>
+                  上{t.name}（{t.nature}·{t.element}）
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-          <select
-            aria-label="按下卦筛选"
-            value={lowerFilter}
-            onChange={(e) => setLowerFilter(e.target.value)}
-            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+          <Select
+            value={lowerFilter || '__all__'}
+            onValueChange={(v) => setLowerFilter(v === '__all__' ? '' : v)}
           >
-            <option value="">全部下卦（内卦）</option>
-            {META.trigrams.map((t) => (
-              <option key={t.name} value={t.name}>
-                下{t.name}（{t.nature}·{t.element}）
-              </option>
-            ))}
-          </select>
+            <SelectTrigger aria-label="按下卦筛选" className="h-9 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__all__">全部下卦（内卦）</SelectItem>
+              {META.trigrams.map((t) => (
+                <SelectItem key={t.name} value={t.name}>
+                  下{t.name}（{t.nature}·{t.element}）
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </CardContent>
       </Card>
 
@@ -203,7 +224,7 @@ export function LibraryView({ initialHexagramNumber = null }: LibraryViewProps) 
       )}
 
       {/* 卦象详情抽屉 */}
-      <Sheet open={detail !== null} onOpenChange={(open) => !open && setSelectedNumber(null)}>
+      <Sheet open={detail !== null} onOpenChange={(open) => !open && selectHex(null)}>
         <SheetContent responsive className="md:max-w-xl overflow-y-auto">
           {detail && (
             <>
@@ -230,21 +251,21 @@ export function LibraryView({ initialHexagramNumber = null }: LibraryViewProps) 
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setSelectedNumber(detail.relations.hu.number)}
+                    onClick={() => selectHex(detail.relations.hu.number)}
                   >
                     互卦：{detail.relations.hu.fullName}
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setSelectedNumber(detail.relations.cuo.number)}
+                    onClick={() => selectHex(detail.relations.cuo.number)}
                   >
                     错卦：{detail.relations.cuo.fullName}
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => setSelectedNumber(detail.relations.zong.number)}
+                    onClick={() => selectHex(detail.relations.zong.number)}
                   >
                     综卦：{detail.relations.zong.fullName}
                   </Button>

@@ -1,6 +1,6 @@
 {
   "name": "@yijing/core",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Isomorphic pure TypeScript Yijing divination, astronomical calendar, Liuyao, Meihua, and Zhouyi calculation engine",
   "type": "module",
   "sideEffects": false,

@@ -25,7 +25,7 @@ import {
   validateAndClampStrategyPatch,
   type ChartResult
 } from '@yijing/core';
-import { buildLocalRuleInterpretation } from '../lib/aiPresets';
+import { AI_PROVIDER_PRESETS, buildLocalRuleInterpretation } from '../lib/aiPresets';
 import { computeVerificationAnalytics } from '../lib/analytics';
 import { buildPlainYijingArchiveV2, parsePlainArchiveInput } from '../lib/archive';
 import type {
@@ -70,7 +70,7 @@ function extractRuleSummary(chart: ChartResult): string {
  */
 export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapter {
   const platform = options.platform ?? 'web';
-  const appVersion = options.appVersion ?? '2.0.0';
+  const appVersion = options.appVersion ?? '2.1.0';
   const nowIso = () => new Date().toISOString();
 
   const chartsMap = new Map<string, ChartResult>();
@@ -171,7 +171,8 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
     lastSyncedAt: null,
     cursor: 0,
     cloudTarget: null,
-    errorMessage: null
+    errorMessage: null,
+    autoSyncEnabled: true
   };
 
   const enrichReading = (rec: ReadingRecord): ReadingRecord => {
@@ -391,6 +392,37 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       };
       optimizations.push(run);
       return run;
+    },
+
+    async applyOptimization(
+      runId: number
+    ): Promise<{ run: OptimizationRunRecord; strategy: StrategyProfileRecord }> {
+      const target = optimizations.find((item) => item.id === runId);
+      if (!target) throw new Error('未找到指定优化提案');
+      if (target.status !== 'proposed') {
+        const current = strategies.find((s) => s.id === target.appliedStrategyId) ?? strategies[0];
+        return { run: target, strategy: current };
+      }
+      const strategy = await storage.saveStrategy({
+        config: target.proposedConfig,
+        name: `提案应用策略 v${strategies.length + 1}`,
+        changeSummary: `采纳优化提案 #${target.id}`,
+        rationale: target.rationale || '采纳策略优化建议',
+        evidenceChartIds: target.evidenceChartIds,
+        recordProposal: false
+      });
+      target.status = 'applied';
+      target.appliedStrategyId = strategy.id;
+      target.resolvedAt = nowIso();
+      return { run: { ...target }, strategy };
+    },
+
+    async rejectOptimization(runId: number): Promise<OptimizationRunRecord> {
+      const target = optimizations.find((item) => item.id === runId);
+      if (!target) throw new Error('未找到指定优化提案');
+      target.status = 'rejected';
+      target.resolvedAt = nowIso();
+      return { ...target };
     },
 
     async listAiConfigs(): Promise<AiConfigRecord[]> {
@@ -750,12 +782,34 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
         latencyMs: 12
       };
     },
+    async fetchAiModels(cfg) {
+      const provider = cfg.provider ?? 'local-rule';
+      if (provider === 'local-rule') {
+        return {
+          ok: true,
+          provider,
+          models: ['yijing-classical-engine-v2'],
+          source: 'preset'
+        };
+      }
+      const preset = AI_PROVIDER_PRESETS.find((p) => p.provider === provider);
+      return {
+        ok: true,
+        provider,
+        models: preset ? [preset.defaultModel] : [],
+        source: 'preset'
+      };
+    },
     admin: options.adminApi,
     ...options.apiOverrides
   };
 
   const syncBridge: AppHostAdapter['syncBridge'] = {
     async getStatus() {
+      return { ...syncStatus };
+    },
+    async setAutoSyncEnabled(enabled: boolean) {
+      syncStatus = { ...syncStatus, autoSyncEnabled: enabled };
       return { ...syncStatus };
     },
     async setServerUrl(url: string | null) {

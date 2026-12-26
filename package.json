@@ -1,6 +1,6 @@
 {
   "name": "yijing-divination",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "易道卷宗（Yijing Divination）v2.0 — 跨平台本地优先易学排盘、AI 解卦、验卦演进与多通道同步平台",
   "type": "module",

@@ -3,6 +3,7 @@ import {
   buildDualEngineProposal,
   buildLocalRuleInterpretation,
   createFetchTransport,
+  fetchProviderModels,
   maskApiKey,
   normalizeAiRuntimeConfig,
   PROVIDER_PRESETS,
@@ -206,7 +207,7 @@ async function consumeServerSseStream(
  */
 export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapter {
   const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const appVersion = options.appVersion ?? '2.0.0';
+  const appVersion = options.appVersion ?? '2.1.0';
   const nowIso = () => new Date().toISOString();
 
   const repo: LocalRepository =
@@ -228,11 +229,44 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     : null;
   let bearerToken: string | null = null;
   let accessPassToken: string | null = null;
+  let authenticated = false;
   let runtimeCloudTarget: CloudSyncTargetConfig | null = null;
   let runtimeCloudPassphrase: string | null = null;
+  let autoSyncEnabled = (() => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const raw = window.localStorage.getItem('yijing:auto_sync_enabled');
+        if (raw === '0' || raw === 'false') return false;
+      }
+    } catch {
+      // Ignore storage access errors in sandboxed iframes.
+    }
+    return true;
+  })();
+  let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  let autoSyncInFlight = false;
+  let runtimeSyncState: HostSyncStatus['state'] | null = null;
+  let runtimeSyncError: string | null = null;
   const optimizations: OptimizationRunRecord[] = [];
   const aiNameToId = new Map<string, number>();
   let nextAiConfigId = 1;
+
+  const clearAutoSyncTimer = () => {
+    if (autoSyncTimer !== null) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+  };
+
+  const scheduleAutoSync = () => {
+    if (!autoSyncEnabled || !serverUrl || !authenticated || autoSyncInFlight) return;
+    clearAutoSyncTimer();
+    autoSyncTimer = setTimeout(() => {
+      autoSyncTimer = null;
+      if (!autoSyncEnabled || !serverUrl || !authenticated || autoSyncInFlight) return;
+      void syncBridge.runServerSync().catch(() => undefined);
+    }, 1500);
+  };
 
   const ensureReady = async (): Promise<void> => {
     if (!initPromise) {
@@ -518,6 +552,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         chart: chart as unknown as Record<string, unknown>
       };
       await repo.upsertReading(payload, { markDirty: true });
+      scheduleAutoSync();
       return {
         ...toReadingRecord(payload),
         strategyName: chart.strategy.name ?? '正统基线策略 v1'
@@ -527,6 +562,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     async deleteReading(chartId: string): Promise<void> {
       await ensureReady();
       await repo.deleteReading(chartId, nowIso(), { markDirty: true });
+      scheduleAutoSync();
     },
 
     async upsertVerification(
@@ -549,6 +585,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         deletedAt: null
       };
       await repo.upsertVerification(payload, { markDirty: true });
+      scheduleAutoSync();
       return payload;
     },
 
@@ -571,6 +608,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         createdAt: record.createdAt || nowIso()
       };
       await repo.upsertInterpretation(payload, { markDirty: true });
+      scheduleAutoSync();
       const turns = await repo.listInterpretations(record.chartId);
       const idx = Math.max(0, turns.findIndex((t) => t.clientUid === clientUid));
       return toInterpretationRecord(payload, idx);
@@ -649,6 +687,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         updatedAt: ts
       };
       await repo.upsertStrategy(created, { markDirty: true });
+      scheduleAutoSync();
       return toStrategyRecord(created);
     },
 
@@ -668,6 +707,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
           { markDirty: true }
         );
       }
+      scheduleAutoSync();
       return toStrategyRecord({ ...target, isActive: true, updatedAt: ts });
     },
 
@@ -760,6 +800,72 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       };
       optimizations.push(run);
       return run;
+    },
+
+    async applyOptimization(
+      runId: number
+    ): Promise<{ run: OptimizationRunRecord; strategy: StrategyProfileRecord }> {
+      await ensureReady();
+      if (serverUrl && authenticated) {
+        const res = await apiRequest<{ run: OptimizationRunRecord; appliedStrategy: StrategyProfileRecord }>(
+          `/api/v1/strategies/optimizations/${runId}/apply`,
+          { method: 'POST' }
+        );
+        const s = res.appliedStrategy;
+        await repo.upsertStrategy(
+          {
+            version: s.version,
+            name: s.name,
+            isActive: true,
+            config: s.config,
+            changeSummary: s.changeSummary,
+            rationale: s.rationale,
+            evidenceChartIds: s.evidenceChartIds,
+            createdBy: s.createdBy,
+            createdAt: s.createdAt,
+            updatedAt: s.updatedAt
+          },
+          { markDirty: false }
+        );
+        const idx = optimizations.findIndex((o) => o.id === runId);
+        if (idx >= 0) optimizations[idx] = res.run;
+        return { run: res.run, strategy: s };
+      }
+      const target = optimizations.find((item) => item.id === runId);
+      if (!target) throw new Error('未找到指定优化提案');
+      if (target.status !== 'proposed') {
+        const active = await storage.getActiveStrategy();
+        return { run: target, strategy: active };
+      }
+      const strategy = await storage.saveStrategy({
+        config: target.proposedConfig,
+        changeSummary: `采纳优化提案 #${target.id}`,
+        rationale: target.rationale || '采纳策略优化建议',
+        evidenceChartIds: target.evidenceChartIds,
+        recordProposal: false
+      });
+      target.status = 'applied';
+      target.appliedStrategyId = strategy.id;
+      target.resolvedAt = nowIso();
+      return { run: { ...target }, strategy };
+    },
+
+    async rejectOptimization(runId: number): Promise<OptimizationRunRecord> {
+      await ensureReady();
+      if (serverUrl && authenticated) {
+        const res = await apiRequest<{ run: OptimizationRunRecord }>(
+          `/api/v1/strategies/optimizations/${runId}/reject`,
+          { method: 'POST' }
+        );
+        const idx = optimizations.findIndex((o) => o.id === runId);
+        if (idx >= 0) optimizations[idx] = res.run;
+        return res.run;
+      }
+      const target = optimizations.find((item) => item.id === runId);
+      if (!target) throw new Error('未找到指定优化提案');
+      target.status = 'rejected';
+      target.resolvedAt = nowIso();
+      return { ...target };
     },
 
     async listAiConfigs(): Promise<AiConfigRecord[]> {
@@ -1328,6 +1434,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         (await apiRequest<{ policy?: AuthPolicy | null }>('/api/v1/auth/policy')
           .then((r) => r.policy ?? null)
           .catch(() => null));
+      authenticated = Boolean(meRes.user);
       return {
         connected: true,
         serverUrl,
@@ -1390,6 +1497,8 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       }
       bearerToken = null;
       accessPassToken = null;
+      authenticated = false;
+      clearAutoSyncTimer();
       return apiClient.getAuthState();
     },
 
@@ -1538,6 +1647,23 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       return testAiConnection(draft, { transport: createFetchTransport(fetchFn) });
     },
 
+    async fetchAiModels(config) {
+      await ensureReady();
+      if (serverUrl) {
+        return apiRequest('/api/v1/ai/models', { method: 'POST', body: JSON.stringify(config) });
+      }
+      const matchedName = config.id ? findAiNameById(config.id) : null;
+      const stored = matchedName ? await repo.getAiConfig(matchedName) : null;
+      const draft = stored
+        ? {
+            ...stored,
+            ...config,
+            apiKey: config.apiKey && !config.apiKey.includes('****') ? config.apiKey : (stored.apiKey ?? '')
+          }
+        : config;
+      return fetchProviderModels(draft, { transport: createFetchTransport(fetchFn) });
+    },
+
     admin: adminApi
   };
 
@@ -1550,13 +1676,29 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         (state.targetConfig && state.targetConfig.provider !== 'server' ? state.targetConfig : null);
       return {
         mode: serverUrl ? 'server' : (persistedCloud?.provider ?? 'offline'),
-        state: state.lastSyncedAt ? 'synced' : 'idle',
+        state: runtimeSyncState ?? (state.lastSyncedAt ? 'synced' : 'idle'),
         serverUrl,
         lastSyncedAt: state.lastSyncedAt,
         cursor: state.cursor,
         cloudTarget: persistedCloud ? stripCloudTargetSecrets(persistedCloud) : null,
-        errorMessage: null
+        errorMessage: runtimeSyncError,
+        autoSyncEnabled
       };
+    },
+
+    async setAutoSyncEnabled(enabled: boolean): Promise<HostSyncStatus> {
+      autoSyncEnabled = enabled;
+      if (!enabled) {
+        clearAutoSyncTimer();
+      }
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem('yijing:auto_sync_enabled', enabled ? '1' : '0');
+        }
+      } catch {
+        // Ignore storage write errors in sandboxed iframes.
+      }
+      return syncBridge.getStatus();
     },
 
     async setServerUrl(url: string | null) {
@@ -1568,6 +1710,10 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       if (normalized !== serverUrl) {
         bearerToken = null;
         accessPassToken = null;
+        authenticated = false;
+        clearAutoSyncTimer();
+        runtimeSyncState = null;
+        runtimeSyncError = null;
       }
       serverUrl = normalized;
       await repo.updateSyncState({
@@ -1584,24 +1730,38 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     },
 
     async runServerSync(decisions: SyncConflictResolutionItem[] = []): Promise<SyncPushPullResponse> {
-      const engine = await createServerSyncEngine();
-      const result = await engine.sync({ conflictDecisions: decisions });
-      return {
-        ok: true,
-        protocolVersion: SYNC_PROTOCOL_VERSION,
-        nextCursor: result.cursor,
-        serverTime: result.serverTime,
-        changes: {
-          readings: [],
-          verifications: [],
-          interpretations: [],
-          strategies: [],
-          aiConfigs: []
-        },
-        tombstones: [],
-        report: result.report,
-        strategyDeployment: result.strategyDeployment
-      };
+      clearAutoSyncTimer();
+      autoSyncInFlight = true;
+      runtimeSyncState = 'syncing';
+      runtimeSyncError = null;
+      try {
+        const engine = await createServerSyncEngine();
+        const result = await engine.sync({ conflictDecisions: decisions });
+        const hasConflicts = result.report.conflictCount > 0;
+        runtimeSyncState = hasConflicts ? 'conflict' : 'synced';
+        return {
+          ok: true,
+          protocolVersion: SYNC_PROTOCOL_VERSION,
+          nextCursor: result.cursor,
+          serverTime: result.serverTime,
+          changes: {
+            readings: [],
+            verifications: [],
+            interpretations: [],
+            strategies: [],
+            aiConfigs: []
+          },
+          tombstones: [],
+          report: result.report,
+          strategyDeployment: result.strategyDeployment
+        };
+      } catch (err) {
+        runtimeSyncState = 'error';
+        runtimeSyncError = err instanceof Error ? err.message : String(err);
+        throw err;
+      } finally {
+        autoSyncInFlight = false;
+      }
     },
 
     async saveCloudTarget(target: CloudSyncTargetConfig | null, passphrase?: string) {

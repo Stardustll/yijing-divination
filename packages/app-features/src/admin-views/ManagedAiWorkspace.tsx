@@ -15,6 +15,11 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Switch,
   useToast
 } from '@yijing/ui';
@@ -244,18 +249,21 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
                 onChange={(e) => setName(e.target.value)}
                 placeholder="如：全站默认 DeepSeek"
               />
-              <select
-                aria-label="托管服务商"
+              <Select
                 value={provider}
-                onChange={(e) => setProvider(e.target.value as AiProvider)}
-                className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+                onValueChange={(v) => setProvider(v as AiProvider)}
               >
-                {AI_PROVIDER_PRESETS.filter((p) => p.provider !== 'local-rule').map((p) => (
-                  <option key={p.provider} value={p.provider}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger aria-label="托管服务商" className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {AI_PROVIDER_PRESETS.filter((p) => p.provider !== 'local-rule').map((p) => (
+                    <SelectItem key={p.provider} value={p.provider}>
+                      {p.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <Input
               aria-label="托管 Base URL"
@@ -270,16 +278,19 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
                 onChange={(e) => setModel(e.target.value)}
                 placeholder="deepseek-reasoner"
               />
-              <select
-                aria-label="下发范围"
+              <Select
                 value={scope}
-                onChange={(e) => setScope(e.target.value as AiDistributionScope)}
-                className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+                onValueChange={(v) => setScope(v as AiDistributionScope)}
               >
-                <option value="all_users">全站用户（all_users）</option>
-                <option value="selected_users">定向用户（selected_users）</option>
-                <option value="admins_only">仅管理员（admins_only）</option>
-              </select>
+                <SelectTrigger aria-label="下发范围" className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all_users">全站用户（all_users）</SelectItem>
+                  <SelectItem value="selected_users">定向用户（selected_users）</SelectItem>
+                  <SelectItem value="admins_only">仅管理员（admins_only）</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <Input
               aria-label="托管 API Key"

@@ -1,6 +1,6 @@
 {
   "name": "@yijing/server",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Hono + Zod OpenAPI + Drizzle SQLite WAL backend server for Yijing Divination v2.0",
   "type": "module",
   "main": "./dist/index.js",

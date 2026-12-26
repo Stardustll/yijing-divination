@@ -208,14 +208,14 @@ function YaoSvgBar({
       height="20"
       viewBox="0 0 116 20"
       aria-hidden="true"
-      className="shrink-0 overflow-visible"
+      className="h-[18px] w-[86px] shrink-0 overflow-visible @[540px]:h-[20px] @[540px]:w-[116px]"
     >
       {isYang ? (
-        <rect x="2" y="5" width="90" height="10" rx="1.8" fill={fill} />
+        <rect x="2" y="5" width="90" height="10" rx="1.8" fill={fill} className="transition-colors duration-150" />
       ) : (
         <>
-          <rect x="2" y="5" width="38" height="10" rx="1.8" fill={fill} />
-          <rect x="54" y="5" width="38" height="10" rx="1.8" fill={fill} />
+          <rect x="2" y="5" width="38" height="10" rx="1.8" fill={fill} className="transition-colors duration-150" />
+          <rect x="54" y="5" width="38" height="10" rx="1.8" fill={fill} className="transition-colors duration-150" />
         </>
       )}
       {moveSymbol && (
@@ -226,6 +226,7 @@ function YaoSvgBar({
           fontSize="13"
           fontWeight="700"
           fill="var(--accent-primary)"
+          className="transition-colors duration-150"
           style={{ fontFamily: 'var(--font-family-serif)' }}
         >
           {moveSymbol}
@@ -295,6 +296,19 @@ export function HexagramSvgChart({
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       triggerLineSelect(pos);
+      return;
+    }
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = (
+        event.key === 'ArrowUp' ? Math.min(6, pos + 1) : Math.max(1, pos - 1)
+      ) as LinePosition;
+      if (next !== pos) {
+        triggerLineSelect(next);
+        const container = event.currentTarget.parentElement;
+        const target = container?.querySelector<HTMLElement>(`[data-line-row="${next}"]`);
+        target?.focus();
+      }
     }
   };
 
@@ -307,7 +321,7 @@ export function HexagramSvgChart({
       data-school={school}
       aria-label={`${SCHOOL_TITLES[school]}排盘视图`}
       className={cn(
-        'flex flex-col gap-4 rounded-[var(--radius-panel)] border border-border-subtle bg-surface-panel p-4 text-ink-primary shadow-panel',
+        '@container flex flex-col gap-3.5 overflow-hidden rounded-[var(--radius-panel)] border border-border-subtle bg-surface-panel p-3 text-ink-primary shadow-panel @[540px]:gap-4 @[540px]:p-4',
         className
       )}
     >
@@ -416,7 +430,7 @@ export function HexagramSvgChart({
         {hu && (
           <div
             data-testid="hexagram-hu-panel"
-            className="flex items-center gap-2.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2"
+            className="flex shrink-0 items-center gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-2.5 py-1.5 @[540px]:gap-2.5 @[540px]:px-3 @[540px]:py-2"
           >
             <svg
               width="74"
@@ -424,7 +438,7 @@ export function HexagramSvgChart({
               viewBox="0 0 74 66"
               role="img"
               aria-label={`互卦${hu.fullName}卦画`}
-              className="shrink-0"
+              className="h-[46px] w-[52px] shrink-0 @[540px]:h-[66px] @[540px]:w-[74px]"
             >
               {[5, 4, 3, 2, 1, 0].map((idx, visualRow) => {
                 const pos = (idx + 1) as LinePosition;
@@ -500,7 +514,8 @@ export function HexagramSvgChart({
               onClick={() => triggerLineSelect(line.position)}
               onKeyDown={handleRowKeyDown(line.position)}
               className={cn(
-                'group flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[var(--radius-control)] border px-3 py-2 transition-colors cursor-pointer outline-none',
+                'group flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-[var(--radius-control)] border px-2.5 py-2 transition-colors cursor-pointer outline-none',
+                '@[540px]:flex-nowrap @[540px]:gap-x-3 @[540px]:px-3',
                 'focus-visible:ring-2 focus-visible:ring-accent-secondary',
                 isActive
                   ? 'border-highlight-ring bg-highlight-bg'
@@ -512,19 +527,56 @@ export function HexagramSvgChart({
               )}
             >
               {/* 位序 / 爻题列 */}
-              <span className="w-8 shrink-0 font-serif text-xs font-semibold text-ink-muted">
+              <span className="order-1 shrink-0 font-serif text-xs font-semibold text-ink-muted @[540px]:w-8">
                 {school === 'zhouyi' ? line.label : `${POS_SHORT_NAMES[line.position]}爻`}
               </span>
 
               {/* 六爻专属：六神 + 伏神 + 六亲纳甲 + 世应 */}
               {school === 'liuyao' && (
                 <>
-                  <span className="w-10 shrink-0 text-xs font-medium text-ink-secondary">
+                  <span className="order-2 shrink-0 text-xs font-medium text-ink-secondary @[540px]:w-10">
                     {line.liushen ?? '—'}
                   </span>
 
-                  <div className="w-24 shrink-0">
-                    {line.fushen ? (
+                  <span className="order-3 shrink-0 font-serif text-xs font-semibold text-ink-primary @[540px]:order-4 @[540px]:w-24">
+                    {line.liuqin ?? ''}
+                    {line.ganzhi ?? ''}
+                    {line.element ?? ''}
+                  </span>
+
+                  {(line.isShi || line.isYing) && (
+                    <div className="order-4 flex shrink-0 justify-center @[540px]:order-5 @[540px]:w-8">
+                      {line.isShi && (
+                        <span
+                          data-shi-ying="shi"
+                          className={cn(
+                            'inline-flex h-5 w-5 items-center justify-center rounded-md font-serif text-[11px] font-bold',
+                            role === 'shi-ying-pair' || isActive
+                              ? 'bg-accent-primary-solid text-accent-primary-fg'
+                              : 'bg-accent-primary-soft text-accent-primary border border-accent-primary-border'
+                          )}
+                        >
+                          世
+                        </span>
+                      )}
+                      {line.isYing && (
+                        <span
+                          data-shi-ying="ying"
+                          className={cn(
+                            'inline-flex h-5 w-5 items-center justify-center rounded-md font-serif text-[11px] font-bold',
+                            role === 'shi-ying-pair' || isActive
+                              ? 'bg-accent-secondary text-accent-secondary-fg'
+                              : 'bg-accent-secondary-soft text-accent-secondary border border-accent-secondary-border'
+                          )}
+                        >
+                          应
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {line.fushen && (
+                    <div className="order-5 shrink-0 @[540px]:order-3">
                       <button
                         type="button"
                         data-fushen-for={line.position}
@@ -539,7 +591,7 @@ export function HexagramSvgChart({
                           });
                         }}
                         className={cn(
-                          'inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer',
+                          'inline-flex items-center rounded px-1.5 py-0.5 text-[10px] @[540px]:text-[11px] font-medium border transition-colors cursor-pointer',
                           isFushenHighlighted
                             ? 'border-accent-secondary bg-accent-secondary-soft text-accent-secondary'
                             : 'border-border-subtle bg-surface-elevated text-ink-muted hover:text-ink-primary'
@@ -549,45 +601,8 @@ export function HexagramSvgChart({
                         {line.fushen.branch}
                         {line.fushen.element}
                       </button>
-                    ) : (
-                      <span className="text-[11px] text-ink-muted">—</span>
-                    )}
-                  </div>
-
-                  <span className="w-24 shrink-0 font-serif text-xs font-semibold text-ink-primary">
-                    {line.liuqin ?? ''}
-                    {line.ganzhi ?? ''}
-                    {line.element ?? ''}
-                  </span>
-
-                  <div className="w-8 shrink-0 flex justify-center">
-                    {line.isShi && (
-                      <span
-                        data-shi-ying="shi"
-                        className={cn(
-                          'inline-flex h-5 w-5 items-center justify-center rounded-md font-serif text-[11px] font-bold',
-                          role === 'shi-ying-pair' || isActive
-                            ? 'bg-accent-primary-solid text-accent-primary-fg'
-                            : 'bg-accent-primary-soft text-accent-primary border border-accent-primary-border'
-                        )}
-                      >
-                        世
-                      </span>
-                    )}
-                    {line.isYing && (
-                      <span
-                        data-shi-ying="ying"
-                        className={cn(
-                          'inline-flex h-5 w-5 items-center justify-center rounded-md font-serif text-[11px] font-bold',
-                          role === 'shi-ying-pair' || isActive
-                            ? 'bg-accent-secondary text-accent-secondary-fg'
-                            : 'bg-accent-secondary-soft text-accent-secondary border border-accent-secondary-border'
-                        )}
-                      >
-                        应
-                      </span>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -595,19 +610,24 @@ export function HexagramSvgChart({
               {school === 'meihua' && meihuaTrigramRole && (
                 <Badge
                   tone={meihuaTrigramRole === 'ti' ? 'info' : 'accent'}
-                  className="w-12 justify-center shrink-0"
+                  className="order-2 w-12 justify-center shrink-0"
                 >
                   {meihuaTrigramRole === 'ti' ? '体卦' : '用卦'}
                 </Badge>
               )}
 
+              {/* 窄/中容器强制换行符：第 1 行纯元信息，第 2 行纯卦象动变，宽容器隐藏 */}
+              <div className="order-10 basis-full h-0 @[540px]:hidden" aria-hidden="true" />
+
               {/* 本卦 SVG 爻画 */}
-              <YaoSvgBar
-                bit={line.bit}
-                value={line.value}
-                isMoving={isMoving}
-                isHighlighted={isActive || isLinked}
-              />
+              <div className="order-11 flex shrink-0 items-center @[540px]:order-6">
+                <YaoSvgBar
+                  bit={line.bit}
+                  value={line.value}
+                  isMoving={isMoving}
+                  isHighlighted={isActive || isLinked}
+                />
+              </div>
 
               {/* 动变流向箭头与变卦 SVG 爻画 */}
               {bian && (
@@ -615,11 +635,11 @@ export function HexagramSvgChart({
                   data-changed-line={line.position}
                   data-changed-highlighted={isChangedHighlighted ? 'true' : 'false'}
                   className={cn(
-                    'flex items-center gap-2 rounded-[var(--radius-control)] px-1.5 py-0.5 transition-colors',
+                    'order-12 flex min-w-0 flex-wrap items-center gap-1.5 rounded-[var(--radius-control)] px-1 py-0.5 transition-colors @[540px]:order-7 @[540px]:flex-nowrap @[540px]:gap-2 @[540px]:px-1.5',
                     isChangedHighlighted && 'bg-accent-primary-soft ring-1 ring-accent-primary-border'
                   )}
                 >
-                  <svg width="20" height="14" viewBox="0 0 20 14" aria-hidden="true" className="shrink-0">
+                  <svg width="18" height="14" viewBox="0 0 20 14" aria-hidden="true" className="shrink-0">
                     {isMoving ? (
                       <path
                         d="M2 7 H16 M12 3 L16.5 7 L12 11"
@@ -647,7 +667,7 @@ export function HexagramSvgChart({
                     isHighlighted={isChangedHighlighted}
                   />
                   {school === 'liuyao' && line.changed && (
-                    <span className="font-serif text-xs font-medium text-ink-secondary whitespace-nowrap">
+                    <span className="font-serif text-[11px] font-medium text-ink-secondary whitespace-nowrap @[540px]:text-xs">
                       {line.changed.liuqin ?? ''}
                       {line.changed.ganzhi ?? ''}
                       {line.changed.element ?? ''}
@@ -656,9 +676,9 @@ export function HexagramSvgChart({
                 </div>
               )}
 
-              {/* 派别隔离的右侧标注区 */}
+              {/* 单一 DOM 派别标注区：窄/中容器右对齐第 1 行，宽容器排最右 */}
               {school === 'liuyao' && (
-                <div className="ml-auto flex flex-wrap items-center gap-1">
+                <div className="order-6 ml-auto flex flex-wrap items-center justify-end gap-1 @[540px]:order-8">
                   {line.monthStrength && <Badge tone="neutral">{line.monthStrength}</Badge>}
                   {liuyaoBadges.map((badge) => (
                     <button
@@ -683,7 +703,7 @@ export function HexagramSvgChart({
               )}
 
               {school === 'zhouyi' && (
-                <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                <div className="order-6 ml-auto flex flex-wrap items-center gap-1.5 @[540px]:order-8">
                   {isZhouyiFocus && <Badge tone="accent">主占</Badge>}
                   {line.dangwei && <Badge tone="good">当位</Badge>}
                   {line.dezhong && <Badge tone="info">得中</Badge>}
@@ -845,6 +865,46 @@ export function HexagramSvgChart({
           ))}
         </div>
       )}
+
+      {/* 流派专属色标图例条（严格流派隔离） */}
+      <div
+        data-testid="hexagram-legend"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border-subtle pt-2.5 text-[11px] text-ink-muted"
+      >
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-accent-primary" />
+          <span>{school === 'liuyao' ? '动变' : '变爻'}</span>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-accent-secondary" />
+          <span>
+            {school === 'liuyao'
+              ? '世应联动'
+              : school === 'meihua'
+                ? '上下经卦同气'
+                : '相应爻位'}
+          </span>
+        </span>
+        {school === 'liuyao' && (
+          <>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-accent-jade" />
+              <span>三合局</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full bg-accent-ochre" />
+              <span>伏神</span>
+            </span>
+          </>
+        )}
+        {school === 'zhouyi' && (
+          <span className="inline-flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-accent-jade" />
+            <span>焦爻</span>
+          </span>
+        )}
+        <span className="ml-auto hidden sm:inline text-[10px]">方向键 ↑↓ 切爻</span>
+      </div>
     </section>
   );
 }
