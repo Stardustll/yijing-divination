@@ -2,6 +2,12 @@ name: CI
 
 on:
   workflow_call:
+    inputs:
+      skip_android:
+        description: 'Skip Android debug APK smoke build when caller builds signed release APK'
+        type: boolean
+        required: false
+        default: false
   push:
     branches: [main, master]
   pull_request:
@@ -131,3 +137,62 @@ jobs:
           done
           docker logs "$CID"
           exit 1
+
+  android-apk:
+    name: Android APK Smoke Build (Capacitor 7)
+    if: ${{ inputs.skip_android != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.19.0'
+
+      - name: Enable pnpm 11 via Corepack
+        shell: bash
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.24.0 --activate
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build mobile web bundle & prepare Capacitor 7 Android project
+        run: |
+          pnpm --filter @yijing/mobile... build
+          pnpm --filter @yijing/mobile run android:prepare
+
+      - name: Build & verify Android debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          VERSION_CODE="$(node --input-type=module -e "import { computeVersionCode } from './apps/mobile/scripts/prepare-android.mjs'; console.log(computeVersionCode(process.argv[1]));" "$VERSION")"
+          cd apps/mobile/android
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          unzip -Z1 "$apk" | grep -qx 'assets/public/index.html'
+
+      - name: Upload Android debug APK artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: yijing-divination-android-debug
+          path: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+          if-no-files-found: error

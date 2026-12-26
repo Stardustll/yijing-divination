@@ -30,6 +30,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
       tag: ${{ steps.meta.outputs.tag }}
       commit: ${{ steps.meta.outputs.commit }}
       build_time: ${{ steps.meta.outputs.build_time }}
@@ -93,18 +94,31 @@ jobs:
             }
           }
 
+          const versionMatch = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+          if (!versionMatch) {
+            throw new Error(`Invalid package.json version for Android versionCode: ${version}`);
+          }
+          const [major, minor, patch] = [Number(versionMatch[1]), Number(versionMatch[2]), Number(versionMatch[3])];
+          if (major > 255 || minor >= 100 || patch >= 100 || (major === 0 && minor === 0 && patch === 0)) {
+            throw new Error(`Release version out of Android versionCode range: ${version}`);
+          }
+          const versionCode = major * 10000 + minor * 100 + patch;
+
           const commit = process.env.GITHUB_SHA || '';
           const buildTime = new Date().toISOString();
           appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `version_code=${versionCode}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `commit=${commit}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `build_time=${buildTime}\n`);
-          console.log('Verified release metadata:', { version, tag, commit, buildTime });
+          console.log('Verified release metadata:', { version, versionCode, tag, commit, buildTime });
           EOF
 
   ci:
     needs: verify
     uses: ./.github/workflows/ci.yml
+    with:
+      skip_android: true
 
   build-desktop:
     name: Tauri 2 Zero-Sidecar Desktop (${{ matrix.target }})
@@ -346,11 +360,90 @@ jobs:
             dist/releases/yijing-divination-v${{ needs.verify.outputs.version }}-mobile-dist.zip
           if-no-files-found: error
 
+  build-android:
+    name: Android APK (Capacitor 7)
+    needs: [verify, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.19.0'
+
+      - name: Enable pnpm 11 via Corepack
+        shell: bash
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.24.0 --activate
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build mobile web bundle & prepare Capacitor 7 Android project
+        run: |
+          pnpm --filter @yijing/mobile... build
+          pnpm --filter @yijing/mobile run android:prepare
+
+      - name: Build and verify signed Android release APK
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          VERSION_CODE: ${{ needs.verify.outputs.version_code }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?Missing release keystore}" "${ANDROID_KEYSTORE_PASSWORD:?Missing keystore password}"
+          : "${ANDROID_KEY_ALIAS:?Missing signing alias}" "${ANDROID_KEY_PASSWORD:?Missing key password}"
+          : "${EXPECTED_CERT_SHA256:?Missing trusted release certificate fingerprint}"
+          umask 077
+          ANDROID_KEYSTORE_PATH="$(mktemp "$RUNNER_TEMP/yijing-release-XXXXXX")"
+          export ANDROID_KEYSTORE_PATH
+          trap 'rm -f -- "$ANDROID_KEYSTORE_PATH"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          (
+            cd apps/mobile/android
+            chmod +x gradlew
+            ./gradlew --no-daemon assembleRelease -PversionName="$RELEASE_VERSION" -PversionCode="$VERSION_CODE"
+          )
+
+          apk=apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          bash apps/mobile/scripts/verify-android-release.sh "$apk"
+          mkdir -p dist/releases
+          cp "$apk" "dist/releases/yijing-divination-v${RELEASE_VERSION}-android.apk"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-android
+          path: dist/releases/yijing-divination-v${{ needs.verify.outputs.version }}-android.apk
+          if-no-files-found: error
+
   publish-release:
     permissions:
       contents: write
     name: Publish GitHub Release
-    needs: [verify, build-desktop, build-web-mobile]
+    needs: [verify, build-desktop, build-android, build-web-mobile]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -379,6 +472,7 @@ jobs:
             "yijing-divination-v${VERSION}-macos-x64.dmg"
             "yijing-divination-v${VERSION}-linux-x64.AppImage"
             "yijing-divination-v${VERSION}-linux-x64.deb"
+            "yijing-divination-v${VERSION}-android.apk"
             "yijing-divination-v${VERSION}-web-pwa.zip"
             "yijing-divination-v${VERSION}-mobile-dist.zip"
           )
@@ -422,6 +516,7 @@ jobs:
             | **macOS Intel (x64)** | [`yijing-divination-v${{ needs.verify.outputs.version }}-macos-x64.dmg`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-macos-x64.dmg) | Tauri 2 零 Sidecar Intel 原生 DMG 镜像 |
             | **Linux x64（AppImage）** | [`yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.AppImage`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.AppImage) | 便携镜像（`chmod +x` 即用，复用系统 WebKitGTK 4.1） |
             | **Linux x64（DEB）** | [`yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.deb`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.deb) | Debian / Ubuntu 标准安装包 |
+            | **Android（签名 APK）** | [`yijing-divination-v${{ needs.verify.outputs.version }}-android.apk`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-android.apk) | Capacitor 7 原生离线应用（SQLite WAL + 系统安全密库，支持自建服务器 / WebDAV / S3 加密同步） |
             | **Web / PWA 静态包** | [`yijing-divination-v${{ needs.verify.outputs.version }}-web-pwa.zip`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-web-pwa.zip) | React 19 + Vite 7 纯静态离线 PWA 产物，可部署至任意静态托管或 CDN |
             | **Mobile 静态构建包** | [`yijing-divination-v${{ needs.verify.outputs.version }}-mobile-dist.zip`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-mobile-dist.zip) | Capacitor 7 Android / iOS 前端构建产物 |
             | **SHA-256 校验清单** | [`SHA256SUMS.txt`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/SHA256SUMS.txt) | 全部发行产物的统一完整性校验文件 |
