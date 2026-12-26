@@ -2,7 +2,7 @@
 .env
 .env.local
 
-# 运行态 SQLite 数据库文件
+# 运行态 SQLite 数据库文件（保留不可变 v1.4.3 迁移回归夹具）
 data/*.db
 data/*.db-wal
 data/*.db-shm
@@ -10,31 +10,22 @@ data/*.db-journal
 *.db
 *.db-wal
 *.db-shm
-
-# 跨平台离线构建与发行归档中间产物（保留受控的 dist/yijing-divination-skill/）
-dist/web-offline/
-dist/releases/
-dist/.stage/
-.portable-node/
-
-# Android 同步生成的离线前端资源、Gradle 缓存与签名文件
-packaging/android/app/src/main/assets/www/
-packaging/android/.gradle/
-packaging/android/build/
-packaging/android/app/build/
-packaging/android/local.properties
-packaging/android/*.jks
-packaging/android/*.keystore
-
-# Tauri 2 原生桌面壳构建与运行期中间产物（保留受控的 src-tauri/icons/ 与源码）
-packaging/tauri/node_modules/
-packaging/tauri/dist/
-packaging/tauri/src-tauri/target/
-packaging/tauri/src-tauri/resources/
-packaging/tauri/src-tauri/gen/
+!apps/server/tests/fixtures/legacy-v1.4.3.db
 
 # 本地密钥环宿主密钥（运行时生成，绝不入库）
 .yijing-keyring.key
+
+# Monorepo 构建、打包与测试缓存产物
+.turbo/
+dist/
+packages/*/dist/
+apps/*/dist/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+apps/mobile/android/
+apps/mobile/ios/
+*.tsbuildinfo
+coverage/
 
 # 本地任务与临时工作目录
 artifacts/
@@ -48,10 +39,3 @@ Thumbs.db
 *.log
 node_modules/
 CLAUDE.md
-
-# v2 Monorepo 构建与测试缓存产物
-.turbo/
-packages/*/dist/
-apps/*/dist/
-*.tsbuildinfo
-coverage/

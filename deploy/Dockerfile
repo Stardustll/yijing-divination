@@ -34,7 +34,7 @@ RUN pnpm --filter @yijing/server... --filter @yijing/web... build \
 
 # Stage 2: Minimal non-root Node 24 runtime serving both /api/v1/* and the React 19 Web SPA
 FROM node:24.19.0-alpine AS runtime
-LABEL org.opencontainers.image.title="yijing-divination-server" \
+LABEL org.opencontainers.image.title="yijing-divination" \
       org.opencontainers.image.description="Yijing Divination v2.0 Hono + Drizzle SQLite WAL API, Sync v3 server, and built React 19 Web SPA" \
       org.opencontainers.image.licenses="MIT"
 

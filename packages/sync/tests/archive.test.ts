@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_STRATEGY_CONFIG,
@@ -20,7 +20,6 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const pkgRoot = resolve(__dirname, '..');
-const repoRoot = resolve(pkgRoot, '../..');
 
 function makeSampleReading(chartId: string): SyncReadingPayload {
   return {
@@ -306,16 +305,16 @@ describe('.yijing v2 archive codec & v1.4.3 legacy compatibility', () => {
     expect((await repoPlain.getAiConfig('LegacyPersonal'))?.apiKey).toBeUndefined();
     expect(await repoPlain.getAiConfig('GlobalAdminPool')).toBeNull();
 
-    // 2. Real web/backup-crypto.js encrypted v1.4.3 backup import
-    const legacyCryptoUrl = pathToFileURL(join(repoRoot, 'web', 'backup-crypto.js')).href;
-    const legacyCrypto = (await import(legacyCryptoUrl)) as {
-      encryptBackup: (payload: unknown, password: string) => Promise<unknown>;
-    };
-    const encryptedV1 = await legacyCrypto.encryptBackup(legacyPlainPayload, 'legacy-v1-pass-2025');
+    // 2. Real v1.4.3 web/backup-crypto.js encrypted backup fixture import
+    const encryptedV1Raw = readFileSync(
+      join(__dirname, 'fixtures', 'legacy-v1.4.3-encrypted-backup.json'),
+      'utf8'
+    );
+    const encryptedV1 = JSON.parse(encryptedV1Raw) as unknown;
 
     const repoEnc = new MemoryLocalRepository({ deviceId: 'dev-v1-enc' });
     await repoEnc.init();
-    const resEnc = await importYijingArchive(repoEnc, JSON.stringify(encryptedV1), {
+    const resEnc = await importYijingArchive(repoEnc, encryptedV1Raw, {
       passphrase: 'legacy-v1-pass-2025'
     });
     expect(resEnc.archive.kind).toBe('legacy-v1-encrypted');
