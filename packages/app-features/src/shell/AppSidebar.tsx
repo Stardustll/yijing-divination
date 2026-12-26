@@ -6,6 +6,7 @@ import {
   Compass,
   History,
   LayoutDashboard,
+  LogIn,
   LogOut,
   Maximize2,
   Minus,
@@ -34,6 +35,7 @@ export interface AppSidebarProps {
   authState: HostAuthState;
   syncStatus: HostSyncStatus | null;
   onLogout: () => void;
+  onOpenAuth?: () => void;
   windowControls?: HostWindowControls;
 }
 
@@ -59,6 +61,7 @@ export function AppSidebar({
   authState,
   syncStatus,
   onLogout,
+  onOpenAuth,
   windowControls
 }: AppSidebarProps) {
   const { theme, cycleTheme, themes } = useTheme();
@@ -250,10 +253,18 @@ export function AppSidebar({
             <div className="min-w-0 flex-1">
               <div className="truncate text-xs font-semibold text-ink-primary">
                 {authState.user?.displayName ??
-                  (authState.accessSession ? '访客通行证' : '离线研习者')}
+                  (authState.accessSession
+                    ? '访客通行证'
+                    : authState.connected
+                      ? '未登录（在线）'
+                      : '离线研习者')}
               </div>
               <div className="truncate text-[10px] text-ink-muted">
-                {authState.user ? `@${authState.user.username} · ${authState.user.role}` : '本地模式'}
+                {authState.user
+                  ? `@${authState.user.username} · ${authState.user.role}`
+                  : authState.connected
+                    ? '点击登录或注册'
+                    : '本地模式'}
               </div>
             </div>
           )}
@@ -266,12 +277,29 @@ export function AppSidebar({
             className="absolute bottom-14 left-2.5 z-40 w-56 rounded-[var(--radius-panel)] border border-border-strong bg-surface-panel p-3 text-xs shadow-popover"
           >
             <div className="font-semibold text-ink-primary">
-              {authState.user?.displayName ?? '离线本地账户'}
+              {authState.user?.displayName ??
+                (authState.accessSession
+                  ? '访客通行证'
+                  : authState.connected
+                    ? '在线未登录'
+                    : '离线本地账户')}
             </div>
             <div className="mt-0.5 text-[11px] text-ink-muted">
               {authState.serverUrl ? `已连服务器：${authState.serverUrl}` : '数据安全保存在本机'}
             </div>
             <div className="mt-3 flex flex-col gap-1.5">
+              {authState.connected && !authState.user && onOpenAuth && (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    onOpenAuth();
+                  }}
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span>登录 / 注册账号</span>
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="outline"

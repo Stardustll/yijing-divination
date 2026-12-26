@@ -27,21 +27,25 @@ export interface SiteAccessGateProps {
   serverUrl?: string | null;
   onAuthenticated: (next: HostAuthState) => void;
   onSwitchOffline?: () => void;
+  onDismiss?: () => void;
 }
 
 /**
- * 全站访问门禁全屏视图：当已连接服务器开启 `requireLoginToAccess` 且当前未登录亦无访客访问码会话时展示。
+ * 全站访问门禁与在线账号登录弹窗视图：
+ * - 当强制门禁开启且未登录时全屏锁定展示；
+ * - 当传入 `onDismiss` 时作为主动登录/注册弹窗展示，支持「暂不登录，继续使用」。
  * 内置「账号登录」「新用户注册（含 5 种注册治理模式横幅与邀请码实时核验）」「访问码通行」三大页签。
  *
  * @param props 宿主适配器、站点鉴权策略与登录成功回调
- * @returns 全屏访问门禁页面
+ * @returns 全屏访问门禁或在线登录弹窗
  */
 export function SiteAccessGate({
   host,
   policy,
   serverUrl,
   onAuthenticated,
-  onSwitchOffline
+  onSwitchOffline,
+  onDismiss
 }: SiteAccessGateProps) {
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<'login' | 'register' | 'access_code'>('login');
@@ -148,14 +152,20 @@ export function SiteAccessGate({
   return (
     <div
       data-testid="site-access-gate"
-      className="flex min-h-screen w-full items-center justify-center bg-surface-canvas p-4 text-ink-primary"
+      className={
+        onDismiss
+          ? 'fixed inset-0 z-50 flex items-center justify-center bg-surface-canvas/90 p-4 text-ink-primary backdrop-blur-sm'
+          : 'flex min-h-screen w-full items-center justify-center bg-surface-canvas p-4 text-ink-primary'
+      }
     >
-      <Card className="w-full max-w-md">
+      <Card className="w-full max-w-md shadow-popover">
         <CardHeader className="items-center text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-[var(--radius-control)] bg-accent-primary-solid font-serif text-2xl font-bold text-accent-primary-fg shadow-subtle">
             易
           </div>
-          <CardTitle className="mt-2 text-xl">易道卷宗 · 站点准入门禁</CardTitle>
+          <CardTitle className="mt-2 text-xl">
+            {onDismiss ? '登录或注册账号' : '易道卷宗 · 站点准入门禁'}
+          </CardTitle>
           <CardDescription>
             {serverUrl ? `当前服务器：${serverUrl}` : '此站点已开启访问门禁，请登录后进入工作台'}
           </CardDescription>
@@ -351,13 +361,21 @@ export function SiteAccessGate({
             </TabsContent>
           </Tabs>
 
-          {onSwitchOffline && (
+          {onDismiss ? (
             <div className="border-t border-border-subtle pt-3 text-center">
-              <Button size="sm" variant="ghost" onClick={onSwitchOffline}>
-                <WifiOff className="h-3.5 w-3.5" />
-                <span>断开服务器，切换为纯离线本地使用</span>
+              <Button size="sm" variant="ghost" onClick={onDismiss}>
+                <span>暂不登录，继续使用</span>
               </Button>
             </div>
+          ) : (
+            onSwitchOffline && (
+              <div className="border-t border-border-subtle pt-3 text-center">
+                <Button size="sm" variant="ghost" onClick={onSwitchOffline}>
+                  <WifiOff className="h-3.5 w-3.5" />
+                  <span>断开服务器，切换为纯离线本地使用</span>
+                </Button>
+              </div>
+            )
           )}
         </CardContent>
       </Card>

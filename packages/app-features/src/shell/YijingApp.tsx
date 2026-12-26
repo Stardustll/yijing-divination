@@ -1,4 +1,4 @@
-import type { ReadingRecord } from '@yijing/contracts';
+import type { AuthPolicy, ReadingRecord } from '@yijing/contracts';
 import type { ChartResult } from '@yijing/core';
 import {
   Badge,
@@ -39,6 +39,18 @@ export interface YijingAppProps {
   initialSpace?: AppSpaceId;
 }
 
+const DEFAULT_OPEN_AUTH_POLICY: AuthPolicy = {
+  registrationMode: 'open',
+  allowUserInvite: true,
+  userInviteQuota: 5,
+  userInviteAutoApprove: true,
+  requireEmailOnRegister: false,
+  requireReasonOnApproval: false,
+  requireLoginToAccess: false,
+  allowAccessCode: false,
+  accessCodeSessionHours: 24
+};
+
 function YijingAppInner({
   host,
   initialSpace = 'cast'
@@ -50,6 +62,7 @@ function YijingAppInner({
   const [activeChart, setActiveChart] = useState<ChartResult | null>(null);
   const [libraryHexNumber, setLibraryHexNumber] = useState<number | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [recentReadings, setRecentReadings] = useState<ReadingRecord[]>([]);
   const [dismissedAnnIds, setDismissedAnnIds] = useState<Set<string>>(new Set());
 
@@ -186,6 +199,7 @@ function YijingAppInner({
         authState={authState}
         syncStatus={syncStatus}
         onLogout={() => void handleLogout()}
+        onOpenAuth={() => setAuthModalOpen(true)}
         windowControls={host.windowControls}
       />
 
@@ -234,6 +248,7 @@ function YijingAppInner({
               authState={authState}
               onAuthChange={setAuthState}
               onSyncStatusChange={setSyncStatus}
+              onOpenAuth={() => setAuthModalOpen(true)}
             />
           )}
           {activeSpace === 'admin' && isAdmin && (
@@ -266,6 +281,21 @@ function YijingAppInner({
         onOpenReadingById={(id) => void handleOpenReadingById(id)}
         onOpenHexagram={handleOpenHexagram}
       />
+
+      {authModalOpen && authState.connected && (
+        <SiteAccessGate
+          host={host}
+          policy={authState.policy ?? DEFAULT_OPEN_AUTH_POLICY}
+          serverUrl={authState.serverUrl}
+          onAuthenticated={(next) => {
+            setAuthState(next);
+            setAuthModalOpen(false);
+            void host.syncBridge.getStatus().then(setSyncStatus);
+            void refreshRecentReadings();
+          }}
+          onDismiss={() => setAuthModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

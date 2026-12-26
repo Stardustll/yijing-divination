@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { createWebHost } from './host/webHost';
 import './styles.css';
 
-const webHost = createWebHost();
+const webHost = createWebHost({ autoDetectSameOrigin: true });
 
 const container = document.getElementById('root');
 if (container) {

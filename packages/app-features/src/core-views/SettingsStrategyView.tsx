@@ -48,6 +48,7 @@ import {
   FileUp,
   Info,
   KeyRound,
+  LogIn,
   Palette,
   RefreshCw,
   RotateCcw,
@@ -71,6 +72,7 @@ export interface SettingsStrategyViewProps {
   authState: HostAuthState;
   onAuthChange: (next: HostAuthState) => void;
   onSyncStatusChange?: (next: HostSyncStatus) => void;
+  onOpenAuth?: () => void;
   defaultTab?: 'strategy' | 'appearance' | 'ai' | 'account' | 'sync' | 'about';
 }
 
@@ -94,6 +96,7 @@ export function SettingsStrategyView({
   authState,
   onAuthChange,
   onSyncStatusChange,
+  onOpenAuth,
   defaultTab = 'strategy'
 }: SettingsStrategyViewProps) {
   const { toast } = useToast();
@@ -1085,10 +1088,18 @@ export function SettingsStrategyView({
               <CardDescription>
                 {authState.user
                   ? `已登录：${authState.user.username}（角色：${authState.user.role}）`
-                  : '当前为纯离线本地使用模式，连接自建服务器后可启用跨设备账号同步'}
+                  : authState.connected
+                    ? `已连接服务器 ${authState.serverUrl ?? ''}（当前未登录，登录后可同步数据或进入管理后台）`
+                    : '当前为纯离线本地使用模式，连接自建服务器后可启用跨设备账号同步'}
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-3 text-xs">
+              {authState.connected && !authState.user && onOpenAuth && (
+                <Button size="sm" className="self-start" onClick={onOpenAuth}>
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span>登录 / 注册账号</span>
+                </Button>
+              )}
               {sessions.length === 0 ? (
                 <p className="text-ink-muted">暂无其他在线设备会话记录</p>
               ) : (
@@ -1300,7 +1311,10 @@ export function SettingsStrategyView({
               <div className="flex flex-wrap items-center gap-2">
                 <Badge tone="accent">运行终端：{host.platform.toUpperCase()}</Badge>
                 <Badge tone={authState.connected ? 'good' : 'neutral'}>
-                  连接模式：{authState.connected ? '在线协作模式' : '纯离线本地优先模式'}
+                  连接模式：
+                  {authState.connected
+                    ? `在线协作模式${authState.serverUrl ? `（${authState.serverUrl}）` : ''}`
+                    : '纯离线本地优先模式'}
                 </Badge>
                 <Badge tone="info">软件版本：v{host.appVersion}</Badge>
               </div>

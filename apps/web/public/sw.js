@@ -5,7 +5,7 @@
  */
 
 const CACHE_PREFIX = 'yijing-v2-static:';
-const CACHE_NAME = CACHE_PREFIX + '2.0.0';
+const CACHE_NAME = CACHE_PREFIX + '2.0.1';
 const APP_SHELL_ASSETS = ['./', './index.html', './icon.svg', './manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {

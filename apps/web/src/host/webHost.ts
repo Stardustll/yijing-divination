@@ -89,6 +89,7 @@ export interface CreateWebHostOptions {
   ownerId?: string;
   deviceId?: string;
   initialServerUrl?: string | null;
+  autoDetectSameOrigin?: boolean;
   fetchImpl?: typeof fetch;
   appVersion?: string;
   repository?: LocalRepository;
@@ -243,6 +244,33 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         }
         if (!runtimeCloudTarget && state.targetConfig && state.targetConfig.provider !== 'server') {
           runtimeCloudTarget = state.targetConfig;
+        }
+        if (
+          options.autoDetectSameOrigin &&
+          serverUrl === null &&
+          !state.targetConfig &&
+          typeof window !== 'undefined' &&
+          /^https?:$/i.test(window.location.protocol)
+        ) {
+          const origin = window.location.origin.replace(/\/+$/, '');
+          try {
+            const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(3000)
+              : undefined;
+            const res = await fetchFn(`${origin}/api/v1/system/health`, {
+              credentials: 'include',
+              cache: 'no-store',
+              signal
+            });
+            if (res.ok) {
+              const data = (await res.json()) as { ok?: boolean; service?: string };
+              if (data?.ok === true && data?.service === 'yijing-divination') {
+                serverUrl = origin;
+              }
+            }
+          } catch {
+            // Static CDN / offline hosting without backend silently stays in offline mode.
+          }
         }
       })();
     }
@@ -1357,12 +1385,8 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     async logout() {
       await ensureReady();
       if (serverUrl) {
-        if (bearerToken) {
-          await apiRequest('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined);
-        }
-        if (accessPassToken) {
-          await apiRequest('/api/v1/auth/access-code/logout', { method: 'POST' }).catch(() => undefined);
-        }
+        await apiRequest('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined);
+        await apiRequest('/api/v1/auth/access-code/logout', { method: 'POST' }).catch(() => undefined);
       }
       bearerToken = null;
       accessPassToken = null;

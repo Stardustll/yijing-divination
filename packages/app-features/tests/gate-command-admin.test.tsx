@@ -321,4 +321,62 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
       expect(screen.getByPlaceholderText('输入 IMPORT_LEGACY_V1_CONFIRMED')).toBeInTheDocument();
     });
   });
+
+  it('shows online-unauthenticated state in sidebar when server is connected without gate and opens login modal', async () => {
+    const user = userEvent.setup();
+    const host = createMemoryHost({
+      initialAuth: {
+        connected: true,
+        serverUrl: 'https://server.example.com',
+        user: null,
+        accessSession: null,
+        policy: {
+          registrationMode: 'open',
+          allowUserInvite: true,
+          userInviteQuota: 5,
+          userInviteAutoApprove: true,
+          requireEmailOnRegister: false,
+          requireReasonOnApproval: false,
+          requireLoginToAccess: false,
+          allowAccessCode: false,
+          accessCodeSessionHours: 24
+        }
+      }
+    });
+
+    render(<YijingApp host={host} />);
+
+    await waitFor(() => {
+      expect(screen.getByText('未登录（在线）')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('离线研习者')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('site-access-gate')).not.toBeInTheDocument();
+
+    // 点击侧栏账号区弹出菜单并打开主动登录弹窗
+    await user.click(screen.getByText('未登录（在线）'));
+    await user.click(screen.getByRole('button', { name: '登录 / 注册账号' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('site-access-gate')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '暂不登录，继续使用' })).toBeInTheDocument();
+    });
+
+    // 关闭弹窗回到工作台
+    await user.click(screen.getByRole('button', { name: '暂不登录，继续使用' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('site-access-gate')).not.toBeInTheDocument();
+    });
+
+    // 再次唤起并完成登录
+    await user.click(screen.getByText('未登录（在线）'));
+    await user.click(screen.getByRole('button', { name: '登录 / 注册账号' }));
+    await user.type(screen.getByLabelText('用户名或邮箱'), 'demo');
+    await user.type(screen.getByLabelText('密码'), 'DemoPass123!');
+    await user.click(screen.getByRole('button', { name: '登录进入' }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('site-access-gate')).not.toBeInTheDocument();
+      expect(screen.queryByText('未登录（在线）')).not.toBeInTheDocument();
+    });
+  });
 });

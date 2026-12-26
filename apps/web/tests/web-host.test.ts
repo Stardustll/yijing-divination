@@ -341,4 +341,66 @@ describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShe
     const indexHtml = readFileSync(resolve(distDir, 'index.html'), 'utf8');
     expect(indexHtml).not.toContain(adminChunk!);
   });
+
+  it('auto-detects same-origin backend when enabled, stays offline on 404, and always calls logout for cookie sessions', async () => {
+    const calledUrls: string[] = [];
+    const expectedOrigin = window.location.origin.replace(/\/+$/, '');
+
+    const onlineFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calledUrls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (url.endsWith('/api/v1/system/health')) {
+        return new Response(JSON.stringify({ ok: true, service: 'yijing-divination', version: '2.0.0' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.endsWith('/api/v1/auth/me')) {
+        return new Response(JSON.stringify({ user: null, accessPass: null, policy: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.endsWith('/api/v1/auth/policy') || url.endsWith('/api/v1/system/announcements')) {
+        return new Response(JSON.stringify({ policy: null, items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    };
+
+    const onlineHost = createWebHost({
+      dbName: `test-auto-online-${Date.now()}`,
+      autoDetectSameOrigin: true,
+      fetchImpl: onlineFetch
+    });
+
+    const syncStatus = await onlineHost.syncBridge.getStatus();
+    expect(syncStatus.mode).toBe('server');
+    expect(syncStatus.serverUrl).toBe(expectedOrigin);
+
+    const authState = await onlineHost.apiClient.getAuthState();
+    expect(authState.connected).toBe(true);
+    expect(authState.serverUrl).toBe(expectedOrigin);
+
+    // Cookie-only session (no in-memory bearerToken) must still call /api/v1/auth/logout
+    await onlineHost.apiClient.logout();
+    expect(calledUrls).toContain(`POST ${expectedOrigin}/api/v1/auth/logout`);
+    expect(calledUrls).toContain(`POST ${expectedOrigin}/api/v1/auth/access-code/logout`);
+
+    // Static CDN hosting (health endpoint returns 404) stays cleanly in offline mode
+    const offlineHost = createWebHost({
+      dbName: `test-auto-offline-${Date.now()}`,
+      autoDetectSameOrigin: true,
+      fetchImpl: async () => new Response('Not Found', { status: 404 })
+    });
+    const offlineStatus = await offlineHost.syncBridge.getStatus();
+    expect(offlineStatus.mode).toBe('offline');
+    expect(offlineStatus.serverUrl).toBeNull();
+    expect((await offlineHost.apiClient.getAuthState()).connected).toBe(false);
+  });
 });
