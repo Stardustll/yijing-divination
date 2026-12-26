@@ -2,7 +2,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { divine } from '@yijing/core';
-import type { AiSseEvent, SyncPushPullRequest } from '@yijing/contracts';
+import { computeRecordContentHash } from '@yijing/sync';
+import type { AiSseEvent, SyncPreflightRequest, SyncPushPullRequest } from '@yijing/contracts';
 import { describe, expect, it } from 'vitest';
 import { createDesktopHost } from '../src/host/desktopHost';
 import {
@@ -347,6 +348,7 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
     });
     const receivedPaths: string[] = [];
     let pushedBody: SyncPushPullRequest | null = null;
+    let preflightBody: SyncPreflightRequest | null = null;
 
     const mock = createMockTauriBackend({
       httpHandler(req) {
@@ -395,6 +397,7 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
         }
         if (url.pathname === '/api/v1/sync/preflight') {
           expect(req.headers?.authorization ?? req.headers?.Authorization).toBe('Bearer tok-desktop-sync-v3');
+          preflightBody = JSON.parse(req.body || '{}') as SyncPreflightRequest;
           return makeJsonResponse(200, {
             ok: true,
             protocolVersion: 3,
@@ -480,9 +483,43 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
     expect(auth.user?.username).toBe('alice');
     expect(mock.vault.get('auth:bearer_token')).toBe('tok-desktop-sync-v3');
 
+    const savedAi = await host.storage.upsertAiConfig({
+      name: 'Preflight 校验通道',
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-preflight-hash-secret-777',
+      model: 'deepseek-flash',
+      isActive: false
+    });
+
     const pf = await host.syncBridge.preflightServerSync();
     expect(pf.protocolVersion).toBe(3);
     expect(pf.toPullCount).toBe(1);
+
+    // Preflight MUST hydrate vault API key into contentHash calculation AND scrub SQLite afterward!
+    const preflightAiKey = preflightBody!.localKeys.find(
+      (k) => k.entity === 'aiConfigs' && k.key === 'Preflight 校验通道'
+    );
+    expect(preflightAiKey).toBeDefined();
+    const expectedHashWithKey = await computeRecordContentHash('aiConfigs', {
+      name: 'Preflight 校验通道',
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-preflight-hash-secret-777',
+      hasApiKey: true,
+      model: 'deepseek-flash',
+      contextWindow: savedAi.contextWindow,
+      reasoningEffort: savedAi.reasoningEffort,
+      isActive: false,
+      createdAt: savedAi.createdAt,
+      updatedAt: savedAi.updatedAt,
+      deletedAt: null
+    });
+    expect(preflightAiKey!.contentHash).toBe(expectedHashWithKey);
+    const scrubbedAfterPreflight = mock.db
+      .prepare('SELECT api_key FROM sync_ai_configs WHERE name = ?')
+      .get('Preflight 校验通道') as { api_key: string | null };
+    expect(scrubbedAfterPreflight.api_key).toBeNull();
 
     const syncRes = await host.syncBridge.runServerSync();
     expect(syncRes.nextCursor).toBe(11);
@@ -494,10 +531,118 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
     expect(receivedPaths).toContain('POST /api/v1/sync/preflight');
     expect(receivedPaths).toContain('POST /api/v1/sync/push-pull');
 
-    // Unbind server -> back to pure offline mode
+    // Unbind server -> clears auth vault tokens, clears server targetConfig, returns offline
     const offline = await host.syncBridge.setServerUrl(null);
     expect(offline.mode).toBe('offline');
     expect(host.apiClient.isOnline()).toBe(false);
+    expect(mock.vault.has('auth:bearer_token')).toBe(false);
+    const stateRow = mock.db.prepare('SELECT target_config_json FROM sync_state').get() as {
+      target_config_json: string | null;
+    };
+    expect(stateRow.target_config_json).toBeNull();
+  });
+
+  it('authenticates guest access codes via X-Access-Pass header, SSE vault header, and /access-code/logout', async () => {
+    const requests: Array<{ method: string; path: string; auth?: string; accessPass?: string }> = [];
+    const mock = createMockTauriBackend({
+      httpHandler(req) {
+        const url = new URL(req.url);
+        const auth = req.headers?.authorization ?? req.headers?.Authorization;
+        const accessPass = req.headers?.['x-access-pass'] ?? req.headers?.['X-Access-Pass'];
+        requests.push({ method: req.method ?? 'GET', path: url.pathname, auth, accessPass });
+        if (url.pathname === '/api/v1/auth/access-code/verify') {
+          return makeJsonResponse(200, {
+            ok: true,
+            passToken: 'guest-pass-tok-999',
+            accessPass: {
+              id: 'gs-1',
+              accessCodeId: 'ac-1',
+              code: 'YIJING-GUEST',
+              usedCount: 1,
+              remainingUses: 4,
+              expiresAt: '2026-12-31T00:00:00.000Z',
+              createdAt: '2026-06-01T00:00:00.000Z'
+            }
+          });
+        }
+        if (url.pathname === '/api/v1/auth/me') {
+          return makeJsonResponse(200, {
+            ok: true,
+            user: null,
+            accessPass: accessPass
+              ? {
+                  id: 'gs-1',
+                  accessCodeId: 'ac-1',
+                  code: 'YIJING-GUEST',
+                  usedCount: 1,
+                  remainingUses: 4,
+                  expiresAt: '2026-12-31T00:00:00.000Z',
+                  createdAt: '2026-06-01T00:00:00.000Z'
+                }
+              : null,
+            policy: null
+          });
+        }
+        if (url.pathname === '/api/v1/system/announcements') {
+          return makeJsonResponse(200, { ok: true, items: [] });
+        }
+        if (url.pathname === '/api/v1/auth/access-code/logout') {
+          return makeJsonResponse(200, { ok: true });
+        }
+        return makeJsonResponse(404, { error: `Unhandled ${url.pathname}` });
+      },
+      streamHandler(req, emit) {
+        expect(req.vaultHeaders).toEqual([
+          { headerName: 'X-Access-Pass', vaultKey: 'auth:access_pass_token', prefix: '' }
+        ]);
+        queueMicrotask(() => {
+          emit({
+            type: 'meta',
+            streamId: req.streamId!,
+            status: 200,
+            ok: true,
+            headers: { 'content-type': 'text/event-stream' }
+          });
+          emit({
+            type: 'data',
+            streamId: req.streamId!,
+            chunk: 'data: {"type":"delta","text":"访客流式解卦"}\n\n'
+          });
+          emit({ type: 'done', streamId: req.streamId! });
+        });
+      }
+    });
+
+    const host = createDesktopHost({
+      bridge: mock.bridge,
+      initialServerUrl: 'https://guest.yijing.example'
+    });
+    await mock.bridge.vaultSet('auth:bearer_token', 'stale-user-token');
+
+    const authState = await host.apiClient.redeemAccessCode({ code: 'YIJING-GUEST' });
+    expect(authState.accessSession?.code).toBe('YIJING-GUEST');
+    expect(mock.vault.get('auth:access_pass_token')).toBe('guest-pass-tok-999');
+    expect(mock.vault.has('auth:bearer_token')).toBe(false);
+
+    const meCall = requests.find((r) => r.path === '/api/v1/auth/me');
+    expect(meCall?.auth).toBeUndefined();
+    expect(meCall?.accessPass).toBe('guest-pass-tok-999');
+
+    // Server SSE stream also injects X-Access-Pass via Rust vaultHeaders
+    const sseEvents: AiSseEvent[] = [];
+    await host.apiClient.streamInterpret(
+      { chartId: 'YJ-GUEST-1', stream: true, allowLocalFallback: true },
+      (ev) => sseEvents.push(ev)
+    );
+    expect(sseEvents.some((e) => e.type === 'delta' && e.text === '访客流式解卦')).toBe(true);
+
+    // Guest logout must hit /api/v1/auth/access-code/logout (NOT /api/v1/auth/logout) and clear vault
+    const afterLogout = await host.apiClient.logout();
+    expect(afterLogout.accessSession).toBeNull();
+    expect(mock.vault.has('auth:access_pass_token')).toBe(false);
+    const logoutCall = requests.find((r) => r.path === '/api/v1/auth/access-code/logout');
+    expect(logoutCall?.accessPass).toBe('guest-pass-tok-999');
+    expect(requests.some((r) => r.path === '/api/v1/auth/logout')).toBe(false);
   });
 
   it('syncs server-less WebDAV E2EE across two desktop instances through Rust CORS-free HTTP', async () => {
@@ -755,6 +900,13 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
         if (url.pathname === '/api/v1/admin/system-data/backup') {
           return makeJsonResponse(200, { format: 'yijing-admin-backup', schemaVersion: 2, users: [] });
         }
+        if (url.pathname === '/api/v1/admin/strategy-cohort/optimizations/42/rollback') {
+          return makeJsonResponse(200, {
+            ok: true,
+            changed: true,
+            globalStrategy: { version: 3, name: 'v3' }
+          });
+        }
         return makeJsonResponse(404, { error: `Unhandled ${url.pathname}` });
       }
     });
@@ -775,6 +927,8 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
     await admin.getReady();
     await admin.getReconciliation();
     await admin.exportSanitizedBackup();
+    const rolled = await admin.rollbackCohortProposal(42);
+    expect(rolled).toEqual({ ok: true, restoredVersion: 3 });
 
     expect(calledRoutes).toEqual([
       'GET /api/v1/admin/system-data/overview',
@@ -786,7 +940,8 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
       'GET /api/v1/admin/system-data/health',
       'GET /api/v1/system/ready',
       'GET /api/v1/admin/system-data/reconciliation',
-      'GET /api/v1/admin/system-data/backup'
+      'GET /api/v1/admin/system-data/backup',
+      'POST /api/v1/admin/strategy-cohort/optimizations/42/rollback'
     ]);
 
     // Native window controls

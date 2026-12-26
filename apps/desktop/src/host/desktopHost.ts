@@ -101,6 +101,7 @@ export interface CreateDesktopHostOptions {
 }
 
 const VAULT_AUTH_TOKEN_KEY = 'auth:bearer_token';
+const VAULT_ACCESS_PASS_KEY = 'auth:access_pass_token';
 const VAULT_CLOUD_SECRET_KEY = 'cloud:secret';
 const VAULT_CLOUD_PASSPHRASE_KEY = 'cloud:passphrase';
 
@@ -512,6 +513,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
   };
 
   const getAuthToken = async (): Promise<string> => (await bridge.vaultGet(VAULT_AUTH_TOKEN_KEY)) ?? '';
+  const getAccessPassToken = async (): Promise<string> => (await bridge.vaultGet(VAULT_ACCESS_PASS_KEY)) ?? '';
 
   const apiRequest = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
     await ensureInitialized();
@@ -525,6 +527,9 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     const token = await getAuthToken();
     if (token) {
       headers.set('Authorization', `Bearer ${token}`);
+    } else {
+      const accessPass = await getAccessPassToken();
+      if (accessPass) headers.set('X-Access-Pass', accessPass);
     }
     const res = await tauriFetch(`${cachedServerUrl}${path}`, { ...init, headers });
     if (!res.ok) {
@@ -807,12 +812,34 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
           diagnosisSummary: r.ruleSummary
         }));
 
+      let optAiConfig: AiRuntimeConfigInput | null = null;
+      if (input.preferAi) {
+        const allCfgs = await repo.listAiConfigs({ includeDeleted: false });
+        const idMap = await loadAiIdMap();
+        const chosen = input.aiConfigId
+          ? allCfgs.find((c) => idMap[c.name] === input.aiConfigId)
+          : allCfgs.find((c) => c.isActive);
+        if (chosen && chosen.provider !== 'local-rule') {
+          const secret = chosen.hasApiKey ? ((await bridge.vaultGet(aiVaultKey(chosen.name))) ?? '') : '';
+          optAiConfig = {
+            name: chosen.name,
+            provider: chosen.provider,
+            baseUrl: chosen.baseUrl,
+            apiKey: secret,
+            model: chosen.model,
+            contextWindow: chosen.contextWindow,
+            reasoningEffort: chosen.reasoningEffort,
+            isActive: chosen.isActive
+          };
+        }
+      }
+
       const { finalProposal, analyzerMode } = await buildDualEngineProposal(
-        null,
+        optAiConfig,
         { version: active.version, config: active.config },
         analytics,
         verifiedCases,
-        { focusNote: input.focusNote }
+        { focusNote: input.focusNote, transport: createTauriAiTransport(bridge) }
       );
 
       const ts = nowIso();
@@ -1011,10 +1038,13 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
   ): Promise<void> => {
     await ensureInitialized();
     const token = await getAuthToken();
+    const accessPass = token ? '' : await getAccessPassToken();
     const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
     const vaultHeaders: VaultHeaderInjection[] = token
       ? [{ headerName: 'Authorization', vaultKey: VAULT_AUTH_TOKEN_KEY, prefix: 'Bearer ' }]
-      : [];
+      : accessPass
+        ? [{ headerName: 'X-Access-Pass', vaultKey: VAULT_ACCESS_PASS_KEY, prefix: '' }]
+        : [];
     const transport = createTauriAiTransport(bridge, vaultHeaders);
     const res = await transport.stream({
       url: `${cachedServerUrl}${path}`,
@@ -1346,11 +1376,15 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       return (res.appliedResult ?? res.deployment)!;
     },
     rollbackCohortProposal: async (runId) => {
-      const res = await apiRequest<{ ok?: boolean; restoredVersion?: number }>(
-        `/api/v1/admin/strategy-cohort/optimizations/${runId}/rollback`,
-        { method: 'POST' }
-      );
-      return { ok: Boolean(res.ok ?? true), restoredVersion: res.restoredVersion ?? 1 };
+      const res = await apiRequest<{
+        ok?: boolean;
+        restoredVersion?: number;
+        globalStrategy?: { version?: number } | null;
+      }>(`/api/v1/admin/strategy-cohort/optimizations/${runId}/rollback`, { method: 'POST' });
+      return {
+        ok: Boolean(res.ok ?? true),
+        restoredVersion: res.restoredVersion ?? res.globalStrategy?.version ?? 1
+      };
     },
 
     // Workspace 4: Announcements & Audit Logs
@@ -1470,7 +1504,10 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         method: 'POST',
         body: JSON.stringify({ ...req, deviceLabel: req.deviceLabel || 'desktop' })
       });
-      if (res.token) await bridge.vaultSet(VAULT_AUTH_TOKEN_KEY, res.token);
+      if (res.token) {
+        await bridge.vaultSet(VAULT_AUTH_TOKEN_KEY, res.token);
+        await bridge.vaultDelete(VAULT_ACCESS_PASS_KEY);
+      }
       return apiClient.getAuthState();
     },
     async register(req) {
@@ -1481,7 +1518,10 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
           body: JSON.stringify({ ...req, deviceLabel: req.deviceLabel || 'desktop' })
         }
       );
-      if (res.token) await bridge.vaultSet(VAULT_AUTH_TOKEN_KEY, res.token);
+      if (res.token) {
+        await bridge.vaultSet(VAULT_AUTH_TOKEN_KEY, res.token);
+        await bridge.vaultDelete(VAULT_ACCESS_PASS_KEY);
+      }
       const state = await apiClient.getAuthState();
       return { ...state, pendingApproval: res.pendingApproval, message: res.message };
     },
@@ -1490,15 +1530,25 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         method: 'POST',
         body: JSON.stringify(req)
       });
-      if (res.passToken) await bridge.vaultSet(VAULT_AUTH_TOKEN_KEY, res.passToken);
+      if (res.passToken) {
+        await bridge.vaultSet(VAULT_ACCESS_PASS_KEY, res.passToken);
+        await bridge.vaultDelete(VAULT_AUTH_TOKEN_KEY);
+      }
       return apiClient.getAuthState();
     },
     async logout() {
       await ensureInitialized();
+      const hasUserToken = Boolean(await getAuthToken());
+      const hasAccessPass = Boolean(await getAccessPassToken());
       if (cachedServerUrl) {
-        await apiRequest('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+        if (hasUserToken) {
+          await apiRequest('/api/v1/auth/logout', { method: 'POST' }).catch(() => {});
+        } else if (hasAccessPass) {
+          await apiRequest('/api/v1/auth/access-code/logout', { method: 'POST' }).catch(() => {});
+        }
       }
       await bridge.vaultDelete(VAULT_AUTH_TOKEN_KEY);
+      await bridge.vaultDelete(VAULT_ACCESS_PASS_KEY);
       return apiClient.getAuthState();
     },
     async updateProfile(req) {
@@ -1591,12 +1641,22 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     async setServerUrl(url: string | null): Promise<HostSyncStatus> {
       await ensureInitialized();
       const normalized = url?.trim() ? assertSafeSyncUrl(url) : null;
+      const changed = normalized !== cachedServerUrl;
       cachedServerUrl = normalized;
       await setMetaValue('server_url', normalized);
+      if (changed) {
+        await bridge.vaultDelete(VAULT_AUTH_TOKEN_KEY);
+        await bridge.vaultDelete(VAULT_ACCESS_PASS_KEY);
+      }
       if (normalized) {
         await repo.updateSyncState({
           targetConfig: { provider: 'server', serverUrl: normalized, includeAiKeys: true }
         });
+      } else {
+        const currentState = await repo.getSyncState();
+        if (currentState.targetConfig?.provider === 'server') {
+          await repo.updateSyncState({ targetConfig: null });
+        }
       }
       return syncBridge.getStatus();
     },
@@ -1604,14 +1664,19 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     async preflightServerSync(): Promise<SyncPreflightResponse> {
       await ensureInitialized();
       if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
-      const engine = new ServerSyncEngine({
-        repository: repo,
-        serverUrl: cachedServerUrl,
-        getAuthToken,
-        fetch: tauriFetch,
-        includeAiKeys: true
-      });
-      return engine.preflight();
+      await hydrateAiKeysForSync(true);
+      try {
+        const engine = new ServerSyncEngine({
+          repository: repo,
+          serverUrl: cachedServerUrl,
+          getAuthToken,
+          fetch: tauriFetch,
+          includeAiKeys: true
+        });
+        return await engine.preflight();
+      } finally {
+        await scrubSqliteAiKeys();
+      }
     },
 
     async runServerSync(decisions: SyncConflictResolutionItem[] = []): Promise<SyncPushPullResponse> {
