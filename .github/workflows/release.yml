@@ -174,7 +174,10 @@ jobs:
 
       - name: Setup Rust stable toolchain
         shell: bash
-        run: rustup toolchain install stable --profile minimal --target "${{ matrix.rust_target }}"
+        run: |
+          rustup toolchain install stable --profile minimal --target "${{ matrix.rust_target }}"
+          rustup default stable
+          rustup target add "${{ matrix.rust_target }}"
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -190,9 +193,13 @@ jobs:
           RUST_TARGET: ${{ matrix.rust_target }}
           BUNDLES: ${{ matrix.bundles }}
         run: |
+          set -euo pipefail
+          CI_CONFIG_PATH="${RUNNER_TEMP}/tauri-ci-override.json"
+          printf '%s\n' '{"build":{"beforeBuildCommand":null}}' > "$CI_CONFIG_PATH"
           pnpm --filter @yijing/desktop exec tauri build \
             --target "$RUST_TARGET" \
             --bundles "$BUNDLES" \
+            --config "$CI_CONFIG_PATH" \
             -- --locked
 
       - name: Package macOS compressed DMG

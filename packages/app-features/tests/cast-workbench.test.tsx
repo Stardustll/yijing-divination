@@ -1,6 +1,6 @@
 import { divine } from '@yijing/core';
 import { ThemeProvider, ToastProvider } from '@yijing/ui';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { CastView } from '../src/core-views/CastView';
@@ -89,7 +89,7 @@ describe('CastView & WorkbenchView core flows', () => {
     // 点击第 3 爻触发经传栏高亮联动
     const row3 = chartSection.querySelector('[data-line-row="3"]') as HTMLElement;
     expect(row3).not.toBeNull();
-    fireEvent.click(row3);
+    await user.click(row3);
 
     const yaoci3 = screen.getByTestId('classics-pane').querySelector('[data-yaoci-line="3"]');
     expect(yaoci3).toHaveAttribute('data-highlighted', 'true');
@@ -99,6 +99,7 @@ describe('CastView & WorkbenchView core flows', () => {
     await user.click(screen.getByRole('button', { name: '开始 AI 解卦' }));
     await waitFor(() => {
       expect(screen.getByTestId('ai-pane').textContent).toContain('卦象总览与定性主线');
+      expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument();
     });
 
     const followUpInput = screen.getByLabelText('同盘追问输入');
@@ -108,6 +109,7 @@ describe('CastView & WorkbenchView core flows', () => {
     await waitFor(() => {
       expect(screen.getByTestId('ai-pane').textContent).toContain('同盘追问研判');
       expect(screen.getByTestId('ai-pane').textContent).toContain(meihuaChart.chartId);
+      expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument();
     });
   });
 
