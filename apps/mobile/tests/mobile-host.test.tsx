@@ -720,12 +720,16 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
     Object.defineProperty(URL, 'createObjectURL', { value: createObjectUrlSpy, configurable: true });
     Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectUrlSpy, configurable: true });
+    vi.useFakeTimers();
     try {
       const browserExport = await exportMobileArchiveFile('preview.yijing', '{}', { native: false });
       expect(browserExport.mode).toBe('browser-download');
       expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
       expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1000);
+      expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:mock-yijing-archive');
     } finally {
+      vi.useRealTimers();
       anchorClickSpy.mockRestore();
       Object.defineProperty(URL, 'createObjectURL', { value: origCreateObjectUrl, configurable: true });
       Object.defineProperty(URL, 'revokeObjectURL', { value: origRevokeObjectUrl, configurable: true });
