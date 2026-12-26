@@ -854,12 +854,62 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
           });
         }
       }
+      if (data.strategies.some((s) => s.isActive)) {
+        for (const existing of strategies) existing.isActive = false;
+      }
+      for (const s of data.strategies) {
+        const { config } = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, s.config);
+        const existingIdx = strategies.findIndex((item) => item.version === s.version);
+        const nextRecord: StrategyProfileRecord = {
+          id: existingIdx >= 0 ? strategies[existingIdx].id : strategyIdSeq++,
+          version: s.version,
+          name: s.name,
+          isActive: s.isActive,
+          parentVersionId: existingIdx >= 0 ? strategies[existingIdx].parentVersionId : null,
+          config,
+          changeSummary: s.changeSummary,
+          rationale: s.rationale,
+          evidenceChartIds: [...s.evidenceChartIds],
+          createdBy: s.createdBy,
+          createdAt: s.createdAt,
+          updatedAt: s.updatedAt
+        };
+        if (existingIdx >= 0) strategies[existingIdx] = nextRecord;
+        else strategies.push(nextRecord);
+      }
+      if (data.aiConfigs.some((c) => !c.deletedAt && c.isActive)) {
+        for (const existing of aiConfigs) existing.isActive = false;
+      }
+      for (const c of data.aiConfigs) {
+        if (c.deletedAt) continue;
+        const existingIdx = aiConfigs.findIndex((item) => item.name === c.name);
+        const nextConfig: AiConfigRecord = {
+          id: existingIdx >= 0 ? aiConfigs[existingIdx].id : aiConfigIdSeq++,
+          name: c.name,
+          provider: c.provider,
+          baseUrl: c.baseUrl,
+          apiKey: maskSecret(c.apiKey),
+          hasApiKey: Boolean(c.apiKey || c.hasApiKey),
+          model: c.model,
+          contextWindow: c.contextWindow,
+          reasoningEffort: c.reasoningEffort,
+          isActive: c.isActive,
+          enabled: true,
+          distributionScope: 'all_users',
+          targetUserIds: [],
+          description: existingIdx >= 0 ? aiConfigs[existingIdx].description : '',
+          createdAt: c.createdAt,
+          updatedAt: c.updatedAt
+        };
+        if (existingIdx >= 0) aiConfigs[existingIdx] = nextConfig;
+        else aiConfigs.push(nextConfig);
+      }
       return {
         readings: data.readings.length,
         verifications: data.verifications.length,
         interpretations: data.interpretations.length,
         strategies: data.strategies.length,
-        aiConfigs: data.aiConfigs.length
+        aiConfigs: data.aiConfigs.filter((c) => !c.deletedAt).length
       };
     }
   };

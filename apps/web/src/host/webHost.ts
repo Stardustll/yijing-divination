@@ -108,6 +108,18 @@ async function consumeSseStream(
   const decoder = new TextDecoder();
   let buffer = '';
 
+  const emitFrame = (frame: string) => {
+    const dataLines = frame
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trim());
+    if (dataLines.length === 0) return;
+    const payload = dataLines.join('\n');
+    if (payload === '[DONE]') return;
+    const parsed = JSON.parse(payload) as AiSseEvent;
+    onEvent(parsed);
+  };
+
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
@@ -115,15 +127,13 @@ async function consumeSseStream(
     const frames = buffer.split(/\r?\n\r?\n/);
     buffer = frames.pop() ?? '';
     for (const frame of frames) {
-      const dataLines = frame
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trim());
-      if (dataLines.length === 0) continue;
-      const payload = dataLines.join('\n');
-      if (payload === '[DONE]') continue;
-      const parsed = JSON.parse(payload) as AiSseEvent;
-      onEvent(parsed);
+      emitFrame(frame);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const frame of buffer.split(/\r?\n\r?\n/)) {
+      emitFrame(frame);
     }
   }
 }
@@ -763,28 +773,39 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = '';
+        const processSseLine = (line: string) => {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) return;
+          const raw = trimmed.slice(5).trim();
+          if (!raw || raw === '[DONE]') return;
+          const json = JSON.parse(raw) as {
+            choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>;
+          };
+          const delta = json.choices?.[0]?.delta;
+          if (delta?.reasoning_content) {
+            onEvent({ type: 'reasoning', text: delta.reasoning_content });
+          }
+          if (delta?.content) {
+            accumulated += delta.content;
+            onEvent({ type: 'delta', text: delta.content });
+          }
+        };
+
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
           buf += decoder.decode(value, { stream: true });
-          for (const line of buf.split('\n')) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith('data:')) continue;
-            const raw = trimmed.slice(5).trim();
-            if (!raw || raw === '[DONE]') continue;
-            const json = JSON.parse(raw) as {
-              choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>;
-            };
-            const delta = json.choices?.[0]?.delta;
-            if (delta?.reasoning_content) {
-              onEvent({ type: 'reasoning', text: delta.reasoning_content });
-            }
-            if (delta?.content) {
-              accumulated += delta.content;
-              onEvent({ type: 'delta', text: delta.content });
-            }
+          const lines = buf.split(/\r?\n/);
+          buf = lines.pop() ?? '';
+          for (const line of lines) {
+            processSseLine(line);
           }
-          buf = '';
+        }
+        buf += decoder.decode();
+        if (buf.trim()) {
+          for (const line of buf.split(/\r?\n/)) {
+            processSseLine(line);
+          }
         }
       }
     }
@@ -1128,6 +1149,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       });
     },
     async importArchive(raw: unknown) {
+      await ensureBaselineSeeds();
       const { data } = parsePlainArchiveInput(raw);
       for (const r of data.readings) {
         if (r.chart && typeof r.chart === 'object' && 'chartId' in r.chart) {
@@ -1137,7 +1159,14 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       for (const v of data.verifications) {
         await db.put('verifications', v.chartId, { ...v, deletedAt: v.deletedAt ?? null });
       }
+
+      const existingInterps = await db.getAll<AiInterpretationRecord>('interpretations');
+      const seenClientUids = new Set(
+        existingInterps.map((item) => item.clientUid).filter((uid): uid is string => Boolean(uid))
+      );
+      let importedInterps = 0;
       for (const i of data.interpretations) {
+        if (i.clientUid && seenClientUids.has(i.clientUid)) continue;
         await storage.appendInterpretation({
           clientUid: i.clientUid,
           chartId: i.chartId,
@@ -1151,13 +1180,98 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
           usage: i.usage,
           createdAt: i.createdAt
         });
+        if (i.clientUid) seenClientUids.add(i.clientUid);
+        importedInterps += 1;
       }
+
+      const existingStrategies = await db.getAll<StrategyProfileRecord>('strategies');
+      const strategyByVersion = new Map(existingStrategies.map((s) => [s.version, s]));
+      let nextStratId = existingStrategies.reduce((max, s) => Math.max(max, s.id), 0) + 1;
+      const hasActiveImportedStrategy = data.strategies.some((s) => s.isActive);
+      if (hasActiveImportedStrategy) {
+        for (const existing of existingStrategies) {
+          if (existing.isActive) {
+            const deactivated = { ...existing, isActive: false };
+            strategyByVersion.set(existing.version, deactivated);
+            await db.put('strategies', String(existing.id), deactivated);
+          }
+        }
+      }
+      for (const s of data.strategies) {
+        const existing = strategyByVersion.get(s.version);
+        const { config } = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, s.config);
+        const id = existing ? existing.id : nextStratId++;
+        const saved: StrategyProfileRecord = {
+          id,
+          version: s.version,
+          name: s.name,
+          isActive: s.isActive,
+          parentVersionId: existing?.parentVersionId ?? null,
+          config,
+          changeSummary: s.changeSummary,
+          rationale: s.rationale,
+          evidenceChartIds: [...s.evidenceChartIds],
+          createdBy: s.createdBy,
+          createdAt: s.createdAt,
+          updatedAt: s.updatedAt
+        };
+        strategyByVersion.set(saved.version, saved);
+        await db.put('strategies', String(id), saved);
+      }
+
+      const existingAiEntries = await db.getAll<StoredAiConfigEntry>('aiConfigs');
+      const aiByName = new Map(existingAiEntries.map((entry) => [entry.record.name, entry]));
+      let nextAiId = existingAiEntries.reduce((max, e) => Math.max(max, e.record.id), 0) + 1;
+      const hasActiveImportedAi = data.aiConfigs.some((c) => !c.deletedAt && c.isActive);
+      if (hasActiveImportedAi) {
+        for (const entry of existingAiEntries) {
+          if (entry.record.isActive) {
+            const updatedEntry: StoredAiConfigEntry = {
+              ...entry,
+              record: { ...entry.record, isActive: false }
+            };
+            aiByName.set(entry.record.name, updatedEntry);
+            await db.put('aiConfigs', String(entry.record.id), updatedEntry);
+          }
+        }
+      }
+      for (const c of data.aiConfigs) {
+        if (c.deletedAt) continue;
+        const existing = aiByName.get(c.name);
+        const id = existing ? existing.record.id : nextAiId++;
+        const rawApiKey = c.apiKey || existing?.rawApiKey;
+        const savedEntry: StoredAiConfigEntry = {
+          rawApiKey,
+          record: {
+            id,
+            name: c.name,
+            provider: c.provider,
+            baseUrl: c.baseUrl,
+            apiKey: maskApiKey(rawApiKey),
+            hasApiKey: Boolean(rawApiKey || c.hasApiKey),
+            model: c.model,
+            contextWindow: c.contextWindow,
+            reasoningEffort: c.reasoningEffort,
+            isActive: c.isActive,
+            enabled: true,
+            distributionScope: 'all_users',
+            targetUserIds: [],
+            description: existing?.record.description ?? '',
+            createdAt: c.createdAt,
+            updatedAt: c.updatedAt,
+            deletedAt: null
+          }
+        };
+        aiByName.set(c.name, savedEntry);
+        await db.put('aiConfigs', String(id), savedEntry);
+      }
+
       return {
         readings: data.readings.length,
         verifications: data.verifications.length,
-        interpretations: data.interpretations.length,
+        interpretations: importedInterps,
         strategies: data.strategies.length,
-        aiConfigs: data.aiConfigs.length
+        aiConfigs: data.aiConfigs.filter((c) => !c.deletedAt).length
       };
     }
   };

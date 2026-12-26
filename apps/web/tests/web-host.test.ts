@@ -49,7 +49,7 @@ describe('webHost offline CRUD & PWA/chunk build smoke tests', () => {
     expect(events.some((e) => e.type === 'delta')).toBe(true);
     expect(events.some((e) => e.type === 'done')).toBe(true);
 
-    // Strategy save & rollback
+    // Strategy save & rollback + custom AI config before archive export
     const v2 = await host.storage.saveStrategy({
       name: '离线调优 v2',
       patch: { liuyaoWeights: { monthWeight: 1.25 } },
@@ -61,7 +61,16 @@ describe('webHost offline CRUD & PWA/chunk build smoke tests', () => {
     const rolled = await host.storage.activateStrategy(1);
     expect(rolled.version).toBe(1);
 
-    // .yijing v2 archive export & import into a fresh host
+    await host.storage.upsertAiConfig({
+      name: '离线主力 DeepSeek',
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-test-secret-123456',
+      model: 'deepseek-reasoner',
+      isActive: false
+    });
+
+    // .yijing v2 archive export & import into a fresh host (verifying strategies & aiConfigs persist!)
     const archive = await host.syncBridge.exportArchive({ scope: 'full', includeAiKeys: false });
     expect(archive.format).toBe('yijing-archive');
     expect(archive.schemaVersion).toBe(2);
@@ -70,11 +79,86 @@ describe('webHost offline CRUD & PWA/chunk build smoke tests', () => {
     const imported = await host2.syncBridge.importArchive(archive);
     expect(imported.readings).toBe(1);
     expect(imported.verifications).toBe(1);
+    expect(imported.strategies).toBe(2);
+    expect(imported.aiConfigs).toBe(2);
+
+    const restoredStrategies = await host2.storage.listStrategies();
+    expect(restoredStrategies.some((s) => s.version === 2 && s.name === '离线调优 v2' && s.config.liuyaoWeights.monthWeight === 1.25)).toBe(true);
+
+    const restoredAiConfigs = await host2.storage.listAiConfigs();
+    expect(restoredAiConfigs.some((c) => c.name === '离线主力 DeepSeek' && c.provider === 'deepseek' && c.model === 'deepseek-reasoner')).toBe(true);
 
     // Soft Delete
     await host.storage.deleteReading(chart.chartId);
     const afterDelete = await host.storage.listReadings();
     expect(afterDelete.total).toBe(0);
+  });
+
+  it('parses direct-fetch OpenAI-compatible SSE streams accurately across arbitrary chunk and UTF-8 boundaries', async () => {
+    const encoder = new TextEncoder();
+    const sseLine1 = 'data: {"choices":[{"delta":{"reasoning_content":"先观世应与月建"}}]}\n';
+    const sseLine2 = 'data: {"choices":[{"delta":{"content":"乾卦刚健中正，"}}]}\n';
+    const sseLine3 = 'data: {"choices":[{"delta":{"content":"宜守正笃行。"}}]}'; // intentionally no trailing newline
+    const rawBytes = encoder.encode(`${sseLine1}${sseLine2}${sseLine3}`);
+
+    // Split right through JSON strings and multi-byte UTF-8 sequences
+    const slices = [
+      rawBytes.slice(0, 27),
+      rawBytes.slice(27, 62),
+      rawBytes.slice(62, 108),
+      rawBytes.slice(108)
+    ];
+
+    const mockFetch: typeof fetch = async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const chunk of slices) controller.enqueue(chunk);
+            controller.close();
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
+      );
+
+    const host = createWebHost({
+      dbName: `test-db-sse-${Date.now()}`,
+      fetchImpl: mockFetch
+    });
+
+    await host.storage.upsertAiConfig({
+      name: '直连测试模型',
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-split-chunk-key',
+      model: 'deepseek-reasoner',
+      isActive: true
+    });
+
+    const chart = divine({
+      mode: 'liuyao',
+      method: 'coins',
+      seed: 'sse-chunk-test',
+      question: '测试跨块 SSE 缓冲'
+    });
+    await host.storage.saveReading(chart);
+
+    const events: AiSseEvent[] = [];
+    await host.apiClient.streamInterpret(
+      { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+      (ev) => events.push(ev)
+    );
+
+    const reasoning = events.filter((e) => e.type === 'reasoning').map((e) => e.text).join('');
+    const content = events.filter((e) => e.type === 'delta').map((e) => e.text).join('');
+    const doneEvent = events.find((e) => e.type === 'done');
+
+    expect(reasoning).toBe('先观世应与月建');
+    expect(content).toBe('乾卦刚健中正，宜守正笃行。');
+    expect(doneEvent?.type === 'done' && doneEvent.usedFallback).toBe(false);
+
+    const detail = await host.storage.getReadingDetail(chart.chartId);
+    expect(detail?.interpretations).toHaveLength(1);
+    expect(detail?.interpretations[0].content).toBe('乾卦刚健中正，宜守正笃行。');
   });
 
   it('verifies Vite production build splits admin workspaces into a separate async chunk and ships clean sw.js', () => {
