@@ -8,6 +8,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { PROVIDER_PRESETS } from '@yijing/ai';
+import { canonicalJson } from '@yijing/sync';
 import {
   SYNC_PROTOCOL_VERSION,
   type SyncAiConfigPayload,
@@ -34,8 +35,55 @@ export interface SyncRepo {
   pushPull(ownerId: string, req: SyncPushPullRequest): SyncPushPullResponse;
 }
 
-function sha256Short(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32);
+function computeSyncRecordHash(entity: SyncEntityType, record: Record<string, unknown>): string {
+  const stripped: Record<string, unknown> = { ...record };
+  delete stripped.updatedAt;
+  delete stripped.syncSeq;
+  delete stripped.deletedAt;
+  if (entity === 'aiConfigs' && !stripped.apiKey) {
+    delete stripped.apiKey;
+  }
+  return createHash('sha256').update(canonicalJson(stripped), 'utf8').digest('hex');
+}
+
+function buildReadingPayload(r: Record<string, unknown>): SyncReadingPayload {
+  return {
+    chartId: String(r.chart_id),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at || r.created_at),
+    deletedAt: r.deleted_at ? String(r.deleted_at) : null,
+    syncSeq: Number(r.sync_seq || 0),
+    mode: String(r.mode) as SyncReadingPayload['mode'],
+    method: String(r.method) as SyncReadingPayload['method'],
+    question: String(r.question || ''),
+    categoryId: String(r.category_id) as SyncReadingPayload['categoryId'],
+    categoryName: String(r.category_name),
+    benName: String(r.ben_name || ''),
+    bianName: String(r.bian_name || ''),
+    ruleSummary: String(r.rule_summary || ''),
+    ...(r.strategy_version !== null && r.strategy_version !== undefined
+      ? { strategyVersion: Number(r.strategy_version) }
+      : {}),
+    chart: JSON.parse(String(r.chart_json))
+  };
+}
+
+function buildInterpretationPayload(row: Record<string, unknown>): SyncInterpretationPayload {
+  return {
+    clientUid: String(row.client_uid || `${row.chart_id}:${row.role}:${row.created_at}`),
+    chartId: String(row.chart_id),
+    role: String(row.role) as SyncInterpretationPayload['role'],
+    content: String(row.content),
+    providerName: String(row.provider_name || ''),
+    model: String(row.model || ''),
+    ...(row.strategy_version !== null && row.strategy_version !== undefined
+      ? { strategyVersion: Number(row.strategy_version) }
+      : {}),
+    promptSnapshot: row.prompt_snapshot ? String(row.prompt_snapshot) : null,
+    usage: row.usage_json ? JSON.parse(String(row.usage_json)) : null,
+    createdAt: String(row.created_at),
+    syncSeq: Number(row.sync_seq || 0)
+  };
 }
 
 /**
@@ -48,73 +96,156 @@ function sha256Short(value: unknown): string {
 export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRepo): SyncRepo {
   const { sqlite, runInTransaction, nextTimestamp, nextSyncSeq, getSyncHead, encrypt, masterKey, legacyTempNotNull } = client;
 
+  const buildAiConfigPayload = (row: Record<string, unknown>, includeAiKeys: boolean): SyncAiConfigPayload => {
+    const deletedAt = row.deleted_at ? String(row.deleted_at) : null;
+    const syncSeq = Number(row.sync_seq || 0);
+    const payload: SyncAiConfigPayload = {
+      name: String(row.name),
+      provider: String(row.provider) as SyncAiConfigPayload['provider'],
+      baseUrl: String(row.base_url || ''),
+      hasApiKey: Boolean(row.api_key),
+      model: String(row.model || ''),
+      contextWindow: Number(row.context_window || 1048576),
+      reasoningEffort: String(row.reasoning_effort || 'auto') as SyncAiConfigPayload['reasoningEffort'],
+      isActive: Boolean(row.is_active),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at || row.created_at),
+      deletedAt,
+      syncSeq
+    };
+    if (includeAiKeys && !deletedAt && row.api_key) {
+      try {
+        const plain = formatAiConfigRow(row, true, masterKey)?.apiKey || '';
+        if (plain) payload.apiKey = plain;
+      } catch {
+        // Omit undecryptable key rather than overwriting with blank.
+      }
+    }
+    return payload;
+  };
+
   const listCloudKeySummaries = (ownerId: string): SyncEntityKeySummary[] => {
     const out: SyncEntityKeySummary[] = [];
+    const seenReadingIds = new Set<string>();
 
-    const readingRows = sqlite.prepare('SELECT chart_id, updated_at, created_at, deleted_at, sync_seq, question, rule_summary, mode FROM readings WHERE owner_id = ?')
-      .all(ownerId) as Array<Record<string, unknown>>;
+    const readingRows = sqlite.prepare(`
+      SELECT r.*, sp.version AS strategy_version
+      FROM readings r
+      LEFT JOIN strategy_profiles sp ON sp.id = r.strategy_version_id
+      WHERE r.owner_id = ?
+    `).all(ownerId) as Array<Record<string, unknown>>;
     for (const r of readingRows) {
+      const payload = buildReadingPayload(r);
+      seenReadingIds.add(payload.chartId);
       out.push({
         entity: 'readings',
-        key: String(r.chart_id),
-        syncSeq: Number(r.sync_seq || 0),
-        updatedAt: String(r.updated_at || r.created_at),
-        contentHash: sha256Short([r.chart_id, r.mode, r.question, r.rule_summary, r.deleted_at ?? null]),
-        deleted: Boolean(r.deleted_at)
+        key: payload.chartId,
+        syncSeq: payload.syncSeq ?? 0,
+        updatedAt: payload.updatedAt,
+        contentHash: computeSyncRecordHash('readings', payload as unknown as Record<string, unknown>),
+        deleted: Boolean(payload.deletedAt)
       });
     }
 
-    const verRows = sqlite.prepare('SELECT chart_id, outcome, accuracy_score, timing_match, actual_event, feedback_tags_json, user_notes, updated_at, created_at, deleted_at, sync_seq FROM verifications WHERE owner_id = ?')
+    const clearedRows = sqlite.prepare('SELECT chart_id, cleared_at, sync_seq FROM cleared_readings WHERE owner_id = ?')
+      .all(ownerId) as Array<{ chart_id: string; cleared_at: string; sync_seq: number }>;
+    for (const cr of clearedRows) {
+      if (seenReadingIds.has(cr.chart_id)) continue;
+      out.push({
+        entity: 'readings',
+        key: cr.chart_id,
+        syncSeq: Number(cr.sync_seq || 0),
+        updatedAt: cr.cleared_at,
+        contentHash: createHash('sha256').update(`tombstone:readings:${cr.chart_id}:true`, 'utf8').digest('hex'),
+        deleted: true
+      });
+    }
+
+    const verRows = sqlite.prepare('SELECT * FROM verifications WHERE owner_id = ?')
       .all(ownerId) as Array<Record<string, unknown>>;
-    for (const v of verRows) {
+    for (const row of verRows) {
+      const f = formatVerificationRow(row)!;
+      const payload: SyncVerificationPayload = {
+        chartId: f.chartId,
+        outcome: f.outcome,
+        accuracyScore: f.accuracyScore,
+        timingMatch: f.timingMatch,
+        actualEvent: f.actualEvent,
+        feedbackTags: f.feedbackTags,
+        userNotes: f.userNotes,
+        createdAt: f.createdAt,
+        updatedAt: f.updatedAt,
+        deletedAt: f.deletedAt ?? null,
+        syncSeq: f.syncSeq
+      };
       out.push({
         entity: 'verifications',
-        key: String(v.chart_id),
-        syncSeq: Number(v.sync_seq || 0),
-        updatedAt: String(v.updated_at || v.created_at),
-        contentHash: sha256Short([v.outcome, v.accuracy_score, v.timing_match, v.actual_event, v.feedback_tags_json, v.user_notes, v.deleted_at ?? null]),
-        deleted: Boolean(v.deleted_at)
+        key: payload.chartId,
+        syncSeq: payload.syncSeq ?? 0,
+        updatedAt: payload.updatedAt,
+        contentHash: computeSyncRecordHash('verifications', payload as unknown as Record<string, unknown>),
+        deleted: Boolean(payload.deletedAt)
       });
     }
 
-    const interpRows = sqlite.prepare('SELECT client_uid, chart_id, role, content, created_at, sync_seq FROM ai_interpretations WHERE owner_id = ?')
-      .all(ownerId) as Array<Record<string, unknown>>;
-    for (const a of interpRows) {
-      const key = String(a.client_uid || `${a.chart_id}:${a.role}:${a.created_at}`);
+    const interpRows = sqlite.prepare(`
+      SELECT ai.*, sp.version AS strategy_version
+      FROM ai_interpretations ai
+      JOIN readings r ON r.chart_id = ai.chart_id AND r.owner_id = ai.owner_id
+      LEFT JOIN strategy_profiles sp ON sp.id = ai.strategy_version_id
+      WHERE ai.owner_id = ? AND r.deleted_at IS NULL
+    `).all(ownerId) as Array<Record<string, unknown>>;
+    for (const row of interpRows) {
+      const payload = buildInterpretationPayload(row);
       out.push({
         entity: 'interpretations',
-        key,
-        syncSeq: Number(a.sync_seq || 0),
-        updatedAt: String(a.created_at),
-        contentHash: sha256Short([key, a.role, a.content]),
+        key: payload.clientUid,
+        syncSeq: payload.syncSeq ?? 0,
+        updatedAt: payload.createdAt,
+        contentHash: computeSyncRecordHash('interpretations', payload as unknown as Record<string, unknown>),
         deleted: false
       });
     }
 
-    const stratRows = sqlite.prepare('SELECT version, name, config_json, updated_at, created_at, sync_seq FROM strategy_profiles WHERE owner_id = ?')
+    const stratRows = sqlite.prepare('SELECT * FROM strategy_profiles WHERE owner_id = ?')
       .all(ownerId) as Array<Record<string, unknown>>;
-    for (const s of stratRows) {
+    for (const row of stratRows) {
+      const f = formatStrategyRow(row)!;
+      const payload: SyncStrategyPayload = {
+        version: f.version,
+        name: f.name,
+        isActive: f.isActive,
+        config: f.config,
+        changeSummary: f.changeSummary,
+        rationale: f.rationale,
+        evidenceChartIds: f.evidenceChartIds,
+        createdBy: f.createdBy,
+        createdAt: f.createdAt,
+        updatedAt: f.updatedAt,
+        syncSeq: f.syncSeq
+      };
       out.push({
         entity: 'strategies',
-        key: String(s.version),
-        syncSeq: Number(s.sync_seq || 0),
-        updatedAt: String(s.updated_at || s.created_at),
-        contentHash: sha256Short([s.version, s.name, s.config_json]),
+        key: String(payload.version),
+        syncSeq: payload.syncSeq ?? 0,
+        updatedAt: payload.updatedAt,
+        contentHash: computeSyncRecordHash('strategies', payload as unknown as Record<string, unknown>),
         deleted: false
       });
     }
 
     // Personal AI configs ONLY (never global/managed configs)
-    const aiRows = sqlite.prepare('SELECT name, provider, base_url, model, context_window, reasoning_effort, updated_at, created_at, deleted_at, sync_seq FROM ai_configs WHERE owner_id = ?')
+    const aiRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ?')
       .all(ownerId) as Array<Record<string, unknown>>;
-    for (const c of aiRows) {
+    for (const row of aiRows) {
+      const payload = buildAiConfigPayload(row, true);
       out.push({
         entity: 'aiConfigs',
-        key: String(c.name),
-        syncSeq: Number(c.sync_seq || 0),
-        updatedAt: String(c.updated_at || c.created_at),
-        contentHash: sha256Short([c.name, c.provider, c.base_url, c.model, c.context_window, c.reasoning_effort, c.deleted_at ?? null]),
-        deleted: Boolean(c.deleted_at)
+        key: payload.name,
+        syncSeq: payload.syncSeq ?? 0,
+        updatedAt: payload.updatedAt,
+        contentHash: computeSyncRecordHash('aiConfigs', payload as unknown as Record<string, unknown>),
+        deleted: Boolean(payload.deletedAt)
       });
     }
 
@@ -141,7 +272,7 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
       const cloud = cloudMap.get(composite);
       if (!cloud) {
         toPushCount += 1;
-      } else if (cloud.contentHash !== local.contentHash) {
+      } else if (cloud.contentHash !== local.contentHash || cloud.deleted !== local.deleted) {
         if (cloud.syncSeq > cursor) {
           conflicts.push({ entity: local.entity, key: local.key, local, cloud });
         } else {
@@ -185,23 +316,7 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
       ORDER BY r.sync_seq ASC
     `).all(ownerId, cursor, ...(extraPullKeys?.readings ? [...extraPullKeys.readings] : [])) as Array<Record<string, unknown>>;
 
-    const readings: SyncReadingPayload[] = readingRows.map((r) => ({
-      chartId: String(r.chart_id),
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at || r.created_at),
-      deletedAt: r.deleted_at ? String(r.deleted_at) : null,
-      syncSeq: Number(r.sync_seq || 0),
-      mode: String(r.mode) as SyncReadingPayload['mode'],
-      method: String(r.method) as SyncReadingPayload['method'],
-      question: String(r.question || ''),
-      categoryId: String(r.category_id) as SyncReadingPayload['categoryId'],
-      categoryName: String(r.category_name),
-      benName: String(r.ben_name || ''),
-      bianName: String(r.bian_name || ''),
-      ruleSummary: String(r.rule_summary || ''),
-      strategyVersion: r.strategy_version === null ? null : Number(r.strategy_version),
-      chart: JSON.parse(String(r.chart_json))
-    }));
+    const readings: SyncReadingPayload[] = readingRows.map((r) => buildReadingPayload(r));
     for (const r of readings) {
       if (r.deletedAt) tombstones.push({ entity: 'readings', key: r.chartId, deletedAt: r.deletedAt, syncSeq: r.syncSeq });
     }
@@ -243,19 +358,7 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
       WHERE ai.owner_id = ? AND r.deleted_at IS NULL AND ai.sync_seq > ?
       ORDER BY ai.sync_seq ASC
     `).all(ownerId, cursor) as Array<Record<string, unknown>>;
-    const interpretations: SyncInterpretationPayload[] = interpRows.map((row) => ({
-      clientUid: String(row.client_uid || `${row.chart_id}:${row.role}:${row.created_at}`),
-      chartId: String(row.chart_id),
-      role: String(row.role) as SyncInterpretationPayload['role'],
-      content: String(row.content),
-      providerName: String(row.provider_name || ''),
-      model: String(row.model || ''),
-      strategyVersion: row.strategy_version === null ? null : Number(row.strategy_version),
-      promptSnapshot: row.prompt_snapshot ? String(row.prompt_snapshot) : null,
-      usage: row.usage_json ? JSON.parse(String(row.usage_json)) : null,
-      createdAt: String(row.created_at),
-      syncSeq: Number(row.sync_seq || 0)
-    }));
+    const interpretations: SyncInterpretationPayload[] = interpRows.map((row) => buildInterpretationPayload(row));
 
     const stratRows = sqlite.prepare(`
       SELECT * FROM strategy_profiles
@@ -285,29 +388,9 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
       ORDER BY sync_seq ASC
     `).all(ownerId, cursor, ...(extraPullKeys?.aiConfigs ? [...extraPullKeys.aiConfigs] : [])) as Array<Record<string, unknown>>;
     const aiConfigs: SyncAiConfigPayload[] = aiRows.map((row) => {
-      const deletedAt = row.deleted_at ? String(row.deleted_at) : null;
-      const syncSeq = Number(row.sync_seq || 0);
-      if (deletedAt) tombstones.push({ entity: 'aiConfigs', key: String(row.name), deletedAt, syncSeq });
-      const payload: SyncAiConfigPayload = {
-        name: String(row.name),
-        provider: String(row.provider) as SyncAiConfigPayload['provider'],
-        baseUrl: String(row.base_url || ''),
-        hasApiKey: Boolean(row.api_key),
-        model: String(row.model || ''),
-        contextWindow: Number(row.context_window || 1048576),
-        reasoningEffort: String(row.reasoning_effort || 'auto') as SyncAiConfigPayload['reasoningEffort'],
-        isActive: Boolean(row.is_active),
-        createdAt: String(row.created_at),
-        updatedAt: String(row.updated_at || row.created_at),
-        deletedAt,
-        syncSeq
-      };
-      if (includeAiKeys && !deletedAt && row.api_key) {
-        try {
-          payload.apiKey = formatAiConfigRow(row, true, masterKey)?.apiKey || '';
-        } catch {
-          // Omit undecryptable key rather than overwriting with blank.
-        }
+      const payload = buildAiConfigPayload(row, includeAiKeys);
+      if (payload.deletedAt) {
+        tombstones.push({ entity: 'aiConfigs', key: payload.name, deletedAt: payload.deletedAt, syncSeq: payload.syncSeq });
       }
       return payload;
     });
@@ -348,6 +431,11 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
         strategies: new Set(),
         aiConfigs: new Set()
       };
+      for (const item of req.conflictDecisions || []) {
+        if (item.decision === 'cloud') {
+          serverWins[item.entity].add(item.key);
+        }
+      }
       const duplicatedCount: Record<SyncEntityType, number> = {
         readings: 0,
         verifications: 0,

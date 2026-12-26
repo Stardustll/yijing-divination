@@ -3,6 +3,9 @@
  * security middleware, Drizzle SQLite WAL database, automatic v1.4.3 migration, and graceful lifecycle management.
  * ZERO CLI and ZERO Agent Skill installer routes!
  */
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, extname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import type { HttpTransport } from '@yijing/ai';
 import type { SystemRuntimeMode } from '@yijing/contracts';
@@ -47,6 +50,8 @@ export interface CreateServerAppOptions {
         accountLockWindowMs?: number;
       };
   aiTransport?: HttpTransport;
+  /** Optional built `apps/web/dist` directory for static SPA hosting (`false` disables hosting). */
+  webDistDir?: string | false;
 }
 
 export interface ServerAppInstance {
@@ -57,6 +62,36 @@ export interface ServerAppInstance {
 }
 
 const SESSION_PURGE_INTERVAL_MS = 15 * 60 * 1000;
+
+const STATIC_MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8'
+};
+
+function resolveWebDistDir(option?: string | false): string | null {
+  if (option === false) return null;
+  const configured = typeof option === 'string' && option.trim()
+    ? resolve(option.trim())
+    : (process.env.YIJING_WEB_DIST_DIR?.trim()
+      ? resolve(process.env.YIJING_WEB_DIST_DIR.trim())
+      : resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist'));
+  if (!existsSync(join(configured, 'index.html'))) return null;
+  return realpathSync(configured);
+}
 
 /**
  * Create a complete, testable Yijing Divination v2.0 Hono server instance with OpenAPI 3.1 docs,
@@ -193,6 +228,69 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
       description: 'Classical Yijing divination engine, local-first Sync Protocol v3, multi-provider AI SSE, and 5-workspace RBAC governance API.'
     }
   });
+
+  const webDistRoot = resolveWebDistDir(options.webDistDir);
+  if (webDistRoot) {
+    const indexHtmlPath = join(webDistRoot, 'index.html');
+    app.on(['GET', 'HEAD'], '*', (c, next) => {
+      const reqPath = c.req.path;
+      if (reqPath === '/api' || reqPath.startsWith('/api/') || reqPath === '/openapi.json') {
+        return next();
+      }
+
+      const rawPathOnly = c.req.url.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]*/, '').split(/[?#]/, 1)[0] || '/';
+      let decodedRaw: string;
+      let decodedPath: string;
+      try {
+        decodedRaw = decodeURIComponent(rawPathOnly);
+        decodedPath = decodeURIComponent(reqPath);
+      } catch {
+        return c.json({ error: 'Invalid path encoding', requestId: c.get('requestId') }, 400);
+      }
+
+      const isForbiddenPath = (p: string) =>
+        p.includes('\0')
+        || p.includes('\\')
+        || p.split('/').some((seg) => seg === '..' || seg.startsWith('.'));
+
+      if (isForbiddenPath(decodedRaw) || isForbiddenPath(decodedPath)) {
+        return c.json({ error: 'Forbidden path', requestId: c.get('requestId') }, 403);
+      }
+
+      const relPath = decodedPath.replace(/^\/+/, '');
+      const candidate = resolve(webDistRoot, relPath);
+      if (candidate !== webDistRoot && !candidate.startsWith(`${webDistRoot}${sep}`)) {
+        return c.json({ error: 'Forbidden path', requestId: c.get('requestId') }, 403);
+      }
+
+      const sendFile = (filePath: string, cacheControl: string) => {
+        const mime = STATIC_MIME_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
+        c.header('Content-Type', mime);
+        c.header('Cache-Control', cacheControl);
+        if (c.req.method === 'HEAD') return c.body(null, 200);
+        return c.body(readFileSync(filePath), 200);
+      };
+
+      if (relPath && existsSync(candidate)) {
+        const realCandidate = realpathSync(candidate);
+        if (!realCandidate.startsWith(`${webDistRoot}${sep}`)) {
+          return c.json({ error: 'Forbidden path', requestId: c.get('requestId') }, 403);
+        }
+        if (statSync(realCandidate).isFile()) {
+          const cacheControl = relPath === 'index.html' || relPath === 'sw.js'
+            ? 'no-cache'
+            : (relPath.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600');
+          return sendFile(realCandidate, cacheControl);
+        }
+      }
+
+      if (relPath.startsWith('assets/') || (relPath && extname(relPath) !== '')) {
+        return c.json({ error: 'Not Found', path: reqPath, requestId: c.get('requestId') }, 404);
+      }
+
+      return sendFile(indexHtmlPath, 'no-cache');
+    });
+  }
 
   app.notFound((c) => c.json({ error: 'Not Found', path: c.req.path, requestId: c.get('requestId') }, 404));
 

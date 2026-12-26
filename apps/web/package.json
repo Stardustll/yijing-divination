@@ -13,9 +13,11 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@yijing/ai": "workspace:*",
     "@yijing/app-features": "workspace:*",
     "@yijing/contracts": "workspace:*",
     "@yijing/core": "workspace:*",
+    "@yijing/sync": "workspace:*",
     "@yijing/ui": "workspace:*",
     "react": "^19.1.5",
     "react-dom": "^19.1.5"

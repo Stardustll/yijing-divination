@@ -27,6 +27,7 @@
     "@yijing/ai": "workspace:*",
     "@yijing/contracts": "workspace:*",
     "@yijing/core": "workspace:*",
+    "@yijing/sync": "workspace:*",
     "drizzle-orm": "^0.43.1",
     "hono": "^4.7.10",
     "zod": "^3.24.2"
