@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Stage 1: Build @yijing/server, @yijing/web, and all shared workspace packages
-FROM node:24.19.0-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:24.19.0-alpine AS builder
 WORKDIR /workspace
 
 RUN corepack enable && corepack prepare pnpm@11.24.0 --activate
