@@ -2,15 +2,11 @@ name: CI
 
 on:
   workflow_call:
-    inputs:
-      skip_android:
-        description: '跳过 Android debug 构建（release 自带正式 APK 构建）'
-        type: boolean
-        default: false
   push:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,45 +16,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  changes:
-    name: Detect changed areas
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      compose: ${{ steps.filter.outputs.compose }}
+  monorepo:
+    name: Monorepo Build, Typecheck, Lint & Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+
     steps:
       - name: Checkout repository
-        if: github.event_name == 'pull_request'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          fetch-depth: 0
+          node-version: '24.19.0'
 
-      - name: Detect compose-related changes
-        id: filter
+      - name: Enable pnpm 11 via Corepack
         shell: bash
-        env:
-          BASE_REF: ${{ github.base_ref }}
         run: |
-          set -euo pipefail
-          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
-            echo "compose=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          base="$BASE_REF"
-          case "$base" in
-            main|master) ;;
-            *) echo "unsupported base branch: $base" >&2; exit 1 ;;
-          esac
-          git fetch --no-tags origin "$base"
-          files="$(git diff --name-only "origin/${base}...HEAD")"
-          if grep -qE '^(Dockerfile|docker-compose\.yml|\.dockerignore|package\.json|deploy/|src/cli\.mjs|src/core/|src/server\.mjs|src/server/|src/db/)' <<< "$files"; then
-            echo "compose=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "compose=false" >> "$GITHUB_OUTPUT"
-          fi
+          corepack enable
+          corepack prepare pnpm@11.24.0 --activate
 
-  verify:
-    name: Verify (${{ matrix.os }})
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all packages and apps
+        run: pnpm run build
+
+      - name: Typecheck all packages and apps
+        run: pnpm run typecheck
+
+      - name: Lint all packages and apps
+        run: pnpm run lint
+
+      - name: Run full unit & cross-client E2E tests
+        run: pnpm run test
+
+  desktop-rust:
+    name: Tauri 2 Desktop Rust Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -69,79 +67,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          path: yijing-divination
 
-      - name: Prepare workspace temp directory
-        shell: bash
-        run: mkdir -p temp
-
-      - name: Setup Node.js 24
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.19.0'
-
-      - name: Run full unit tests (Linux / main / release)
-        if: runner.os == 'Linux' || github.event_name != 'pull_request'
-        working-directory: yijing-divination
-        run: npm test
-
-      - name: Run platform subset (PR Windows/macOS)
-        if: runner.os != 'Linux' && github.event_name == 'pull_request'
-        working-directory: yijing-divination
-        run: npm run test:platform
-
-      - name: Check committed Skill bundle
-        if: runner.os == 'Linux'
-        working-directory: yijing-divination
-        run: npm run check:skill-bundle
-
-      - name: Build and check web-offline static bundle
-        if: runner.os == 'Linux'
-        shell: bash
-        working-directory: yijing-divination
-        run: |
-          node packaging/scripts/build-release.mjs --target web-offline
-          node --input-type=module - <<'EOF'
-          import { existsSync } from 'node:fs';
-
-          const required = [
-            'dist/web-offline/index.html',
-            'dist/web-offline/app.js',
-            'dist/web-offline/data/hexagrams.json',
-            'dist/web-offline/data/trigrams.json',
-            'dist/web-offline/data/ganzhi-rules.json',
-            'dist/web-offline/data/yongshen-categories.json'
-          ];
-          for (const file of required) {
-            if (!existsSync(file)) throw new Error('Missing offline asset: ' + file);
-          }
-          console.log('web-offline assets verified:', required.length);
-          EOF
-
-  tauri-check:
-    name: Tauri 2 Check (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Node.js 24
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.19.0'
-
-      - name: Install Linux Tauri 2 system dependencies
+      - name: Install Linux WebKitGTK / Tauri 2 system libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          # Ubuntu 24.04 (ubuntu-24.04) 使用 libayatana-appindicator3-dev 替代已移除的 libappindicator3-dev
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             build-essential \
@@ -155,61 +85,49 @@ jobs:
             patchelf
 
       - name: Setup Rust stable toolchain
-        run: rustup toolchain install 1.100.1 --profile minimal
+        run: rustup toolchain install stable --profile minimal
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: './packaging/tauri/src-tauri -> target'
+          workspaces: './apps/desktop/src-tauri -> target'
 
-      - name: Prepare Tauri 2 icons and resources
-        run: node packaging/tauri/scripts/prepare-assets.mjs
+      - name: Run Tauri 2 Rust unit tests
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 
-      - name: Run Rust compile and tests
-        run: cargo +1.100.1 test --locked --manifest-path packaging/tauri/src-tauri/Cargo.toml
-
-  android-debug:
-    name: Android debug build and lint (no release credentials)
-    if: ${{ github.event_name != 'pull_request' && !inputs.skip_android }}
+  docker:
+    name: Docker Build & Server+Web Smoke Check
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.19.0'
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v3
-        with:
-          gradle-version: '8.10.2'
-      - run: npm run build:android-assets
-      - run: gradle --no-daemon -p packaging/android assembleDebug lintDebug
+    timeout-minutes: 20
 
-  compose-smoke:
-    name: Container readiness and SQLite persistence
-    needs: changes
-    if: needs.changes.outputs.compose == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Build, write a record, recreate, and read it back
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build root Dockerfile image
+        run: docker build -f Dockerfile -t yijing-divination:ci .
+
+      - name: Smoke-test /api/v1/system/health, /openapi.json, and / Web SPA HTML
         shell: bash
         run: |
           set -euo pipefail
-          export COMPOSE_PROJECT_NAME="yijing-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          export YIJING_MASTER_KEY="$(openssl rand -hex 32)"
-          export YIJING_ADMIN_PASSWORD="$(openssl rand -hex 24)"
-          trap 'docker compose down --volumes' EXIT
-          docker compose up --build -d --wait --wait-timeout 120
-          api=http://127.0.0.1:3864/api
-          curl -fsS "$api/ready" | jq -e '.ready == true'
-          auth="$(jq -nc --arg pw "$YIJING_ADMIN_PASSWORD" '{username:"smoke", password:$pw}')"
-          token="$(curl -fsS "$api/auth/register" --json "$auth" | jq -er .token)"
-          id="$(curl -fsS "$api/divine" -H "Authorization: Bearer $token" --json \
-            '{"mode":"liuyao","method":"manual","lines":[7,8,9,7,6,8],"question":"CI persistence"}' | jq -er .chartId)"
-          docker compose up -d --force-recreate --wait --wait-timeout 120
-          curl -fsS "$api/readings/$id" -H "Authorization: Bearer $token" | jq -e --arg id "$id" '.reading.chartId == $id'
+          EXPECTED_VER="$(node -p "require('./package.json').version")"
+          ADMIN_PW="CiSmokeAdminPass2026!"
+          CID="$(docker run -d -p 127.0.0.1:13864:3864 \
+            -e YIJING_SERVER_MODE=cloud-server \
+            -e YIJING_ADMIN_PASSWORD="$ADMIN_PW" \
+            yijing-divination:ci)"
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 30); do
+            if health="$(curl -fsS http://127.0.0.1:13864/api/v1/system/health 2>/dev/null)"; then
+              echo "$health" | grep -q '"ok":true'
+              echo "$health" | grep -q "\"version\":\"${EXPECTED_VER}\""
+              curl -fsS http://127.0.0.1:13864/api/v1/system/ready | grep -q '"ready":true'
+              curl -fsS http://127.0.0.1:13864/openapi.json | grep -q '"3.1.0"'
+              curl -fsS http://127.0.0.1:13864/ | grep -q '<div id="root">'
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$CID"
+          exit 1

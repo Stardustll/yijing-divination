@@ -1,0 +1,20 @@
+{
+  "name": "易道卷宗 · 正统易学排盘与典籍研习台",
+  "short_name": "易道卷宗",
+  "description": "京房纳甲六爻、梅花易数与周易古筮正统排盘解卦",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F4EFE6",
+  "theme_color": "#A93226",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

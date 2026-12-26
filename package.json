@@ -1,29 +1,31 @@
 {
   "name": "yijing-divination",
-  "version": "1.4.3",
-  "description": "易学排盘与解卦引擎（京房纳甲六爻、梅花易数、周易古筮与天文历法）",
+  "version": "2.0.0",
+  "private": true,
+  "description": "易道卷宗（Yijing Divination）v2.0 — 跨平台本地优先易学排盘、AI 解卦、验卦演进与多通道同步平台",
   "type": "module",
+  "packageManager": "pnpm@11.24.0",
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=24.0.0",
+    "pnpm": ">=11.0.0"
   },
   "scripts": {
-    "start": "node src/server.mjs",
-    "cli": "node src/cli.mjs",
-    "test": "node --test --test-timeout=120000 tests/*.test.mjs",
-    "test:platform": "node --test --test-timeout=120000 tests/desktop-tauri.test.mjs tests/http-api.test.mjs tests/desktop-sync-owner.test.mjs tests/client-server-settings.test.mjs tests/meihua-zhouyi-cli.test.mjs tests/release-policy.test.mjs",
-    "selfcheck": "node src/cli.mjs --selfcheck",
-    "bundle-skill": "node skill/scripts/bundle-skill.mjs",
-    "check:skill-bundle": "node packaging/scripts/check-skill-bundle.mjs",
-    "build:skill": "node skill/scripts/bundle-skill.mjs",
-    "desktop": "node packaging/desktop/launcher.mjs",
-    "desktop:tauri:install": "npm --prefix packaging/tauri install",
-    "desktop:tauri:prepare": "node packaging/tauri/scripts/prepare-assets.mjs",
-    "desktop:tauri": "npm --prefix packaging/tauri run dev",
-    "build:tauri": "npm --prefix packaging/tauri run build",
-    "build:offline": "node packaging/scripts/build-release.mjs --target web-offline",
-    "build:android-assets": "node packaging/scripts/build-release.mjs --target android-assets",
-    "build:release": "node packaging/scripts/build-release.mjs",
-    "detect-harnesses": "node src/cli.mjs --detect-harnesses",
-    "install-skill": "node src/cli.mjs --install-skill detected"
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "start": "node apps/server/dist/main.js",
+    "dev:server": "pnpm --filter @yijing/server... build && node apps/server/dist/main.js",
+    "dev:web": "pnpm --filter @yijing/web dev",
+    "dev:desktop": "pnpm --filter @yijing/desktop... build && pnpm --filter @yijing/desktop tauri dev",
+    "build:desktop": "pnpm --filter @yijing/desktop... build && pnpm --filter @yijing/desktop tauri build",
+    "dev:mobile": "pnpm --filter @yijing/mobile dev",
+    "build:mobile": "pnpm --filter @yijing/mobile... build",
+    "test:rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "turbo": "^2.5.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.0"
   }
 }

@@ -6,10 +6,13 @@ services:
     ports:
       - "${HOST:-127.0.0.1}:${PORT:-3864}:3864"
     environment:
+      YIJING_SERVER_MODE: "${YIJING_SERVER_MODE:-cloud-server}"
       YIJING_TRUST_PROXY: "${YIJING_TRUST_PROXY:-0}"
-      YIJING_ADMIN_PASSWORD: "${YIJING_ADMIN_PASSWORD:?Set an initial administrator password in .env}"
+      YIJING_ADMIN_PASSWORD: "${YIJING_ADMIN_PASSWORD:?Set an initial administrator password (>=12 chars) in .env}"
+      YIJING_CORS_ORIGINS: "${YIJING_CORS_ORIGINS:-}"
     volumes:
       - yijing_data:/data
+    restart: unless-stopped
 
 volumes:
   yijing_data:

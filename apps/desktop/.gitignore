@@ -1,0 +1,4 @@
+# Tauri 2 build outputs & generated schemas
+src-tauri/target/
+src-tauri/gen/
+dist/

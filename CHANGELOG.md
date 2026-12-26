@@ -8,6 +8,33 @@
 
 ---
 
+## [2.0.0] - 2026-12-26
+
+### 重大架构重构（Breaking Changes）
+
+- **pnpm 11 + Turborepo TypeScript Monorepo 全平台重构**：工程全面迁移为 6 个同构共享包（`@yijing/core`、`@yijing/contracts`、`@yijing/ui`、`@yijing/ai`、`@yijing/sync`、`@yijing/app-features`）与 4 个目标应用（`@yijing/server`、`@yijing/web`、`@yijing/desktop`、`@yijing/mobile`），彻底移除旧版 `src/`、`web/`、`tests/`、`packaging/` 与 `skill/` 目录。
+- **双仓库解耦（零 CLI / 零 Skill 安装器）**：主仓库专注于跨平台排盘应用与自托管同步平台，移除 CLI 命令行入口、本机 Agent Skill 安装器与宿主机 Harness 扫描；AI Agent 技能包独立维护于 [`Stardustll/yijing-divination-skill`](https://github.com/Stardustll/yijing-divination-skill)。
+- **API 契约升级至 `/api/v1/*` + OpenAPI 3.1**：后端重构为 Hono + `@hono/zod-openapi` + Drizzle ORM（Node 24 内置 `node:sqlite` WAL），提供 `/openapi.json` 自动契约文档、单端口同源托管 `apps/web/dist` 及路径穿越/符号链接逃逸防护。
+
+### 新增
+
+- **四套语义 Design Tokens 主题体系（`@yijing/ui`）**：基于 Tailwind v4 与语义令牌全新打造「宣纸朱砂 `xuanzhi`」「暗夜曜墨 `yaomo`」「极简素白 `minimal-light`」「极简石墨 `minimal-dark`」四套主题，并提供三派术语与视觉严格隔离的交互式 SVG 卦盘。
+- **Sync Protocol v3 + 无服务器 WebDAV/S3 端到端加密同步（`@yijing/sync`）**：
+  - 自建服务器同步升级为每租户单调整数游标 `syncSeq`、规范化 JSON SHA-256 预检（`/api/v1/sync/preflight`）与支持 `local` / `cloud` / `both` 三态冲突仲裁的 `push-pull` 确定性合并。
+  - 新增无服务器 `CloudSyncEngine`，支持直连 WebDAV 与 S3 兼容存储，使用 `PBKDF2-SHA256`（310,000 迭代）+ `AES-256-GCM`（对象路径绑定 AAD）端到端加密与 `ETag` 乐观锁并发合并。
+  - 新增 `.yijing` v2 明文（SHA-256 校验）与加密便携归档编解码，原生兼容导入旧版 v1.4.3 明文及 `backup-crypto.js` 加密备份。
+- **零 CLI 自动 v1.4.3 Schema v5 无损迁移**：服务端启动检测到旧版 v1.4.3 数据库时自动保留时间戳备份、在 WAL 事务内平滑升级至 v2 Schema、回填单调 `sync_seq` 与 `client_uid`，并保持 `enc:v1:` AES-256-GCM 密库字节级兼容。
+- **Tauri 2 零 Node Sidecar 原生桌面端（`apps/desktop`）**：彻底移除便携 Node 24 Sidecar；由纯 Rust `rusqlite` SQLite WAL + OS 原生 Keyring（Windows Credential Manager / macOS Keychain / Linux Secret Service）+ CORS-free HTTP/SSE 流式代理驱动。
+- **Capacitor 7 移动端架构（`apps/mobile`）**：支持 Android / iOS 双端，`@capacitor-community/sqlite` + 系统安全存储 + `CapacitorHttp` 与原生文件/分享桥接。
+- **5 大整合管理工作区（异步懒加载 `AdminShell`）**：将后台重构为「用户与准入治理」「托管 AI 枢纽」「策略与群组演进」「公告与安全审计」「系统健康与数据治理」五大工作区，普通与离线用户零代码下载开销，严格守护私有 AI 密钥不可被管理员读取的隐私红线。
+
+### 验证与交付
+
+- 全量引入不可变 v1.4.3 黄金快照（历法、起卦、6 大古例、梅花/周易、策略边界与全 64 卦详情）、真实 v1.4.3 Schema v5 SQLite 迁移夹具与真实 `backup-crypto.js` 加密归档夹具，端到端锁定 100% 数值与迁移一致性。
+- 统一根 `Dockerfile`、`docker-compose.yml` 与 GitHub Actions（`ci.yml` / `release.yml` / `docker-publish.yml`）至 pnpm 11 Monorepo、Tauri 2 零 Sidecar 桌面构建及 Node 24 容器健康/Web SPA 冒烟校验。
+
+---
+
 ## [1.4.3] - 2026-12-15
 
 ### 修复
