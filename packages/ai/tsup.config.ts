@@ -1,0 +1,20 @@
+import { defineConfig } from 'tsup';
+
+export default defineConfig({
+  entry: [
+    'src/index.ts',
+    'src/transport.ts',
+    'src/presets.ts',
+    'src/adapter.ts',
+    'src/prompt-builder.ts',
+    'src/optimizer.ts'
+  ],
+  format: ['esm'],
+  dts: true,
+  clean: true,
+  splitting: true,
+  sourcemap: true,
+  target: 'es2024',
+  platform: 'neutral',
+  treeshake: true
+});
