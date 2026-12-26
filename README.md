@@ -31,28 +31,16 @@
 </p>
 
 <p>
-  <a href="#overview">卷宗概览</a> &nbsp;│&nbsp;
   <a href="#features">六宫功能</a> &nbsp;│&nbsp;
   <a href="#schools">三派严隔</a> &nbsp;│&nbsp;
   <a href="#themes">四套主题</a> &nbsp;│&nbsp;
-  <a href="#sync">多端同步</a> &nbsp;│&nbsp;
   <a href="#quick-start">快速开始</a> &nbsp;│&nbsp;
   <a href="#docs">文档导航</a>
 </p>
 
 </div>
 
-> [!NOTE]
-> **v2.1 双仓库解耦说明**：本仓库专注于**跨平台易学排盘应用与自托管同步服务**（Web/PWA、Node 24 API 服务端、Tauri 2 零 Sidecar 桌面端、Capacitor 7 移动端），**不含 CLI 命令行入口与本机 Agent Skill 安装器**。面向 AI Agent 的独立零依赖技能包维护于：[**Stardustll/yijing-divination-skill**](https://github.com/Stardustll/yijing-divination-skill)。
-
 ---
-
-<a id="overview"></a>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cards/stats-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/cards/stats-light.svg" />
-  <img alt="卷宗概览与技术栈方阵" src="docs/assets/cards/stats-light.svg" width="100%" />
-</picture>
 
 <a id="features"></a>
 <picture>
@@ -73,13 +61,6 @@
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cards/themes-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/cards/themes-light.svg" />
   <img alt="四套语义视觉主题色板四宫格" src="docs/assets/cards/themes-light.svg" width="100%" />
-</picture>
-
-<a id="sync"></a>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cards/sync-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/cards/sync-light.svg" />
-  <img alt="跨端数据共通与多通道加密同步架构格" src="docs/assets/cards/sync-light.svg" width="100%" />
 </picture>
 
 ---
