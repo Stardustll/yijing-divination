@@ -441,3 +441,13 @@ jobs:
 
           gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" "${options[@]}" \
             --title "易道卷宗 $RELEASE_TAG" --generate-notes --notes "$notes" release-assets/*
+
+  publish-docker:
+    name: Publish Docker Hub Image
+    needs: [verify, publish-release]
+    if: ${{ inputs.draft != true }}
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      tag_name: ${{ needs.verify.outputs.tag }}
+      prerelease: ${{ inputs.prerelease == true }}
+    secrets: inherit

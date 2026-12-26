@@ -3,12 +3,37 @@ name: Publish Docker Hub image
 on:
   release:
     types: [published]
+  workflow_call:
+    inputs:
+      tag_name:
+        description: 'Release tag to build and publish (e.g. v2.0.0)'
+        type: string
+        required: true
+      prerelease:
+        description: 'Whether the release is a prerelease (skips :latest tag)'
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      DOCKERHUB_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag to build and publish (e.g. v2.0.0)'
+        type: string
+        required: true
+      prerelease:
+        description: 'Whether the release is a prerelease (skips :latest tag)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: docker-publish-${{ github.event.release.tag_name }}
+  group: docker-publish-${{ inputs.tag_name || github.event.release.tag_name || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -19,15 +44,15 @@ jobs:
       - name: Checkout release source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ inputs.tag_name || github.event.release.tag_name }}
           persist-credentials: false
 
       - name: Validate release version and prepare image tags
         id: release
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          PRERELEASE: ${{ github.event.release.prerelease }}
+          RELEASE_TAG: ${{ inputs.tag_name || github.event.release.tag_name }}
+          PRERELEASE: ${{ inputs.prerelease || github.event.release.prerelease }}
         run: |
           set -euo pipefail
           package_version="$(node -p "require('./package.json').version")"
