@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect x="24" y="24" width="464" height="464" rx="48" fill="#A93226" />
+  <rect x="56" y="56" width="400" height="400" rx="28" fill="none" stroke="#FFFDF8" stroke-width="14" stroke-opacity="0.9" />
+  <rect x="78" y="78" width="356" height="356" rx="18" fill="none" stroke="#FFFDF8" stroke-width="4" stroke-opacity="0.45" />
+  <text x="256" y="346" text-anchor="middle" font-family="'Noto Serif SC','Songti SC','STSong',Georgia,serif" font-size="274" font-weight="700" fill="#FFFDF8">易</text>
+</svg>

@@ -1,0 +1,313 @@
+import { getHexagramDetail, getMeta, type HexagramDetail } from '@yijing/core';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  Input,
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle
+} from '@yijing/ui';
+import { BookOpen, Search } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+
+/** LibraryView 64 卦典籍库属性。 */
+export interface LibraryViewProps {
+  initialHexagramNumber?: number | null;
+}
+
+const META = getMeta();
+const PALACES = ['乾', '兑', '离', '震', '巽', '坎', '艮', '坤'] as const;
+
+/**
+ * 六十四卦交互式典籍库视图：支持按文王序/八宫序排布，按八宫、上卦、下卦与关键词实时筛选，
+ * 点击任意卦象展开完整经传原文（卦辞/彖传/大象/六爻爻辞与小象）、互错综关联及静态京房纳甲表。
+ *
+ * @param props 可选初始定位卦序（供全局命令面板直达）
+ * @returns 典籍库视图
+ */
+export function LibraryView({ initialHexagramNumber = null }: LibraryViewProps) {
+  const [groupMode, setGroupMode] = useState<'wenwang' | 'palace'>('wenwang');
+  const [palaceFilter, setPalaceFilter] = useState<string>('');
+  const [upperFilter, setUpperFilter] = useState<string>('');
+  const [lowerFilter, setLowerFilter] = useState<string>('');
+  const [search, setSearch] = useState('');
+  const [selectedNumber, setSelectedNumber] = useState<number | null>(initialHexagramNumber);
+
+  useEffect(() => {
+    if (initialHexagramNumber) {
+      setSelectedNumber(initialHexagramNumber);
+    }
+  }, [initialHexagramNumber]);
+
+  const filtered = useMemo(() => {
+    const kw = search.trim().toLowerCase();
+    return META.hexagramsSummary.filter((hex) => {
+      if (palaceFilter && hex.palace !== palaceFilter) return false;
+      if (upperFilter && hex.upperTrigram !== upperFilter) return false;
+      if (lowerFilter && hex.lowerTrigram !== lowerFilter) return false;
+      if (kw) {
+        const hay = `${hex.number} ${hex.name} ${hex.fullName} ${hex.pinyin} ${hex.palace} ${hex.guaci}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [lowerFilter, palaceFilter, search, upperFilter]);
+
+  const groupedByPalace = useMemo(() => {
+    return PALACES.map((palace) => ({
+      palace,
+      items: filtered.filter((hex) => hex.palace === palace)
+    })).filter((g) => g.items.length > 0);
+  }, [filtered]);
+
+  const detail: HexagramDetail | null = useMemo(() => {
+    if (!selectedNumber) return null;
+    return getHexagramDetail(selectedNumber);
+  }, [selectedNumber]);
+
+  const renderCard = (hex: (typeof META.hexagramsSummary)[number]) => (
+    <button
+      key={hex.number}
+      type="button"
+      data-hex-number={hex.number}
+      onClick={() => setSelectedNumber(hex.number)}
+      className="flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3 text-left transition-colors hover:border-accent-primary-border hover:bg-surface-elevated cursor-pointer"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-serif text-xl leading-none text-ink-primary">{hex.unicode}</span>
+        <span className="font-mono text-[11px] text-ink-muted">#{hex.number}</span>
+      </div>
+      <div className="font-serif text-sm font-bold text-ink-primary">{hex.fullName}</div>
+      <div className="flex flex-wrap items-center gap-1 text-[11px] text-ink-muted">
+        <span>
+          {hex.palace}宫·{hex.palaceRank}
+        </span>
+        {hex.isLiuchong && <Badge tone="warn">六冲</Badge>}
+        {hex.isLiuhe && <Badge tone="good">六合</Badge>}
+      </div>
+    </button>
+  );
+
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:p-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-serif text-2xl font-bold tracking-wide text-ink-primary">
+            《周易》六十四卦典籍库
+          </h1>
+          <p className="mt-0.5 text-xs text-ink-muted">
+            完整收录 64 卦经传原典、384 爻辞小象与静态京房纳甲八宫世应（当前展示 {filtered.length} / 64 卦）
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant={groupMode === 'wenwang' ? 'primary' : 'outline'}
+            onClick={() => setGroupMode('wenwang')}
+          >
+            文王序（1-64）
+          </Button>
+          <Button
+            size="sm"
+            variant={groupMode === 'palace' ? 'primary' : 'outline'}
+            onClick={() => setGroupMode('palace')}
+          >
+            京房八宫序
+          </Button>
+        </div>
+      </header>
+
+      {/* 筛选栏 */}
+      <Card>
+        <CardContent className="grid gap-2.5 p-3 md:grid-cols-5">
+          <div className="relative md:col-span-2">
+            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-ink-muted" />
+            <Input
+              aria-label="搜索六十四卦"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="输入卦名、拼音、序号或卦辞关键词…"
+              className="pl-8"
+            />
+          </div>
+
+          <select
+            aria-label="按八宫筛选"
+            value={palaceFilter}
+            onChange={(e) => setPalaceFilter(e.target.value)}
+            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+          >
+            <option value="">全部八宫</option>
+            {PALACES.map((p) => (
+              <option key={p} value={p}>
+                {p}宫八卦
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="按上卦筛选"
+            value={upperFilter}
+            onChange={(e) => setUpperFilter(e.target.value)}
+            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+          >
+            <option value="">全部上卦（外卦）</option>
+            {META.trigrams.map((t) => (
+              <option key={t.name} value={t.name}>
+                上{t.name}（{t.nature}·{t.element}）
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="按下卦筛选"
+            value={lowerFilter}
+            onChange={(e) => setLowerFilter(e.target.value)}
+            className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-2.5 text-xs text-ink-primary"
+          >
+            <option value="">全部下卦（内卦）</option>
+            {META.trigrams.map((t) => (
+              <option key={t.name} value={t.name}>
+                下{t.name}（{t.nature}·{t.element}）
+              </option>
+            ))}
+          </select>
+        </CardContent>
+      </Card>
+
+      {/* 64 卦交互矩阵 */}
+      {groupMode === 'wenwang' ? (
+        <div
+          data-testid="hexagram-matrix"
+          className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8"
+        >
+          {filtered.map(renderCard)}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-5" data-testid="hexagram-palace-groups">
+          {groupedByPalace.map((group) => (
+            <section key={group.palace} className="flex flex-col gap-2">
+              <h2 className="font-serif text-sm font-bold text-ink-primary">
+                {group.palace}宫八卦（{group.items.length}）
+              </h2>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-8">
+                {group.items.map(renderCard)}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+
+      {/* 卦象详情抽屉 */}
+      <Sheet open={detail !== null} onOpenChange={(open) => !open && setSelectedNumber(null)}>
+        <SheetContent responsive className="md:max-w-xl overflow-y-auto">
+          {detail && (
+            <>
+              <SheetHeader>
+                <div className="flex items-center gap-2">
+                  <span className="font-serif text-3xl text-ink-primary">{detail.unicode}</span>
+                  <div>
+                    <SheetTitle>
+                      第 {detail.number} 卦 · {detail.fullName}（{detail.pinyin}）
+                    </SheetTitle>
+                    <SheetDescription>
+                      {detail.palace}宫（{detail.palaceElement}）· {detail.palaceRank} · 上
+                      {detail.upperTrigram}下{detail.lowerTrigram} · 世在第{detail.shiLine}爻 / 应在
+                      第{detail.yingLine}爻
+                    </SheetDescription>
+                  </div>
+                </div>
+              </SheetHeader>
+
+              <div className="flex flex-col gap-4 text-xs leading-relaxed">
+                {/* 互错综快速跳转 */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <BookOpen className="h-3.5 w-3.5 text-ink-muted" />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSelectedNumber(detail.relations.hu.number)}
+                  >
+                    互卦：{detail.relations.hu.fullName}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSelectedNumber(detail.relations.cuo.number)}
+                  >
+                    错卦：{detail.relations.cuo.fullName}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSelectedNumber(detail.relations.zong.number)}
+                  >
+                    综卦：{detail.relations.zong.fullName}
+                  </Button>
+                </div>
+
+                {/* 原典经传 */}
+                <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3.5">
+                  <p>
+                    <strong className="text-ink-primary">卦辞：</strong>
+                    <span className="font-serif text-ink-primary">{detail.guaci}</span>
+                  </p>
+                  <p className="mt-2">
+                    <strong className="text-ink-primary">彖传：</strong>
+                    <span className="font-serif text-ink-secondary">{detail.tuanzhuan}</span>
+                  </p>
+                  <p className="mt-2">
+                    <strong className="text-ink-primary">大象：</strong>
+                    <span className="font-serif text-ink-secondary">{detail.daxiang}</span>
+                  </p>
+                  <p className="mt-2 text-ink-secondary">
+                    <strong className="text-ink-primary">白话古注：</strong>
+                    {detail.guaciPlain}
+                  </p>
+                </div>
+
+                {/* 静态京房纳甲表 */}
+                <div>
+                  <h3 className="mb-2 font-serif text-sm font-semibold text-ink-primary">
+                    静态京房纳甲与六爻经文
+                  </h3>
+                  <div className="flex flex-col gap-1.5">
+                    {[...detail.staticNajia].reverse().map((line) => (
+                      <div
+                        key={line.position}
+                        className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-serif font-semibold text-ink-primary">
+                              {line.label}
+                            </span>
+                            <span className="font-mono text-ink-secondary">
+                              {line.liuqin} {line.ganzhi}
+                              {line.element}
+                            </span>
+                            {line.isShi && <Badge tone="accent">世</Badge>}
+                            {line.isYing && <Badge tone="info">应</Badge>}
+                          </div>
+                          <span className="font-mono text-[11px] text-ink-muted">
+                            {line.bit === '1' ? '━━━' : '━ ━'}
+                          </span>
+                        </div>
+                        <p className="mt-1 font-serif text-ink-primary">{line.yaoci}</p>
+                        <p className="mt-0.5 text-ink-muted">{line.xiaoxiang}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
+    </div>
+  );
+}

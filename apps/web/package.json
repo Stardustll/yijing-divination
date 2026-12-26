@@ -1,0 +1,37 @@
+{
+  "name": "@yijing/web",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Yijing Divination v2.0 Web SPA & PWA shell",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@yijing/app-features": "workspace:*",
+    "@yijing/contracts": "workspace:*",
+    "@yijing/core": "workspace:*",
+    "@yijing/ui": "workspace:*",
+    "react": "^19.1.5",
+    "react-dom": "^19.1.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@testing-library/jest-dom": "6.9.1",
+    "@testing-library/react": "^16.3.0",
+    "@types/node": "^22.15.21",
+    "@types/react": "^19.1.5",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.0",
+    "jsdom": "^26.1.0",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}
