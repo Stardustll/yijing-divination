@@ -80,9 +80,6 @@ docker compose up -d
 
 打开 `http://127.0.0.1:3864` 即可使用（健康探针：`/api/v1/system/health`；OpenAPI 文档：`/openapi.json`）。镜像地址：`stardustll/yijing-divination:latest`。
 
-> [!TIP]
-> **从 v1.4.3 无感升级**：直接挂载原有 `/data` 卷启动 v2.1 容器，服务端将自动保留时间戳热备份并完成 Schema v5 → v2 无损迁移，原有密库密钥字节级兼容。
-
 ### 方式二：从源码构建运行（Node `>= 24` + pnpm `>= 11`）
 
 ```sh
