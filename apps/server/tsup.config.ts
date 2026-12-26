@@ -9,5 +9,6 @@ export default defineConfig({
   sourcemap: true,
   target: 'node24',
   platform: 'node',
+  removeNodeProtocol: false,
   external: ['node:sqlite']
 });
