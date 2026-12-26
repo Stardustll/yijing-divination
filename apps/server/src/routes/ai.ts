@@ -423,8 +423,16 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
           const abortController = new AbortController();
           stream.onAbort(() => abortController.abort());
 
-          const writeEvent = async (ev: AiSseEvent) => {
-            await stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
+          let writeChain = Promise.resolve();
+          const writeEvent = (ev: AiSseEvent): Promise<void> => {
+            writeChain = writeChain
+              .then(async () => {
+                if (!abortController.signal.aborted) {
+                  await stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
+                }
+              })
+              .catch(() => undefined);
+            return writeChain;
           };
 
           try {
@@ -459,14 +467,16 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
                 signal: abortController.signal,
                 transport: deps.aiTransport,
                 onEvent: (ev) => {
-                  void writeEvent(ev);
+                  writeEvent(ev);
                 }
               });
+              await writeChain;
               if (abortController.signal.aborted) return;
               const donePayload = persistAndFormat(res.text, res.provider, res.model, res.usage, false);
               await writeEvent({ type: 'done', ...donePayload });
             }
           } catch (err) {
+            await writeChain;
             if (!abortController.signal.aborted) {
               const msg = sanitizeSecretText(err instanceof Error ? err.message : String(err)).slice(0, 500);
               if (!useLocal && resolvedTarget) {
@@ -486,6 +496,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
               await writeEvent({ type: 'error', error: msg });
             }
           } finally {
+            await writeChain;
             releaseSlot();
           }
         });

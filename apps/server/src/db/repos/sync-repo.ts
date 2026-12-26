@@ -481,12 +481,25 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
         }
       }
 
-      // Apply explicit tombstones array
+      // Apply explicit tombstones array (readings, cleared receipts, verifications, aiConfigs)
       for (const tomb of req.tombstones || []) {
         if (tomb.entity === 'readings') {
           const existing = sqlite.prepare('SELECT updated_at, deleted_at FROM readings WHERE chart_id = ? AND owner_id = ?').get(tomb.key, ownerId) as
             | { updated_at: string; deleted_at: string | null }
             | undefined;
+          if (tomb.cleared) {
+            if (!existing || compareIsoTime(tomb.deletedAt, existing.updated_at) >= 0) {
+              sqlite.prepare('DELETE FROM readings WHERE chart_id = ? AND owner_id = ?').run(tomb.key, ownerId);
+              sqlite.prepare(`
+                INSERT OR REPLACE INTO cleared_readings (owner_id, chart_id, cleared_at, sync_seq)
+                VALUES (?, ?, ?, ?)
+              `).run(ownerId, tomb.key, tomb.deletedAt, nextSyncSeq(ownerId));
+              acceptedKeys.readings.add(tomb.key);
+            } else {
+              serverWins.readings.add(tomb.key);
+            }
+            continue;
+          }
           if (existing && !existing.deleted_at && compareIsoTime(tomb.deletedAt, existing.updated_at) >= 0) {
             sqlite.prepare('UPDATE readings SET deleted_at = ?, updated_at = ?, sync_seq = ? WHERE chart_id = ? AND owner_id = ?')
               .run(tomb.deletedAt, tomb.deletedAt, nextSyncSeq(ownerId), tomb.key, ownerId);
@@ -494,6 +507,15 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
               .run(tomb.deletedAt, tomb.deletedAt, nextSyncSeq(ownerId), tomb.key, ownerId);
             sqlite.prepare('DELETE FROM ai_interpretations WHERE chart_id = ? AND owner_id = ?').run(tomb.key, ownerId);
             acceptedKeys.readings.add(tomb.key);
+          }
+        } else if (tomb.entity === 'verifications') {
+          const existing = sqlite.prepare('SELECT updated_at, deleted_at FROM verifications WHERE chart_id = ? AND owner_id = ?').get(tomb.key, ownerId) as
+            | { updated_at: string; deleted_at: string | null }
+            | undefined;
+          if (existing && !existing.deleted_at && compareIsoTime(tomb.deletedAt, existing.updated_at) >= 0) {
+            sqlite.prepare('UPDATE verifications SET deleted_at = ?, updated_at = ?, sync_seq = ? WHERE chart_id = ? AND owner_id = ?')
+              .run(tomb.deletedAt, tomb.deletedAt, nextSyncSeq(ownerId), tomb.key, ownerId);
+            acceptedKeys.verifications.add(tomb.key);
           }
         } else if (tomb.entity === 'aiConfigs') {
           const existing = sqlite.prepare('SELECT id, updated_at, deleted_at FROM ai_configs WHERE name = ? AND owner_id = ?').get(tomb.key, ownerId) as
@@ -597,6 +619,20 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
             cfg.createdAt, cfg.updatedAt, cfg.deletedAt ?? null, nextSyncSeq(ownerId)
           );
           acceptedKeys.aiConfigs.add(key);
+        } else if (decision === 'both') {
+          const copyName = `${key.slice(0, 100)} (copy-${randomBytes(3).toString('hex')})`;
+          sqlite.prepare(`
+            INSERT INTO ai_configs (
+              owner_id, name, provider, base_url, api_key, model, temperature, max_tokens,
+              context_window, max_output_tokens, reasoning_effort, is_active, created_at, updated_at, deleted_at, sync_seq
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, 0, ?, ?, NULL, ?)
+          `).run(
+            ownerId, copyName, cfg.provider, cfg.baseUrl, finalApiKey, cfg.model || preset.defaultModel,
+            legacyTempNotNull ? 0.4 : null, cfg.contextWindow, cfg.reasoningEffort,
+            cfg.createdAt, now, nextSyncSeq(ownerId)
+          );
+          duplicatedCount.aiConfigs += 1;
+          serverWins.aiConfigs.add(key);
         } else {
           const cmp = compareIsoTime(cfg.updatedAt, String(existing.updated_at || existing.created_at));
           const tombstoneTie = cmp === 0 && Boolean(cfg.deletedAt) && !existing.deleted_at;

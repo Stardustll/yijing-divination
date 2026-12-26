@@ -226,10 +226,13 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
       summary: 'Generate a statistical or AI-assisted strategy optimization proposal',
       request: { body: { content: { 'application/json': { schema: RunOptimizationRequestSchema } } } },
       responses: {
-        200: { description: 'Optimization proposal', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
+        200: { description: 'Optimization proposal', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } },
+        403: { description: 'Forbidden AI configuration or forced managed policy', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } },
+        429: { description: 'Managed AI daily quota exceeded', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
       }
     }),
     async (c) => {
+      const startedMs = Date.now();
       const ownerId = c.get('ownerId');
       const role = c.get('authUser')?.role;
       const body = c.req.valid('json');
@@ -249,18 +252,92 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
         });
       }
 
+      const forceManaged = deps.db.ai.isForceManaged(ownerId, role);
+      if (body.preferAi && body.aiConfigId) {
+        const found = deps.db.ai.getUserAiConfigById(ownerId, body.aiConfigId, role, false);
+        if (!found && deps.db.ai.getGlobalAiConfigById(body.aiConfigId)) {
+          throw new HttpStatusError(403, '无权使用该托管 AI 配置或该服务已停用');
+        }
+        if (forceManaged && found && !found.isManaged) {
+          throw new HttpStatusError(403, '管理员当前已启用统一托管模式，暂不允许使用个人 AI 配置', 'CUSTOM_AI_DISABLED');
+        }
+      }
+
       const aiConfig = body.preferAi ? deps.db.ai.resolveActiveRuntimeConfig(ownerId, role, body.aiConfigId) : null;
-      if (aiConfig && !aiConfig.isManaged && aiConfig.provider !== 'local-rule' && aiConfig.baseUrl) {
+      const isManagedCall = Boolean(aiConfig && aiConfig.isManaged && aiConfig.provider !== 'local-rule');
+      if (aiConfig && !isManagedCall && aiConfig.provider !== 'local-rule' && aiConfig.baseUrl) {
         await assertAllowedAiUpstreamUrl(c, deps, aiConfig.baseUrl, true);
       }
 
-      const { finalProposal, analyzerMode, aiFallbackReason } = await buildDualEngineProposal(
-        aiConfig,
-        { version: currentStrategy.version, config: currentStrategy.config },
-        analytics,
-        verifiedCases,
-        { focusNote: body.focusNote, transport: deps.aiTransport }
-      );
+      let reservedSlot = false;
+      const releaseSlot = () => {
+        if (!reservedSlot) return;
+        reservedSlot = false;
+        const next = (deps.inFlightManagedCalls.get(ownerId) || 0) - 1;
+        if (next > 0) deps.inFlightManagedCalls.set(ownerId, next);
+        else deps.inFlightManagedCalls.delete(ownerId);
+      };
+
+      const aiPolicy = deps.db.ai.getAiPolicy();
+      if (isManagedCall && role !== 'admin' && aiPolicy.dailyLimitPerUser > 0) {
+        const quota = deps.db.ai.getManagedAiQuotaStatus(ownerId, role);
+        const inFlight = deps.inFlightManagedCalls.get(ownerId) || 0;
+        if (quota.dailyLimit > 0 && quota.usedToday + inFlight >= quota.dailyLimit) {
+          return c.json(
+            {
+              error: `今日统一托管 AI 额度已用完（${quota.usedToday}/${quota.dailyLimit}），请明日再试`,
+              code: 'MANAGED_AI_QUOTA_EXCEEDED',
+              quota
+            },
+            429
+          );
+        }
+        deps.inFlightManagedCalls.set(ownerId, inFlight + 1);
+        reservedSlot = true;
+      }
+
+      let finalProposal: Awaited<ReturnType<typeof buildDualEngineProposal>>['finalProposal'];
+      let analyzerMode: 'ai' | 'statistical';
+      let aiFallbackReason: string | null;
+      try {
+        ({ finalProposal, analyzerMode, aiFallbackReason } = await buildDualEngineProposal(
+          aiConfig,
+          { version: currentStrategy.version, config: currentStrategy.config },
+          analytics,
+          verifiedCases,
+          { focusNote: body.focusNote, transport: deps.aiTransport }
+        ));
+        if (aiConfig && aiConfig.provider !== 'local-rule') {
+          if (analyzerMode === 'ai') {
+            deps.db.ai.recordAiUsageLog({
+              userId: ownerId,
+              configId: aiConfig.id,
+              configName: aiConfig.name,
+              isManaged: isManagedCall,
+              action: 'optimize',
+              provider: aiConfig.provider,
+              model: aiConfig.model,
+              status: 'ok',
+              latencyMs: Date.now() - startedMs
+            });
+          } else if (aiFallbackReason) {
+            deps.db.ai.recordAiUsageLog({
+              userId: ownerId,
+              configId: aiConfig.id,
+              configName: aiConfig.name,
+              isManaged: isManagedCall,
+              action: 'optimize',
+              provider: aiConfig.provider,
+              model: aiConfig.model,
+              status: 'error',
+              latencyMs: Date.now() - startedMs,
+              errorMessage: aiFallbackReason
+            });
+          }
+        }
+      } finally {
+        releaseSlot();
+      }
 
       const createdRun = deps.db.strategies.createOptimizationRun({
         ownerId,
@@ -373,6 +450,5 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
     }
   );
 
-  void HttpStatusError;
   return app;
 }

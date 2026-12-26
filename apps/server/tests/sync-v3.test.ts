@@ -242,17 +242,72 @@ describe('Sync Protocol v3 (preflight, monotonic cursor, conflicts local/cloud/b
     const listAfterBoth = await reqJson(app, '/api/v1/readings', { headers });
     expect(listAfterBoth.body.total).toBe(2);
 
-    // Tombstone propagation deletes reading on server and emits tombstone to next pull
-    const cursorBeforeDelete = Number(bothRes.body.nextCursor);
+    // Conflict resolution: aiConfigs decision='both' duplicates without losing cloud original
+    const aiBothRes = await reqJson(app, '/api/v1/sync/push-pull', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        protocolVersion: SYNC_PROTOCOL_VERSION,
+        cursor: Number(bothRes.body.nextCursor),
+        deviceId: 'device-B',
+        includeAiKeys: true,
+        conflictDecisions: [{ entity: 'aiConfigs', key: 'Sync DeepSeek', decision: 'both' }],
+        changes: {
+          readings: [],
+          verifications: [],
+          interpretations: [],
+          strategies: [],
+          aiConfigs: [
+            {
+              name: 'Sync DeepSeek',
+              provider: 'deepseek',
+              baseUrl: 'https://api.deepseek.com/v1',
+              apiKey: 'sk-device-b-key-12345678',
+              hasApiKey: true,
+              model: 'deepseek-flash',
+              contextWindow: 1048576,
+              reasoningEffort: 'low',
+              isActive: false,
+              createdAt: t1,
+              updatedAt: t2,
+              deletedAt: null
+            }
+          ]
+        }
+      })
+    });
+    expect(aiBothRes.status).toBe(200);
+    expect((((aiBothRes.body.report as Record<string, Record<string, Record<string, number>>>).byEntity).aiConfigs).duplicated).toBe(1);
+    const aiRowsCount = Number((db.client.sqlite.prepare('SELECT COUNT(*) AS cnt FROM ai_configs WHERE owner_id = ?').get(userId) as { cnt: number }).cnt);
+    expect(aiRowsCount).toBe(2);
+
+    // Verification tombstone + cleared reading receipt propagation
+    const cursorBeforeDelete = Number(aiBothRes.body.nextCursor);
     const t3 = '2026-04-06T10:10:00.000Z';
-    await reqJson(app, '/api/v1/sync/push-pull', {
+    const verTombRes = await reqJson(app, '/api/v1/sync/push-pull', {
       method: 'POST',
       headers,
       body: JSON.stringify({
         protocolVersion: SYNC_PROTOCOL_VERSION,
         cursor: cursorBeforeDelete,
         deviceId: 'device-A',
-        tombstones: [{ entity: 'readings', key: chartA.chartId, deletedAt: t3 }],
+        tombstones: [{ entity: 'verifications', key: chartA.chartId, deletedAt: t3 }],
+        changes: { readings: [], verifications: [], interpretations: [], strategies: [], aiConfigs: [] }
+      })
+    });
+    expect(verTombRes.status).toBe(200);
+    const verRowDeleted = db.client.sqlite.prepare('SELECT deleted_at FROM verifications WHERE owner_id = ? AND chart_id = ?').get(userId, chartA.chartId) as { deleted_at: string | null };
+    expect(verRowDeleted.deleted_at).toBe(t3);
+
+    const t4 = '2026-04-06T10:11:00.000Z';
+    await reqJson(app, '/api/v1/sync/push-pull', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        protocolVersion: SYNC_PROTOCOL_VERSION,
+        cursor: Number(verTombRes.body.nextCursor),
+        deviceId: 'device-A',
+        tombstones: [{ entity: 'readings', key: chartA.chartId, deletedAt: t4, cleared: true }],
         changes: { readings: [], verifications: [], interpretations: [], strategies: [], aiConfigs: [] }
       })
     });
@@ -268,7 +323,7 @@ describe('Sync Protocol v3 (preflight, monotonic cursor, conflicts local/cloud/b
       })
     });
     const tombstones = pullTombstone.body.tombstones as Array<Record<string, unknown>>;
-    expect(tombstones.some((t) => t.entity === 'readings' && t.key === chartA.chartId)).toBe(true);
+    expect(tombstones.some((t) => t.entity === 'readings' && t.key === chartA.chartId && t.cleared === true)).toBe(true);
 
     // Admin targeted strategy deployment surfaces `strategyDeployment` in Sync v3 push-pull response!
     const adminLogin = await reqJson(app, '/api/v1/auth/login', {

@@ -9,10 +9,21 @@ const apps: ServerAppInstance[] = [];
 
 function createMockAiTransport(): HttpTransport {
   return {
-    async request() {
+    async request(opts) {
+      const parsed = opts.body ? (JSON.parse(opts.body) as { response_format?: { type?: string } }) : {};
+      const content = parsed.response_format?.type === 'json_object'
+        ? JSON.stringify({
+            diagnosisMarkdown: '## AI 优化诊断\n提升旬空警示权重',
+            proposedPatch: { liuyaoWeights: { xunkongPenalty: 1.35 } },
+            changeSummary: 'AI 调优旬空警示权重',
+            rationale: '历史案例多次忽视空破',
+            targetedIssues: ['忽视空破'],
+            evidenceChartIds: []
+          })
+        : '连接正常';
       const body = JSON.stringify({
         model: 'deepseek-v4-pro',
-        choices: [{ message: { content: '连接正常' } }],
+        choices: [{ message: { content } }],
         usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 }
       });
       return {
@@ -212,15 +223,27 @@ describe('Drizzle ORM, Readings, Managed AI Pool/Quota/SSE, Admin Privacy Bounda
       .filter((x): x is string => Boolean(x))
       .map((raw) => JSON.parse(raw) as Record<string, unknown>);
 
-    expect(events.map((e) => e.type)).toContain('meta');
-    expect(events.map((e) => e.type)).toContain('reasoning');
-    expect(events.map((e) => e.type)).toContain('delta');
-    expect(events.map((e) => e.type)).toContain('done');
+    expect(events[0]?.type).toBe('meta');
+    expect(events[events.length - 1]?.type).toBe('done');
+    expect(events.map((e) => e.type)).toEqual(['meta', 'reasoning', 'delta', 'delta', 'done']);
     for (const ev of events) {
       expect(AiSseEventSchema.safeParse(ev).success).toBe(true);
     }
 
-    // Second managed call hits daily quota 429
+    // Second managed call hits daily quota 429 on BOTH /api/v1/ai/followup AND /api/v1/strategies/optimize!
+    await reqJson(app, `/api/v1/readings/${chartId}/verification`, {
+      method: 'PUT',
+      headers: userHeaders,
+      body: JSON.stringify({ outcome: 'inaccurate', accuracyScore: 2, timingMatch: 'late', feedbackTags: ['忽视空破', '应期偏晚'], actualEvent: '延期一周' })
+    });
+    const optQuotaHit = await reqJson(app, '/api/v1/strategies/optimize', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({ preferAi: true, apply: false })
+    });
+    expect(optQuotaHit.status).toBe(429);
+    expect(optQuotaHit.body.code).toBe('MANAGED_AI_QUOTA_EXCEEDED');
+
     const quotaHit = await reqJson(app, '/api/v1/ai/followup', {
       method: 'POST',
       headers: userHeaders,
@@ -229,12 +252,22 @@ describe('Drizzle ORM, Readings, Managed AI Pool/Quota/SSE, Admin Privacy Bounda
     expect(quotaHit.status).toBe(429);
     expect(quotaHit.body.code).toBe('MANAGED_AI_QUOTA_EXCEEDED');
 
-    // Increase quota & test follow-up persistence + strategy verification & optimization
+    // Increase quota -> /api/v1/strategies/optimize succeeds with AI & records ai_usage_logs (action='optimize')
     await reqJson(app, '/api/v1/admin/managed-ai/policy', {
       method: 'PUT',
       headers: adminHeaders,
       body: JSON.stringify({ dailyLimitPerUser: 5 })
     });
+    const aiOptOk = await reqJson(app, '/api/v1/strategies/optimize', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({ preferAi: true, apply: false })
+    });
+    expect(aiOptOk.status).toBe(200);
+    expect(aiOptOk.body.analyzerMode).toBe('ai');
+    const usageAfterOpt = await reqJson(app, '/api/v1/ai/usage', { headers: userHeaders });
+    expect((usageAfterOpt.body.items as Array<Record<string, unknown>>).some((u) => u.action === 'optimize' && u.status === 'ok')).toBe(true);
+
     const followOk = await reqJson(app, '/api/v1/ai/followup', {
       method: 'POST',
       headers: userHeaders,
@@ -244,12 +277,7 @@ describe('Drizzle ORM, Readings, Managed AI Pool/Quota/SSE, Admin Privacy Bounda
     const thread = await reqJson(app, `/api/v1/readings/${chartId}/interpretations`, { headers: userHeaders });
     expect((thread.body.items as unknown[]).length).toBe(3); // assistant + user followup + assistant reply
 
-    // Verify reading + run strategy optimization + apply + rollback
-    await reqJson(app, `/api/v1/readings/${chartId}/verification`, {
-      method: 'PUT',
-      headers: userHeaders,
-      body: JSON.stringify({ outcome: 'inaccurate', accuracyScore: 2, timingMatch: 'late', feedbackTags: ['忽视空破', '应期偏晚'], actualEvent: '延期一周' })
-    });
+    // Run statistical strategy optimization + apply + rollback
     const opt = await reqJson(app, '/api/v1/strategies/optimize', {
       method: 'POST',
       headers: userHeaders,
