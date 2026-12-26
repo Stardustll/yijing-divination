@@ -427,7 +427,7 @@ export async function decodeYijingArchive(
     }
     const decrypted = await decryptBlobEnvelope(archive.envelope, {
       passphrase: options.passphrase,
-      expectedAad: archive.envelope.cipher.aad
+      expectedAad: archive.envelope.cipher.aad !== undefined ? `yijing-archive-v2:${archive.scope}` : undefined
     });
     return {
       kind,

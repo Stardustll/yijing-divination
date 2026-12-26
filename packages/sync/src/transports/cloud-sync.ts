@@ -239,18 +239,41 @@ export class CloudSyncEngine {
       }
     };
 
-    // 1. Load or bootstrap manifest and derive shared AES-256-GCM key
+    // 1. Atomically load or bootstrap manifest.json BEFORE deriving shared AES-256-GCM key
     let manifestObj = await this.store.getObject(MANIFEST_PATH);
-    let manifest: CloudSyncManifest = manifestObj
-      ? CloudSyncManifestSchema.parse(JSON.parse(manifestObj.body))
-      : {
+    let manifest: CloudSyncManifest;
+    if (!manifestObj) {
+      const initialManifest = CloudSyncManifestSchema.parse({
         schemaVersion: 1,
         protocolVersion: SYNC_PROTOCOL_VERSION,
         kdf: createPbkdf2Params(this.kdfIterations),
         latestSnapshot: null,
         devices: {},
         updatedAt: this.now()
-      };
+      });
+      const initialBody = JSON.stringify(initialManifest);
+      try {
+        const putRes = await this.store.putObject(MANIFEST_PATH, initialBody, {
+          contentType: 'application/json',
+          ifNoneMatch: '*'
+        });
+        manifestObj = putRes.etag
+          ? { body: initialBody, etag: putRes.etag }
+          : await this.store.getObject(MANIFEST_PATH);
+        manifest = manifestObj
+          ? CloudSyncManifestSchema.parse(JSON.parse(manifestObj.body))
+          : initialManifest;
+      } catch (err) {
+        if (!(err instanceof CloudPreconditionError)) throw err;
+        manifestObj = await this.store.getObject(MANIFEST_PATH);
+        if (!manifestObj) {
+          throw new Error('冷启动并发创建 manifest.json 失败：未能读取胜出设备写入的清单');
+        }
+        manifest = CloudSyncManifestSchema.parse(JSON.parse(manifestObj.body));
+      }
+    } else {
+      manifest = CloudSyncManifestSchema.parse(JSON.parse(manifestObj.body));
+    }
     const cryptoKey = await deriveAesGcmKey(this.passphrase, manifest.kdf);
 
     // 2. Pull unseen snapshot and peer deltas (even concurrent ones not yet reflected in manifest)

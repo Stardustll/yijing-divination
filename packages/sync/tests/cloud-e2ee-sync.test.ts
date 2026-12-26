@@ -529,4 +529,58 @@ describe('WebDAV & S3 E2EE multi-device CloudSyncEngine', () => {
     expect(compactRes2.compactedDeletedDeltas).toBeGreaterThanOrEqual(5);
     expect((await repoA.getReading('s3-race-9'))?.question).toBe('S3 二次竞态卦');
   });
+
+  it('converges safely under simultaneous 2-device cold-start bootstrap on an empty cloud store', async () => {
+    const s3 = createMockS3Server('yijing-cold');
+    const passphrase = 'cold-start-shared-passphrase';
+    const makeStore = () => new S3SyncTransport({
+      config: {
+        provider: 's3',
+        endpointUrl: 'https://r2.example.com',
+        region: 'auto',
+        bucket: 'yijing-cold',
+        prefix: 'yijing-sync/',
+        accessKeyId: 'AKIA_COLD',
+        secretAccessKey: 'SECRET_COLD',
+        forcePathStyle: true
+      },
+      fetch: s3.fetch
+    });
+
+    const repoA = new MemoryLocalRepository({ deviceId: 'dev-cold-a' });
+    const repoB = new MemoryLocalRepository({ deviceId: 'dev-cold-b' });
+    await repoA.init();
+    await repoB.init();
+    await repoA.upsertReading(makeReading('cold-a', '冷启动设备 A 卦录', '2026-03-05T08:00:00.000Z'));
+    await repoB.upsertReading(makeReading('cold-b', '冷启动设备 B 卦录', '2026-03-05T08:01:00.000Z'));
+
+    const engineA = new CloudSyncEngine({
+      repository: repoA,
+      store: makeStore(),
+      passphrase,
+      kdfIterations: 100000
+    });
+    const engineB = new CloudSyncEngine({
+      repository: repoB,
+      store: makeStore(),
+      passphrase,
+      kdfIterations: 100000
+    });
+
+    // Deterministically force Device B to complete cold-start manifest bootstrap right before Device A's ifNoneMatch:'*' PUT
+    s3.setNextManifestRace(async () => {
+      await engineB.sync();
+    });
+
+    const resA = await engineA.sync();
+    expect(resA.pushedDeltaPath).toBe('deltas/dev-cold-a-000001.enc');
+    // Device A must adopt Device B's winning KDF salt and cleanly decrypt B's delta
+    expect((await repoA.listReadings()).map((r) => r.chartId).sort()).toEqual(['cold-a', 'cold-b']);
+
+    // Device B syncs again and must cleanly decrypt Device A's delta under the same shared KDF salt
+    const resB2 = await engineB.sync();
+    expect(resB2.pulledDeltas).toBe(1);
+    expect((await repoB.listReadings()).map((r) => r.chartId).sort()).toEqual(['cold-a', 'cold-b']);
+    expect(resA.manifest.kdf).toEqual(resB2.manifest.kdf);
+  });
 });

@@ -184,6 +184,13 @@ describe('.yijing v2 archive codec & v1.4.3 legacy compatibility', () => {
       decodeYijingArchive(raw, { passphrase: 'wrong-password' })
     ).rejects.toThrow(/解密失败/);
 
+    // Tampering outer unencrypted scope must fail AAD verification
+    const scopeTampered = structuredClone(encrypted);
+    scopeTampered.scope = 'readings';
+    await expect(
+      decodeYijingArchive(scopeTampered, { passphrase: 'archive-strong-password' })
+    ).rejects.toThrow(/AAD/);
+
     const dstRepo = new MemoryLocalRepository({ deviceId: 'dev-dec' });
     await dstRepo.init();
     const res = await importYijingArchive(dstRepo, raw, { passphrase: 'archive-strong-password' });
