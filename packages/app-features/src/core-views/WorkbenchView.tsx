@@ -1,0 +1,752 @@
+import { exportChartHtml, getMeta, type ChartResult } from '@yijing/core';
+import type {
+  AiInterpretationRecord,
+  AiSseEvent,
+  TimingMatch,
+  VerificationOutcome,
+  VerificationRecord
+} from '@yijing/contracts';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  HexagramSvgChart,
+  Input,
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  Textarea,
+  WorkbenchLayout,
+  useToast,
+  type LinePosition,
+  type TextRef
+} from '@yijing/ui';
+import {
+  CheckCircle2,
+  ClipboardCheck,
+  Copy,
+  Download,
+  Lock,
+  Send,
+  Sparkles,
+  Square
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { AppHostAdapter } from '../host/types';
+import { coreChartToSvgProps } from '../lib/chartMapper';
+import { triggerBrowserDownload } from '../lib/archive';
+import { METHOD_LABELS, OUTCOME_META, SCHOOL_LABELS, TIMING_MATCH_LABELS } from '../lib/labels';
+
+/** WorkbenchView 排盘解卦工作台属性。 */
+export interface WorkbenchViewProps {
+  host: AppHostAdapter;
+  chart: ChartResult | null;
+  onGoCast: () => void;
+  onVerificationSaved?: (record: VerificationRecord) => void;
+}
+
+const META = getMeta();
+
+/**
+ * 易学排盘与 AI 解卦三栏工作台：
+ * 左栏交互式 SVG 卦盘（严格三派隔离与世应/动变/伏神/三合/体用联动）；
+ * 中栏《周易》本经卦爻辞、彖传、大象与引擎规则证据链（点击爻位自动滚至并高亮对应爻辞）；
+ * 右栏 SSE 流式 AI 深度解卦与原盘 `chartId` 锁定多轮追问；内置 3 步新手友好验卦抽屉。
+ *
+ * @param props 宿主适配器、当前活跃盘面与跳转回调
+ * @returns 响应式排盘工作台视图
+ */
+export function WorkbenchView({
+  host,
+  chart,
+  onGoCast,
+  onVerificationSaved
+}: WorkbenchViewProps) {
+  const { toast } = useToast();
+  const [selectedLine, setSelectedLine] = useState<LinePosition | null>(null);
+  const [activeTextRefId, setActiveTextRefId] = useState<string | null>(null);
+
+  const [interpretations, setInterpretations] = useState<AiInterpretationRecord[]>([]);
+  const [verification, setVerification] = useState<VerificationRecord | null>(null);
+  const [streamingText, setStreamingText] = useState('');
+  const [streamingReasoning, setStreamingReasoning] = useState('');
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [followUpInput, setFollowUpInput] = useState('');
+  const abortRef = useRef<AbortController | null>(null);
+  const lineRefs = useRef<Partial<Record<LinePosition, HTMLDivElement | null>>>({});
+
+  // 3 步验卦抽屉状态
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [verifyStep, setVerifyStep] = useState<1 | 2 | 3>(1);
+  const [outcome, setOutcome] = useState<VerificationOutcome>('accurate');
+  const [accuracyScore, setAccuracyScore] = useState<number>(4);
+  const [timingMatch, setTimingMatch] = useState<TimingMatch>('exact');
+  const [feedbackTags, setFeedbackTags] = useState<string[]>([]);
+  const [actualEvent, setActualEvent] = useState('');
+  const [userNotes, setUserNotes] = useState('');
+  const [savingVerify, setSavingVerify] = useState(false);
+
+  const activeChartId = chart?.chartId ?? null;
+
+  useEffect(() => {
+    setSelectedLine(null);
+    setActiveTextRefId(null);
+    setStreamingText('');
+    setStreamingReasoning('');
+    setFollowUpInput('');
+    if (!activeChartId) {
+      setInterpretations([]);
+      setVerification(null);
+      return;
+    }
+    let cancelled = false;
+    void host.storage.getReadingDetail(activeChartId).then((detail) => {
+      if (cancelled || !detail) return;
+      setInterpretations(detail.interpretations);
+      setVerification(detail.verification);
+      if (detail.verification) {
+        setOutcome(detail.verification.outcome);
+        setAccuracyScore(detail.verification.accuracyScore ?? 4);
+        setTimingMatch(detail.verification.timingMatch);
+        setFeedbackTags(detail.verification.feedbackTags);
+        setActualEvent(detail.verification.actualEvent);
+        setUserNotes(detail.verification.userNotes);
+      } else {
+        setOutcome('accurate');
+        setAccuracyScore(4);
+        setTimingMatch('exact');
+        setFeedbackTags([]);
+        setActualEvent('');
+        setUserNotes('');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChartId, host.storage]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const svgProps = useMemo(() => (chart ? coreChartToSvgProps(chart) : null), [chart]);
+
+  if (!chart || !svgProps) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-4 p-8 text-center">
+        <div className="rounded-[var(--radius-panel)] border border-border-subtle bg-surface-panel p-8 shadow-panel max-w-md">
+          <h2 className="font-serif text-lg font-bold text-ink-primary">当前尚未载入卦盘</h2>
+          <p className="mt-2 text-xs leading-relaxed text-ink-secondary">
+            请先前往「起卦」新建一卦，或从「卦录」选择既有原盘载入工作台研读与解卦。
+          </p>
+          <Button className="mt-4" onClick={onGoCast}>
+            <Sparkles className="h-4 w-4" />
+            <span>立即起卦</span>
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const diagnosis =
+    chart.mode === 'liuyao'
+      ? chart.liuyao!.diagnosis
+      : chart.mode === 'meihua'
+        ? chart.meihua!.diagnosis
+        : chart.zhouyi!.diagnosis;
+
+  const handleLineSelect = (pos: LinePosition) => {
+    setSelectedLine(pos);
+    setActiveTextRefId(`yaoci-${pos}`);
+    const el = lineRefs.current[pos];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
+  const handleTextRefSelect = (ref: TextRef) => {
+    setActiveTextRefId(ref.id);
+    if (ref.position) {
+      handleLineSelect(ref.position);
+    }
+  };
+
+  const handleSseEvent = (event: AiSseEvent) => {
+    if (event.type === 'reasoning') {
+      setStreamingReasoning((prev) => prev + event.text);
+    } else if (event.type === 'delta') {
+      setStreamingText((prev) => prev + event.text);
+    } else if (event.type === 'done') {
+      setIsStreaming(false);
+      setStreamingText('');
+      setStreamingReasoning('');
+      void host.storage.getReadingDetail(chart.chartId).then((detail) => {
+        if (detail) setInterpretations(detail.interpretations);
+      });
+    } else if (event.type === 'error') {
+      setIsStreaming(false);
+      toast({ title: 'AI 解卦中断', description: event.error, tone: 'danger' });
+    }
+  };
+
+  const startInterpret = async () => {
+    if (isStreaming) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsStreaming(true);
+    setStreamingText('');
+    setStreamingReasoning('');
+    try {
+      await host.apiClient.streamInterpret(
+        {
+          chartId: chart.chartId,
+          chart: chart as unknown as Record<string, unknown>,
+          stream: true,
+          allowLocalFallback: true
+        },
+        handleSseEvent,
+        controller.signal
+      );
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') {
+        toast({
+          title: '解卦请求失败',
+          description: err instanceof Error ? err.message : String(err),
+          tone: 'danger'
+        });
+      }
+      setIsStreaming(false);
+    }
+  };
+
+  const startFollowUp = async () => {
+    const q = followUpInput.trim();
+    if (!q || isStreaming) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setFollowUpInput('');
+    setIsStreaming(true);
+    setStreamingText('');
+    setStreamingReasoning('');
+    try {
+      await host.apiClient.streamFollowUp(
+        {
+          chartId: chart.chartId,
+          question: q,
+          stream: true,
+          allowLocalFallback: true
+        },
+        handleSseEvent,
+        controller.signal
+      );
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') {
+        toast({
+          title: '同盘追问失败',
+          description: err instanceof Error ? err.message : String(err),
+          tone: 'danger'
+        });
+      }
+      setIsStreaming(false);
+    }
+  };
+
+  const handleStopStreaming = () => {
+    abortRef.current?.abort();
+    setIsStreaming(false);
+  };
+
+  const handleExportHtml = () => {
+    const html = exportChartHtml(chart, {
+      interpretations: interpretations.map((i) => ({
+        role: i.role,
+        content: i.content,
+        providerName: i.providerName,
+        model: i.model
+      })),
+      verification: verification
+        ? {
+            outcome: verification.outcome,
+            accuracyScore: verification.accuracyScore ?? undefined,
+            timingMatch: verification.timingMatch,
+            feedbackTags: verification.feedbackTags,
+            actualEvent: verification.actualEvent,
+            userNotes: verification.userNotes
+          }
+        : null
+    });
+    triggerBrowserDownload(`${chart.chartId}-${chart.hexagrams.ben.fullName}.html`, html, 'text/html;charset=utf-8');
+    toast({ title: '古典卷宗 HTML 已导出', tone: 'good' });
+  };
+
+  const handleCopyTextChart = async () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      await navigator.clipboard.writeText(chart.textChart);
+      toast({ title: '已复制纯文本卦盘', tone: 'good' });
+    }
+  };
+
+  const toggleFeedbackTag = (tag: string) => {
+    setFeedbackTags((prev) =>
+      prev.includes(tag) ? prev.filter((item) => item !== tag) : [...prev, tag]
+    );
+  };
+
+  const handleSaveVerification = async () => {
+    setSavingVerify(true);
+    try {
+      const saved = await host.storage.upsertVerification(chart.chartId, {
+        outcome,
+        accuracyScore: outcome === 'pending' ? null : accuracyScore,
+        timingMatch,
+        feedbackTags,
+        actualEvent: actualEvent.trim(),
+        userNotes: userNotes.trim()
+      });
+      setVerification(saved);
+      onVerificationSaved?.(saved);
+      setVerifyOpen(false);
+      toast({ title: '验卦复盘已保存', description: `原盘 ${chart.chartId}`, tone: 'good' });
+    } finally {
+      setSavingVerify(false);
+    }
+  };
+
+  const modeTags = META.feedbackTagsByMode[chart.mode] ?? [];
+
+  const headerBar = (
+    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone="accent">{SCHOOL_LABELS[chart.mode]}</Badge>
+        <Badge tone="neutral">{METHOD_LABELS[chart.method]}</Badge>
+        <span className="font-mono text-xs text-ink-muted" data-testid="workbench-chart-id">
+          {chart.chartId}
+        </span>
+        <span className="max-w-md truncate text-sm font-medium text-ink-primary">
+          {chart.question || '（常规卦理示范）'}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="outline" onClick={() => { setVerifyStep(1); setVerifyOpen(true); }}>
+          <ClipboardCheck className="h-3.5 w-3.5" />
+          <span>{verification ? `已验：${OUTCOME_META[verification.outcome].label}` : '验卦复盘'}</span>
+        </Button>
+        <Button size="sm" variant="ghost" onClick={handleCopyTextChart}>
+          <Copy className="h-3.5 w-3.5" />
+          <span>复制盘面</span>
+        </Button>
+        <Button size="sm" variant="ghost" onClick={handleExportHtml}>
+          <Download className="h-3.5 w-3.5" />
+          <span>卷宗 HTML</span>
+        </Button>
+      </div>
+    </div>
+  );
+
+  const chartPane = (
+    <div className="flex flex-col gap-3">
+      {/* 历法与四柱信息条（严格流派隔离：梅花/周易不展示旬空月破） */}
+      <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2 text-xs text-ink-secondary">
+        <span className="font-serif font-semibold text-ink-primary">
+          {chart.calendar.pillars.year.ganzhi}年 {chart.calendar.pillars.month.ganzhi}月{' '}
+          {chart.calendar.pillars.day.ganzhi}日 {chart.calendar.pillars.hour.ganzhi}时
+        </span>
+        <span>·</span>
+        <span>节气：{chart.calendar.solarTerm.current}</span>
+        <span>·</span>
+        <span>农历：{chart.calendar.lunar.display}</span>
+        {chart.mode === 'liuyao' ? (
+          <>
+            <Badge tone="warn">旬空：{chart.calendar.xunkong.join('')}</Badge>
+            <Badge tone="danger">月破：{chart.calendar.yuepo}</Badge>
+          </>
+        ) : (
+          <Badge tone="info">
+            {chart.calendar.seasonalStrength.season}令 · {chart.calendar.seasonalStrength.旺}旺
+          </Badge>
+        )}
+      </div>
+
+      <HexagramSvgChart
+        {...svgProps}
+        selectedLine={selectedLine}
+        activeTextRefId={activeTextRefId}
+        onLineSelect={handleLineSelect}
+        onTextRefSelect={handleTextRefSelect}
+      />
+
+      {/* 引擎主线研判卡片 */}
+      <Card>
+        <CardHeader className="py-3">
+          <CardTitle className="text-sm">确定性理法主线</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2 py-3 text-xs">
+          <p className="font-serif text-sm font-semibold text-accent-primary">{diagnosis.trend}</p>
+          <p className="leading-relaxed text-ink-secondary">{diagnosis.summary}</p>
+        </CardContent>
+      </Card>
+    </div>
+  );
+
+  const classicsPane = (
+    <div className="flex flex-col gap-4" data-testid="classics-pane">
+      {/* 卦辞 / 彖传 / 大象 */}
+      <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-serif text-sm font-bold text-ink-primary">
+            《{chart.hexagrams.ben.fullName}》本经原典
+          </h3>
+          <Badge tone="neutral">第 {chart.hexagrams.ben.number} 卦</Badge>
+        </div>
+        <dl className="mt-2.5 flex flex-col gap-2 text-xs leading-relaxed">
+          <div>
+            <dt className="font-semibold text-ink-muted">卦辞</dt>
+            <dd className="mt-0.5 font-serif text-ink-primary">{chart.hexagrams.ben.guaci}</dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-ink-muted">彖传</dt>
+            <dd className="mt-0.5 font-serif text-ink-secondary">{chart.hexagrams.ben.tuanzhuan}</dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-ink-muted">大象</dt>
+            <dd className="mt-0.5 font-serif text-ink-secondary">{chart.hexagrams.ben.daxiang}</dd>
+          </div>
+          <div>
+            <dt className="font-semibold text-ink-muted">白话古注</dt>
+            <dd className="mt-0.5 text-ink-secondary">{chart.hexagrams.ben.guaciPlain}</dd>
+          </div>
+        </dl>
+      </div>
+
+      {/* 全部六爻爻辞（点击卦盘爻位自动联动高亮） */}
+      <div className="flex flex-col gap-2">
+        <h4 className="font-serif text-xs font-semibold text-ink-muted">六爻爻辞与小象（点击卦盘联动）</h4>
+        {[...chart.hexagrams.ben.lines].reverse().map((lineText) => {
+          const pos = lineText.position as LinePosition;
+          const isHighlighted = selectedLine === pos;
+          return (
+            <div
+              key={pos}
+              ref={(node) => {
+                lineRefs.current[pos] = node;
+              }}
+              data-yaoci-line={pos}
+              data-highlighted={isHighlighted ? 'true' : 'false'}
+              onClick={() => handleLineSelect(pos)}
+              className={`rounded-[var(--radius-control)] border p-2.5 text-xs transition-colors cursor-pointer ${
+                isHighlighted
+                  ? 'border-highlight-ring bg-highlight-bg'
+                  : 'border-border-subtle bg-surface-panel hover:bg-surface-elevated'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-serif font-semibold text-ink-primary">{lineText.label}</span>
+                {isHighlighted && <Badge tone="info">当前联动</Badge>}
+              </div>
+              <p className="mt-1 font-serif text-ink-primary">{lineText.yaoci}</p>
+              <p className="mt-0.5 text-ink-muted">{lineText.xiaoxiang}</p>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 规则证据链 */}
+      <div className="flex flex-col gap-2">
+        <h4 className="font-serif text-xs font-semibold text-ink-muted">
+          引擎理法证据链（{diagnosis.evidenceChain.length} 条）
+        </h4>
+        {diagnosis.evidenceChain.map((ev, idx) => {
+          const hitSelected = selectedLine !== null && ev.highlightLines.includes(selectedLine);
+          return (
+            <div
+              key={idx}
+              className={`rounded-[var(--radius-control)] border p-2.5 text-xs ${
+                hitSelected
+                  ? 'border-accent-primary-border bg-accent-primary-soft'
+                  : 'border-border-subtle bg-surface-panel'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-ink-primary">{ev.title}</span>
+                <Badge tone={ev.impact === 'positive' ? 'good' : ev.impact === 'negative' ? 'danger' : 'neutral'}>
+                  {ev.source}
+                </Badge>
+              </div>
+              <p className="mt-1 leading-relaxed text-ink-secondary">{ev.detail}</p>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  const aiPane = (
+    <div className="flex h-full flex-col gap-3" data-testid="ai-pane">
+      {/* 原盘锁定指示栏 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent-secondary-border bg-accent-secondary-soft px-3 py-2 text-xs text-accent-secondary">
+        <span className="inline-flex items-center gap-1.5 font-medium" data-testid="locked-chart-banner">
+          <Lock className="h-3.5 w-3.5" />
+          <span>一事不二占 · 原盘锁定 {chart.chartId}</span>
+        </span>
+        {isStreaming ? (
+          <Button size="sm" variant="danger" onClick={handleStopStreaming}>
+            <Square className="h-3 w-3" />
+            <span>停止生成</span>
+          </Button>
+        ) : (
+          <Button size="sm" onClick={startInterpret}>
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>{interpretations.length > 0 ? '重新深度解卦' : '开始 AI 解卦'}</span>
+          </Button>
+        )}
+      </div>
+
+      {/* 对话与解卦流区域 */}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
+        {interpretations.length === 0 && !isStreaming && (
+          <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-4 text-xs leading-relaxed text-ink-secondary">
+            点击上方「开始 AI 解卦」启动流式解卦。所有推演严格基于当前确定性排盘证据与策略版本{' '}
+            <span className="font-mono">v{chart.strategy.version}</span>，离线时自动使用本地古典理法引擎。
+          </div>
+        )}
+
+        {interpretations.map((turn) => (
+          <article
+            key={turn.id}
+            data-turn-role={turn.role}
+            className={`rounded-[var(--radius-control)] border p-3.5 text-xs leading-relaxed ${
+              turn.role === 'user'
+                ? 'ml-6 border-accent-secondary-border bg-accent-secondary-soft text-ink-primary'
+                : 'border-border-subtle bg-surface-panel text-ink-primary'
+            }`}
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-ink-muted">
+              <span className="font-semibold">
+                {turn.role === 'user' ? `同盘追问（${turn.chartId}）` : `${turn.providerName} · ${turn.model}`}
+              </span>
+              <span className="font-mono">{turn.createdAt.slice(11, 19)}</span>
+            </div>
+            <div className="whitespace-pre-wrap">{turn.content}</div>
+          </article>
+        ))}
+
+        {isStreaming && (
+          <article
+            data-testid="ai-streaming-card"
+            className="rounded-[var(--radius-control)] border border-accent-primary-border bg-surface-panel p-3.5 text-xs leading-relaxed"
+          >
+            {streamingReasoning && (
+              <details className="mb-2 rounded border border-border-subtle bg-surface-elevated p-2 text-[11px] text-ink-muted">
+                <summary className="cursor-pointer font-medium">深度推理过程</summary>
+                <div className="mt-1 whitespace-pre-wrap">{streamingReasoning}</div>
+              </details>
+            )}
+            <div className="whitespace-pre-wrap text-ink-primary">
+              {streamingText || '正在结合原盘与典籍推演中…'}
+            </div>
+          </article>
+        )}
+      </div>
+
+      {/* 锁定原盘多轮追问输入框 */}
+      <form
+        className="flex items-center gap-2 border-t border-border-subtle pt-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void startFollowUp();
+        }}
+      >
+        <Input
+          aria-label="同盘追问输入"
+          value={followUpInput}
+          onChange={(e) => setFollowUpInput(e.target.value)}
+          placeholder={`围绕原盘 ${chart.chartId} 深入追问（如：应期落在哪周？风险如何规避？）`}
+          disabled={isStreaming}
+        />
+        <Button type="submit" disabled={isStreaming || !followUpInput.trim()}>
+          <Send className="h-3.5 w-3.5" />
+          <span>追问</span>
+        </Button>
+      </form>
+    </div>
+  );
+
+  return (
+    <div className="h-full min-h-0 w-full">
+      <WorkbenchLayout
+        header={headerBar}
+        chartPane={chartPane}
+        classicsPane={classicsPane}
+        aiPane={aiPane}
+      />
+
+      {/* 3 步新手友好验卦复盘抽屉 */}
+      <Sheet open={verifyOpen} onOpenChange={setVerifyOpen}>
+        <SheetContent responsive>
+          <SheetHeader>
+            <SheetTitle>验卦复盘（第 {verifyStep} / 3 步）</SheetTitle>
+            <SheetDescription>
+              记录事后真实应验情况，驱动个人策略统计进化与准确率画像
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="flex flex-col gap-4 overflow-y-auto py-2">
+            <div className="flex gap-1.5">
+              {([1, 2, 3] as const).map((step) => (
+                <button
+                  key={step}
+                  type="button"
+                  onClick={() => setVerifyStep(step)}
+                  className={`flex-1 rounded-[var(--radius-control)] border py-1.5 text-xs font-medium cursor-pointer ${
+                    verifyStep === step
+                      ? 'border-accent-primary-border bg-accent-primary-soft text-accent-primary'
+                      : 'border-border-subtle bg-surface-elevated text-ink-muted'
+                  }`}
+                >
+                  {step === 1 ? '1. 应验结论' : step === 2 ? '2. 应期与标签' : '3. 实况复盘'}
+                </button>
+              ))}
+            </div>
+
+            {verifyStep === 1 && (
+              <div className="flex flex-col gap-4">
+                <div className="grid grid-cols-2 gap-2">
+                  {(['accurate', 'partial', 'inaccurate', 'pending'] as VerificationOutcome[]).map((opt) => (
+                    <Button
+                      key={opt}
+                      variant={outcome === opt ? 'primary' : 'outline'}
+                      onClick={() => setOutcome(opt)}
+                    >
+                      {OUTCOME_META[opt].label}
+                    </Button>
+                  ))}
+                </div>
+                {outcome !== 'pending' && (
+                  <div className="flex flex-col gap-2">
+                    <span className="text-xs font-medium text-ink-secondary">
+                      综合准确度评分：{accuracyScore} / 5
+                    </span>
+                    <div className="flex gap-2">
+                      {[1, 2, 3, 4, 5].map((score) => (
+                        <Button
+                          key={score}
+                          size="sm"
+                          variant={accuracyScore === score ? 'primary' : 'outline'}
+                          onClick={() => setAccuracyScore(score)}
+                          className="flex-1"
+                        >
+                          {score} 星
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {verifyStep === 2 && (
+              <div className="flex flex-col gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="verify-timing" className="text-xs font-medium text-ink-secondary">
+                    应期吻合度
+                  </label>
+                  <select
+                    id="verify-timing"
+                    value={timingMatch}
+                    onChange={(e) => setTimingMatch(e.target.value as TimingMatch)}
+                    className="h-9 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-3 text-sm text-ink-primary"
+                  >
+                    {(Object.keys(TIMING_MATCH_LABELS) as TimingMatch[]).map((k) => (
+                      <option key={k} value={k}>
+                        {TIMING_MATCH_LABELS[k]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <span className="text-xs font-medium text-ink-secondary">
+                    {SCHOOL_LABELS[chart.mode]}专属复盘标签（悬停查看白话释义）
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {modeTags.map((tag) => {
+                      const active = feedbackTags.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          title={META.feedbackTagGuide[tag]}
+                          onClick={() => toggleFeedbackTag(tag)}
+                          className={`rounded-full border px-2.5 py-1 text-xs transition-colors cursor-pointer ${
+                            active
+                              ? 'border-accent-primary-border bg-accent-primary-solid text-accent-primary-fg'
+                              : 'border-border-subtle bg-surface-elevated text-ink-secondary hover:border-border-strong'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {verifyStep === 3 && (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="verify-actual" className="text-xs font-medium text-ink-secondary">
+                    事后实际发生情况
+                  </label>
+                  <Textarea
+                    id="verify-actual"
+                    value={actualEvent}
+                    onChange={(e) => setActualEvent(e.target.value)}
+                    placeholder="简述事件实际发展、转折日期与最终结果"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="verify-notes" className="text-xs font-medium text-ink-secondary">
+                    个人复盘心得
+                  </label>
+                  <Textarea
+                    id="verify-notes"
+                    value={userNotes}
+                    onChange={(e) => setUserNotes(e.target.value)}
+                    placeholder="记录哪些爻位/用神/应期信号最值得日后留意"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <SheetFooter>
+            {verifyStep > 1 && (
+              <Button variant="outline" onClick={() => setVerifyStep((s) => (s - 1) as 1 | 2 | 3)}>
+                上一步
+              </Button>
+            )}
+            {verifyStep < 3 ? (
+              <Button onClick={() => setVerifyStep((s) => (s + 1) as 1 | 2 | 3)}>下一步</Button>
+            ) : (
+              <Button disabled={savingVerify} onClick={handleSaveVerification}>
+                <CheckCircle2 className="h-4 w-4" />
+                <span>保存验卦记录</span>
+              </Button>
+            )}
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
+    </div>
+  );
+}
