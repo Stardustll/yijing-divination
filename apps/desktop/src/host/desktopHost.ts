@@ -282,7 +282,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     deviceId: options.deviceId
   });
   const tauriFetch = createTauriFetch(bridge);
-  const appVersion = options.appVersion ?? '2.1.0';
+  const appVersion = options.appVersion ?? '2.1.1';
   const nowIso = () => new Date().toISOString();
 
   let initPromise: Promise<void> | null = null;

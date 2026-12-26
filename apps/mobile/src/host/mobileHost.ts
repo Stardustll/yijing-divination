@@ -405,7 +405,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       });
   const repo = repoSelection.repository;
   const vault = options.vault ?? createMobileSecureVault();
-  const appVersion = options.appVersion ?? '2.1.0';
+  const appVersion = options.appVersion ?? '2.1.1';
 
   const mobileFetch = createMobileFetch({
     native: options.nativeHttp,

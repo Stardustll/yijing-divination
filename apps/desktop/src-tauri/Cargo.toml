@@ -1,6 +1,6 @@
 [package]
 name = "yijing-divination-desktop"
-version = "2.1.0"
+version = "2.1.1"
 description = "易道卷宗 v2.0 · 原生 Tauri 2 跨平台易学排盘与典籍研习桌面端（零 Node Sidecar）"
 authors = ["Yijing Divination"]
 edition = "2021"

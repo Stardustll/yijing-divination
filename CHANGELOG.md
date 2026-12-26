@@ -8,6 +8,19 @@
 
 ---
 
+## [2.1.1] - 2026-12-26
+
+### 新增与改进
+
+- **Android APK 自动构建与签名发布**：新增 Capacitor 7 Android 原生工程准备脚本（`apps/mobile/scripts/prepare-android.mjs`）与发布校验脚本（`apps/mobile/scripts/verify-android-release.sh`），支持 JDK 21、签名密钥注入、证书指纹校验与自适应朱砂印章图标；CI 新增 Debug APK 冒烟构建，Release 流水线自动构建并发布签名版 `yijing-divination-v<version>-android.apk`。
+- **文档视觉升级**：全新宋版乌丝栏 / 雕版朱格风明暗自适应 SVG 卡片与双仓库 About 文案/话题标签优化。
+
+### 移除
+
+- **精简 Release 产物**：移除冗余的静态 `mobile-dist.zip` 压缩包，移动端统一由签名 APK 交付；精简 README 中的双仓库解耦说明与旧版升级提示。
+
+---
+
 ## [2.1.0] - 2026-12-26
 
 ### 新增与体验升级

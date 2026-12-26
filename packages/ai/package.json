@@ -1,6 +1,6 @@
 {
   "name": "@yijing/ai",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Isomorphic multi-provider AI adapter, SSE parser, zero-hallucination prompt builder, and dual-engine strategy optimizer for Yijing Divination v2.0",
   "type": "module",
   "sideEffects": false,

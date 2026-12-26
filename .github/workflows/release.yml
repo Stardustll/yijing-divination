@@ -310,8 +310,8 @@ jobs:
           path: dist/releases/yijing-divination-v${{ needs.verify.outputs.version }}-${{ matrix.target }}*
           if-no-files-found: error
 
-  build-web-mobile:
-    name: Web/PWA & Mobile Static Bundles
+  build-web:
+    name: Web/PWA Static Bundle
     needs: [verify, ci]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -336,28 +336,24 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build Web SPA/PWA and Mobile Capacitor web bundles
-        run: pnpm --filter @yijing/web... --filter @yijing/mobile... build
+      - name: Build Web SPA/PWA bundle
+        run: pnpm --filter @yijing/web... build
 
-      - name: Archive apps/web/dist and apps/mobile/dist
+      - name: Archive apps/web/dist
         shell: bash
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
           test -f apps/web/dist/index.html
-          test -f apps/mobile/dist/index.html
           mkdir -p dist/releases
           (cd apps/web/dist && zip -qr "../../../dist/releases/yijing-divination-v${VERSION}-web-pwa.zip" .)
-          (cd apps/mobile/dist && zip -qr "../../../dist/releases/yijing-divination-v${VERSION}-mobile-dist.zip" .)
 
-      - name: Upload Web/PWA and Mobile bundle artifacts
+      - name: Upload Web/PWA bundle artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-web-mobile
-          path: |
-            dist/releases/yijing-divination-v${{ needs.verify.outputs.version }}-web-pwa.zip
-            dist/releases/yijing-divination-v${{ needs.verify.outputs.version }}-mobile-dist.zip
+          name: release-web
+          path: dist/releases/yijing-divination-v${{ needs.verify.outputs.version }}-web-pwa.zip
           if-no-files-found: error
 
   build-android:
@@ -443,7 +439,7 @@ jobs:
     permissions:
       contents: write
     name: Publish GitHub Release
-    needs: [verify, build-desktop, build-android, build-web-mobile]
+    needs: [verify, build-desktop, build-android, build-web]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -474,7 +470,6 @@ jobs:
             "yijing-divination-v${VERSION}-linux-x64.deb"
             "yijing-divination-v${VERSION}-android.apk"
             "yijing-divination-v${VERSION}-web-pwa.zip"
-            "yijing-divination-v${VERSION}-mobile-dist.zip"
           )
           shopt -s nullglob dotglob
           actual=(*)
@@ -518,7 +513,6 @@ jobs:
             | **Linux x64（DEB）** | [`yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.deb`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-linux-x64.deb) | Debian / Ubuntu 标准安装包 |
             | **Android（签名 APK）** | [`yijing-divination-v${{ needs.verify.outputs.version }}-android.apk`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-android.apk) | Capacitor 7 原生离线应用（SQLite WAL + 系统安全密库，支持自建服务器 / WebDAV / S3 加密同步） |
             | **Web / PWA 静态包** | [`yijing-divination-v${{ needs.verify.outputs.version }}-web-pwa.zip`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-web-pwa.zip) | React 19 + Vite 7 纯静态离线 PWA 产物，可部署至任意静态托管或 CDN |
-            | **Mobile 静态构建包** | [`yijing-divination-v${{ needs.verify.outputs.version }}-mobile-dist.zip`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/yijing-divination-v${{ needs.verify.outputs.version }}-mobile-dist.zip) | Capacitor 7 Android / iOS 前端构建产物 |
             | **SHA-256 校验清单** | [`SHA256SUMS.txt`](${{ github.server_url }}/${{ github.repository }}/releases/download/${{ needs.verify.outputs.tag }}/SHA256SUMS.txt) | 全部发行产物的统一完整性校验文件 |
 
             > **Docker 镜像**：`stardustll/yijing-divination:${{ needs.verify.outputs.version }}` 与 `stardustll/yijing-divination:latest`（随正式 Release 发布自动构建推送）。

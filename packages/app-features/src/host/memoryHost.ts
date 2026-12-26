@@ -70,7 +70,7 @@ function extractRuleSummary(chart: ChartResult): string {
  */
 export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapter {
   const platform = options.platform ?? 'web';
-  const appVersion = options.appVersion ?? '2.1.0';
+  const appVersion = options.appVersion ?? '2.1.1';
   const nowIso = () => new Date().toISOString();
 
   const chartsMap = new Map<string, ChartResult>();

@@ -147,7 +147,7 @@ yijing-divination/
 | [使用与部署](docs/usage.md) | 运维与配置 | 环境变量、Docker / Nginx 反代与数据备份说明 |
 | [发布规则](docs/release-policy.md) | 发版治理 | 版本号一致性、GitHub Release 与 Docker Hub 多架构发布 |
 | [发布验收](docs/acceptance.md) | 质量门禁 | 容器、桌面安装包与移动端真机验收清单 |
-| [变更日志](CHANGELOG.md) | 版本沿革 | `v2.1.0` 及历史各版本详细变更记录 |
+| [变更日志](CHANGELOG.md) | 版本沿革 | `v2.1.1` 及历史各版本详细变更记录 |
 | [安全策略](SECURITY.md) | 安全边界 | 鉴权、密库加密、SSRF/路径穿越防护与隐私红线 |
 | [典籍与算法](research/classical-books-and-rules.md) | 学术考据 | 古籍经文版本、历法公式、概率分布与名例出处 |
 | [独立 Skills 仓库](https://github.com/Stardustll/yijing-divination-skill) | 姊妹项目 | 面向 AI Agent 的零依赖独立技能包与命令行排盘工具 |

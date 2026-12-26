@@ -1,6 +1,6 @@
 {
   "name": "@yijing/sync",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Cross-platform local repositories, deterministic merge engine, Sync v3, E2EE WebDAV/S3 cloud sync, and .yijing archive codec",
   "type": "module",
   "sideEffects": false,

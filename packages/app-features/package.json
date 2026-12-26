@@ -1,6 +1,6 @@
 {
   "name": "@yijing/app-features",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Shared cross-platform application shell, core views, and lazy-loaded admin workspaces for Yijing Divination v2.0",
   "type": "module",
   "sideEffects": false,

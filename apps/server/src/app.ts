@@ -146,7 +146,7 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
     db,
     runtimeMode,
     startedAtMs,
-    version: '2.1.0',
+    version: '2.1.1',
     trustProxy,
     corsOrigins,
     authLimiter: rlDisabled
@@ -224,7 +224,7 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
     openapi: '3.1.0',
     info: {
       title: 'Yijing Divination v2 API',
-      version: '2.1.0',
+      version: '2.1.1',
       description: 'Classical Yijing divination engine, local-first Sync Protocol v3, multi-provider AI SSE, and 5-workspace RBAC governance API.'
     }
   });
