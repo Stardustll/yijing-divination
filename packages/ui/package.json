@@ -15,6 +15,7 @@
       "import": "./dist/index.js"
     },
     "./tokens.css": "./dist/styles/tokens.css",
+    "./base.css": "./dist/styles/base.css",
     "./styles.css": "./dist/styles/styles.css"
   },
   "files": [

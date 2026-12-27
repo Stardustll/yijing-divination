@@ -93,6 +93,8 @@ export class MemoryLocalRepository implements LocalRepository {
         ...(record.syncSeq !== undefined ? { syncSeq: record.syncSeq } : {}),
         ...(record.cleared ? { cleared: true } : {})
       });
+    } else {
+      this.tombstones.delete(`readings:${record.chartId}`);
     }
     if (options.markDirty !== false) {
       this.dirty.set(`readings:${record.chartId}`, {
@@ -116,8 +118,13 @@ export class MemoryLocalRepository implements LocalRepository {
     if (options.cleared) {
       this.readings.delete(chartId);
       this.verifications.delete(chartId);
+      this.dirty.delete(`readings:${chartId}`);
+      this.dirty.delete(`verifications:${chartId}`);
       for (const [uid, interp] of this.interpretations) {
-        if (interp.chartId === chartId) this.interpretations.delete(uid);
+        if (interp.chartId === chartId) {
+          this.interpretations.delete(uid);
+          this.dirty.delete(`interpretations:${uid}`);
+        }
       }
       this.tombstones.set(`readings:${chartId}`, {
         entity: 'readings',
@@ -196,6 +203,8 @@ export class MemoryLocalRepository implements LocalRepository {
         deletedAt: record.deletedAt,
         ...(record.syncSeq !== undefined ? { syncSeq: record.syncSeq } : {})
       });
+    } else {
+      this.tombstones.delete(`verifications:${record.chartId}`);
     }
     if (options.markDirty !== false) {
       this.dirty.set(`verifications:${record.chartId}`, {
@@ -266,6 +275,7 @@ export class MemoryLocalRepository implements LocalRepository {
     for (const [uid, item] of this.interpretations) {
       if (item.chartId === chartId) {
         this.interpretations.delete(uid);
+        this.dirty.delete(`interpretations:${uid}`);
         removed += 1;
       }
     }
@@ -319,6 +329,8 @@ export class MemoryLocalRepository implements LocalRepository {
         deletedAt: record.deletedAt,
         ...(record.syncSeq !== undefined ? { syncSeq: record.syncSeq } : {})
       });
+    } else {
+      this.tombstones.delete(`aiConfigs:${record.name}`);
     }
     if (options.markDirty !== false) {
       this.dirty.set(`aiConfigs:${record.name}`, {

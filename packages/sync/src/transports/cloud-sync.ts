@@ -22,7 +22,7 @@ import {
 } from '../crypto/e2ee.js';
 import { mergeSyncChanges } from '../merge.js';
 import type { LocalRepository, LocalSnapshot } from '../repository/types.js';
-import { CloudPreconditionError, type CloudBlobStore } from './cloud-types.js';
+import { CloudPreconditionError, type CloudBlobStore, type CloudGetResult } from './cloud-types.js';
 
 export const DEFAULT_COMPACTION_THRESHOLD = 30;
 const MANIFEST_PATH = 'manifest.json';
@@ -45,12 +45,55 @@ interface ParsedDeltaRef {
   seq: number;
 }
 
+type CloudPullStaleKind = 'missing-snapshot' | 'missing-delta' | 'delta-gap';
+
+class CloudPullStaleError extends Error {
+  readonly kind: CloudPullStaleKind;
+  readonly detail: string;
+
+  constructor(kind: CloudPullStaleKind, detail: string) {
+    super(detail);
+    this.name = 'CloudPullStaleError';
+    this.kind = kind;
+    this.detail = detail;
+  }
+}
+
+function buildCloudPullRetryExhaustedError(cause: CloudPullStaleError): Error {
+  if (cause.kind === 'delta-gap') {
+    return new Error(
+      `${cause.detail} 已重新读取 manifest.json 并重试一次仍不连续；请确认云端快照与增量对象未被外部删除，或清理本机云同步水位后重新同步。`
+    );
+  }
+  return new Error(
+    `${cause.detail} 已重新读取 manifest.json 并重试一次仍无法读取；请确认云端快照与增量对象完整（可能刚被并发压缩清理）后重试同步。`
+  );
+}
+
+/**
+ * Validate that a device identifier can be embedded safely into a single cloud object path segment.
+ *
+ * @param deviceId Candidate device identifier.
+ * @returns True when the identifier contains no path separators or control characters.
+ */
+function isValidCloudDeviceId(deviceId: string): boolean {
+  if (!deviceId || deviceId.length > 128 || deviceId === '.' || deviceId === '..') return false;
+  if (deviceId.includes('/') || deviceId.includes('\\')) return false;
+  for (let i = 0; i < deviceId.length; i += 1) {
+    const code = deviceId.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
 function parseDeltaPath(path: string): ParsedDeltaRef | null {
   const match = DELTA_PATH_RE.exec(path);
   if (!match) return null;
   const seq = Number(match[2]);
   if (!Number.isSafeInteger(seq) || seq < 1) return null;
-  return { path, deviceId: match[1]!, seq };
+  const deviceId = match[1]!;
+  if (!isValidCloudDeviceId(deviceId)) return null;
+  return { path, deviceId, seq };
 }
 
 function formatSnapshotEpoch(baseSeq: number): string {
@@ -64,6 +107,9 @@ function formatSnapshotEpoch(baseSeq: number): string {
 }
 
 function formatDeltaPath(deviceId: string, seq: number): string {
+  if (!isValidCloudDeviceId(deviceId)) {
+    throw new Error(`非法云同步设备标识，无法生成增量文件路径: ${deviceId}`);
+  }
   return `deltas/${deviceId}-${String(seq).padStart(6, '0')}.enc`;
 }
 
@@ -140,31 +186,32 @@ export class CloudSyncEngine {
     watermarks: Record<string, number>,
     aggregateReport: SyncReport
   ): Promise<{ pulledSnapshot: boolean; pulledDeltas: number; listedDeltas: ParsedDeltaRef[] }> {
-    let pulledSnapshot = false;
-    let pulledDeltas = 0;
+    const effectiveWatermarks: Record<string, number> = { ...watermarks };
+    let snapshotPayload: CloudSnapshotPayload | null = null;
+    let snapshotBaseSeq = 0;
 
-    if (manifest.latestSnapshot && (watermarks[SNAPSHOT_WATERMARK_KEY] ?? 0) < manifest.latestSnapshot.baseSeq) {
-      const snapObj = await this.store.getObject(manifest.latestSnapshot.path);
-      if (snapObj) {
-        const actualSha = await sha256Hex(snapObj.body);
-        if (actualSha !== manifest.latestSnapshot.sha256.toLowerCase()) {
-          throw new Error(`云端快照 ${manifest.latestSnapshot.path} SHA-256 校验失败`);
-        }
-        const envelope = EncryptedBlobEnvelopeSchema.parse(JSON.parse(snapObj.body));
-        const snapPayload = CloudSnapshotPayloadSchema.parse(
-          await decryptBlobEnvelope(envelope, { key, expectedAad: manifest.latestSnapshot.path })
-        );
-        const res = await mergeSyncChanges(
-          this.repo,
-          { changes: snapPayload.changes, tombstones: snapPayload.tombstones },
-          { persistApiKeys: this.includeAiKeys, markAppliedDirty: false, now: this.now() }
-        );
-        this.accumulateReport(aggregateReport, res.report);
-        watermarks[SNAPSHOT_WATERMARK_KEY] = manifest.latestSnapshot.baseSeq;
-        for (const [dev, seq] of Object.entries(snapPayload.coveredDevices)) {
-          watermarks[dev] = Math.max(watermarks[dev] ?? 0, seq);
-        }
-        pulledSnapshot = true;
+    if (manifest.latestSnapshot && (effectiveWatermarks[SNAPSHOT_WATERMARK_KEY] ?? 0) < manifest.latestSnapshot.baseSeq) {
+      const snapRef = manifest.latestSnapshot;
+      const snapObj = await this.store.getObject(snapRef.path);
+      if (!snapObj) {
+        throw new CloudPullStaleError('missing-snapshot', `云端快照 ${snapRef.path} 不存在，无法完成全量同步`);
+      }
+      const actualSha = await sha256Hex(snapObj.body);
+      if (actualSha !== snapRef.sha256.toLowerCase()) {
+        throw new Error(`云端快照 ${snapRef.path} SHA-256 校验失败`);
+      }
+      const envelope = EncryptedBlobEnvelopeSchema.parse(JSON.parse(snapObj.body));
+      const snapPayload = CloudSnapshotPayloadSchema.parse(
+        await decryptBlobEnvelope(envelope, { key, expectedAad: snapRef.path })
+      );
+      if (snapPayload.epoch !== snapRef.baseSeq) {
+        throw new Error(`云端快照 ${snapRef.path} 轮次元数据不一致`);
+      }
+      snapshotPayload = snapPayload;
+      snapshotBaseSeq = snapRef.baseSeq;
+      effectiveWatermarks[SNAPSHOT_WATERMARK_KEY] = snapRef.baseSeq;
+      for (const [dev, seq] of Object.entries(snapPayload.coveredDevices)) {
+        effectiveWatermarks[dev] = Math.max(effectiveWatermarks[dev] ?? 0, seq);
       }
     }
 
@@ -174,25 +221,98 @@ export class CloudSyncEngine {
       .filter((item): item is ParsedDeltaRef => item !== null)
       .sort((a, b) => a.seq - b.seq || a.deviceId.localeCompare(b.deviceId));
 
+    // Fetch, decrypt and validate every object before mutating the local repository,
+    // so a stale listing caused by concurrent compaction can be retried cleanly.
+    const pendingDeltas: Array<{ ref: ParsedDeltaRef; payload: CloudDeltaPayload }> = [];
     for (const deltaRef of parsedDeltas) {
-      if (deltaRef.seq <= (watermarks[deltaRef.deviceId] ?? 0)) continue;
+      const currentWatermark = effectiveWatermarks[deltaRef.deviceId] ?? 0;
+      if (deltaRef.seq <= currentWatermark) continue;
       const obj = await this.store.getObject(deltaRef.path);
-      if (!obj) continue;
+      if (!obj) {
+        throw new CloudPullStaleError('missing-delta', `云端增量包 ${deltaRef.path} 不存在，无法完成增量同步`);
+      }
       const envelope = EncryptedBlobEnvelopeSchema.parse(JSON.parse(obj.body));
       const payload = CloudDeltaPayloadSchema.parse(
         await decryptBlobEnvelope(envelope, { key, expectedAad: deltaRef.path })
       );
+      if (payload.deviceId !== deltaRef.deviceId || payload.toSeq !== deltaRef.seq) {
+        throw new Error(`云端增量包 ${deltaRef.path} 设备或序号元数据不一致`);
+      }
+      if (payload.fromSeq > currentWatermark) {
+        throw new CloudPullStaleError(
+          'delta-gap',
+          `云端增量包 ${deltaRef.path} 序号不连续（本地水位 ${currentWatermark}，包起始 ${payload.fromSeq}）`
+        );
+      }
+      pendingDeltas.push({ ref: deltaRef, payload });
+      effectiveWatermarks[deltaRef.deviceId] = deltaRef.seq;
+    }
+
+    let pulledSnapshot = false;
+    let pulledDeltas = 0;
+    if (snapshotPayload) {
+      const res = await mergeSyncChanges(
+        this.repo,
+        { changes: snapshotPayload.changes, tombstones: snapshotPayload.tombstones },
+        { persistApiKeys: this.includeAiKeys, markAppliedDirty: false, now: this.now() }
+      );
+      this.accumulateReport(aggregateReport, res.report);
+      pulledSnapshot = true;
+    }
+    for (const { payload } of pendingDeltas) {
       const res = await mergeSyncChanges(
         this.repo,
         { changes: payload.changes, tombstones: payload.tombstones },
         { persistApiKeys: this.includeAiKeys, markAppliedDirty: false, now: this.now() }
       );
       this.accumulateReport(aggregateReport, res.report);
-      watermarks[deltaRef.deviceId] = Math.max(watermarks[deltaRef.deviceId] ?? 0, deltaRef.seq);
       pulledDeltas += 1;
     }
 
+    for (const [dev, seq] of Object.entries(effectiveWatermarks)) {
+      watermarks[dev] = seq;
+    }
+    if (snapshotPayload) {
+      watermarks[SNAPSHOT_WATERMARK_KEY] = snapshotBaseSeq;
+    }
     return { pulledSnapshot, pulledDeltas, listedDeltas: parsedDeltas };
+  }
+
+  private async pullWithStaleRetry(
+    manifest: CloudSyncManifest,
+    manifestObj: CloudGetResult | null,
+    key: CryptoKey,
+    watermarks: Record<string, number>,
+    aggregateReport: SyncReport
+  ): Promise<{
+    manifest: CloudSyncManifest;
+    manifestObj: CloudGetResult | null;
+    pulledSnapshot: boolean;
+    pulledDeltas: number;
+    listedDeltas: ParsedDeltaRef[];
+  }> {
+    let currentManifest = manifest;
+    let currentObj = manifestObj;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const pull = await this.pullSnapshotAndDeltas(currentManifest, key, watermarks, aggregateReport);
+        return { ...pull, manifest: currentManifest, manifestObj: currentObj };
+      } catch (err) {
+        if (!(err instanceof CloudPullStaleError)) throw err;
+        if (attempt >= 1) {
+          throw buildCloudPullRetryExhaustedError(err);
+        }
+        const latestObj = await this.store.getObject(MANIFEST_PATH);
+        if (!latestObj) {
+          throw new Error(
+            `云端 manifest.json 在拉取重试时不存在（${err.detail}）；请稍后重试或检查云端同步目录完整性。`
+          );
+        }
+        currentObj = latestObj;
+        currentManifest = CloudSyncManifestSchema.parse(JSON.parse(latestObj.body));
+      }
+    }
+    throw new Error('云端拉取重试状态异常');
   }
 
   private accumulateReport(target: SyncReport, delta: SyncReport): void {
@@ -221,6 +341,9 @@ export class CloudSyncEngine {
     await this.store.ensureLayout();
     const syncState = await this.repo.getSyncState();
     const deviceId = this.explicitDeviceId ?? syncState.deviceId;
+    if (!isValidCloudDeviceId(deviceId)) {
+      throw new Error(`非法云同步设备标识: ${deviceId}`);
+    }
     const watermarks: Record<string, number> = { ...syncState.cloudWatermarks };
 
     const aggregateReport: SyncReport = {
@@ -277,12 +400,18 @@ export class CloudSyncEngine {
     const cryptoKey = await deriveAesGcmKey(this.passphrase, manifest.kdf);
 
     // 2. Pull unseen snapshot and peer deltas (even concurrent ones not yet reflected in manifest)
-    const initialPull = await this.pullSnapshotAndDeltas(manifest, cryptoKey, watermarks, aggregateReport);
+    const initialPull = await this.pullWithStaleRetry(manifest, manifestObj, cryptoKey, watermarks, aggregateReport);
+    manifest = initialPull.manifest;
+    manifestObj = initialPull.manifestObj;
     let pulledSnapshot = initialPull.pulledSnapshot;
     let pulledDeltas = initialPull.pulledDeltas;
     let listedDeltas = initialPull.listedDeltas;
 
     // 3. Push own encrypted delta if local device has unsynced dirty changes
+    const dirtyBeforePush = await this.repo.listDirtyChanges();
+    const dirtyBeforeById = new Map(
+      dirtyBeforePush.map((entry) => [`${entry.entity}:${entry.key}`, entry])
+    );
     const outgoing = await this.repo.exportDirtyChanges({ includeAiKeys: this.includeAiKeys });
 
     let pushedDeltaPath: string | null = null;
@@ -311,7 +440,16 @@ export class CloudSyncEngine {
       pushedDeltaPath = deltaPath;
       watermarks[deviceId] = nextSeq;
       listedDeltas = [...listedDeltas, { path: deltaPath, deviceId, seq: nextSeq }];
-      await this.repo.clearDirtyChanges();
+      const dirtyAfterPush = await this.repo.listDirtyChanges();
+      const clearable = dirtyAfterPush.filter((entry) => {
+        const expected = dirtyBeforeById.get(`${entry.entity}:${entry.key}`);
+        return expected !== undefined
+          && expected.updatedAt === entry.updatedAt
+          && expected.deleted === entry.deleted;
+      });
+      if (clearable.length > 0) {
+        await this.repo.clearDirtyChanges(clearable.map((entry) => ({ entity: entry.entity, key: entry.key })));
+      }
 
       const pushedCount = outgoing.changes.readings.length
         + outgoing.changes.verifications.length
@@ -341,7 +479,9 @@ export class CloudSyncEngine {
           if (manifestObj) {
             manifest = CloudSyncManifestSchema.parse(JSON.parse(manifestObj.body));
           }
-          const retryPull = await this.pullSnapshotAndDeltas(manifest, cryptoKey, watermarks, aggregateReport);
+          const retryPull = await this.pullWithStaleRetry(manifest, manifestObj, cryptoKey, watermarks, aggregateReport);
+          manifest = retryPull.manifest;
+          manifestObj = retryPull.manifestObj;
           pulledSnapshot = pulledSnapshot || retryPull.pulledSnapshot;
           pulledDeltas += retryPull.pulledDeltas;
           listedDeltas = retryPull.listedDeltas;

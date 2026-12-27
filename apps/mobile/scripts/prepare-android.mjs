@@ -16,6 +16,18 @@ const MOBILE_ROOT = resolve(SCRIPT_DIR, '..');
 const REPO_ROOT = resolve(MOBILE_ROOT, '..', '..');
 const GRADLE_MARKER = '// yijing-android-config';
 
+// Capacitor 7 模板只包含 main source set；debug 变体专用 manifest 由本脚本幂等写入，
+// 仅 debug 构建允许通过 adb reverse 访问 http://127.0.0.1 联调，main/release 保持禁用明文。
+const DEBUG_CLEARTEXT_MANIFEST_XML = `<?xml version="1.0" encoding="utf-8"?>
+<!-- 仅 debug 构建变体：允许 adb reverse http://127.0.0.1 本地联调；main/release 保持 usesCleartextTraffic=false -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:usesCleartextTraffic="true"
+        tools:replace="android:usesCleartextTraffic" />
+</manifest>
+`;
+
 const DATA_EXTRACTION_RULES_XML = `<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
@@ -115,6 +127,54 @@ export function computeVersionCode(version) {
 }
 
 /**
+ * Harden the main AndroidManifest.xml application attributes (backup exclusion and
+ * cleartext traffic disabled for release/main security). Idempotent.
+ *
+ * @param {string} manifestPath Absolute path to app/src/main/AndroidManifest.xml.
+ * @returns {string} The rewritten manifest XML.
+ */
+export function hardenMainAndroidManifest(manifestPath) {
+  let manifest = readFileSync(manifestPath, 'utf8');
+  const appTagMatch = manifest.match(/<application\b[^>]*>/);
+  if (!appTagMatch) {
+    throw new Error(`Missing <application> tag in ${manifestPath}`);
+  }
+  let appTag = appTagMatch[0];
+  const attrs = [
+    ['android:allowBackup', 'false'],
+    ['android:fullBackupContent', 'false'],
+    ['android:dataExtractionRules', '@xml/data_extraction_rules'],
+    ['android:usesCleartextTraffic', 'false']
+  ];
+  for (const [key, value] of attrs) {
+    const attrRegex = new RegExp(`${key}="[^"]*"`);
+    if (attrRegex.test(appTag)) {
+      appTag = appTag.replace(attrRegex, `${key}="${value}"`);
+    } else {
+      appTag = appTag.replace(/>$/, `\n        ${key}="${value}">`);
+    }
+  }
+  manifest = manifest.replace(appTagMatch[0], appTag);
+  writeFileSync(manifestPath, manifest, 'utf8');
+  return manifest;
+}
+
+/**
+ * Idempotently write the debug-variant AndroidManifest.xml that enables cleartext traffic
+ * only for debug builds (adb reverse over http://127.0.0.1). Release/main stays false.
+ *
+ * @param {string} androidDir Absolute path to the generated Android project.
+ * @returns {string} Path to app/src/debug/AndroidManifest.xml.
+ */
+export function writeDebugCleartextManifest(androidDir) {
+  const debugManifestDir = join(androidDir, 'app', 'src', 'debug');
+  const debugManifestPath = join(debugManifestDir, 'AndroidManifest.xml');
+  mkdirSync(debugManifestDir, { recursive: true });
+  writeFileSync(debugManifestPath, DEBUG_CLEARTEXT_MANIFEST_XML, 'utf8');
+  return debugManifestPath;
+}
+
+/**
  * Generate or sync the Capacitor 7 Android native project and idempotently apply
  * Yijing signing, JDK 21, packaging, backup-exclusion, and adaptive icon config.
  */
@@ -175,28 +235,8 @@ export function prepareAndroidProject() {
   writeFileSync(join(xmlDir, 'data_extraction_rules.xml'), DATA_EXTRACTION_RULES_XML, 'utf8');
 
   const manifestPath = join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
-  let manifest = readFileSync(manifestPath, 'utf8');
-  const appTagMatch = manifest.match(/<application\b[^>]*>/);
-  if (!appTagMatch) {
-    throw new Error(`Missing <application> tag in ${manifestPath}`);
-  }
-  let appTag = appTagMatch[0];
-  const attrs = [
-    ['android:allowBackup', 'false'],
-    ['android:fullBackupContent', 'false'],
-    ['android:dataExtractionRules', '@xml/data_extraction_rules'],
-    ['android:usesCleartextTraffic', 'false']
-  ];
-  for (const [key, value] of attrs) {
-    const attrRegex = new RegExp(`${key}="[^"]*"`);
-    if (attrRegex.test(appTag)) {
-      appTag = appTag.replace(attrRegex, `${key}="${value}"`);
-    } else {
-      appTag = appTag.replace(/>$/, `\n        ${key}="${value}">`);
-    }
-  }
-  manifest = manifest.replace(appTagMatch[0], appTag);
-  writeFileSync(manifestPath, manifest, 'utf8');
+  hardenMainAndroidManifest(manifestPath);
+  writeDebugCleartextManifest(androidDir);
 
   mkdirSync(join(resDir, 'drawable'), { recursive: true });
   mkdirSync(join(resDir, 'mipmap-anydpi-v26'), { recursive: true });

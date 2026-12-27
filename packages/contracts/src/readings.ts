@@ -243,12 +243,15 @@ export type ReadingRecord = z.infer<typeof ReadingRecordSchema>;
 /**
  * Classical Ganzhi override used when reproducing historical divination cases (matching calendar.mjs).
  */
+const GANZHI_PAIR_RE = /^[甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]$/;
+const BRANCH_CHAR_RE = /^[子丑寅卯辰巳午未申酉戌亥]$/;
+
 export const GanzhiOverrideSchema = z.object({
-  yearGanZhi: z.string().trim().length(2).optional(),
-  monthBranch: z.string().trim().length(1).optional(),
-  monthGanZhi: z.string().trim().length(2).optional(),
-  dayGanZhi: z.string().trim().length(2).optional(),
-  hourGanZhi: z.string().trim().length(2).optional()
+  yearGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '年干支须为天干+地支合法组合').optional(),
+  monthBranch: z.string().trim().regex(BRANCH_CHAR_RE, '月建须为合法地支字符').optional(),
+  monthGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '月干支须为天干+地支合法组合').optional(),
+  dayGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '日干支须为天干+地支合法组合').optional(),
+  hourGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '时干支须为天干+地支合法组合').optional()
 }).strict().refine(
   (v) => Boolean(v.yearGanZhi || v.monthBranch || v.monthGanZhi || v.dayGanZhi || v.hourGanZhi),
   { message: '干支覆盖至少需提供年、月、日、时其中一项' }
@@ -296,7 +299,7 @@ export const CreateReadingRequestSchema = z.object({
     LineValueSchema,
     LineValueSchema
   ]).optional(),
-  numbers: z.array(z.number().int().min(0).max(999999)).min(1).max(3).optional(),
+  numbers: z.array(z.number().int().min(1).max(999999)).min(1).max(3).optional(),
   text: z.string().trim().min(1).max(64).optional(),
   seed: z.union([z.string().trim().min(1).max(128), z.number().int()]).optional(),
   datetime: IsoDateTimeSchema.optional(),

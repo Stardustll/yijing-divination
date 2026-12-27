@@ -284,6 +284,13 @@ export function AppSidebar({
           <div
             role="dialog"
             aria-label="用户账户信息"
+            tabIndex={-1}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.stopPropagation();
+                setProfileOpen(false);
+              }
+            }}
             className="absolute bottom-14 left-2.5 z-40 w-56 rounded-[var(--radius-panel)] border border-border-strong bg-surface-panel p-3 text-xs shadow-popover"
           >
             <div className="font-semibold text-ink-primary">

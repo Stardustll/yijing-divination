@@ -54,7 +54,7 @@ export function RangeSlider({
               aria-label={`复位${label}`}
               title={`复位为默认值 ${defaultValue}`}
               onClick={() => onChange(defaultValue)}
-              className="inline-flex h-4 w-4 items-center justify-center rounded text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink-primary cursor-pointer"
+              className="relative inline-flex h-4 w-4 touch-manipulation items-center justify-center rounded text-ink-muted transition-[color,background-color,transform] hover:bg-surface-hover hover:text-ink-primary active:scale-90 cursor-pointer before:absolute before:-inset-3 before:content-[''] pointer-coarse:before:-inset-4"
             >
               <RotateCcw className="h-3 w-3" />
             </button>

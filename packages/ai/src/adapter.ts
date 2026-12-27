@@ -577,7 +577,8 @@ export async function streamAiCompletion(
     throw new Error(`AI 流式请求失败 (HTTP ${streamRes?.status ?? 0}): ${sanitizeSecretText(errText).slice(0, 300)}`);
   }
 
-  const contentType = streamRes.headers['content-type'] || '';
+  const contentType =
+    Object.entries(streamRes.headers).find(([key]) => key.toLowerCase() === 'content-type')?.[1] || '';
   if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
     const data = JSON.parse(await streamRes.text()) as Record<string, unknown>;
     const parsed = parseCompletionJson(runtimeConfig.protocol, data, runtimeConfig.model);

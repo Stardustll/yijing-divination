@@ -56,8 +56,20 @@ function decodeXmlEntities(text: string): string {
     .replace(/&amp;/g, '&');
 }
 
+function assertSafePathSegments(path: string, label: string): void {
+  for (const segment of path.split('/')) {
+    if (segment === '.' || segment === '..') {
+      throw new Error(`非法 S3 路径（禁止相对跳转段）: ${label}`);
+    }
+    if (segment.includes('\0')) {
+      throw new Error(`非法 S3 路径（禁止控制字符）: ${label}`);
+    }
+  }
+}
+
 function normalizePrefix(prefix: string): string {
   const clean = prefix.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  assertSafePathSegments(clean, prefix);
   return clean ? `${clean}/` : '';
 }
 
@@ -216,6 +228,7 @@ export class S3SyncTransport implements CloudBlobStore {
 
   private fullKey(relativePath: string): string {
     const cleanRel = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    assertSafePathSegments(cleanRel, relativePath);
     return `${this.prefix}${cleanRel}`;
   }
 
@@ -293,6 +306,7 @@ export class S3SyncTransport implements CloudBlobStore {
 
   async listObjects(prefix: string): Promise<CloudObjectEntry[]> {
     const cleanSubPrefix = prefix.replace(/\\/g, '/').replace(/^\/+/, '');
+    assertSafePathSegments(cleanSubPrefix, prefix);
     const fullPrefix = `${this.prefix}${cleanSubPrefix}`;
     const entries: CloudObjectEntry[] = [];
     let continuationToken: string | undefined;

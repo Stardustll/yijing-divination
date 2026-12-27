@@ -53,8 +53,8 @@ export function AdminShell({ adminApi, initialWorkspace = 'users_access' }: Admi
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 p-4 md:p-6" data-testid="admin-shell">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             <ShieldAlert className="h-5 w-5 text-accent-primary" />
             <h1 className="font-serif text-2xl font-bold tracking-wide text-ink-primary">
               站点管理中心
@@ -81,24 +81,24 @@ export function AdminShell({ adminApi, initialWorkspace = 'users_access' }: Admi
       </header>
 
       <Tabs value={workspace} onValueChange={(v) => setWorkspace(v as AdminWorkspaceId)}>
-        <TabsList className="w-full flex-wrap justify-start">
-          <TabsTrigger value="users_access">
+        <TabsList className="flex w-full max-w-full flex-nowrap justify-start overflow-x-auto">
+          <TabsTrigger value="users_access" className="shrink-0">
             <Users className="h-3.5 w-3.5" />
             <span>{ADMIN_WORKSPACE_META.users_access.label}</span>
           </TabsTrigger>
-          <TabsTrigger value="managed_ai">
+          <TabsTrigger value="managed_ai" className="shrink-0">
             <Bot className="h-3.5 w-3.5" />
             <span>{ADMIN_WORKSPACE_META.managed_ai.label}</span>
           </TabsTrigger>
-          <TabsTrigger value="strategy_cohort">
+          <TabsTrigger value="strategy_cohort" className="shrink-0">
             <TrendingUp className="h-3.5 w-3.5" />
             <span>{ADMIN_WORKSPACE_META.strategy_cohort.label}</span>
           </TabsTrigger>
-          <TabsTrigger value="announcements_audit">
+          <TabsTrigger value="announcements_audit" className="shrink-0">
             <Megaphone className="h-3.5 w-3.5" />
             <span>{ADMIN_WORKSPACE_META.announcements_audit.label}</span>
           </TabsTrigger>
-          <TabsTrigger value="system_data">
+          <TabsTrigger value="system_data" className="shrink-0">
             <Database className="h-3.5 w-3.5" />
             <span>{ADMIN_WORKSPACE_META.system_data.label}</span>
           </TabsTrigger>

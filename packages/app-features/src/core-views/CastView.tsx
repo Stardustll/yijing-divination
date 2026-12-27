@@ -41,8 +41,17 @@ import {
   type HexagramLineTuple,
   type YaoValue
 } from '@yijing/ui';
-import { AlertTriangle, Clock, Compass, Hash, Sparkles, Type } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  Clock,
+  Compass,
+  Hash,
+  SlidersHorizontal,
+  Sparkles,
+  Type
+} from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
 import { ILLNESS_DURATION_OPTIONS, SCHOOL_LABELS, SUBJECT_ROLE_OPTIONS } from '../lib/labels';
 
@@ -92,6 +101,8 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
   const [externalOmen, setExternalOmen] = useState('');
   const [manualLines, setManualLines] = useState<(YaoValue | null)[]>([null, null, null, null, null, null]);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const classification = useMemo(() => classifyQuestion(question), [question]);
   const clarity = useMemo(() => inspectQuestionClarity(question), [question]);
@@ -105,6 +116,8 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
   };
 
   const executeDivineAndSave = async (extra: Partial<DivineOptions>, method: CastingMethod) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const activeStrategy = await host.storage.getActiveStrategy();
@@ -155,6 +168,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
         tone: 'danger'
       });
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -193,7 +207,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 md:p-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-serif text-2xl font-bold tracking-wide text-ink-primary">起卦排盘</h1>
           <p className="mt-1 text-xs text-ink-muted">
             严守京房六爻、梅花易数、周易古筮三派理法隔离，起卦即刻生成不可变原盘编号并落盘保存
@@ -202,8 +216,8 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
         <Badge tone="accent">本地确定性天文排盘引擎</Badge>
       </header>
 
-      {/* 1. 三派流派选择 */}
-      <section aria-label="选择易学流派" className="grid gap-3 md:grid-cols-3">
+      {/* 1. 三派流派选择：手机端三列紧凑选项，md+ 保留完整描述与典籍徽章 */}
+      <section aria-label="选择易学流派" data-testid="school-selector" className="grid grid-cols-3 gap-2 md:gap-3">
         {META.modes.map((modeMeta) => {
           const active = school === modeMeta.id;
           return (
@@ -213,20 +227,26 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
               data-school-option={modeMeta.id}
               aria-pressed={active}
               onClick={() => handleSchoolChange(modeMeta.id)}
-              className={`flex flex-col gap-1.5 rounded-[var(--radius-panel)] border p-4 text-left transition-colors cursor-pointer ${
+              className={`flex w-full min-w-0 flex-col gap-1 rounded-[var(--radius-panel)] border p-2.5 text-left transition-colors cursor-pointer md:gap-1.5 md:p-4 ${
                 active
                   ? 'border-accent-primary-border bg-accent-primary-soft shadow-subtle'
                   : 'border-border-subtle bg-surface-panel hover:border-border-strong hover:bg-surface-elevated'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-serif text-sm font-bold text-ink-primary">
+              <div className="flex min-w-0 items-center justify-between gap-1 md:gap-2">
+                <span className="min-w-0 font-serif text-xs font-bold leading-snug text-ink-primary md:text-sm">
                   {SCHOOL_LABELS[modeMeta.id]}
                 </span>
-                {active && <Badge tone="accent">当前流派</Badge>}
+                {active && (
+                  <Badge tone="accent" className="hidden shrink-0 md:inline-flex">
+                    当前流派
+                  </Badge>
+                )}
               </div>
-              <p className="text-xs leading-relaxed text-ink-secondary">{modeMeta.description}</p>
-              <div className="mt-auto flex flex-wrap gap-1 pt-1">
+              <p className="hidden text-xs leading-relaxed text-ink-secondary md:block">
+                {modeMeta.description}
+              </p>
+              <div className="mt-auto hidden flex-wrap gap-1 pt-1 md:flex">
                 {modeMeta.classics.slice(0, 3).map((book) => (
                   <Badge key={book} tone="neutral">
                     {book}
@@ -297,10 +317,10 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
             <div
               role="status"
               data-testid="clarity-hint"
-              className="flex items-start gap-2 rounded-[var(--radius-control)] border border-accent-ochre-border bg-accent-ochre-soft px-3 py-2 text-xs text-accent-ochre"
+              className="flex min-w-0 items-start gap-2 rounded-[var(--radius-control)] border border-accent-ochre-border bg-accent-ochre-soft px-3 py-2 text-xs text-accent-ochre"
             >
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-              <div className="flex flex-col gap-1">
+              <div className="flex min-w-0 flex-1 flex-col gap-1 break-words">
                 {clarity.reasons.map((reason, idx) => (
                   <span key={idx}>{reason}</span>
                 ))}
@@ -308,8 +328,34 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
             </div>
           )}
 
-          <div className="grid gap-3 md:grid-cols-3">
-            <div className="flex flex-col gap-1.5">
+          <button
+            type="button"
+            data-testid="cast-advanced-toggle"
+            aria-expanded={advancedOpen}
+            aria-controls="cast-advanced-settings"
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary md:hidden cursor-pointer"
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+              <span>高级设置 · 分类与历法</span>
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-ink-muted">
+              <span>{advancedOpen ? '收起' : '展开'}</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
+              />
+            </span>
+          </button>
+
+          <div
+            id="cast-advanced-settings"
+            data-testid="cast-advanced-settings"
+            data-state={advancedOpen ? 'open' : 'closed'}
+            className={`${advancedOpen ? 'flex' : 'hidden'} min-w-0 flex-col gap-4 md:flex`}
+          >
+          <div className="grid min-w-0 gap-3 md:grid-cols-3">
+            <div className="flex min-w-0 flex-col gap-1.5">
               <label htmlFor="cast-category" className="text-xs font-medium text-ink-secondary">
                 占问门类（18 类）
               </label>
@@ -317,7 +363,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                 value={categoryOverride}
                 onValueChange={(v) => setCategoryOverride(v as CategoryId | 'auto')}
               >
-                <SelectTrigger id="cast-category" aria-label="占问门类（18 类）" className="h-9 text-xs">
+                <SelectTrigger id="cast-category" aria-label="占问门类（18 类）" className="h-9 w-full min-w-0 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -333,7 +379,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
             </div>
 
             {school === 'liuyao' && (
-              <div className="flex flex-col gap-1.5">
+              <div className="flex min-w-0 flex-col gap-1.5">
                 <label htmlFor="cast-subject-role" className="text-xs font-medium text-ink-secondary">
                   自占 / 代占主体
                 </label>
@@ -341,7 +387,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                   value={subjectRole}
                   onValueChange={(v) => setSubjectRole(v as SubjectRole)}
                 >
-                  <SelectTrigger id="cast-subject-role" aria-label="自占 / 代占主体" className="h-9 text-xs">
+                  <SelectTrigger id="cast-subject-role" aria-label="自占 / 代占主体" className="h-9 w-full min-w-0 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -356,7 +402,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
             )}
 
             {school === 'liuyao' && effectiveCategoryId === 'health' && (
-              <div className="flex flex-col gap-1.5">
+              <div className="flex min-w-0 flex-col gap-1.5">
                 <label htmlFor="cast-illness-duration" className="text-xs font-medium text-ink-secondary">
                   近病 / 久病辨析
                 </label>
@@ -364,7 +410,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                   value={illnessDuration}
                   onValueChange={(v) => setIllnessDuration(v as IllnessDuration)}
                 >
-                  <SelectTrigger id="cast-illness-duration" aria-label="近病 / 久病辨析" className="h-9 text-xs">
+                  <SelectTrigger id="cast-illness-duration" aria-label="近病 / 久病辨析" className="h-9 w-full min-w-0 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -380,8 +426,8 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
           </div>
 
           {effectiveCategoryId === 'custom' && (
-            <div className="grid gap-3 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3 md:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
+            <div className="grid min-w-0 gap-3 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3 md:grid-cols-2">
+              <div className="flex min-w-0 flex-col gap-1.5">
                 <label htmlFor="cast-custom-cat-name" className="text-xs font-medium text-ink-secondary">
                   自定义事项名称
                 </label>
@@ -401,7 +447,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                     value={customPrimaryYongshen}
                     onValueChange={(v) => setCustomPrimaryYongshen(v as CustomYongshen)}
                   >
-                    <SelectTrigger id="cast-custom-yongshen" aria-label="指定主用神" className="h-9 text-xs">
+                    <SelectTrigger id="cast-custom-yongshen" aria-label="指定主用神" className="h-9 w-full min-w-0 text-xs">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -418,9 +464,9 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
           )}
 
           {/* 历法、真太阳时与子时换日口径 */}
-          <div className="grid gap-3 rounded-[var(--radius-control)] border border-border-subtle bg-surface-canvas p-3 md:grid-cols-3">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
+          <div className="grid min-w-0 gap-3 rounded-[var(--radius-control)] border border-border-subtle bg-surface-canvas p-3 md:grid-cols-3">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="cast-datetime" className="text-xs font-medium text-ink-secondary">
                   起卦时刻（公历）
                 </label>
@@ -462,18 +508,19 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                   type="datetime-local"
                   value={datetimeLocal}
                   onChange={(e) => setDatetimeLocal(e.target.value)}
+                  className="min-w-0"
                 />
               )}
             </div>
 
-            <div className="flex flex-col gap-1">
+            <div className="flex min-w-0 flex-col gap-1">
               <span className="text-xs font-medium text-ink-secondary">子时换日口径</span>
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 <Button
                   size="sm"
                   variant={dayBoundary === 'zi_23' ? 'primary' : 'outline'}
                   onClick={() => setDayBoundary('zi_23')}
-                  className="flex-1"
+                  className="min-w-0 flex-1"
                 >
                   23:00 换日
                 </Button>
@@ -481,15 +528,15 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                   size="sm"
                   variant={dayBoundary === 'midnight_00' ? 'primary' : 'outline'}
                   onClick={() => setDayBoundary('midnight_00')}
-                  className="flex-1"
+                  className="min-w-0 flex-1"
                 >
                   00:00 换日
                 </Button>
               </div>
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-ink-secondary">真太阳时经度修正</span>
                 <Switch
                   checked={useTrueSolarTime}
@@ -507,6 +554,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                 value={longitude}
                 onChange={(e) => setLongitude(e.target.value)}
                 placeholder="东经如 116.40"
+                className="min-w-0"
               />
               {useTrueSolarTime && (
                 <div className="flex flex-wrap gap-1 pt-0.5">
@@ -537,6 +585,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
               )}
             </div>
           </div>
+          </div>
         </CardContent>
       </Card>
 
@@ -554,20 +603,20 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
               value={meihuaMethod}
               onValueChange={(v) => setMeihuaMethod(v as 'time' | 'numbers' | 'text' | 'manual')}
             >
-              <TabsList className="w-full justify-start">
-                <TabsTrigger value="time">
+              <TabsList className="w-full justify-start overflow-x-auto">
+                <TabsTrigger value="time" className="shrink-0 whitespace-nowrap">
                   <Clock className="h-3.5 w-3.5" />
                   <span>时间起卦</span>
                 </TabsTrigger>
-                <TabsTrigger value="numbers">
+                <TabsTrigger value="numbers" className="shrink-0 whitespace-nowrap">
                   <Hash className="h-3.5 w-3.5" />
                   <span>报数起卦</span>
                 </TabsTrigger>
-                <TabsTrigger value="text">
+                <TabsTrigger value="text" className="shrink-0 whitespace-nowrap">
                   <Type className="h-3.5 w-3.5" />
                   <span>字占起卦</span>
                 </TabsTrigger>
-                <TabsTrigger value="manual">
+                <TabsTrigger value="manual" className="shrink-0 whitespace-nowrap">
                   <Compass className="h-3.5 w-3.5" />
                   <span>手动选爻</span>
                 </TabsTrigger>
@@ -590,6 +639,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                   </label>
                   <Input
                     id="meihua-numbers"
+                    className="min-w-0"
                     value={meihuaNumbersText}
                     onChange={(e) => setMeihuaNumbersText(e.target.value)}
                     placeholder="如：3, 8 或 12, 24, 5"
@@ -608,6 +658,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                   </label>
                   <Input
                     id="meihua-text"
+                    className="min-w-0"
                     value={meihuaTextInput}
                     onChange={(e) => setMeihuaTextInput(e.target.value)}
                     placeholder="例：明月 / 顺遂 / 春风得意"
@@ -622,6 +673,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
               <TabsContent value="manual">
                 <CastingRitual
                   mode="manual"
+                  className="min-w-0 [&_[role=tablist]]:flex-nowrap [&_[role=tablist]]:overflow-x-auto [&_[role=tab]]:shrink-0 [&_[data-manual-line]]:min-w-0 [&_[data-manual-line]_button]:min-h-9"
                   value={manualLines}
                   onChange={setManualLines}
                   onComplete={(lines) => void executeDivineAndSave({ lines: [...lines] }, 'manual')}
@@ -635,6 +687,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
               </label>
               <Input
                 id="meihua-omen"
+                className="min-w-0"
                 value={externalOmen}
                 onChange={(e) => setExternalOmen(e.target.value)}
                 placeholder="例：窗外忽起清风，或桌旁茶杯微鸣"
@@ -645,6 +698,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
       ) : (
         <CastingRitual
           mode={ritualMode}
+          className="min-w-0 [&_[role=tablist]]:flex-nowrap [&_[role=tablist]]:overflow-x-auto [&_[role=tab]]:shrink-0 [&_[data-manual-line]]:min-w-0 [&_[data-manual-line]_button]:min-h-9"
           onModeChange={setRitualMode}
           value={manualLines}
           onChange={setManualLines}

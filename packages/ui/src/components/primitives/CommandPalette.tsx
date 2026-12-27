@@ -145,7 +145,9 @@ export function CommandPalette({
         <DialogPrimitive.Content
           aria-label="快捷命令面板"
           className={cn(
-            'fixed left-1/2 top-[18%] z-50 w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 overflow-hidden',
+            'fixed left-1/2 top-[max(0.75rem,env(safe-area-inset-top,0px))] z-50 flex max-h-[calc(100vh-3rem)] w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 flex-col overflow-hidden',
+            'supports-[height:100dvh]:max-h-[calc(100dvh-3rem)] md:top-[18%] md:max-h-[calc(82vh-2rem)]',
+            'md:supports-[height:100dvh]:max-h-[calc(82dvh-2rem)] md:w-[calc(100%-2rem)]',
             'rounded-[var(--radius-panel)] border border-border-strong bg-surface-panel text-ink-primary shadow-popover focus-visible:outline-none',
             className
           )}
@@ -155,7 +157,7 @@ export function CommandPalette({
             输入关键词筛选命令并按回车执行
           </DialogPrimitive.Description>
 
-          <div className="flex items-center gap-2.5 border-b border-border-subtle px-4 py-3">
+          <div className="flex shrink-0 items-center gap-2.5 border-b border-border-subtle px-4 py-3 pointer-coarse:py-3.5">
             <Search className="h-4 w-4 shrink-0 text-ink-muted" />
             <input
               type="text"
@@ -168,7 +170,7 @@ export function CommandPalette({
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={handleInputKeyDown}
               placeholder={placeholder}
-              className="w-full bg-transparent text-sm text-ink-primary placeholder:text-ink-muted focus:outline-none"
+              className="w-full bg-transparent text-sm text-ink-primary placeholder:text-ink-muted focus:outline-none pointer-coarse:text-base"
             />
             <kbd className="rounded border border-border-subtle bg-surface-elevated px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
               ESC
@@ -178,7 +180,7 @@ export function CommandPalette({
           <div
             id="yijing-command-list"
             role="listbox"
-            className="max-h-80 overflow-y-auto p-2"
+            className="max-h-[min(20rem,55vh)] shrink-0 overflow-y-auto overscroll-contain p-2 supports-[height:100dvh]:max-h-[min(20rem,55dvh)]"
           >
             {filtered.length === 0 ? (
               <div className="py-10 text-center text-sm text-ink-muted">{emptyText}</div>
@@ -202,10 +204,10 @@ export function CommandPalette({
                         onMouseEnter={() => setActiveIndex(itemIndex)}
                         onClick={() => executeItem(item)}
                         className={cn(
-                          'flex w-full items-center justify-between gap-3 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-sm transition-colors cursor-pointer',
+                          'flex w-full touch-manipulation items-center justify-between gap-3 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-sm transition-[color,background-color,transform] duration-150 cursor-pointer active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 pointer-coarse:min-h-11 pointer-coarse:py-2.5',
                           isActive
                             ? 'bg-surface-hover text-ink-primary'
-                            : 'text-ink-secondary hover:bg-surface-elevated hover:text-ink-primary',
+                            : 'text-ink-secondary hover:bg-surface-elevated hover:text-ink-primary active:bg-surface-hover',
                           item.disabled && 'pointer-events-none opacity-45'
                         )}
                       >

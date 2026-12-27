@@ -37,7 +37,16 @@ function decodeXmlEntities(text: string): string {
 }
 
 function normalizePath(path: string): string {
-  return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const normalized = path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  for (const segment of normalized.split('/')) {
+    if (segment === '.' || segment === '..') {
+      throw new Error(`非法 WebDAV 路径（禁止相对跳转段）: ${path}`);
+    }
+    if (segment.includes('\0')) {
+      throw new Error(`非法 WebDAV 路径（禁止控制字符）: ${path}`);
+    }
+  }
+  return normalized;
 }
 
 /**

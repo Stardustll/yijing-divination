@@ -3,6 +3,7 @@
 @source "../../../packages/app-features/src";
 @source ".";
 @import "@yijing/ui/tokens.css";
+@import "@yijing/ui/base.css";
 
 @layer base {
   html,

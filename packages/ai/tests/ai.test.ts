@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { divine, DEFAULT_STRATEGY_CONFIG } from '@yijing/core';
 import { AiSseEventSchema, type VerificationAnalytics } from '@yijing/contracts';
 import {
@@ -10,6 +10,7 @@ import {
   callAiCompletion,
   computeContextBudget,
   computeStatisticalProposal,
+  createFetchTransport,
   fetchProviderModels,
   maskApiKey,
   normalizeAiRuntimeConfig,
@@ -175,6 +176,27 @@ describe('@yijing/ai presets, protocol adapters & HttpTransport', () => {
     expect(result.usage?.totalTokens).toBe(60);
   });
 
+  it('accepts mixed-case content-type headers on streaming responses', async () => {
+    const { transport, calls } = createMockTransport({
+      stream: async () => ({
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+        bodyText: JSON.stringify({
+          model: 'deepseek-v4-pro',
+          choices: [{ message: { content: '非流式回退命中' } }],
+          usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 }
+        })
+      })
+    });
+    const res = await streamAiCompletion(
+      { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-test1234567890' },
+      { messages: [{ role: 'user', content: 'hi' }], transport }
+    );
+    expect(calls).toHaveLength(1);
+    expect(res.text).toBe('非流式回退命中');
+    expect(res.usage?.totalTokens).toBe(7);
+  });
+
   it('rejects upstream SSE error frames and sanitizes leaked secrets', async () => {
     async function* errorStream() {
       yield 'data: {"error":{"message":"invalid Bearer secretToken12345678 sk-secret99999999"}}\n\n';
@@ -183,6 +205,104 @@ describe('@yijing/ai presets, protocol adapters & HttpTransport', () => {
     await expect(gen.next()).rejects.toThrow(/Bearer \*\*\*.*sk-\*\*\*/);
     expect(maskApiKey('sk-1234567890abcd')).toBe('sk-****abcd');
     expect(sanitizeSecretText('https://x.test?key=AIzaSecretValue12345678')).not.toContain('AIzaSecretValue');
+  });
+
+  it('falls back when AbortSignal.timeout/any are missing and cleans up transport signals', async () => {
+    const originalTimeout = Object.getOwnPropertyDescriptor(AbortSignal, 'timeout');
+    const originalAny = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    Object.defineProperty(AbortSignal, 'timeout', {
+      value: undefined,
+      configurable: true,
+      writable: true
+    });
+    Object.defineProperty(AbortSignal, 'any', {
+      value: undefined,
+      configurable: true,
+      writable: true
+    });
+    vi.useFakeTimers();
+    try {
+      const okTransport = createFetchTransport(
+        async () => new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
+      );
+      const controller = new AbortController();
+      const res = await okTransport.request({
+        url: 'https://api.example.com/v1/models',
+        method: 'GET',
+        signal: controller.signal,
+        timeoutMs: 1000
+      });
+      expect(await res.json()).toEqual({ ok: true });
+      expect(vi.getTimerCount()).toBe(0);
+
+      const encoder = new TextEncoder();
+      const streamTransport = createFetchTransport(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(c) {
+                c.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'));
+                c.close();
+              }
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } }
+          )
+      );
+      const streamController = new AbortController();
+      const streamRes = await streamTransport.stream({
+        url: 'https://api.example.com/v1/chat/completions',
+        method: 'POST',
+        body: '{}',
+        signal: streamController.signal,
+        timeoutMs: 1000
+      });
+      const chunks: string[] = [];
+      for await (const chunk of streamRes.stream()) chunks.push(chunk);
+      expect(chunks.join('')).toContain('"content":"hi"');
+      expect(vi.getTimerCount()).toBe(0);
+
+      const failingTransport = createFetchTransport(async () => {
+        throw new Error('network down');
+      });
+      await expect(
+        failingTransport.request({ url: 'https://api.example.com/fail', timeoutMs: 1000 })
+      ).rejects.toThrow('network down');
+      expect(vi.getTimerCount()).toBe(0);
+
+      const pendingFetch = ((
+        _input: RequestInfo | URL,
+        init?: RequestInit
+      ) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        })) as unknown as typeof globalThis.fetch;
+      const timeoutTransport = createFetchTransport(pendingFetch);
+      const timeoutPromise = timeoutTransport.request({
+        url: 'https://api.example.com/slow',
+        timeoutMs: 50
+      });
+      const timeoutAssertion = expect(timeoutPromise).rejects.toMatchObject({ name: 'TimeoutError' });
+      await vi.advanceTimersByTimeAsync(50);
+      await timeoutAssertion;
+      expect(vi.getTimerCount()).toBe(0);
+
+      const abortController = new AbortController();
+      const abortPromise = timeoutTransport.request({
+        url: 'https://api.example.com/slow',
+        signal: abortController.signal,
+        timeoutMs: 5000
+      });
+      const abortAssertion = expect(abortPromise).rejects.toMatchObject({ name: 'AbortError' });
+      abortController.abort();
+      await abortAssertion;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      if (originalTimeout) Object.defineProperty(AbortSignal, 'timeout', originalTimeout);
+      else delete (AbortSignal as unknown as Record<string, unknown>).timeout;
+      if (originalAny) Object.defineProperty(AbortSignal, 'any', originalAny);
+      else delete (AbortSignal as unknown as Record<string, unknown>).any;
+      vi.useRealTimers();
+    }
   });
 
   it('supports model discovery and connection probing via injected transport', async () => {

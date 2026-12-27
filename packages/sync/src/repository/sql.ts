@@ -506,6 +506,11 @@ export class SqlLocalRepository implements LocalRepository {
         },
         { markDirty: false }
       );
+    } else {
+      await this.executor.execute(
+        'DELETE FROM sync_tombstones WHERE owner_id = ? AND entity = ? AND entity_key = ?',
+        [this.ownerId, 'readings', reading.chartId]
+      );
     }
     if (options.markDirty !== false) {
       await this.markDirty({
@@ -528,6 +533,14 @@ export class SqlLocalRepository implements LocalRepository {
 
     if (options.cleared) {
       await this.transaction(async () => {
+        await this.executor.execute(
+          "DELETE FROM sync_dirty_changes WHERE owner_id = ? AND entity = 'interpretations' AND entity_key IN (SELECT client_uid FROM sync_interpretations WHERE owner_id = ? AND chart_id = ?)",
+          [this.ownerId, this.ownerId, chartId]
+        );
+        await this.executor.execute(
+          "DELETE FROM sync_dirty_changes WHERE owner_id = ? AND ((entity = 'readings' AND entity_key = ?) OR (entity = 'verifications' AND entity_key = ?))",
+          [this.ownerId, chartId, chartId]
+        );
         await this.executor.execute('DELETE FROM sync_readings WHERE owner_id = ? AND chart_id = ?', [this.ownerId, chartId]);
         await this.executor.execute('DELETE FROM sync_verifications WHERE owner_id = ? AND chart_id = ?', [this.ownerId, chartId]);
         await this.executor.execute('DELETE FROM sync_interpretations WHERE owner_id = ? AND chart_id = ?', [this.ownerId, chartId]);
@@ -615,6 +628,11 @@ export class SqlLocalRepository implements LocalRepository {
           ...(verification.syncSeq !== undefined ? { syncSeq: verification.syncSeq } : {})
         },
         { markDirty: false }
+      );
+    } else {
+      await this.executor.execute(
+        'DELETE FROM sync_tombstones WHERE owner_id = ? AND entity = ? AND entity_key = ?',
+        [this.ownerId, 'verifications', verification.chartId]
       );
     }
     if (options.markDirty !== false) {
@@ -711,6 +729,10 @@ export class SqlLocalRepository implements LocalRepository {
   }
 
   async deleteInterpretationsByChart(chartId: string): Promise<number> {
+    await this.executor.execute(
+      "DELETE FROM sync_dirty_changes WHERE owner_id = ? AND entity = 'interpretations' AND entity_key IN (SELECT client_uid FROM sync_interpretations WHERE owner_id = ? AND chart_id = ?)",
+      [this.ownerId, this.ownerId, chartId]
+    );
     const res = await this.executor.execute(
       'DELETE FROM sync_interpretations WHERE owner_id = ? AND chart_id = ?',
       [this.ownerId, chartId]
@@ -838,6 +860,11 @@ export class SqlLocalRepository implements LocalRepository {
           ...(config.syncSeq !== undefined ? { syncSeq: config.syncSeq } : {})
         },
         { markDirty: false }
+      );
+    } else {
+      await this.executor.execute(
+        'DELETE FROM sync_tombstones WHERE owner_id = ? AND entity = ? AND entity_key = ?',
+        [this.ownerId, 'aiConfigs', config.name]
       );
     }
     if (options.markDirty !== false) {

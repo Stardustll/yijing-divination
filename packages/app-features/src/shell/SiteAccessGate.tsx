@@ -16,7 +16,7 @@ import {
   useToast
 } from '@yijing/ui';
 import { CheckCircle2, KeyRound, Lock, LogIn, UserPlus, WifiOff } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AppHostAdapter, HostAuthState } from '../host/types';
 import { REGISTRATION_MODE_META } from '../lib/labels';
 
@@ -49,6 +49,22 @@ export function SiteAccessGate({
 }: SiteAccessGateProps) {
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<'login' | 'register' | 'access_code'>('login');
+
+  // 主动登录弹窗支持 Esc 关闭；已打开的下拉列表/菜单或已被消费的事件不得关闭整个门禁
+  useEffect(() => {
+    if (!onDismiss) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const openPopup = document.querySelector(
+        '[role="listbox"][data-state="open"], [role="menu"][data-state="open"], [role="combobox"][aria-expanded="true"], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'
+      );
+      if (openPopup) return;
+      event.preventDefault();
+      onDismiss();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [onDismiss]);
 
   // 登录表单
   const [account, setAccount] = useState('');
@@ -154,11 +170,17 @@ export function SiteAccessGate({
       data-testid="site-access-gate"
       className={
         onDismiss
-          ? 'fixed inset-0 z-50 flex items-center justify-center bg-surface-canvas/90 p-4 text-ink-primary backdrop-blur-sm'
-          : 'flex min-h-screen w-full items-center justify-center bg-surface-canvas p-4 text-ink-primary'
+          ? 'fixed inset-0 z-50 flex overflow-y-auto overscroll-contain bg-surface-canvas/90 p-4 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] text-ink-primary backdrop-blur-sm'
+          : 'flex h-full min-h-0 w-full overflow-y-auto overscroll-contain bg-surface-canvas p-4 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] text-ink-primary'
       }
     >
-      <Card className="w-full max-w-md shadow-popover">
+      <Card
+        data-testid="site-access-card"
+        role={onDismiss ? 'dialog' : undefined}
+        aria-modal={onDismiss ? true : undefined}
+        aria-label={onDismiss ? '登录或注册账号' : undefined}
+        className="mx-auto my-auto max-h-[calc(100dvh-4rem)] w-full max-w-md shrink-0 overflow-y-auto overscroll-contain shadow-popover"
+      >
         <CardHeader className="items-center text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-[var(--radius-control)] bg-accent-primary-solid font-serif text-2xl font-bold text-accent-primary-fg shadow-subtle">
             易
@@ -263,6 +285,7 @@ export function SiteAccessGate({
                       <div className="flex gap-1.5">
                         <Input
                           id="gate-invite"
+                          className="min-w-0 flex-1"
                           value={inviteCode}
                           onChange={(e) => {
                             setInviteCode(e.target.value);

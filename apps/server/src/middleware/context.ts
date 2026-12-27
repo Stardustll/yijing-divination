@@ -50,6 +50,51 @@ const BUILTIN_TRUSTED_ORIGINS = new Set([
   'capacitor://localhost'
 ]);
 
+/**
+ * Normalize a client IP extracted from proxy headers: strip brackets, ports, zone ids,
+ * IPv4-mapped prefixes, and bound the length used in rate-limit / lockout keys.
+ */
+function normalizeClientIp(raw: string): string {
+  let ip = String(raw || '').trim();
+  const bracketed = ip.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketed) ip = bracketed[1]!;
+  if (ip.startsWith('"') && ip.endsWith('"')) ip = ip.slice(1, -1).trim();
+  ip = ip.replace(/^::ffff:/i, '').split('%')[0]!;
+  const v4WithPort = ip.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+  if (v4WithPort) ip = v4WithPort[1]!;
+  ip = ip.slice(0, 64);
+  return ip || '127.0.0.1';
+}
+
+/**
+ * Determine whether an Origin header is the same host as the request `Host` header,
+ * tolerating case differences and default-port omission while preserving
+ * `https://localhost` + `Host: localhost` mobile/desktop same-origin behavior.
+ */
+function isSameHostOrigin(origin: string, reqHost: string): boolean {
+  const trimmedOrigin = origin.trim();
+  const trimmedHost = reqHost.trim().toLowerCase();
+  if (!trimmedOrigin || !trimmedHost) return false;
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(trimmedOrigin);
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return false;
+  if (parsedOrigin.username || parsedOrigin.password) return false;
+  const defaultPort = parsedOrigin.protocol === 'https:' ? ':443' : ':80';
+  const canonicalOrigin = parsedOrigin.origin.toLowerCase();
+  const lowerOrigin = trimmedOrigin.toLowerCase();
+  if (lowerOrigin !== canonicalOrigin && lowerOrigin !== `${canonicalOrigin}${defaultPort}`) return false;
+  const originHost = parsedOrigin.host.toLowerCase();
+  if (originHost === trimmedHost) return true;
+  const strippedHost = trimmedHost.endsWith(defaultPort)
+    ? trimmedHost.slice(0, -defaultPort.length)
+    : trimmedHost;
+  return strippedHost === originHost;
+}
+
 const GATE_EXEMPT_PREFIXES = [
   '/openapi.json',
   '/api/v1/system/health',
@@ -122,6 +167,23 @@ export async function assertAllowedAiUpstreamUrl(
 }
 
 /**
+ * Validate a managed AI upstream URL configured by an administrator.
+ * Managed channels are trusted for intranet/loopback gateways (e.g. internal Ollama/LLM proxy)
+ * even when triggered by normal users in `cloud-server` mode, but cloud metadata addresses are
+ * always rejected.
+ *
+ * @param rawUrl Candidate managed upstream URL.
+ * @param requireDnsResolution Whether DNS resolution must succeed.
+ */
+export async function assertAllowedManagedAiUpstreamUrl(
+  rawUrl: string,
+  requireDnsResolution = true
+): Promise<void> {
+  if (!String(rawUrl || '').trim()) return;
+  await validateAiUpstreamUrl(rawUrl, { allowPrivate: true, requireDnsResolution });
+}
+
+/**
  * Create request-ID, security headers, CORS, and sliding-window rate-limit middleware.
  *
  * @param deps Shared server runtime dependencies.
@@ -131,10 +193,12 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
   return async (c, next) => {
     const incomingId = String(c.req.header('x-request-id') || '').trim();
     const requestId = /^[a-zA-Z0-9._-]{4,64}$/.test(incomingId) ? incomingId : randomUUID();
+    // Only trust forwarding headers when explicitly behind a trusted reverse proxy.
     const forwardedIp = deps.trustProxy
       ? String(c.req.header('x-forwarded-for') || '').split(',')[0]?.trim()
       : '';
-    const clientIp = (forwardedIp || String(c.req.header('x-real-ip') || '127.0.0.1')).replace(/^::ffff:/, '');
+    const realIp = deps.trustProxy ? String(c.req.header('x-real-ip') || '').trim() : '';
+    const clientIp = normalizeClientIp(forwardedIp || realIp || '127.0.0.1');
     const userAgent = String(c.req.header('user-agent') || '').slice(0, 240);
     const forwardedProto = deps.trustProxy
       ? String(c.req.header('x-forwarded-proto') || '').split(',')[0]?.trim().toLowerCase()
@@ -146,20 +210,24 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
     c.set('userAgent', userAgent);
     c.set('isSecure', isSecure);
 
-    // CORS evaluation
+    // CORS evaluation: responses always vary on Origin so shared caches never mix CORS modes.
+    c.header('Vary', 'Origin');
     const origin = String(c.req.header('origin') || '').trim();
     const reqHost = String(c.req.header('host') || '').trim();
     if (origin) {
-      const isSameHost = Boolean(reqHost) && (origin === `http://${reqHost}` || origin === `https://${reqHost}`);
-      const allowed = LOOPBACK_ORIGIN_RE.test(origin)
-        || BUILTIN_TRUSTED_ORIGINS.has(origin)
+      const isLoopbackOrigin = LOOPBACK_ORIGIN_RE.test(origin);
+      const isBuiltinTrusted = BUILTIN_TRUSTED_ORIGINS.has(origin);
+      const isSameHost = isSameHostOrigin(origin, reqHost);
+      const isExplicitlyAllowed = deps.corsOrigins.includes(origin);
+      const allowed = isLoopbackOrigin
+        || isBuiltinTrusted
         || isSameHost
         || deps.corsOrigins.includes('*')
-        || deps.corsOrigins.includes(origin);
-      c.header('Vary', 'Origin');
+        || isExplicitlyAllowed;
       if (allowed) {
         c.header('Access-Control-Allow-Origin', origin);
-        if (isSameHost || BUILTIN_TRUSTED_ORIGINS.has(origin) || deps.corsOrigins.includes(origin)) {
+        // Never attach credentials for broad wildcard allowlists or generic loopback dev origins.
+        if (isSameHost || isBuiltinTrusted || isExplicitlyAllowed) {
           c.header('Access-Control-Allow-Credentials', 'true');
         }
         c.header('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Request-Id, X-Access-Pass');

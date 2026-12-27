@@ -29,6 +29,7 @@ import {
 import { HttpStatusError } from '../security/ssrf.js';
 import {
   assertAllowedAiUpstreamUrl,
+  assertAllowedManagedAiUpstreamUrl,
   type AppEnv,
   type AppRuntimeDeps
 } from '../middleware/context.js';
@@ -193,8 +194,12 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         target = deps.db.ai.resolveActiveRuntimeConfig(ownerId, role);
       }
 
-      if (target && !target.isManaged && target.provider !== 'local-rule' && target.baseUrl) {
-        await assertAllowedAiUpstreamUrl(c, deps, target.baseUrl, true);
+      if (target && target.provider !== 'local-rule' && target.baseUrl) {
+        if (target.isManaged) {
+          await assertAllowedManagedAiUpstreamUrl(target.baseUrl, true);
+        } else {
+          await assertAllowedAiUpstreamUrl(c, deps, target.baseUrl, true);
+        }
       }
       const result = await testAiConnection(target, { transport: deps.aiTransport });
       return c.json(result);
@@ -291,8 +296,12 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
     }
 
     const isManagedCall = Boolean(!useLocal && resolvedTarget?.isManaged);
-    if (!useLocal && !isManagedCall && resolvedTarget?.baseUrl) {
-      await assertAllowedAiUpstreamUrl(c, deps, resolvedTarget.baseUrl, true);
+    if (!useLocal && resolvedTarget?.baseUrl) {
+      if (isManagedCall) {
+        await assertAllowedManagedAiUpstreamUrl(resolvedTarget.baseUrl, true);
+      } else {
+        await assertAllowedAiUpstreamUrl(c, deps, resolvedTarget.baseUrl, true);
+      }
     }
 
     // Reserve daily quota + in-flight concurrency slot for managed calls (admins exempt)

@@ -146,7 +146,7 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
               value={targetScope}
               onValueChange={(v) => setTargetScope(v as OptimizationTargetScope)}
             >
-              <SelectTrigger aria-label="目标下发范围" className="h-9 w-auto min-w-[240px] text-xs">
+              <SelectTrigger aria-label="目标下发范围" className="h-9 w-full min-w-0 text-xs sm:w-auto sm:min-w-[240px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -160,7 +160,7 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
               value={focusNote}
               onChange={(e) => setFocusNote(e.target.value)}
               placeholder="例：重点修正近期六爻旬空偏乐观问题"
-              className="max-w-sm"
+              className="w-full min-w-0 max-w-full sm:max-w-sm"
             />
             <Button size="sm" onClick={() => void handleRunCohortOpt(false)}>
               <Sparkles className="h-3.5 w-3.5" />
@@ -183,7 +183,7 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
                   placeholder="搜索用户名或昵称"
-                  className="h-8 max-w-xs"
+                  className="h-8 w-full min-w-0 max-w-full sm:max-w-xs"
                 />
               </div>
               <div className="grid max-h-40 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
@@ -202,10 +202,10 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
                         checked={selectedUserIds.includes(u.id)}
                         onChange={() => toggleTargetUser(u.id)}
                       />
-                      <span className="truncate text-ink-primary">
+                      <span className="min-w-0 truncate text-ink-primary">
                         {u.displayName || u.username}
                       </span>
-                      <span className="ml-auto font-mono text-[10px] text-ink-muted">
+                      <span className="ml-auto max-w-[45%] shrink-0 truncate font-mono text-[10px] text-ink-muted">
                         {u.username}
                       </span>
                     </label>
@@ -240,7 +240,7 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
                     <MarkdownProse content={run.diagnosisMarkdown || run.rationale} />
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                   {run.status === 'proposed' && (
                     <Button
                       size="sm"
@@ -286,10 +286,14 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
                     <div className="mt-2 flex flex-col gap-1 font-mono">
                       {run.diff.map((d) => (
                         <div key={d.path} className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-ink-secondary">{d.path}:</span>
-                          <span className="text-ink-muted line-through">{JSON.stringify(d.before)}</span>
+                          <span className="break-all text-ink-secondary">{d.path}:</span>
+                          <span className="break-all text-ink-muted line-through">
+                            {JSON.stringify(d.before)}
+                          </span>
                           <span>→</span>
-                          <span className="font-semibold text-accent-jade">{JSON.stringify(d.after)}</span>
+                          <span className="break-all font-semibold text-accent-jade">
+                            {JSON.stringify(d.after)}
+                          </span>
                         </div>
                       ))}
                     </div>
@@ -298,7 +302,7 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <span className="text-ink-muted">证据：</span>
                       {run.evidenceChartIds.map((cid) => (
-                        <Badge key={cid} tone="outline">
+                        <Badge key={cid} tone="outline" className="max-w-full break-all">
                           {cid}
                         </Badge>
                       ))}

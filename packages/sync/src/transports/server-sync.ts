@@ -75,69 +75,125 @@ export function encodeSyncPushPullBatches(
   request: SyncPushPullRequest,
   maxBatchBytes = DEFAULT_MAX_BATCH_BYTES
 ): SyncPushPullRequest[] {
+  if (!Number.isFinite(maxBatchBytes) || maxBatchBytes <= 0) {
+    throw new Error(`单批字节上限必须为正数，当前收到: ${String(maxBatchBytes)}`);
+  }
   const encoder = new TextEncoder();
-  const baseShell: SyncPushPullRequest = {
+  const byteLength = (value: unknown): number => encoder.encode(JSON.stringify(value)).length;
+  const decisionId = (decision: SyncConflictResolutionItem): string => `${decision.entity}:${decision.key}`;
+  const itemKey = (entity: SyncEntityType, item: unknown): string | null => {
+    if (!item || typeof item !== 'object') return null;
+    const record = item as Record<string, unknown>;
+    if (entity === 'interpretations') {
+      return typeof record.clientUid === 'string' ? record.clientUid : null;
+    }
+    if (entity === 'strategies') {
+      return record.version !== undefined && record.version !== null ? String(record.version) : null;
+    }
+    if (entity === 'aiConfigs') {
+      return typeof record.name === 'string' ? record.name : null;
+    }
+    return typeof record.chartId === 'string' ? record.chartId : null;
+  };
+
+  const decisionByKey = new Map<string, SyncConflictResolutionItem>();
+  for (const decision of request.conflictDecisions) {
+    decisionByKey.set(decisionId(decision), decision);
+  }
+  const presentKeys = new Set<string>();
+  for (const entity of ENTITY_ORDER) {
+    for (const item of request.changes[entity] as unknown[]) {
+      const key = itemKey(entity, item);
+      if (key !== null) presentKeys.add(`${entity}:${key}`);
+    }
+  }
+  for (const tomb of request.tombstones) {
+    presentKeys.add(`${tomb.entity}:${tomb.key}`);
+  }
+  const unmatchedDecisions = request.conflictDecisions.filter((decision) => !presentKeys.has(decisionId(decision)));
+
+  const makeShell = (decisions: SyncConflictResolutionItem[]): SyncPushPullRequest => ({
     protocolVersion: request.protocolVersion,
     cursor: request.cursor,
     deviceId: request.deviceId,
     changes: emptyChanges(),
     tombstones: [],
-    conflictDecisions: request.conflictDecisions,
+    conflictDecisions: decisions,
     includeAiKeys: request.includeAiKeys
-  };
-
-  const makeShell = (includeDecisions: boolean): SyncPushPullRequest => ({
-    ...baseShell,
-    changes: emptyChanges(),
-    tombstones: [],
-    conflictDecisions: includeDecisions ? request.conflictDecisions : []
   });
 
   const batches: SyncPushPullRequest[] = [];
-  let current = makeShell(true);
-  let currentBytes = encoder.encode(JSON.stringify(current)).length;
+  let current = makeShell([...unmatchedDecisions]);
+  let currentBytes = byteLength(current);
+  const currentDecisionIds = new Set(current.conflictDecisions.map(decisionId));
 
   const flush = (): void => {
     batches.push(current);
-    current = makeShell(false);
-    currentBytes = encoder.encode(JSON.stringify(current)).length;
+    current = makeShell([]);
+    currentBytes = byteLength(current);
+    currentDecisionIds.clear();
   };
 
-  for (const entity of ENTITY_ORDER) {
-    const list = request.changes[entity] as unknown[];
-    for (const item of list) {
-      const itemBytes = encoder.encode(JSON.stringify(item)).length;
-      const baseOverhead = encoder.encode(JSON.stringify(makeShell(batches.length === 0))).length;
-      if (baseOverhead + itemBytes > maxBatchBytes) {
-        const err = new Error(`单条 ${entity} 同步记录超过单批字节上限 (${maxBatchBytes} bytes)`) as SyncHttpError;
+  const addItem = (
+    decisionKey: string | null,
+    item: unknown,
+    target: 'tombstones' | SyncEntityType,
+    oversizedMessage: string
+  ): void => {
+    const itemBytes = byteLength(item);
+    const decision = decisionKey !== null ? decisionByKey.get(decisionKey) : undefined;
+    const decisionBytesFor = (d: SyncConflictResolutionItem): number => (
+      byteLength(d) + (current.conflictDecisions.length > 0 ? 1 : 0)
+    );
+    const countBefore = target === 'tombstones'
+      ? current.tombstones.length
+      : (current.changes[target] as unknown[]).length;
+    let neededDecision = decision && !currentDecisionIds.has(decisionId(decision)) ? decision : null;
+    if (currentBytes + (neededDecision ? decisionBytesFor(neededDecision) : 0) + itemBytes + (countBefore > 0 ? 1 : 0) > maxBatchBytes) {
+      const freshShellBytes = byteLength(makeShell(decision ? [decision] : []));
+      if (freshShellBytes + itemBytes > maxBatchBytes) {
+        const err = new Error(oversizedMessage) as SyncHttpError;
         err.status = 413;
         throw err;
       }
-      const targetList = current.changes[entity] as unknown[];
-      const commaByte = targetList.length > 0 ? 1 : 0;
-      if (currentBytes + itemBytes + commaByte > maxBatchBytes) {
-        flush();
-      }
-      const activeList = current.changes[entity] as unknown[];
-      currentBytes += itemBytes + (activeList.length > 0 ? 1 : 0);
-      activeList.push(item);
+      flush();
+      neededDecision = decision && !currentDecisionIds.has(decisionId(decision)) ? decision : null;
+    }
+    if (neededDecision) {
+      const increment = decisionBytesFor(neededDecision);
+      current.conflictDecisions.push(neededDecision);
+      currentDecisionIds.add(decisionId(neededDecision));
+      currentBytes += increment;
+    }
+    if (target === 'tombstones') {
+      currentBytes += itemBytes + (current.tombstones.length > 0 ? 1 : 0);
+      current.tombstones.push(item as SyncPushPullRequest['tombstones'][number]);
+    } else {
+      const list = current.changes[target] as unknown[];
+      currentBytes += itemBytes + (list.length > 0 ? 1 : 0);
+      list.push(item);
+    }
+  };
+
+  for (const entity of ENTITY_ORDER) {
+    for (const item of request.changes[entity] as unknown[]) {
+      const key = itemKey(entity, item);
+      addItem(
+        key !== null ? `${entity}:${key}` : null,
+        item,
+        entity,
+        `单条 ${entity} 同步记录超过单批字节上限 (${maxBatchBytes} bytes)`
+      );
     }
   }
 
   for (const tomb of request.tombstones) {
-    const itemBytes = encoder.encode(JSON.stringify(tomb)).length;
-    const baseOverhead = encoder.encode(JSON.stringify(makeShell(batches.length === 0))).length;
-    if (baseOverhead + itemBytes > maxBatchBytes) {
-      const err = new Error(`单条同步墓碑记录超过单批字节上限 (${maxBatchBytes} bytes)`) as SyncHttpError;
-      err.status = 413;
-      throw err;
-    }
-    const commaByte = current.tombstones.length > 0 ? 1 : 0;
-    if (currentBytes + itemBytes + commaByte > maxBatchBytes) {
-      flush();
-    }
-    currentBytes += itemBytes + (current.tombstones.length > 0 ? 1 : 0);
-    current.tombstones.push(tomb);
+    addItem(
+      `${tomb.entity}:${tomb.key}`,
+      tomb,
+      'tombstones',
+      `单条同步墓碑记录超过单批字节上限 (${maxBatchBytes} bytes)`
+    );
   }
 
   batches.push(current);
@@ -339,6 +395,10 @@ export class ServerSyncEngine {
     const includeAiKeys = options.includeAiKeys ?? this.includeAiKeys;
     const decisions = [...(options.conflictDecisions ?? [])];
 
+    const dirtyBeforePush = await this.repo.listDirtyChanges();
+    const dirtyBeforeById = new Map(
+      dirtyBeforePush.map((entry) => [`${entry.entity}:${entry.key}`, entry])
+    );
     const outgoingRaw = options.fullPush || syncState.cursor === 0
       ? await this.repo.exportSnapshot({ includeDeleted: true, includeAiKeys })
       : await this.repo.exportDirtyChanges({ includeAiKeys });
@@ -458,7 +518,21 @@ export class ServerSyncEngine {
       }
     }
 
-    await this.repo.clearDirtyChanges(pushedKeys);
+    const pushedKeyIds = new Set(pushedKeys.map((item) => `${item.entity}:${item.key}`));
+    const dirtyAfterPush = await this.repo.listDirtyChanges();
+    const clearableDirty = dirtyAfterPush.filter((entry) => {
+      const id = `${entry.entity}:${entry.key}`;
+      if (!pushedKeyIds.has(id)) return false;
+      const expected = dirtyBeforeById.get(id);
+      return expected !== undefined
+        && expected.updatedAt === entry.updatedAt
+        && expected.deleted === entry.deleted;
+    });
+    if (clearableDirty.length > 0) {
+      await this.repo.clearDirtyChanges(
+        clearableDirty.map((entry) => ({ entity: entry.entity, key: entry.key }))
+      );
+    }
     const serverTime = lastResponse!.serverTime;
     await this.repo.updateSyncState({
       cursor: currentCursor,

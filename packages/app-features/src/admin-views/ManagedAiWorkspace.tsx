@@ -177,7 +177,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
                 aria-label="每人每日配额"
                 value={dailyLimitInput}
                 onChange={(e) => setDailyLimitInput(e.target.value)}
-                className="h-8"
+                className="h-8 min-w-0 flex-1"
               />
               <Button
                 size="sm"
@@ -203,19 +203,19 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
                 key={cfg.id}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3"
               >
-                <div>
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-semibold text-ink-primary">{cfg.name}</span>
+                    <span className="break-words font-semibold text-ink-primary">{cfg.name}</span>
                     <Badge tone="neutral">{cfg.provider}</Badge>
                     <Badge tone="info">{cfg.distributionScope}</Badge>
                     {cfg.lastTestOk === true && <Badge tone="good">健康</Badge>}
                     {cfg.lastTestOk === false && <Badge tone="danger">异常</Badge>}
                   </div>
-                  <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
+                  <div className="mt-0.5 break-words font-mono text-[11px] text-ink-muted">
                     {cfg.model} · 今日 {cfg.usageToday} 次 · 7日 {cfg.usage7d} 次
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1">
                   <Button size="sm" variant="outline" onClick={() => void handleProbe(cfg)}>
                     <Activity className="h-3.5 w-3.5" />
                     <span>探测</span>
@@ -312,7 +312,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
           <CardTitle className="text-sm">近期 AI 调用记录（{usage.length}）</CardTitle>
         </CardHeader>
         <CardContent className="overflow-x-auto p-0">
-          <table className="w-full text-left text-xs">
+          <table className="w-full min-w-[560px] text-left text-xs">
             <thead className="border-y border-border-subtle bg-surface-elevated text-ink-secondary">
               <tr>
                 <th className="p-2.5">时间</th>

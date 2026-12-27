@@ -1,7 +1,7 @@
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
-import { YijingApp, type AppHostAdapter } from '@yijing/app-features';
+import { YijingApp, isYijingAppHistoryAvailable, type AppHostAdapter } from '@yijing/app-features';
 import type { ThemeId } from '@yijing/ui';
 import { useEffect, useMemo } from 'react';
 import { createMobileHost } from './host/mobileHost';
@@ -84,6 +84,33 @@ export async function syncStatusBarTheme(
   }
 }
 
+const OPEN_POPUP_SELECTOR =
+  '[role="listbox"][data-state="open"], [role="menu"][data-state="open"]';
+const OPEN_DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
+
+/**
+ * 向当前最上层打开中的浮层派发 Escape 键盘事件：
+ * 优先关闭 Select/下拉列表（role=listbox/menu data-state=open），再回退到 Dialog / Sheet。
+ * 多个同类浮层时取文档顺序最后一个，返回是否找到了打开中的浮层。
+ */
+function dismissTopOpenOverlay(): boolean {
+  if (typeof document === 'undefined') return false;
+  const popups = document.querySelectorAll<HTMLElement>(OPEN_POPUP_SELECTOR);
+  const dialogs = popups.length > 0 ? null : document.querySelectorAll<HTMLElement>(OPEN_DIALOG_SELECTOR);
+  const candidates = popups.length > 0 ? popups : dialogs;
+  if (!candidates || candidates.length === 0) return false;
+  const target = candidates[candidates.length - 1];
+  target.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'Escape',
+      code: 'Escape',
+      bubbles: true,
+      cancelable: true
+    })
+  );
+  return true;
+}
+
 /**
  * Capacitor 7 mobile root shell wrapping `<YijingApp host={mobileHost} />` with safe-area styling,
  * 4-theme status-bar color synchronization, and Android hardware back-button handling.
@@ -125,12 +152,15 @@ export function MobileApp({
 
     void appPlugin
       .addListener('backButton', ({ canGoBack }) => {
-        const openDialog = document.querySelector('[role="dialog"]');
-        if (openDialog) {
-          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        if (dismissTopOpenOverlay()) {
           return;
         }
-        if (canGoBack && window.history.length > 1) {
+        const hasAppHistory = isYijingAppHistoryAvailable();
+        const canUseBrowserHistory = canGoBack && window.history.length > 1;
+        if (
+          (hasAppHistory || canUseBrowserHistory) &&
+          typeof window.history.back === 'function'
+        ) {
           window.history.back();
           return;
         }

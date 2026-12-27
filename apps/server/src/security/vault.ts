@@ -98,9 +98,15 @@ export function decryptSecret(stored: string | null | undefined, masterKey?: str
   if (parts.length !== 5 || parts[0] !== 'enc' || parts[1] !== 'v1') {
     throw new Error('加密密钥格式非法');
   }
-  const iv = Buffer.from(parts[2]!, 'hex');
-  const tag = Buffer.from(parts[3]!, 'hex');
-  const ciphertext = Buffer.from(parts[4]!, 'hex');
+  const ivHex = parts[2]!;
+  const tagHex = parts[3]!;
+  const cipherHex = parts[4]!;
+  if (!/^[0-9a-f]{24}$/i.test(ivHex) || !/^[0-9a-f]{32}$/i.test(tagHex) || cipherHex.length % 2 !== 0 || !/^[0-9a-f]*$/i.test(cipherHex)) {
+    throw new Error('加密密钥格式非法');
+  }
+  const iv = Buffer.from(ivHex, 'hex');
+  const tag = Buffer.from(tagHex, 'hex');
+  const ciphertext = Buffer.from(cipherHex, 'hex');
 
   const decipher = createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);

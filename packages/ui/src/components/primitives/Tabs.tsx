@@ -20,7 +20,7 @@ export function TabsList({
     <TabsPrimitive.List
       ref={ref}
       className={cn(
-        'inline-flex items-center gap-1 rounded-[var(--radius-control)] border border-border-subtle bg-surface-rail p-1 text-ink-secondary',
+        'inline-flex max-w-full min-w-0 flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden rounded-[var(--radius-control)] border border-border-subtle bg-surface-rail p-1 text-ink-secondary',
         className
       )}
       {...props}
@@ -43,7 +43,7 @@ export function TabsTrigger({
     <TabsPrimitive.Trigger
       ref={ref}
       className={cn(
-        'inline-flex items-center justify-center gap-1.5 rounded-[calc(var(--radius-control)-2px)] px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer',
+        'inline-flex shrink-0 touch-manipulation items-center justify-center gap-1.5 rounded-[calc(var(--radius-control)-2px)] px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-[color,background-color,box-shadow,transform] duration-150 cursor-pointer active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 pointer-coarse:min-h-11 pointer-coarse:px-4',
         'text-ink-secondary hover:text-ink-primary',
         'data-[state=active]:bg-surface-panel data-[state=active]:text-accent-primary data-[state=active]:shadow-subtle',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-secondary',

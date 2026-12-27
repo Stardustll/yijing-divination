@@ -4,7 +4,12 @@ import {
   type HttpOptions,
   type HttpResponse as CapHttpResponse
 } from '@capacitor/core';
-import { createFetchTransport, type HttpTransport } from '@yijing/ai';
+import {
+  createFetchTransport,
+  type HttpRequestOptions,
+  type HttpStreamResponse,
+  type HttpTransport
+} from '@yijing/ai';
 import type { AiSseEvent } from '@yijing/contracts';
 
 /** Minimal CapacitorHttp surface required by the CORS-free mobile HTTP adapter. */
@@ -126,22 +131,211 @@ export function createMobileFetch(options: CreateMobileHttpOptions = {}): typeof
   };
 }
 
+interface CombinedAbort {
+  signal?: AbortSignal;
+  cleanup: () => void;
+}
+
+function hasAbortSignalTimeout(): boolean {
+  return (
+    typeof AbortSignal !== 'undefined' &&
+    typeof (AbortSignal as unknown as { timeout?: unknown }).timeout === 'function'
+  );
+}
+
+function hasAbortSignalAny(): boolean {
+  return (
+    typeof AbortSignal !== 'undefined' &&
+    typeof (AbortSignal as unknown as { any?: unknown }).any === 'function'
+  );
+}
+
+function createTimeoutSignal(timeoutMs: number): CombinedAbort {
+  if (hasAbortSignalTimeout()) {
+    return { signal: AbortSignal.timeout(timeoutMs), cleanup: () => undefined };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('AI 流式请求超时', 'TimeoutError'));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => clearTimeout(timer)
+  };
+}
+
+function combineAbortSignals(signal?: AbortSignal, timeoutMs?: number): CombinedAbort {
+  const timeout = timeoutMs && timeoutMs > 0 ? createTimeoutSignal(timeoutMs) : null;
+  const timeoutSignal = timeout?.signal;
+  const timeoutCleanup = timeout?.cleanup ?? (() => undefined);
+
+  if (!signal && !timeoutSignal) return { signal: undefined, cleanup: () => undefined };
+  if (!signal) return { signal: timeoutSignal, cleanup: timeoutCleanup };
+  if (!timeoutSignal) return { signal, cleanup: () => undefined };
+  if (hasAbortSignalAny()) {
+    return { signal: AbortSignal.any([signal, timeoutSignal]), cleanup: timeoutCleanup };
+  }
+
+  const controller = new AbortController();
+  const forward = (source: AbortSignal) => {
+    if (controller.signal.aborted) return;
+    if (source.reason !== undefined) controller.abort(source.reason);
+    else controller.abort();
+  };
+  const onUserAbort = () => forward(signal);
+  const onTimeoutAbort = () => forward(timeoutSignal);
+  if (signal.aborted) {
+    forward(signal);
+  } else if (timeoutSignal.aborted) {
+    forward(timeoutSignal);
+  } else {
+    signal.addEventListener('abort', onUserAbort, { once: true });
+    timeoutSignal.addEventListener('abort', onTimeoutAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      signal.removeEventListener('abort', onUserAbort);
+      timeoutSignal.removeEventListener('abort', onTimeoutAbort);
+      timeoutCleanup();
+    }
+  };
+}
+
+function createStreamAbortError(signal?: AbortSignal): DOMException {
+  const reason = signal?.reason as { name?: unknown } | undefined;
+  if (reason && typeof reason === 'object' && reason.name === 'TimeoutError') {
+    return new DOMException('AI 流式请求超时', 'TimeoutError');
+  }
+  return new DOMException('AI 流式生成已中止', 'AbortError');
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  const abortSignal = signal;
+  if (abortSignal.aborted) return Promise.reject(createStreamAbortError(abortSignal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      abortSignal.removeEventListener('abort', onAbort);
+      reject(createStreamAbortError(abortSignal));
+    };
+    const cleanup = () => abortSignal.removeEventListener('abort', onAbort);
+    abortSignal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (err: unknown) => {
+        cleanup();
+        reject(err);
+      }
+    );
+  });
+}
+
+function normalizeCapHeaders(input?: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input ?? {})) {
+    if (value === undefined || value === null) continue;
+    out[key.toLowerCase()] = Array.isArray(value) ? (value as unknown[]).join(', ') : String(value);
+  }
+  return out;
+}
+
+function capResponseText(res: CapHttpResponse): string {
+  if (res.data === undefined || res.data === null) return '';
+  return typeof res.data === 'string' ? res.data : (JSON.stringify(res.data) ?? '');
+}
+
+function inferStreamContentType(text: string): string {
+  const trimmed = text.trimStart();
+  if (!trimmed || /^(?:data:|event:|:)/.test(trimmed)) return 'text/event-stream';
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return 'application/json';
+  return 'text/plain';
+}
+
+function splitPreservingLines(text: string): string[] {
+  if (!text) return [];
+  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [text];
+}
+
+async function performNativeStream(
+  capHttp: CapacitorHttpLike,
+  request: HttpRequestOptions
+): Promise<HttpStreamResponse> {
+  const userSignal = request.signal;
+  const combined = combineAbortSignals(userSignal, request.timeoutMs);
+  const signal = combined.signal;
+  const abortedSignal = (): AbortSignal | undefined => {
+    if (userSignal?.aborted) return userSignal;
+    if (signal?.aborted) return signal;
+    return undefined;
+  };
+  const throwIfAborted = () => {
+    const aborted = abortedSignal();
+    if (aborted) throw createStreamAbortError(aborted);
+  };
+
+  try {
+    throwIfAborted();
+    const reqOptions: HttpOptions = {
+      url: request.url,
+      method: request.method ?? 'POST',
+      headers: request.headers,
+      responseType: 'text',
+      disableRedirects: true,
+      ...(request.body !== undefined ? { data: request.body } : {})
+    };
+    const nativeResponse = await raceWithAbort(capHttp.request(reqOptions), signal);
+    throwIfAborted();
+
+    const text = capResponseText(nativeResponse);
+    const headers = normalizeCapHeaders(nativeResponse.headers);
+    if (!headers['content-type']) {
+      headers['content-type'] = inferStreamContentType(text);
+    }
+    const status = nativeResponse.status;
+
+    return {
+      status,
+      ok: status >= 200 && status < 300,
+      headers,
+      text: async () => {
+        throwIfAborted();
+        return text;
+      },
+      async *stream(): AsyncIterable<string> {
+        throwIfAborted();
+        for (const chunk of splitPreservingLines(text)) {
+          throwIfAborted();
+          yield chunk;
+        }
+      }
+    };
+  } finally {
+    combined.cleanup();
+  }
+}
+
 /**
  * Build an `@yijing/ai` `HttpTransport` combining CORS-free `CapacitorHttp` for JSON requests
- * with chunk-buffered streaming `fetch` for real-time SSE token delivery.
+ * with native buffered SSE on Capacitor (bypassing WebView CORS) and incremental `fetch` on the web.
  *
  * @param options Mobile HTTP adapter configuration.
  * @returns `@yijing/ai` `HttpTransport`.
  */
 export function createMobileHttpTransport(options: CreateMobileHttpOptions = {}): HttpTransport {
   const mobileFetch = createMobileFetch(options);
+  const useNative = options.native ?? Capacitor.isNativePlatform();
+  const capHttp: CapacitorHttpLike = options.capacitorHttp ?? CapacitorHttp;
   const streamFetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const requestTransport = createFetchTransport(mobileFetch);
   const streamTransport = createFetchTransport(streamFetch);
 
   return {
     request: (req) => requestTransport.request(req),
-    stream: (req) => streamTransport.stream(req)
+    stream: (req) => (useNative ? performNativeStream(capHttp, req) : streamTransport.stream(req))
   };
 }
 

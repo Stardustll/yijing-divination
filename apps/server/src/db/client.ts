@@ -1,8 +1,8 @@
 /**
  * Node 24 zero-native-addon SQLite WAL + Drizzle ORM (`drizzle-orm/sqlite-proxy`) database client.
  */
-import { mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { drizzle, type SqliteRemoteDatabase } from 'drizzle-orm/sqlite-proxy';
@@ -44,15 +44,67 @@ export interface DatabaseClient {
   close: () => void;
 }
 
+export interface DefaultDbPathOptions {
+  /** Module URL used as the starting point when locating the workspace root (defaults to current module). */
+  moduleUrl?: string;
+  /** Fallback working directory when no workspace/package marker can be found. */
+  cwd?: string;
+  /** Explicit env override; `null` or empty string forces the default-path branch. */
+  envPath?: string | null;
+}
+
+function findAncestorDir(startDir: string, predicate: (dir: string) => boolean): string | null {
+  let current = resolve(startDir);
+  for (;;) {
+    if (predicate(current)) return current;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
 /**
- * Resolve default SQLite database file path (`YIJING_DB_PATH` or `data/yijing.db`).
+ * Resolve the default SQLite database path with stable behavior across source (`src/...`),
+ * bundled dist (`apps/server/dist/main.js`), pnpm scripts from any cwd, and deployed
+ * (`node dist/main.js` in Docker `/app`, where `YIJING_DB_PATH=/data/yijing.db` takes priority).
+ *
+ * Priority: explicit `YIJING_DB_PATH` > nearest workspace root (`pnpm-workspace.yaml`) from the
+ * module location > nearest package root (`package.json`, e.g. deployed `/app`) > `<cwd>/data/yijing.db`.
+ *
+ * @param options Optional overrides for tests (module URL, cwd, env value).
+ * @returns Database file path (env value may be relative or `':memory:'`).
+ */
+export function resolveDefaultDbPath(options: DefaultDbPathOptions = {}): string {
+  const rawEnv = options.envPath !== undefined ? options.envPath : process.env.YIJING_DB_PATH;
+  const envPath = String(rawEnv ?? '').trim();
+  if (envPath) return envPath;
+
+  const cwd = resolve(options.cwd || process.cwd());
+  let moduleDir: string | null = null;
+  try {
+    const moduleUrl = new URL(options.moduleUrl || import.meta.url);
+    if (moduleUrl.protocol === 'file:') moduleDir = dirname(fileURLToPath(moduleUrl));
+  } catch {
+    moduleDir = null;
+  }
+
+  if (moduleDir) {
+    const workspaceRoot = findAncestorDir(moduleDir, (dir) => existsSync(join(dir, 'pnpm-workspace.yaml')));
+    if (workspaceRoot) return join(workspaceRoot, 'data', 'yijing.db');
+    const packageRoot = findAncestorDir(moduleDir, (dir) => existsSync(join(dir, 'package.json')));
+    if (packageRoot) return join(packageRoot, 'data', 'yijing.db');
+  }
+
+  return join(cwd, 'data', 'yijing.db');
+}
+
+/**
+ * Resolve default SQLite database file path (`YIJING_DB_PATH` or `<workspace root>/data/yijing.db`).
  *
  * @returns Absolute database file path or `':memory:'`.
  */
 export function getDefaultDbPath(): string {
-  const envPath = process.env.YIJING_DB_PATH?.trim();
-  if (envPath) return envPath;
-  return resolve(fileURLToPath(new URL('../../../../data/yijing.db', import.meta.url)));
+  return resolveDefaultDbPath();
 }
 
 function normalizeSqlParams(params: unknown[]): SQLInputValue[] {

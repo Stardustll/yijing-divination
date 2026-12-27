@@ -60,7 +60,8 @@ export function DialogContent({
       <DialogPrimitive.Content
         ref={ref}
         className={cn(
-          'fixed left-1/2 top-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4',
+          'fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100vh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto overscroll-contain',
+          'supports-[height:100dvh]:max-h-[calc(100dvh-2rem)]',
           'rounded-[var(--radius-panel)] border border-border-subtle bg-surface-panel p-6 text-ink-primary shadow-popover',
           'focus-visible:outline-none',
           className
@@ -72,12 +73,13 @@ export function DialogContent({
           <DialogPrimitive.Close
             aria-label="关闭对话框"
             className={cn(
-              'absolute right-4 top-4 inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)]',
-              'text-ink-muted hover:bg-surface-hover hover:text-ink-primary transition-colors cursor-pointer',
+              'absolute right-3 top-3 inline-flex h-9 w-9 touch-manipulation items-center justify-center rounded-[var(--radius-control)]',
+              'pointer-coarse:h-11 pointer-coarse:w-11',
+              'text-ink-muted hover:bg-surface-hover hover:text-ink-primary transition-[background-color,color,transform] active:scale-95 active:bg-surface-hover motion-reduce:transition-none motion-reduce:active:scale-100 cursor-pointer',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-secondary'
             )}
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4 pointer-coarse:h-5 pointer-coarse:w-5" />
           </DialogPrimitive.Close>
         )}
       </DialogPrimitive.Content>
@@ -92,7 +94,7 @@ export function DialogContent({
  * @returns 头部元素
  */
 export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('flex flex-col gap-1.5 text-left', className)} {...props} />;
+  return <div className={cn('flex flex-col gap-1.5 pr-8 text-left pointer-coarse:pr-10', className)} {...props} />;
 }
 
 /**

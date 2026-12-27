@@ -119,12 +119,12 @@ export function SystemDataWorkspace({ adminApi }: SystemDataWorkspaceProps) {
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
-              <CardTitle className="flex items-center gap-1.5">
-                <HeartPulse className="h-4 w-4 text-accent-jade" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <HeartPulse className="h-4 w-4 shrink-0 text-accent-jade" />
                 <span>运行健康与密库诊断</span>
               </CardTitle>
-              <Button size="sm" variant="ghost" onClick={load}>
+              <Button size="sm" variant="ghost" className="shrink-0" onClick={load}>
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>刷新</span>
               </Button>
@@ -153,8 +153,8 @@ export function SystemDataWorkspace({ adminApi }: SystemDataWorkspaceProps) {
 
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-1.5">
-              <Database className="h-4 w-4 text-accent-secondary" />
+            <CardTitle className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <Database className="h-4 w-4 shrink-0 text-accent-secondary" />
               <span>数据一致性与游标对账</span>
             </CardTitle>
           </CardHeader>

@@ -18,8 +18,9 @@ export const SheetClose = DialogPrimitive.Close;
 const SIDE_STYLES: Record<SheetSide, string> = {
   right: 'inset-y-0 right-0 h-full w-full max-w-md border-l border-border-subtle',
   left: 'inset-y-0 left-0 h-full w-full max-w-md border-r border-border-subtle',
-  bottom: 'inset-x-0 bottom-0 max-h-[85vh] w-full rounded-t-[var(--radius-panel)] border-t border-border-subtle',
-  top: 'inset-x-0 top-0 max-h-[85vh] w-full rounded-b-[var(--radius-panel)] border-b border-border-subtle'
+  bottom:
+    'inset-x-0 bottom-0 max-h-[85vh] w-full rounded-t-[var(--radius-panel)] border-t border-border-subtle pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] supports-[height:100dvh]:max-h-[85dvh]',
+  top: 'inset-x-0 top-0 max-h-[85vh] w-full rounded-b-[var(--radius-panel)] border-b border-border-subtle pt-[max(1.5rem,env(safe-area-inset-top,0px))] supports-[height:100dvh]:max-h-[85dvh]'
 };
 
 /**
@@ -41,7 +42,7 @@ export function SheetContent({
   ref?: Ref<HTMLDivElement>;
 }) {
   const positionClass = responsive
-    ? 'inset-x-0 bottom-0 max-h-[85vh] w-full rounded-t-[var(--radius-panel)] border-t border-border-subtle md:inset-x-auto md:inset-y-0 md:right-0 md:max-h-none md:h-full md:max-w-md md:rounded-none md:border-t-0 md:border-l'
+    ? 'inset-x-0 bottom-0 max-h-[85vh] w-full rounded-t-[var(--radius-panel)] border-t border-border-subtle pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] supports-[height:100dvh]:max-h-[85dvh] md:inset-x-auto md:inset-y-0 md:right-0 md:max-h-none md:h-full md:max-w-md md:rounded-none md:border-t-0 md:border-l md:pb-6'
     : SIDE_STYLES[side];
 
   return (
@@ -51,7 +52,7 @@ export function SheetContent({
         ref={ref}
         data-sheet-side={side}
         className={cn(
-          'fixed z-50 flex flex-col gap-4 bg-surface-panel p-6 text-ink-primary shadow-popover focus-visible:outline-none',
+          'fixed z-50 flex flex-col gap-4 overscroll-contain overflow-y-auto bg-surface-panel p-6 text-ink-primary shadow-popover focus-visible:outline-none',
           positionClass,
           className
         )}
@@ -61,12 +62,13 @@ export function SheetContent({
         <DialogPrimitive.Close
           aria-label="关闭抽屉"
           className={cn(
-            'absolute right-4 top-4 inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-control)]',
-            'text-ink-muted hover:bg-surface-hover hover:text-ink-primary transition-colors cursor-pointer',
+            'absolute right-3 top-3 inline-flex h-9 w-9 touch-manipulation items-center justify-center rounded-[var(--radius-control)]',
+            'pointer-coarse:h-11 pointer-coarse:w-11',
+            'text-ink-muted hover:bg-surface-hover hover:text-ink-primary transition-[background-color,color,transform] active:scale-95 active:bg-surface-hover motion-reduce:transition-none motion-reduce:active:scale-100 cursor-pointer',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-secondary'
           )}
         >
-          <X className="h-4 w-4" />
+          <X className="h-4 w-4 pointer-coarse:h-5 pointer-coarse:w-5" />
         </DialogPrimitive.Close>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
@@ -80,7 +82,12 @@ export function SheetContent({
  * @returns 头部容器
  */
 export function SheetHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('flex flex-col gap-1.5 pr-8 text-left', className)} {...props} />;
+  return (
+    <div
+      className={cn('flex flex-col gap-1.5 pr-8 text-left pointer-coarse:pr-12', className)}
+      {...props}
+    />
+  );
 }
 
 /**

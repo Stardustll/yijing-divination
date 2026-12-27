@@ -16,7 +16,7 @@ import {
   SheetHeader,
   SheetTitle
 } from '@yijing/ui';
-import { BookOpen, Search } from 'lucide-react';
+import { BookOpen, SlidersHorizontal, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 /** LibraryView 64 卦典籍库属性。 */
@@ -44,6 +44,7 @@ export function LibraryView({
   const [upperFilter, setUpperFilter] = useState<string>('');
   const [lowerFilter, setLowerFilter] = useState<string>('');
   const [search, setSearch] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [selectedNumber, setSelectedNumber] = useState<number | null>(initialHexagramNumber);
 
   useEffect(() => {
@@ -76,6 +77,13 @@ export function LibraryView({
     })).filter((g) => g.items.length > 0);
   }, [filtered]);
 
+  const filtersCount = [palaceFilter, upperFilter, lowerFilter].filter(Boolean).length;
+  const resetFilters = () => {
+    setPalaceFilter('');
+    setUpperFilter('');
+    setLowerFilter('');
+  };
+
   const detail: HexagramDetail | null = useMemo(() => {
     if (!selectedNumber) return null;
     return getHexagramDetail(selectedNumber);
@@ -87,14 +95,14 @@ export function LibraryView({
       type="button"
       data-hex-number={hex.number}
       onClick={() => setSelectedNumber(hex.number)}
-      className="flex flex-col gap-1.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3 text-left transition-colors hover:border-accent-primary-border hover:bg-surface-elevated cursor-pointer"
+      className="flex w-full min-w-0 flex-col gap-1.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-2.5 text-left transition-colors hover:border-accent-primary-border hover:bg-surface-elevated sm:p-3 cursor-pointer"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-serif text-xl leading-none text-ink-primary">{hex.unicode}</span>
-        <span className="font-mono text-[11px] text-ink-muted">#{hex.number}</span>
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <span className="shrink-0 font-serif text-xl leading-none text-ink-primary">{hex.unicode}</span>
+        <span className="shrink-0 font-mono text-[11px] text-ink-muted">#{hex.number}</span>
       </div>
-      <div className="font-serif text-sm font-bold text-ink-primary">{hex.fullName}</div>
-      <div className="flex flex-wrap items-center gap-1 text-[11px] text-ink-muted">
+      <div className="min-w-0 truncate font-serif text-sm font-bold text-ink-primary">{hex.fullName}</div>
+      <div className="flex min-w-0 flex-wrap items-center gap-1 text-[11px] text-ink-muted">
         <span>
           {hex.palace}宫·{hex.palaceRank}
         </span>
@@ -107,7 +115,7 @@ export function LibraryView({
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-serif text-2xl font-bold tracking-wide text-ink-primary">
             《周易》六十四卦典籍库
           </h1>
@@ -115,7 +123,7 @@ export function LibraryView({
             完整收录 64 卦经传原典、384 爻辞小象与静态京房纳甲八宫世应（当前展示 {filtered.length} / 64 卦）
           </p>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <Button
             size="sm"
             variant={groupMode === 'wenwang' ? 'primary' : 'outline'}
@@ -133,70 +141,118 @@ export function LibraryView({
         </div>
       </header>
 
-      {/* 筛选栏 */}
+      {/* 筛选栏：搜索始终展示，其余筛选在手机端折叠到可展开面板 */}
       <Card>
-        <CardContent className="grid gap-2.5 p-3 md:grid-cols-5">
-          <div className="relative md:col-span-2">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-ink-muted" />
-            <Input
-              aria-label="搜索六十四卦"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="输入卦名、拼音、序号或卦辞关键词…"
-              className="pl-8"
-            />
+        <CardContent className="flex flex-col gap-2.5 p-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-ink-muted" />
+              <Input
+                aria-label="搜索六十四卦"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="输入卦名、拼音、序号或卦辞关键词…"
+                className="min-w-0 pl-8"
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="library-filter-toggle"
+              aria-expanded={filtersOpen}
+              aria-controls="library-filter-panel"
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              className="shrink-0 md:hidden"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>筛选</span>
+              {filtersCount > 0 && (
+                <span
+                  data-testid="library-filter-count"
+                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-primary-soft px-1 font-mono text-[10px] text-accent-primary"
+                >
+                  {filtersCount}
+                </span>
+              )}
+            </Button>
           </div>
 
-          <Select
-            value={palaceFilter || '__all__'}
-            onValueChange={(v) => setPalaceFilter(v === '__all__' ? '' : v)}
+          <div
+            id="library-filter-panel"
+            data-testid="library-filter-panel"
+            data-state={filtersOpen ? 'open' : 'closed'}
+            className={`${filtersOpen ? 'grid' : 'hidden'} min-w-0 gap-2.5 md:grid md:grid-cols-3`}
           >
-            <SelectTrigger aria-label="按八宫筛选" className="h-9 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">全部八宫</SelectItem>
-              {PALACES.map((p) => (
-                <SelectItem key={p} value={p}>
-                  {p}宫八卦
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            <Select
+              value={palaceFilter || '__all__'}
+              onValueChange={(v) => setPalaceFilter(v === '__all__' ? '' : v)}
+            >
+              <SelectTrigger aria-label="按八宫筛选" className="h-9 w-full min-w-0 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">全部八宫</SelectItem>
+                {PALACES.map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {p}宫八卦
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-          <Select
-            value={upperFilter || '__all__'}
-            onValueChange={(v) => setUpperFilter(v === '__all__' ? '' : v)}
-          >
-            <SelectTrigger aria-label="按上卦筛选" className="h-9 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">全部上卦（外卦）</SelectItem>
-              {META.trigrams.map((t) => (
-                <SelectItem key={t.name} value={t.name}>
-                  上{t.name}（{t.nature}·{t.element}）
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            <Select
+              value={upperFilter || '__all__'}
+              onValueChange={(v) => setUpperFilter(v === '__all__' ? '' : v)}
+            >
+              <SelectTrigger aria-label="按上卦筛选" className="h-9 w-full min-w-0 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">全部上卦（外卦）</SelectItem>
+                {META.trigrams.map((t) => (
+                  <SelectItem key={t.name} value={t.name}>
+                    上{t.name}（{t.nature}·{t.element}）
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-          <Select
-            value={lowerFilter || '__all__'}
-            onValueChange={(v) => setLowerFilter(v === '__all__' ? '' : v)}
-          >
-            <SelectTrigger aria-label="按下卦筛选" className="h-9 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">全部下卦（内卦）</SelectItem>
-              {META.trigrams.map((t) => (
-                <SelectItem key={t.name} value={t.name}>
-                  下{t.name}（{t.nature}·{t.element}）
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            <Select
+              value={lowerFilter || '__all__'}
+              onValueChange={(v) => setLowerFilter(v === '__all__' ? '' : v)}
+            >
+              <SelectTrigger aria-label="按下卦筛选" className="h-9 w-full min-w-0 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">全部下卦（内卦）</SelectItem>
+                {META.trigrams.map((t) => (
+                  <SelectItem key={t.name} value={t.name}>
+                    下{t.name}（{t.nature}·{t.element}）
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 md:col-span-3">
+              <span
+                data-testid="library-filter-status"
+                className="text-[11px] text-ink-muted"
+              >
+                已启用筛选：{filtersCount} 项
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={filtersCount === 0}
+                onClick={resetFilters}
+              >
+                重置筛选
+              </Button>
+            </div>
+          </div>
         </CardContent>
       </Card>
 
@@ -204,7 +260,7 @@ export function LibraryView({
       {groupMode === 'wenwang' ? (
         <div
           data-testid="hexagram-matrix"
-          className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8"
+          className="grid min-w-0 grid-cols-2 gap-2 sm:gap-2.5 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8"
         >
           {filtered.map(renderCard)}
         </div>
@@ -215,7 +271,7 @@ export function LibraryView({
               <h2 className="font-serif text-sm font-bold text-ink-primary">
                 {group.palace}宫八卦（{group.items.length}）
               </h2>
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-8">
+              <div className="grid min-w-0 grid-cols-2 gap-2 sm:gap-2.5 sm:grid-cols-4 md:grid-cols-8">
                 {group.items.map(renderCard)}
               </div>
             </section>
@@ -229,9 +285,9 @@ export function LibraryView({
           {detail && (
             <>
               <SheetHeader>
-                <div className="flex items-center gap-2">
-                  <span className="font-serif text-3xl text-ink-primary">{detail.unicode}</span>
-                  <div>
+                <div className="flex min-w-0 flex-wrap items-start gap-2">
+                  <span className="shrink-0 font-serif text-3xl text-ink-primary">{detail.unicode}</span>
+                  <div className="min-w-0 flex-1">
                     <SheetTitle>
                       第 {detail.number} 卦 · {detail.fullName}（{detail.pinyin}）
                     </SheetTitle>
@@ -246,8 +302,8 @@ export function LibraryView({
 
               <div className="flex flex-col gap-4 text-xs leading-relaxed">
                 {/* 互错综快速跳转 */}
-                <div className="flex flex-wrap items-center gap-2">
-                  <BookOpen className="h-3.5 w-3.5 text-ink-muted" />
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                   <Button
                     size="sm"
                     variant="outline"

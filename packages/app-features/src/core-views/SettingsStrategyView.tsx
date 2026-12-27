@@ -590,28 +590,31 @@ export function SettingsStrategyView({
       </header>
 
       <Tabs value={currentTab} onValueChange={(v) => setTab(v as SettingsTabValue)}>
-        <TabsList className="w-full flex-wrap justify-start">
-          <TabsTrigger value="strategy">
+        <TabsList
+          data-testid="settings-main-tabs"
+          className="w-full justify-start overflow-x-auto"
+        >
+          <TabsTrigger value="strategy" className="shrink-0 whitespace-nowrap">
             <Sliders className="h-3.5 w-3.5" />
             <span>策略与准确度</span>
           </TabsTrigger>
-          <TabsTrigger value="appearance">
+          <TabsTrigger value="appearance" className="shrink-0 whitespace-nowrap">
             <Palette className="h-3.5 w-3.5" />
             <span>主题外观</span>
           </TabsTrigger>
-          <TabsTrigger value="ai">
+          <TabsTrigger value="ai" className="shrink-0 whitespace-nowrap">
             <KeyRound className="h-3.5 w-3.5" />
             <span>AI 服务配置</span>
           </TabsTrigger>
-          <TabsTrigger value="account">
+          <TabsTrigger value="account" className="shrink-0 whitespace-nowrap">
             <UserIcon className="h-3.5 w-3.5" />
             <span>账号与头像</span>
           </TabsTrigger>
-          <TabsTrigger value="sync">
+          <TabsTrigger value="sync" className="shrink-0 whitespace-nowrap">
             <Cloud className="h-3.5 w-3.5" />
             <span>多通道同步</span>
           </TabsTrigger>
-          <TabsTrigger value="about">
+          <TabsTrigger value="about" className="shrink-0 whitespace-nowrap">
             <Info className="h-3.5 w-3.5" />
             <span>关于与典籍</span>
           </TabsTrigger>
@@ -620,35 +623,38 @@ export function SettingsStrategyView({
         {/* Tab 1: 个人策略与准确率画像 */}
         <TabsContent value="strategy" className="flex flex-col gap-4">
           {analytics && (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              data-testid="strategy-metrics-grid"
+              className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4"
+            >
               <Card>
-                <CardContent className="p-4">
-                  <div className="text-xs text-ink-muted">累计排盘</div>
-                  <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-ink-primary">
+                <CardContent className="min-w-0 p-3 sm:p-4">
+                  <div className="break-words text-xs text-ink-muted">累计排盘</div>
+                  <div className="mt-1 font-mono tabular-nums text-xl font-bold text-ink-primary sm:text-2xl">
                     {analytics.totalReadings}
                   </div>
                 </CardContent>
               </Card>
               <Card>
-                <CardContent className="p-4">
-                  <div className="text-xs text-ink-muted">已验卦数</div>
-                  <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-ink-primary">
+                <CardContent className="min-w-0 p-3 sm:p-4">
+                  <div className="break-words text-xs text-ink-muted">已验卦数</div>
+                  <div className="mt-1 font-mono tabular-nums text-xl font-bold text-ink-primary sm:text-2xl">
                     {analytics.verifiedCount}
                   </div>
                 </CardContent>
               </Card>
               <Card>
-                <CardContent className="p-4">
-                  <div className="text-xs text-ink-muted">综合准确率</div>
-                  <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-accent-jade">
+                <CardContent className="min-w-0 p-3 sm:p-4">
+                  <div className="break-words text-xs text-ink-muted">综合准确率</div>
+                  <div className="mt-1 font-mono tabular-nums text-xl font-bold text-accent-jade sm:text-2xl">
                     {(analytics.accuracyRate * 100).toFixed(1)}%
                   </div>
                 </CardContent>
               </Card>
               <Card>
-                <CardContent className="p-4">
-                  <div className="text-xs text-ink-muted">平均评分</div>
-                  <div className="mt-1 font-mono tabular-nums text-2xl font-bold text-accent-secondary">
+                <CardContent className="min-w-0 p-3 sm:p-4">
+                  <div className="break-words text-xs text-ink-muted">平均评分</div>
+                  <div className="mt-1 font-mono tabular-nums text-xl font-bold text-accent-secondary sm:text-2xl">
                     {analytics.averageScore ? `${analytics.averageScore} / 5` : '—'}
                   </div>
                 </CardContent>
@@ -748,11 +754,22 @@ export function SettingsStrategyView({
                 </div>
 
                 <Tabs defaultValue="liuyao">
-                  <TabsList className="w-full justify-start">
-                    <TabsTrigger value="liuyao">六爻权重</TabsTrigger>
-                    <TabsTrigger value="meihua">梅花权重</TabsTrigger>
-                    <TabsTrigger value="zhouyi">周易开关</TabsTrigger>
-                    <TabsTrigger value="style">解卦风格</TabsTrigger>
+                  <TabsList
+                    data-testid="strategy-sub-tabs"
+                    className="w-full justify-start overflow-x-auto"
+                  >
+                    <TabsTrigger value="liuyao" className="shrink-0 whitespace-nowrap">
+                      六爻权重
+                    </TabsTrigger>
+                    <TabsTrigger value="meihua" className="shrink-0 whitespace-nowrap">
+                      梅花权重
+                    </TabsTrigger>
+                    <TabsTrigger value="zhouyi" className="shrink-0 whitespace-nowrap">
+                      周易开关
+                    </TabsTrigger>
+                    <TabsTrigger value="style" className="shrink-0 whitespace-nowrap">
+                      解卦风格
+                    </TabsTrigger>
                   </TabsList>
 
                   <TabsContent value="liuyao" className="flex flex-col gap-2.5 pt-2">
@@ -784,7 +801,7 @@ export function SettingsStrategyView({
                         }
                       />
                     ))}
-                    <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                       <div className="flex flex-col gap-1">
                         <label htmlFor="strat-classic" className="text-ink-secondary">
                           经典规则取舍
@@ -940,7 +957,7 @@ export function SettingsStrategyView({
                   </TabsContent>
 
                   <TabsContent value="style" className="flex flex-col gap-2.5 pt-2">
-                    <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                       <div className="flex flex-col gap-1">
                         <label htmlFor="strat-directness" className="text-ink-secondary">
                           AI 断语直白度
@@ -1125,7 +1142,7 @@ export function SettingsStrategyView({
                           )}
 
                           {run.status === 'proposed' && (
-                            <div className="mt-2.5 flex gap-2 border-t border-border-subtle pt-2">
+                            <div className="mt-2.5 flex flex-wrap gap-2 border-t border-border-subtle pt-2">
                               <Button size="sm" onClick={() => void handleApplyProposal(run.id)}>
                                 采纳并应用
                               </Button>
@@ -1159,16 +1176,18 @@ export function SettingsStrategyView({
                       key={strat.id}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2"
                     >
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-semibold text-ink-primary">
+                      <div className="min-w-0 flex-1 basis-48">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="break-words font-semibold text-ink-primary">
                             v{strat.version} · {strat.name}
                           </span>
                           {strat.isActive && <Badge tone="good">生效中</Badge>}
                         </div>
-                        <div className="text-[11px] text-ink-muted">{strat.changeSummary}</div>
+                        <div className="break-words text-[11px] text-ink-muted">
+                          {strat.changeSummary}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1">
                         {!strat.isActive && (
                           <>
                             <Button
@@ -1314,18 +1333,18 @@ export function SettingsStrategyView({
                   key={cfg.id}
                   className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3 text-xs"
                 >
-                  <div>
+                  <div className="min-w-0 flex-1 basis-40">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-semibold text-ink-primary">{cfg.name}</span>
                       <Badge tone="neutral">{cfg.provider}</Badge>
                       {cfg.isManaged && <Badge tone="info">站点托管</Badge>}
                       {cfg.isActive && <Badge tone="good">使用中</Badge>}
                     </div>
-                    <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
+                    <div className="mt-0.5 break-words font-mono text-[11px] text-ink-muted">
                       {cfg.model || '默认模型'} · 推理强度：{cfg.reasoningEffort}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {!cfg.isActive && (
                       <Button
                         size="sm"
@@ -1369,7 +1388,7 @@ export function SettingsStrategyView({
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-3 text-xs">
-              <div className="grid gap-2 sm:grid-cols-2">
+              <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="flex flex-col gap-1">
                   <label htmlFor="ai-provider" className="text-ink-secondary">
                     服务商预设
@@ -1415,9 +1434,9 @@ export function SettingsStrategyView({
                 />
               </div>
 
-              <div className="grid gap-2 sm:grid-cols-2">
+              <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <label htmlFor="ai-model" className="text-ink-secondary">
                       模型名称
                     </label>
@@ -1426,7 +1445,7 @@ export function SettingsStrategyView({
                       variant="outline"
                       disabled={fetchingModels || aiProvider === 'local-rule'}
                       onClick={() => void handleFetchModels()}
-                      className="h-6 px-2 text-[11px]"
+                      className="h-6 shrink-0 px-2 text-[11px]"
                     >
                       <RefreshCw className={`h-3 w-3 ${fetchingModels ? 'animate-spin' : ''}`} />
                       <span>{fetchingModels ? '拉取中…' : '拉取模型列表'}</span>
@@ -1488,7 +1507,7 @@ export function SettingsStrategyView({
                 </div>
               </div>
 
-              <div className="grid gap-2 sm:grid-cols-2">
+              <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="flex flex-col gap-1">
                   <label htmlFor="ai-key" className="text-ink-secondary">
                     API Key
@@ -1536,7 +1555,7 @@ export function SettingsStrategyView({
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4 text-xs">
-              <div className="flex items-center gap-4">
+              <div className="flex flex-wrap items-center gap-3 sm:gap-4">
                 {activePreset ? (
                   <div
                     className={`flex h-16 w-16 items-center justify-center rounded-full border-2 font-serif text-2xl font-bold ${activePreset.surfaceClass} ${activePreset.inkClass} ${activePreset.borderClass}`}
@@ -1550,8 +1569,13 @@ export function SettingsStrategyView({
                     className="h-16 w-16 rounded-full border-2 border-border-strong object-cover"
                   />
                 ) : null}
-                <div className="flex flex-col gap-1.5">
-                  <Button size="sm" variant="outline" onClick={() => avatarFileRef.current?.click()}>
+                <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="self-start whitespace-normal text-left"
+                    onClick={() => avatarFileRef.current?.click()}
+                  >
                     <Upload className="h-3.5 w-3.5" />
                     <span>上传本地图片（160×160）</span>
                   </Button>
@@ -1597,7 +1621,7 @@ export function SettingsStrategyView({
                 })}
               </div>
 
-              <div className="grid gap-2.5 sm:grid-cols-2">
+              <div className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div className="flex flex-col gap-1">
                   <label htmlFor="profile-displayname" className="text-ink-secondary">
                     显示昵称
@@ -1665,13 +1689,13 @@ export function SettingsStrategyView({
                 sessions.map((s) => (
                   <div
                     key={s.id}
-                    className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-2.5"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-2.5"
                   >
-                    <div>
+                    <div className="min-w-0 flex-1 basis-40">
                       <div className="font-semibold text-ink-primary">
                         {s.deviceLabel || '浏览器会话'} {s.isCurrent && <Badge tone="good">本机</Badge>}
                       </div>
-                      <div className="font-mono text-[11px] text-ink-muted">
+                      <div className="break-all font-mono text-[11px] text-ink-muted">
                         IP: {s.ip} · 活跃: {s.lastSeenAt.slice(0, 16)}
                       </div>
                     </div>
@@ -1679,6 +1703,7 @@ export function SettingsStrategyView({
                       <Button
                         size="sm"
                         variant="danger"
+                        className="shrink-0"
                         onClick={async () => {
                           await host.apiClient.revokeSession(s.id);
                           await loadAll();
@@ -1700,7 +1725,7 @@ export function SettingsStrategyView({
             {/* 通道 A：自建服务器 Sync v3 */}
             <Card>
               <CardHeader>
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <CardTitle>自建服务器同步（Sync Protocol v3）</CardTitle>
                   <Badge tone={syncStatus?.serverUrl ? 'good' : 'neutral'}>
                     {syncStatus?.serverUrl ? `游标 #${syncStatus.cursor}` : '未连接'}
@@ -1711,14 +1736,20 @@ export function SettingsStrategyView({
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-3 text-xs">
-                <div className="flex gap-2">
+                <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
                   <Input
                     aria-label="自建服务器地址"
+                    className="min-w-0 flex-1"
                     value={serverUrlInput}
                     onChange={(e) => setServerUrlInput(e.target.value)}
                     placeholder="https://yijing.example.com（留空切回纯离线）"
                   />
-                  <Button size="sm" variant="outline" onClick={handleConnectServer}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={handleConnectServer}
+                    className="w-full shrink-0 sm:w-auto"
+                  >
                     应用
                   </Button>
                 </div>
@@ -1758,7 +1789,7 @@ export function SettingsStrategyView({
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-2.5 text-xs">
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
                     variant={cloudProvider === 'webdav' ? 'primary' : 'outline'}
@@ -1780,7 +1811,7 @@ export function SettingsStrategyView({
                   onChange={(e) => setCloudEndpoint(e.target.value)}
                   placeholder={cloudProvider === 'webdav' ? 'https://dav.example.com' : 'https://s3.example.com'}
                 />
-                <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                   <Input
                     aria-label={cloudProvider === 'webdav' ? 'WebDAV 用户名' : 'Access Key ID'}
                     value={cloudUserOrKey}
@@ -1795,7 +1826,7 @@ export function SettingsStrategyView({
                     placeholder={cloudProvider === 'webdav' ? '密码 / 应用专用口令' : 'Secret Access Key'}
                   />
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                   <Input
                     aria-label={cloudProvider === 'webdav' ? '远端目录' : 'Bucket 名称'}
                     value={cloudBucketOrPath}
@@ -1828,7 +1859,7 @@ export function SettingsStrategyView({
                     placeholder="端到端加密口令"
                   />
                 )}
-                <div className="flex gap-2 pt-1">
+                <div className="flex flex-wrap gap-2 pt-1">
                   <Button size="sm" variant="outline" onClick={handleSaveCloudTarget}>
                     保存云端配置
                   </Button>
@@ -1974,17 +2005,17 @@ export function SettingsStrategyView({
                     key={mapKey}
                     className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-semibold text-ink-primary">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="min-w-0 break-all font-mono font-semibold text-ink-primary">
                         [{conflict.entity}] {conflict.key}
                       </span>
                       <Badge tone="warn">冲突</Badge>
                     </div>
-                    <div className="text-[11px] text-ink-muted">
+                    <div className="break-words text-[11px] text-ink-muted">
                       本地更新：{conflict.local.updatedAt.slice(0, 19)} ｜ 云端更新：
                       {conflict.cloud.updatedAt.slice(0, 19)}
                     </div>
-                    <div className="flex gap-1.5">
+                    <div className="flex flex-wrap gap-1.5">
                       {(['local', 'cloud', 'both'] as SyncConflictDecision[]).map((dec) => (
                         <Button
                           key={dec}

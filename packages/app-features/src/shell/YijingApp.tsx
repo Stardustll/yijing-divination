@@ -78,6 +78,15 @@ interface ParsedHashRoute {
   settingsTab: SettingsTabId | null;
 }
 
+/** Android 物理返回键读取的应用内历史可用性标记（挂在 documentElement.dataset）。 */
+export const YIJING_APP_CAN_GO_BACK_DATASET = 'yijingCanGoBack';
+
+/** 判断 YijingApp 当前是否存在可回退的应用内导航历史。 */
+export function isYijingAppHistoryAvailable(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.documentElement.dataset[YIJING_APP_CAN_GO_BACK_DATASET] === 'true';
+}
+
 /**
  * 解析 URL hash 为内部导航目标（格式：`#cast`、`#workbench/<chartId>`、`#library/<num>`、`#settings/<tab>`、`#admin`）。
  */
@@ -144,6 +153,29 @@ function YijingAppInner({
   const [dismissedAnnIds, setDismissedAnnIds] = useState<Set<string>>(new Set());
   const [syncRevision, setSyncRevision] = useState(0);
   const autoSyncedOnBootRef = useRef(false);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
+  const lastSyncedHashRef = useRef<string | null>(null);
+  const lastHandledRawHashRef = useRef<string | null>(null);
+  const pendingHistoryHashRef = useRef<string | null>(null);
+  const historyStackRef = useRef<string[]>([]);
+  const historyIndexRef = useRef(0);
+  const routeEpochRef = useRef(0);
+
+  // 最新渲染值引用，供 popstate / hashchange 监听读取
+  const activeSpaceRef = useRef(activeSpace);
+  activeSpaceRef.current = activeSpace;
+  const activeChartIdRef = useRef(activeChart?.chartId ?? null);
+  activeChartIdRef.current = activeChart?.chartId ?? null;
+  const libraryHexNumberRef = useRef(libraryHexNumber);
+  libraryHexNumberRef.current = libraryHexNumber;
+  const settingsTabRef = useRef(settingsTab);
+  settingsTabRef.current = settingsTab;
+
+  const publishCanGoBack = useCallback(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset[YIJING_APP_CAN_GO_BACK_DATASET] =
+      historyIndexRef.current > 0 ? 'true' : 'false';
+  }, []);
 
   const [authState, setAuthState] = useState<HostAuthState>({
     connected: false,
@@ -188,6 +220,7 @@ function YijingAppInner({
 
   useEffect(() => {
     let cancelled = false;
+    const bootEpoch = routeEpochRef.current;
     void Promise.all([
       host.apiClient.getAuthState(),
       host.syncBridge.getStatus(),
@@ -199,11 +232,36 @@ function YijingAppInner({
       setRecentReadings(readings.items);
       setAuthLoaded(true);
       if (initialHash?.space === 'workbench' && initialHash.chartId) {
-        void host.storage.getReadingDetail(initialHash.chartId).then((detail) => {
-          if (!cancelled && detail) {
-            setActiveChart(detail.chart as unknown as ChartResult);
+        const requestedId = initialHash.chartId;
+        const fallbackMissingDeepLink = () => {
+          if (cancelled || bootEpoch !== routeEpochRef.current) return;
+          // 深链目标已不存在：无新增历史地回退到空工作台
+          pendingHistoryHashRef.current = null;
+          const fallbackHash = '#workbench';
+          const stack = historyStackRef.current;
+          if (stack.length > 0) stack[historyIndexRef.current] = fallbackHash;
+          lastSyncedHashRef.current = fallbackHash;
+          lastHandledRawHashRef.current = fallbackHash;
+          try {
+            window.history.replaceState(null, '', fallbackHash);
+          } catch {
+            // ignore
           }
-        });
+          publishCanGoBack();
+        };
+        if (bootEpoch === routeEpochRef.current) {
+          void host.storage
+            .getReadingDetail(requestedId)
+            .then((detail) => {
+              if (cancelled || bootEpoch !== routeEpochRef.current) return;
+              if (detail) {
+                setActiveChart(detail.chart as unknown as ChartResult);
+              } else {
+                fallbackMissingDeepLink();
+              }
+            })
+            .catch(() => fallbackMissingDeepLink());
+        }
       }
       if (!autoSyncedOnBootRef.current && auth.user && auth.serverUrl && sync.autoSyncEnabled !== false) {
         autoSyncedOnBootRef.current = true;
@@ -213,9 +271,45 @@ function YijingAppInner({
     return () => {
       cancelled = true;
     };
-  }, [host, initialHash, runAutoSyncAfterAuth]);
+  }, [host, initialHash, publishCanGoBack, runAutoSyncAfterAuth]);
 
-  // Hash 路由：状态变化同步写入 hash（若已一致则不触发重复导航）
+  // 首次挂载：同步深链 hash（replaceState，不新增历史）并初始化应用内历史栈
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const initialTargetHash =
+      initialHash?.space === 'workbench' && initialHash.chartId
+        ? buildHashRoute('workbench', initialHash.chartId, null, settingsTabRef.current)
+        : buildHashRoute(
+            activeSpaceRef.current,
+            activeChartIdRef.current,
+            libraryHexNumberRef.current,
+            settingsTabRef.current
+          );
+    if (historyStackRef.current.length === 0) {
+      try {
+        window.history.replaceState(null, '', initialTargetHash);
+      } catch {
+        try {
+          window.location.hash = initialTargetHash;
+        } catch {
+          // ignore
+        }
+      }
+      lastSyncedHashRef.current = initialTargetHash;
+      lastHandledRawHashRef.current = initialTargetHash;
+      pendingHistoryHashRef.current = initialTargetHash;
+      historyStackRef.current = [initialTargetHash];
+      historyIndexRef.current = 0;
+    }
+    publishCanGoBack();
+    return () => {
+      if (typeof document !== 'undefined') {
+        delete document.documentElement.dataset[YIJING_APP_CAN_GO_BACK_DATASET];
+      }
+    };
+  }, [initialHash, publishCanGoBack]);
+
+  // 状态变化：应用内导航写入 hash（pushState；同一目标不重复写入，历史回放不重复写入）
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const targetHash = buildHashRoute(
@@ -224,35 +318,157 @@ function YijingAppInner({
       libraryHexNumber,
       settingsTab
     );
-    if (window.location.hash !== targetHash) {
-      try {
-        window.history.replaceState(null, '', targetHash);
-      } catch {
-        window.location.hash = targetHash;
+    const pending = pendingHistoryHashRef.current;
+    if (pending !== null) {
+      if (targetHash === pending) {
+        pendingHistoryHashRef.current = null;
+        if (window.location.hash !== targetHash) {
+          try {
+            window.history.replaceState(null, '', targetHash);
+          } catch {
+            // ignore
+          }
+        }
+        lastHandledRawHashRef.current = targetHash;
+        lastSyncedHashRef.current = targetHash;
+        return;
       }
+      // 仅在等待 workbench 深链详情解析（同一空间、chart 尚未加载）时保持等待；
+      // 其它不一致视为用户主导的新导航，取消 pending 并让旧的异步解析失效。
+      const pendingParsed = parseHashRoute(pending);
+      const waitingForWorkbenchDetail =
+        pendingParsed?.space === 'workbench' &&
+        pendingParsed.chartId !== null &&
+        activeSpace === 'workbench' &&
+        (activeChart?.chartId ?? null) === null;
+      if (waitingForWorkbenchDetail) return;
+      pendingHistoryHashRef.current = null;
+      routeEpochRef.current += 1;
     }
-  }, [activeSpace, activeChart?.chartId, libraryHexNumber, settingsTab]);
+    if (lastSyncedHashRef.current === null) return;
+    if (targetHash === lastSyncedHashRef.current) return;
 
-  // Hash 路由：响应浏览器前进/后退
+    // 用户主导的新导航：递增 epoch，使任何未完成的旧详情/回放结果失效
+    routeEpochRef.current += 1;
+    try {
+      window.history.pushState(null, '', targetHash);
+    } catch {
+      window.location.hash = targetHash;
+    }
+    lastSyncedHashRef.current = targetHash;
+    lastHandledRawHashRef.current = targetHash;
+    const stack = historyStackRef.current;
+    const idx = historyIndexRef.current;
+    if (stack[idx] !== targetHash) {
+      stack.splice(idx + 1);
+      stack.push(targetHash);
+      historyIndexRef.current = stack.length - 1;
+    }
+    publishCanGoBack();
+  }, [activeSpace, activeChart?.chartId, libraryHexNumber, settingsTab, publishCanGoBack]);
+
+  // Hash 路由：响应浏览器前进/后退、Android 返回键与外部 hash 变化
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const onHashChange = () => {
-      const parsed = parseHashRoute(window.location.hash);
-      if (!parsed) return;
-      setActiveSpace(parsed.space);
-      if (parsed.settingsTab) setSettingsTab(parsed.settingsTab);
-      if (parsed.space === 'library') {
-        setLibraryHexNumber(parsed.hexNumber);
+
+    const applyResolvedRoute = (
+      parsed: ParsedHashRoute,
+      resolvedChart: ChartResult | null,
+      effectiveChartId: string | null
+    ) => {
+      const nextSpace = parsed.space;
+      const nextChartId = nextSpace === 'workbench' ? effectiveChartId : activeChartIdRef.current;
+      const nextHex = nextSpace === 'library' ? parsed.hexNumber : libraryHexNumberRef.current;
+      const nextTab =
+        nextSpace === 'settings'
+          ? (parsed.settingsTab ?? 'strategy')
+          : (parsed.settingsTab ?? settingsTabRef.current);
+      const canonical = buildHashRoute(nextSpace, nextChartId, nextHex, nextTab);
+      const alreadyMatches =
+        activeSpaceRef.current === nextSpace &&
+        activeChartIdRef.current === nextChartId &&
+        libraryHexNumberRef.current === nextHex &&
+        settingsTabRef.current === nextTab;
+
+      if (alreadyMatches) {
+        pendingHistoryHashRef.current = null;
+        lastSyncedHashRef.current = canonical;
+        lastHandledRawHashRef.current = canonical;
+        if (window.location.hash !== canonical) {
+          try {
+            window.history.replaceState(null, '', canonical);
+          } catch {
+            // ignore
+          }
+        }
+        return;
       }
-      if (parsed.space === 'workbench' && parsed.chartId) {
-        void host.storage.getReadingDetail(parsed.chartId).then((detail) => {
-          if (detail) setActiveChart(detail.chart as unknown as ChartResult);
-        });
-      }
+
+      pendingHistoryHashRef.current = canonical;
+      setActiveSpace(nextSpace);
+      if (nextSpace === 'settings' || parsed.settingsTab) setSettingsTab(nextTab);
+      if (nextSpace === 'library') setLibraryHexNumber(nextHex);
+      if (nextSpace === 'workbench') setActiveChart(resolvedChart);
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, [host.storage]);
+
+    const onLocationChange = () => {
+      const rawHash = window.location.hash;
+      if (rawHash === lastHandledRawHashRef.current) return;
+      lastHandledRawHashRef.current = rawHash;
+      const parsed = parseHashRoute(rawHash);
+      if (!parsed) return;
+
+      // 新的外部/回放路由优先：取消旧的待确认目标，并通过 epoch 使旧异步详情失效
+      pendingHistoryHashRef.current = null;
+
+      // 同步应用内历史栈索引（返回 / 前进 / 外部新 hash）
+      const stack = historyStackRef.current;
+      const idx = historyIndexRef.current;
+      if (idx > 0 && stack[idx - 1] === rawHash) {
+        historyIndexRef.current = idx - 1;
+      } else if (idx < stack.length - 1 && stack[idx + 1] === rawHash) {
+        historyIndexRef.current = idx + 1;
+      } else {
+        stack.splice(idx + 1);
+        stack.push(rawHash);
+        historyIndexRef.current = stack.length - 1;
+      }
+      publishCanGoBack();
+
+      const epoch = ++routeEpochRef.current;
+      if (parsed.space === 'workbench' && parsed.chartId) {
+        void host.storage
+          .getReadingDetail(parsed.chartId)
+          .then((detail) => {
+            if (epoch !== routeEpochRef.current) return;
+            if (detail) {
+              applyResolvedRoute(parsed, detail.chart as unknown as ChartResult, parsed.chartId);
+            } else {
+              applyResolvedRoute({ ...parsed, chartId: null }, null, null);
+            }
+          })
+          .catch(() => {
+            if (epoch !== routeEpochRef.current) return;
+            applyResolvedRoute({ ...parsed, chartId: null }, null, null);
+          });
+        return;
+      }
+      applyResolvedRoute(parsed, null, null);
+    };
+
+    window.addEventListener('popstate', onLocationChange);
+    window.addEventListener('hashchange', onLocationChange);
+    return () => {
+      window.removeEventListener('popstate', onLocationChange);
+      window.removeEventListener('hashchange', onLocationChange);
+    };
+  }, [host.storage, publishCanGoBack]);
+
+  // 切换主导航空间时重置 main 滚动位置
+  useEffect(() => {
+    const main = mainScrollRef.current;
+    if (main) main.scrollTop = 0;
+  }, [activeSpace]);
 
   const isAdmin = authState.user?.role === 'admin';
   const gated =
@@ -362,7 +578,10 @@ function YijingAppInner({
               : 'bg-ink-muted';
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-surface-canvas text-ink-primary">
+    <div
+      className="flex h-full min-h-0 w-full overflow-hidden bg-surface-canvas text-ink-primary"
+      data-yijing-app-shell=""
+    >
       <AppSidebar
         activeSpace={activeSpace}
         onSelectSpace={setActiveSpace}
@@ -378,10 +597,10 @@ function YijingAppInner({
         {/* < 768px 移动端精简顶栏 */}
         <header
           aria-label="移动端顶部栏"
-          className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-rail px-3 md:hidden"
+          className="flex h-14 shrink-0 items-center justify-between gap-1.5 border-b border-border-subtle bg-surface-rail px-2.5 md:hidden"
         >
-          <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent-primary-solid font-serif text-sm font-bold text-accent-primary-fg">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent-primary-solid font-serif text-sm font-bold text-accent-primary-fg">
               易
             </div>
             <span className="truncate font-serif text-sm font-bold tracking-wide text-ink-primary">
@@ -394,14 +613,19 @@ function YijingAppInner({
                   ? '同步存在冲突，点击处理'
                   : '打开同步设置'
               }
+              title={
+                syncStatus?.state === 'conflict'
+                  ? '同步存在冲突，点击处理'
+                  : '打开同步设置'
+              }
               onClick={() => {
                 setSettingsTab('sync');
                 setActiveSpace('settings');
               }}
-              className="inline-flex h-6 items-center gap-1 rounded-full border border-border-subtle bg-surface-panel px-2 text-[10px] text-ink-secondary cursor-pointer"
+              className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-border-subtle bg-surface-panel px-2 text-[10px] text-ink-secondary cursor-pointer"
             >
-              <span className={`h-2 w-2 rounded-full ${mobileSyncDotClass}`} />
-              <span>
+              <span className={`h-2 w-2 shrink-0 rounded-full ${mobileSyncDotClass}`} />
+              <span className="max-[359px]:hidden">
                 {syncStatus?.mode === 'offline'
                   ? '离线'
                   : syncStatus?.state === 'conflict'
@@ -415,24 +639,24 @@ function YijingAppInner({
             </button>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5">
             <Button
               size="icon"
               variant="ghost"
               aria-label="打开快捷检索"
               onClick={() => setCommandOpen(true)}
-              className="h-8 w-8"
+              className="h-10 w-10"
             >
-              <Search className="h-4 w-4" />
+              <Search className="h-5 w-5" />
             </Button>
             <Button
               size="icon"
               variant="ghost"
               aria-label={`切换主题（当前：${currentThemeMeta?.name ?? theme}）`}
               onClick={cycleTheme}
-              className="h-8 w-8"
+              className="h-10 w-10"
             >
-              <Palette className="h-4 w-4" />
+              <Palette className="h-5 w-5" />
             </Button>
             {authState.user ? (
               <button
@@ -442,18 +666,18 @@ function YijingAppInner({
                   setSettingsTab('account');
                   setActiveSpace('settings');
                 }}
-                className="flex h-7 w-7 items-center justify-center rounded-full border border-border-strong bg-surface-elevated text-xs font-semibold text-ink-primary cursor-pointer"
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-border-strong bg-surface-elevated text-xs font-semibold text-ink-primary cursor-pointer"
               >
-                {authState.user.displayName?.slice(0, 1) || <UserIcon className="h-3.5 w-3.5" />}
+                {authState.user.displayName?.slice(0, 1) || <UserIcon className="h-4 w-4" />}
               </button>
             ) : authState.connected ? (
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => setAuthModalOpen(true)}
-                className="h-7 gap-1 px-2 text-xs"
+                className="h-10 gap-1 px-2.5 text-xs"
               >
-                <LogIn className="h-3.5 w-3.5" />
+                <LogIn className="h-4 w-4" />
                 <span>登录</span>
               </Button>
             ) : null}
@@ -462,12 +686,12 @@ function YijingAppInner({
 
         {/* 站点公告横幅（仅当在线服务端推送有效公告时渲染） */}
         {visibleAnnouncements.length > 0 && (
-          <div className="flex flex-col gap-1 border-b border-border-subtle bg-surface-elevated px-4 py-2 text-xs">
+          <div className="flex shrink-0 flex-col gap-1 border-b border-border-subtle bg-surface-elevated px-4 py-2 text-xs">
             {visibleAnnouncements.map((ann) => (
               <div key={ann.id} className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <Badge tone={ANNOUNCEMENT_LEVEL_TONE[ann.level]}>{ann.title || '公告'}</Badge>
-                  <span className="text-ink-primary">{ann.content}</span>
+                  <span className="min-w-0 break-words text-ink-primary">{ann.content}</span>
                 </div>
                 {ann.dismissible && (
                   <button
@@ -484,7 +708,11 @@ function YijingAppInner({
           </div>
         )}
 
-        <main className="min-h-0 flex-1 overflow-auto">
+        <main
+          ref={mainScrollRef}
+          data-app-main-scroll=""
+          className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
+        >
           {activeSpace === 'cast' && <CastView host={host} onCastComplete={handleCastComplete} />}
           {activeSpace === 'workbench' && (
             <WorkbenchView
@@ -540,7 +768,7 @@ function YijingAppInner({
         </main>
 
         {/* < 768px 移动端底部导航栏 */}
-        <div className="md:hidden">
+        <div className="relative z-30 shrink-0 md:hidden" data-mobile-nav-wrapper="">
           <MobileBottomNav
             items={mobileNavItems}
             activeId={activeSpace}

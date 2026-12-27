@@ -354,4 +354,114 @@ describe('LocalRepository drivers', () => {
     await repo1.close();
     await repo2.close();
   });
+
+  it('handles transaction rollback, tombstone resurrection and clear-receipt dirty cleanup across all drivers', async () => {
+    const db = new DatabaseSync(':memory:');
+    const executor = createNodeSqliteExecutor(db);
+    const fakeIdb = createFakeIdbFactory();
+    const factories: Array<() => Promise<LocalRepository>> = [
+      async () => new MemoryLocalRepository({ ownerId: 'hard-mem', deviceId: 'dev-hard-mem' }),
+      async () => new SqlLocalRepository(executor, { ownerId: 'hard-sql', deviceId: 'dev-hard-sql' }),
+      async () => new IndexedDbLocalRepository({ ownerId: 'hard-idb', deviceId: 'dev-hard-idb', indexedDB: fakeIdb })
+    ];
+
+    for (const createRepo of factories) {
+      const repo = await createRepo();
+      await repo.init();
+
+      // 事务失败回滚：写入的数据与 dirty 记录都不能残留
+      await expect(repo.transaction(async () => {
+        await repo.upsertReading(makeReading('tx-rollback'));
+        await repo.upsertVerification(makeVerification('tx-rollback'));
+        throw new Error('forced tx rollback');
+      })).rejects.toThrow('forced tx rollback');
+      expect(await repo.getReading('tx-rollback')).toBeNull();
+      expect(await repo.getVerification('tx-rollback')).toBeNull();
+      expect((await repo.listDirtyChanges()).length).toBe(0);
+
+      // 复活的活动记录应移除陈旧墓碑
+      await repo.upsertReading(makeReading('resurrect-1'));
+      await repo.deleteReading('resurrect-1', '2026-01-11T00:00:00.000Z');
+      expect(await repo.getTombstone('readings', 'resurrect-1')).not.toBeNull();
+      await repo.upsertReading(
+        makeReading('resurrect-1', { updatedAt: '2026-01-12T00:00:00.000Z' }),
+        { markDirty: false }
+      );
+      expect(await repo.getTombstone('readings', 'resurrect-1')).toBeNull();
+
+      // 清空回执删除级联数据后，不应残留 verification/interpretation 的脏队列
+      await repo.clearDirtyChanges();
+      await repo.upsertReading(makeReading('clear-1'));
+      await repo.upsertVerification(makeVerification('clear-1'));
+      await repo.upsertInterpretation(makeInterpretation('uid-clear-1', 'clear-1'));
+      await repo.deleteReading('clear-1', '2026-01-13T00:00:00.000Z', { cleared: true, markDirty: false });
+      expect(await repo.getReading('clear-1')).toBeNull();
+      expect(await repo.getVerification('clear-1')).toBeNull();
+      expect(await repo.listInterpretations('clear-1')).toEqual([]);
+      expect(await repo.listDirtyChanges()).toEqual([]);
+
+      if (repo instanceof IndexedDbLocalRepository) await repo.close();
+    }
+
+    db.close();
+  });
+
+  it('serializes concurrent IndexedDB transactions so one rollback cannot overwrite another transaction writes', async () => {
+    const fakeIdb = createFakeIdbFactory();
+    const repo = new IndexedDbLocalRepository({
+      ownerId: 'idb-concurrent-tx',
+      deviceId: 'dev-idb-concurrent-tx',
+      indexedDB: fakeIdb
+    });
+    await repo.init();
+
+    let releaseFirst!: () => void;
+    let markFirstReady!: () => void;
+    const firstPaused = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const firstReady = new Promise<void>((resolve) => { markFirstReady = resolve; });
+    const firstTransaction = repo.transaction(async () => {
+      await repo.upsertReading(makeReading('concurrent-fail'));
+      markFirstReady();
+      await firstPaused;
+      throw new Error('first transaction failed');
+    });
+    await firstReady;
+
+    const secondTransaction = repo.transaction(async () => {
+      await repo.upsertReading(makeReading('concurrent-success'));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // A concurrent top-level transaction must stay queued until the first finishes rollback.
+    expect(await repo.getReading('concurrent-success')).toBeNull();
+
+    releaseFirst();
+    await expect(firstTransaction).rejects.toThrow('first transaction failed');
+    await secondTransaction;
+    expect(await repo.getReading('concurrent-fail')).toBeNull();
+    expect((await repo.getReading('concurrent-success'))?.chartId).toBe('concurrent-success');
+    expect((await repo.listDirtyChanges()).map((e) => `${e.entity}:${e.key}`)).toEqual([
+      'readings:concurrent-success'
+    ]);
+
+    // A failing transaction queued after a successful one must not roll back the earlier write.
+    let markSecondReady!: () => void;
+    const secondReady = new Promise<void>((resolve) => { markSecondReady = resolve; });
+    const successfulFirst = repo.transaction(async () => {
+      await repo.upsertReading(makeReading('keep-success'));
+      markSecondReady();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    await secondReady;
+    const failingSecond = repo.transaction(async () => {
+      await repo.upsertReading(makeReading('drop-rollback'));
+      throw new Error('second transaction failed');
+    });
+    await expect(failingSecond).rejects.toThrow('second transaction failed');
+    await successfulFirst;
+    expect((await repo.getReading('keep-success'))?.chartId).toBe('keep-success');
+    expect(await repo.getReading('drop-rollback')).toBeNull();
+
+    await repo.close();
+  });
 });

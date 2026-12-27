@@ -50,6 +50,8 @@ import {
   SYNC_PROTOCOL_VERSION
 } from '@yijing/contracts';
 import {
+  assertAllowedAiUpstreamUrl,
+  assertAllowedManagedAiUpstreamUrl,
   createAdminGuardMiddleware,
   writeRequestAudit,
   type AppEnv,
@@ -491,8 +493,12 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       request: { body: { content: { 'application/json': { schema: AdminManagedAiUpsertRequestSchema } } } },
       responses: { 200: { description: 'Saved managed AI config', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } } }
     }),
-    (c) => {
-      const config = deps.db.ai.upsertGlobalAiConfig(c.req.valid('json'));
+    async (c) => {
+      const body = c.req.valid('json');
+      if (body.provider !== 'local-rule' && body.baseUrl) {
+        await assertAllowedManagedAiUpstreamUrl(body.baseUrl, false);
+      }
+      const config = deps.db.ai.upsertGlobalAiConfig(body);
       writeRequestAudit(c, deps.db, {
         action: 'admin.ai_config_upsert',
         targetType: 'ai_config',
@@ -515,9 +521,13 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       },
       responses: { 200: { description: 'Updated managed AI config', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } } }
     }),
-    (c) => {
+    async (c) => {
       const { id } = c.req.valid('param');
-      const config = deps.db.ai.upsertGlobalAiConfig({ ...c.req.valid('json'), id });
+      const body = c.req.valid('json');
+      if (body.provider !== 'local-rule' && body.baseUrl) {
+        await assertAllowedManagedAiUpstreamUrl(body.baseUrl, false);
+      }
+      const config = deps.db.ai.upsertGlobalAiConfig({ ...body, id });
       writeRequestAudit(c, deps.db, { action: 'admin.ai_config_update', targetType: 'ai_config', targetId: String(id), detail: { name: config.name } });
       return c.json({ ok: true, config, items: deps.db.ai.listGlobalAiConfigs(), policy: deps.db.ai.getAiPolicy(), stats: deps.db.ai.getManagedAiStats() });
     }
@@ -570,6 +580,9 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const { id } = c.req.valid('param');
       const stored = deps.db.ai.getGlobalAiConfigById(id, true);
       if (!stored) throw new HttpStatusError(404, `未找到托管 AI 配置 ID: ${id}`);
+      if (stored.provider !== 'local-rule' && stored.baseUrl) {
+        await assertAllowedManagedAiUpstreamUrl(stored.baseUrl, true);
+      }
       const result = await testAiConnection(stored, { transport: deps.aiTransport });
       const config = deps.db.ai.recordGlobalAiTestResult(id, result);
       writeRequestAudit(c, deps.db, {
@@ -604,6 +617,9 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
             apiKey: useStoredKey ? stored!.apiKey : incomingKey
           }
         : null;
+      if (draft && draft.provider !== 'local-rule' && draft.baseUrl) {
+        await assertAllowedManagedAiUpstreamUrl(draft.baseUrl, true);
+      }
       const result = await testAiConnection(draft, { transport: deps.aiTransport });
       return c.json(result);
     }
@@ -626,6 +642,9 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const draft = stored || body.provider || body.baseUrl
         ? { ...(stored || {}), ...body, apiKey: useStoredKey ? stored!.apiKey : incomingKey }
         : null;
+      if (draft && draft.provider !== 'local-rule' && draft.baseUrl) {
+        await assertAllowedManagedAiUpstreamUrl(draft.baseUrl, true);
+      }
       return c.json(await fetchProviderModels(draft, { transport: deps.aiTransport }));
     }
   );
@@ -789,6 +808,9 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         return c.json({ ok: false, needsFeedback: true, message: '所选样本范围内尚无已验卦或反馈记录。', run: null });
       }
       const aiConfig = body.preferAi ? deps.db.ai.resolveActiveRuntimeConfig(c.get('authUser')!.id, 'admin', body.aiConfigId) : null;
+      if (aiConfig && aiConfig.provider !== 'local-rule' && aiConfig.baseUrl) {
+        await assertAllowedAiUpstreamUrl(c, deps, aiConfig.baseUrl, true);
+      }
       const { finalProposal, analyzerMode, aiFallbackReason } = await buildDualEngineProposal(
         aiConfig,
         { version: globalStrat.version, config: globalStrat.config },

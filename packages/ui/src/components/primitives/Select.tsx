@@ -28,8 +28,8 @@ export function SelectTrigger({
     <SelectPrimitive.Trigger
       ref={ref}
       className={cn(
-        'flex h-9 w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-3 text-sm text-ink-primary cursor-pointer',
-        'data-[placeholder]:text-ink-muted transition-colors',
+        'flex h-9 w-full touch-manipulation items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-strong bg-surface-panel px-3 text-sm text-ink-primary cursor-pointer pointer-coarse:h-11',
+        'data-[placeholder]:text-ink-muted transition-[background-color,border-color,box-shadow] active:bg-surface-elevated',
         'focus-visible:outline-none focus-visible:border-accent-secondary focus-visible:ring-2 focus-visible:ring-accent-secondary-soft',
         'disabled:cursor-not-allowed disabled:opacity-50',
         className
@@ -124,7 +124,7 @@ export function SelectItem({
     <SelectPrimitive.Item
       ref={ref}
       className={cn(
-        'relative flex w-full cursor-pointer select-none items-center rounded-md py-1.5 pl-8 pr-3 text-sm text-ink-primary outline-none',
+        'relative flex w-full cursor-pointer select-none items-center rounded-md py-1.5 pl-8 pr-3 text-sm text-ink-primary outline-none transition-colors active:bg-surface-hover pointer-coarse:min-h-11 pointer-coarse:py-2.5',
         'focus:bg-surface-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-45',
         className
       )}

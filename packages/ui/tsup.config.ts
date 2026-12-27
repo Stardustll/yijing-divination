@@ -13,5 +13,6 @@ export default defineConfig({
   async onSuccess() {
     mkdirSync(resolve('dist/styles'), { recursive: true });
     copyFileSync(resolve('src/styles/tokens.css'), resolve('dist/styles/tokens.css'));
+    copyFileSync(resolve('src/styles/base.css'), resolve('dist/styles/base.css'));
   }
 });

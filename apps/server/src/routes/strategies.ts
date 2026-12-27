@@ -18,6 +18,7 @@ import {
 import { HttpStatusError } from '../security/ssrf.js';
 import {
   assertAllowedAiUpstreamUrl,
+  assertAllowedManagedAiUpstreamUrl,
   writeRequestAudit,
   type AppEnv,
   type AppRuntimeDeps
@@ -265,8 +266,12 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
 
       const aiConfig = body.preferAi ? deps.db.ai.resolveActiveRuntimeConfig(ownerId, role, body.aiConfigId) : null;
       const isManagedCall = Boolean(aiConfig && aiConfig.isManaged && aiConfig.provider !== 'local-rule');
-      if (aiConfig && !isManagedCall && aiConfig.provider !== 'local-rule' && aiConfig.baseUrl) {
-        await assertAllowedAiUpstreamUrl(c, deps, aiConfig.baseUrl, true);
+      if (aiConfig && aiConfig.provider !== 'local-rule' && aiConfig.baseUrl) {
+        if (aiConfig.isManaged) {
+          await assertAllowedManagedAiUpstreamUrl(aiConfig.baseUrl, true);
+        } else {
+          await assertAllowedAiUpstreamUrl(c, deps, aiConfig.baseUrl, true);
+        }
       }
 
       let reservedSlot = false;

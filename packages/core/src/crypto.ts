@@ -125,7 +125,13 @@ export function sha256Bytes(input: string): Uint8Array {
  * @returns Uniform random integer in `[min, maxExclusive)`
  */
 export function randomInt(min: number, maxExclusive: number): number {
+  if (!Number.isInteger(min) || !Number.isInteger(maxExclusive) || maxExclusive <= min) {
+    throw new RangeError(`randomInt 需要整数区间且 maxExclusive > min，当前收到: [${min}, ${maxExclusive})`);
+  }
   const span = maxExclusive - min;
+  if (span > 0x100000000) {
+    throw new RangeError(`randomInt 区间跨度不能超过 2^32，当前收到: ${span}`);
+  }
   const limit = Math.floor(0x100000000 / span) * span;
   while (true) {
     if (csprngPoolIndex >= CSPRNG_POOL.length) {
@@ -144,6 +150,10 @@ export function randomInt(min: number, maxExclusive: number): number {
  * @returns Lowercase hex string of length `byteLength * 2`
  */
 export function randomHex(byteLength: number): string {
+  if (!Number.isInteger(byteLength) || byteLength < 0) {
+    throw new RangeError(`randomHex 字节长度必须为非负整数，当前收到: ${String(byteLength)}`);
+  }
+  if (byteLength === 0) return '';
   const bytes = new Uint8Array(byteLength);
   RUNTIME.crypto.getRandomValues(bytes);
   let hex = '';

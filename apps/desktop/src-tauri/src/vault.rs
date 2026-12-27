@@ -141,21 +141,21 @@ impl VaultStore {
             let bytes = BASE64
                 .decode(encoded.trim())
                 .map_err(|e| format!("解码加密回退密钥失败: {e}"))?;
-            if bytes.len() == 32 {
-                let mut key = [0u8; 32];
-                key.copy_from_slice(&bytes);
-                return Ok(key);
+            if bytes.len() != 32 {
+                return Err("加密回退密钥文件长度非法，拒绝覆盖现有密钥".to_string());
             }
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&bytes);
+            return Ok(key);
         }
 
         let mut key = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut key);
-        fs::write(&self.fallback_key_file, BASE64.encode(key))
-            .map_err(|e| format!("写入加密回退密钥失败: {e}"))?;
-        #[cfg(unix)]
-        {
-            let _ = fs::set_permissions(&self.fallback_key_file, fs::Permissions::from_mode(0o600));
-        }
+        write_private_file(
+            &self.fallback_key_file,
+            BASE64.encode(key).as_bytes(),
+            "写入加密回退密钥失败",
+        )?;
         Ok(key)
     }
 
@@ -203,12 +203,35 @@ impl VaultStore {
         };
         let json = serde_json::to_string_pretty(&payload)
             .map_err(|e| format!("编码本地加密密钥库失败: {e}"))?;
-        fs::write(&self.fallback_file, json).map_err(|e| format!("写入本地加密密钥库失败: {e}"))?;
-        #[cfg(unix)]
-        {
-            let _ = fs::set_permissions(&self.fallback_file, fs::Permissions::from_mode(0o600));
-        }
+        write_private_file(
+            &self.fallback_file,
+            json.as_bytes(),
+            "写入本地加密密钥库失败",
+        )
+    }
+}
+
+fn write_private_file(path: &Path, content: &[u8], error_label: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("{error_label}: {e}"))?;
+        file.write_all(content)
+            .map_err(|e| format!("{error_label}: {e}"))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("设置私钥文件权限失败: {e}"))?;
         Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, content).map_err(|e| format!("{error_label}: {e}"))
     }
 }
 
@@ -275,6 +298,30 @@ mod tests {
         assert!(vault.delete("ai:key:deepseek").expect("vault delete"));
         assert_eq!(vault.get("ai:key:deepseek").expect("vault get after del"), None);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_fallback_key_is_rejected_without_overwrite() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("yijing-vault-badkey-{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let key_path = dir.join(".vault.key");
+        let corrupt = BASE64.encode([7u8; 16]);
+        fs::write(&key_path, &corrupt).expect("write corrupt key");
+
+        let vault = VaultStore::new_fallback_only(&dir);
+        let err = vault
+            .set("ai:key:test", "secret-value")
+            .expect_err("must reject corrupt fallback key");
+        assert!(err.contains("长度非法"), "unexpected error: {err}");
+        assert_eq!(
+            fs::read_to_string(&key_path).expect("read key file"),
+            corrupt
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -132,24 +132,24 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
   return (
     <div className="flex flex-col gap-4" data-admin-workspace="users_access">
       <Tabs defaultValue="users">
-        <TabsList className="w-full flex-wrap justify-start">
-          <TabsTrigger value="users">
+        <TabsList className="flex w-full max-w-full flex-nowrap justify-start overflow-x-auto">
+          <TabsTrigger value="users" className="shrink-0">
             <Users className="h-3.5 w-3.5" />
             <span>用户目录（{users.length}）</span>
           </TabsTrigger>
-          <TabsTrigger value="policy">
+          <TabsTrigger value="policy" className="shrink-0">
             <ShieldCheck className="h-3.5 w-3.5" />
             <span>注册模式与全站门禁</span>
           </TabsTrigger>
-          <TabsTrigger value="reviews">
+          <TabsTrigger value="reviews" className="shrink-0">
             <UserCheck className="h-3.5 w-3.5" />
             <span>待审申请（{reviews.length}）</span>
           </TabsTrigger>
-          <TabsTrigger value="invitations">
+          <TabsTrigger value="invitations" className="shrink-0">
             <Ticket className="h-3.5 w-3.5" />
             <span>邀请码（{invitations.length}）</span>
           </TabsTrigger>
-          <TabsTrigger value="access_codes">
+          <TabsTrigger value="access_codes" className="shrink-0">
             <KeyRound className="h-3.5 w-3.5" />
             <span>访问码与访客会话（{accessCodes.length}）</span>
           </TabsTrigger>
@@ -201,7 +201,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
           </div>
 
           <div className="overflow-x-auto rounded-[var(--radius-panel)] border border-border-subtle bg-surface-panel">
-            <table className="w-full text-left text-xs">
+            <table className="w-full min-w-[640px] text-left text-xs">
               <thead className="border-b border-border-subtle bg-surface-elevated text-ink-secondary">
                 <tr>
                   <th className="p-2.5">选</th>
@@ -349,7 +349,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                     </div>
                     <div className="text-ink-muted">申请理由：{u.registerNote || '未填写'}</div>
                   </div>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     <Button
                       size="sm"
                       onClick={async () => {
@@ -407,15 +407,15 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
             {invitations.map((inv) => (
               <div
                 key={inv.id}
-                className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3 text-xs"
               >
-                <div>
-                  <div className="font-mono font-bold text-ink-primary">{inv.code}</div>
-                  <div className="text-[11px] text-ink-muted">
+                <div className="min-w-0">
+                  <div className="break-all font-mono font-bold text-ink-primary">{inv.code}</div>
+                  <div className="break-words text-[11px] text-ink-muted">
                     已用 {inv.usedCount}/{inv.maxUses || '∞'} · {inv.note || '无备注'}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <Badge tone={inv.effectiveStatus === 'active' ? 'good' : 'neutral'}>
                     {inv.effectiveStatus}
                   </Badge>
@@ -474,15 +474,15 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
             {accessCodes.map((ac) => (
               <div
                 key={ac.id}
-                className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3 text-xs"
               >
-                <div>
-                  <div className="font-mono font-bold text-ink-primary">{ac.code}</div>
-                  <div className="text-[11px] text-ink-muted">
+                <div className="min-w-0">
+                  <div className="break-all font-mono font-bold text-ink-primary">{ac.code}</div>
+                  <div className="break-words text-[11px] text-ink-muted">
                     使用 {ac.usedCount}/{ac.maxUses || '∞'} · 活跃访客 {ac.activeSessionsCount}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <Badge tone={ac.effectiveStatus === 'active' ? 'good' : 'neutral'}>
                     {ac.effectiveStatus}
                   </Badge>
@@ -512,15 +512,16 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                 {guestSessions.map((gs) => (
                   <div
                     key={gs.id}
-                    className="flex items-center justify-between rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-2.5"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-2.5"
                   >
-                    <span>
+                    <span className="min-w-0 break-words">
                       访问码 <strong className="font-mono">{gs.code}</strong> · IP: {gs.ip ?? '未知'} ·
                       到期 {gs.expiresAt.slice(0, 16)}
                     </span>
                     <Button
                       size="sm"
                       variant="danger"
+                      className="shrink-0"
                       onClick={async () => {
                         await adminApi.revokeAccessCodeSession(gs.id);
                         await load();

@@ -538,6 +538,47 @@ export function getEquationOfTime(year: number, month: number, day: number): num
 }
 
 /**
+ * 校验公历日期时间的各字段构成真实存在的日历时刻（含闰年与每月天数上限）。
+ *
+ * @param year 公历年
+ * @param month 公历月（1-12）
+ * @param day 公历日（1-31）
+ * @param hour 时（0-23）
+ * @param minute 分（0-59）
+ * @param second 秒（0-59）
+ * @param original 原始输入（用于错误信息）
+ */
+function validateCivilDateTimeParts(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  original: unknown
+): void {
+  if (
+    month < 1 || month > 12 || day < 1 || day > 31
+    || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59
+  ) {
+    throw new Error(`无效日期或时间越界: ${String(original)}`);
+  }
+  const probe = new Date(0);
+  probe.setUTCFullYear(year, month - 1, day);
+  probe.setUTCHours(hour, minute, second, 0);
+  if (
+    probe.getUTCFullYear() !== year
+    || probe.getUTCMonth() !== month - 1
+    || probe.getUTCDate() !== day
+    || probe.getUTCHours() !== hour
+    || probe.getUTCMinutes() !== minute
+    || probe.getUTCSeconds() !== second
+  ) {
+    throw new Error(`无效公历日期（不存在该月日数）: ${String(original)}`);
+  }
+}
+
+/**
  * 解析输入日期时间字符串或 Date 对象为 UTC 毫秒与时区偏移分钟。
  *
  * @param datetime 输入时间
@@ -552,12 +593,23 @@ function parseInputDatetime(
     return { utcMs: Date.now(), offsetMinutes: defaultOffsetMinutes };
   }
   if (datetime instanceof Date) {
-    return { utcMs: datetime.getTime(), offsetMinutes: defaultOffsetMinutes };
+    const utcMs = datetime.getTime();
+    if (!Number.isFinite(utcMs)) throw new Error('无效时间格式: Invalid Date');
+    return { utcMs, offsetMinutes: defaultOffsetMinutes };
   }
   const str = String(datetime).trim();
   const tzMatch = str.match(/([Zz]|[+-]\d{2}:?\d{2})$/);
   if (tzMatch) {
-    const utcMs = Date.parse(str);
+    const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.\d{1,9})?)?)?(?:[Zz]|[+-]\d{2}:?\d{2})$/.exec(str);
+    if (!isoMatch) throw new Error(`无效时间格式: ${datetime}`);
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    const day = Number(isoMatch[3]);
+    const hour = Number(isoMatch[4] ?? 0);
+    const minute = Number(isoMatch[5] ?? 0);
+    const second = Number(isoMatch[6] ?? 0);
+    validateCivilDateTimeParts(year, month, day, hour, minute, second, datetime);
+    const utcMs = Date.parse(str.replace(' ', 'T'));
     if (Number.isNaN(utcMs)) throw new Error(`无效时间格式: ${datetime}`);
     const tzToken = tzMatch[1];
     let offsetMinutes = 0;
@@ -565,6 +617,9 @@ function parseInputDatetime(
       const sign = tzToken[0] === '-' ? -1 : 1;
       const clean = tzToken.slice(1).replace(':', '');
       offsetMinutes = sign * (Number(clean.slice(0, 2)) * 60 + Number(clean.slice(2, 4)));
+    }
+    if (Math.abs(offsetMinutes) > 840 || offsetMinutes < -720) {
+      throw new Error(`无效时区偏移: ${tzToken}`);
     }
     return { utcMs, offsetMinutes };
   }
@@ -577,18 +632,11 @@ function parseInputDatetime(
   const hour = Number(m[4] ?? 12);
   const minute = Number(m[5] ?? 0);
   const second = Number(m[6] ?? 0);
-  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
-    throw new Error(`无效日期或时间越界: ${datetime}`);
-  }
-  const utcAsLocal = Date.UTC(year, month - 1, day, hour, minute, second);
-  const check = new Date(utcAsLocal);
-  if (
-    check.getUTCFullYear() !== year
-    || check.getUTCMonth() !== month - 1
-    || check.getUTCDate() !== day
-  ) {
-    throw new Error(`无效公历日期（不存在该月日数）: ${datetime}`);
-  }
+  validateCivilDateTimeParts(year, month, day, hour, minute, second, datetime);
+  const local = new Date(0);
+  local.setUTCFullYear(year, month - 1, day);
+  local.setUTCHours(hour, minute, second, 0);
+  const utcAsLocal = local.getTime();
   return { utcMs: utcAsLocal - defaultOffsetMinutes * 60000, offsetMinutes: defaultOffsetMinutes };
 }
 
@@ -600,12 +648,21 @@ function parseInputDatetime(
  * @returns 完整天文历法与干支四柱对象
  */
 export function buildCalendarInfo(options: CalendarOptions = {}): CalendarInfo {
-  const defaultOffset = options.utcOffsetMinutes ?? 480;
+  const defaultOffset = Number(options.utcOffsetMinutes ?? 480);
+  if (!Number.isFinite(defaultOffset) || defaultOffset < -720 || defaultOffset > 840) {
+    throw new Error(`无效时区偏移（分钟，应在 -720 至 840 之间）: ${String(options.utcOffsetMinutes)}`);
+  }
   const { utcMs, offsetMinutes } = parseInputDatetime(options.datetime, defaultOffset);
   const standardLongitude = (offsetMinutes / 60) * 15;
-  const longitude = options.longitude !== undefined && options.longitude !== null
-    ? Number(options.longitude)
-    : standardLongitude;
+  let longitude: number;
+  if (options.longitude !== undefined && options.longitude !== null) {
+    longitude = Number(options.longitude);
+    if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      throw new Error(`无效经度（应在 -180 至 180 之间）: ${String(options.longitude)}`);
+    }
+  } else {
+    longitude = standardLongitude;
+  }
   const useTrueSolarTime = options.useTrueSolarTime !== undefined
     ? Boolean(options.useTrueSolarTime)
     : longitude !== standardLongitude;
@@ -709,16 +766,21 @@ export function buildCalendarInfo(options: CalendarOptions = {}): CalendarInfo {
     isOverride = true;
     const ov = options.ganzhiOverride;
     if (ov.yearGanZhi && ov.yearGanZhi.length === 2) {
+      const ys = ov.yearGanZhi[0];
       const yb = ov.yearGanZhi[1] as EarthlyBranch;
+      if (!(STEMS as readonly string[]).includes(ys!)) throw new Error(`无效的年干: ${ov.yearGanZhi}`);
       const yMeta = BRANCH_MAP.get(yb);
       if (!yMeta) throw new Error(`无效的年建地支: ${ov.yearGanZhi}`);
       pillars.year = {
         ganzhi: ov.yearGanZhi,
-        stem: ov.yearGanZhi[0],
+        stem: ys!,
         branch: yb,
         element: yMeta.element,
         branchNumber: BRANCHES.indexOf(yb) + 1
       };
+    }
+    if (ov.monthGanZhi && ov.monthGanZhi.length === 2 && !(STEMS as readonly string[]).includes(ov.monthGanZhi[0]!)) {
+      throw new Error(`无效的月干: ${ov.monthGanZhi}`);
     }
     const ovMonthBranch = ov.monthBranch || (ov.monthGanZhi && ov.monthGanZhi.length === 2 ? ov.monthGanZhi[1] : null);
     if (ovMonthBranch) {
@@ -726,7 +788,7 @@ export function buildCalendarInfo(options: CalendarOptions = {}): CalendarInfo {
       if (!mMeta) throw new Error(`无效的月建地支: ${ovMonthBranch}`);
       pillars.month = {
         ganzhi: ov.monthGanZhi || `${ovMonthBranch}月`,
-        stem: ov.monthGanZhi && ov.monthGanZhi.length === 2 ? ov.monthGanZhi[0] : '',
+        stem: ov.monthGanZhi && ov.monthGanZhi.length === 2 ? ov.monthGanZhi[0]! : '',
         branch: ovMonthBranch as EarthlyBranch,
         element: mMeta.element,
         monthOrder: mMeta.monthOrder
@@ -748,12 +810,14 @@ export function buildCalendarInfo(options: CalendarOptions = {}): CalendarInfo {
       xunkong = [...dCycle.xunkong];
     }
     if (ov.hourGanZhi && ov.hourGanZhi.length === 2) {
+      const hs = ov.hourGanZhi[0];
       const hb = ov.hourGanZhi[1] as EarthlyBranch;
+      if (!(STEMS as readonly string[]).includes(hs!)) throw new Error(`无效的时干: ${ov.hourGanZhi}`);
       const hMeta = BRANCH_MAP.get(hb);
       if (!hMeta) throw new Error(`无效的时辰地支: ${ov.hourGanZhi}`);
       pillars.hour = {
         ganzhi: ov.hourGanZhi,
-        stem: ov.hourGanZhi[0],
+        stem: hs!,
         branch: hb,
         element: hMeta.element,
         branchNumber: BRANCHES.indexOf(hb) + 1

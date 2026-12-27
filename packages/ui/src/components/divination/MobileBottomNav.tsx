@@ -19,6 +19,7 @@ export interface MobileBottomNavProps {
 
 /**
  * 移动端底部导航栏组件（< 768px 视口展示），全语义令牌着色并支持激活态指示与角标。
+ * 采用等分流式布局并自带底部安全区留白，5~6 项在 320dp 宽度下均不横向溢出。
  *
  * @param props 导航项列表、当前激活 ID 与切换回调
  * @returns 底部导航栏元素
@@ -33,7 +34,7 @@ export function MobileBottomNav({
     <nav
       aria-label="移动端工作台导航"
       className={cn(
-        'sticky bottom-0 z-30 flex items-center justify-around border-t border-border-subtle bg-surface-rail px-2 py-1.5',
+        'grid w-full min-w-0 shrink-0 grid-flow-col auto-cols-fr items-stretch gap-0.5 border-t border-border-subtle bg-surface-rail px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom,0px))]',
         className
       )}
     >
@@ -44,23 +45,24 @@ export function MobileBottomNav({
             key={item.id}
             type="button"
             aria-current={isActive ? 'page' : undefined}
+            title={item.label}
             onClick={() => onSelect(item.id)}
             className={cn(
-              'relative flex min-w-16 flex-col items-center justify-center gap-0.5 rounded-[var(--radius-control)] px-3 py-1.5 text-[11px] font-medium transition-colors cursor-pointer',
+              'relative flex min-h-11 w-full min-w-0 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-[var(--radius-control)] px-1 py-1.5 text-[11px] leading-tight font-medium transition-[color,background-color,transform] duration-150 select-none cursor-pointer active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100',
               isActive
                 ? 'bg-accent-primary-soft text-accent-primary'
-                : 'text-ink-muted hover:text-ink-primary'
+                : 'text-ink-muted hover:text-ink-primary active:bg-surface-hover'
             )}
           >
-            <span className="relative flex h-5 w-5 items-center justify-center">
+            <span className="relative flex h-5 w-5 shrink-0 items-center justify-center">
               {item.icon}
               {item.badge !== undefined && (
-                <span className="absolute -right-2 -top-1 rounded-full bg-accent-primary-solid px-1 font-mono text-[9px] leading-tight text-accent-primary-fg">
+                <span className="pointer-events-none absolute -right-2 -top-1 flex h-4 min-w-4 max-w-9 items-center justify-center overflow-hidden whitespace-nowrap rounded-full bg-accent-primary-solid px-1 font-mono text-[9px] leading-none text-accent-primary-fg">
                   {item.badge}
                 </span>
               )}
             </span>
-            <span>{item.label}</span>
+            <span className="w-full truncate text-center">{item.label}</span>
           </button>
         );
       })}

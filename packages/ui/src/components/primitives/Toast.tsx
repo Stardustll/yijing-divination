@@ -91,7 +91,8 @@ export function ToastProvider({
                 if (!open) dismiss(item.id);
               }}
               className={cn(
-                'group pointer-events-auto relative flex w-full items-start gap-3 overflow-hidden rounded-[var(--radius-panel)] border p-4 pr-9 shadow-popover',
+                'group pointer-events-auto relative flex max-h-[calc(100vh-8rem)] w-full items-start gap-3 overflow-x-hidden overflow-y-auto overscroll-contain rounded-[var(--radius-panel)] border p-4 pr-12 shadow-popover',
+                'supports-[height:100dvh]:max-h-[calc(100dvh-8rem)]',
                 TOAST_TONE_STYLES[tone]
               )}
             >
@@ -108,14 +109,14 @@ export function ToastProvider({
               </div>
               <ToastPrimitive.Close
                 aria-label="关闭通知"
-                className="absolute right-2.5 top-2.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-muted hover:bg-surface-hover hover:text-ink-primary cursor-pointer"
+                className="absolute right-1.5 top-1.5 inline-flex h-9 w-9 touch-manipulation items-center justify-center rounded-md text-ink-muted hover:bg-surface-hover hover:text-ink-primary transition-[background-color,color,transform] active:scale-95 active:bg-surface-hover motion-reduce:transition-none motion-reduce:active:scale-100 cursor-pointer pointer-coarse:h-11 pointer-coarse:w-11"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-4 w-4 pointer-coarse:h-5 pointer-coarse:w-5" />
               </ToastPrimitive.Close>
             </ToastPrimitive.Root>
           );
         })}
-        <ToastPrimitive.Viewport className="fixed bottom-4 right-4 z-[60] flex max-h-screen w-full max-w-sm flex-col gap-2 outline-none" />
+        <ToastPrimitive.Viewport className="fixed inset-x-3 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-[60] flex max-h-[calc(100vh-6rem)] flex-col gap-2 outline-none supports-[height:100dvh]:max-h-[calc(100dvh-6rem)] md:inset-x-auto md:right-4 md:bottom-4 md:max-h-screen md:w-full md:max-w-sm" />
       </ToastPrimitive.Provider>
     </ToastContext.Provider>
   );

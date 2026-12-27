@@ -50,7 +50,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
 import { coreChartToSvgProps } from '../lib/chartMapper';
 import { triggerBrowserDownload } from '../lib/archive';
-import { METHOD_LABELS, OUTCOME_META, SCHOOL_LABELS, TIMING_MATCH_LABELS } from '../lib/labels';
+import {
+  METHOD_LABELS,
+  OUTCOME_META,
+  SCHOOL_LABELS,
+  SCHOOL_SHORT_LABELS,
+  TIMING_MATCH_LABELS
+} from '../lib/labels';
 
 /** WorkbenchView 排盘解卦工作台属性。 */
 export interface WorkbenchViewProps {
@@ -148,6 +154,16 @@ export function WorkbenchView({
   }, []);
 
   const svgProps = useMemo(() => (chart ? coreChartToSvgProps(chart) : null), [chart]);
+  const activeClassicHex = useMemo(() => {
+    if (!chart) return null;
+    if (classicTab === 'bian' && chart.hexagrams.bian) {
+      return getHexagramDetail(chart.hexagrams.bian.number) ?? null;
+    }
+    if (classicTab === 'hu' && chart.hexagrams.hu) {
+      return getHexagramDetail(chart.hexagrams.hu.number) ?? null;
+    }
+    return null;
+  }, [chart, classicTab]);
 
   if (!chart || !svgProps) {
     return (
@@ -335,29 +351,66 @@ export function WorkbenchView({
   const modeTags = META.feedbackTagsByMode[chart.mode] ?? [];
 
   const headerBar = (
-    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge tone="accent">{SCHOOL_LABELS[chart.mode]}</Badge>
-        <Badge tone="neutral">{METHOD_LABELS[chart.method]}</Badge>
-        <span className="font-mono text-xs text-ink-muted" data-testid="workbench-chart-id">
+    <div
+      data-testid="workbench-header"
+      className="flex min-w-0 items-center justify-between gap-2 px-3 py-2 sm:px-4 sm:py-2.5"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+        <Badge tone="accent" className="shrink-0">
+          <span className="sm:hidden">{SCHOOL_SHORT_LABELS[chart.mode]}</span>
+          <span className="hidden sm:inline">{SCHOOL_LABELS[chart.mode]}</span>
+        </Badge>
+        <Badge tone="neutral" className="hidden shrink-0 sm:inline-flex">
+          {METHOD_LABELS[chart.method]}
+        </Badge>
+        <span
+          className="hidden shrink-0 font-mono text-xs text-ink-muted sm:inline"
+          data-testid="workbench-chart-id"
+        >
           {chart.chartId}
         </span>
-        <span className="max-w-md truncate text-sm font-medium text-ink-primary">
+        <span
+          data-testid="workbench-question"
+          className="min-w-0 flex-1 truncate text-sm font-medium text-ink-primary"
+          title={chart.question || '（常规卦理示范）'}
+        >
           {chart.question || '（常规卦理示范）'}
         </span>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onClick={() => { setVerifyStep(1); setVerifyOpen(true); }}>
+      <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+        <Button
+          size="sm"
+          variant="outline"
+          className="shrink-0 px-2 sm:px-3"
+          onClick={() => {
+            setVerifyStep(1);
+            setVerifyOpen(true);
+          }}
+        >
           <ClipboardCheck className="h-3.5 w-3.5" />
           <span>{verification ? `已验：${OUTCOME_META[verification.outcome].label}` : '验卦复盘'}</span>
         </Button>
-        <Button size="sm" variant="ghost" onClick={handleCopyTextChart}>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="复制盘面"
+          title="复制盘面"
+          className="h-9 w-9 shrink-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-3"
+          onClick={handleCopyTextChart}
+        >
           <Copy className="h-3.5 w-3.5" />
-          <span>复制盘面</span>
+          <span className="hidden sm:inline">复制盘面</span>
         </Button>
-        <Button size="sm" variant="ghost" onClick={handleExportHtml}>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="卷宗 HTML"
+          title="导出卷宗 HTML"
+          className="h-9 w-9 shrink-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-3"
+          onClick={handleExportHtml}
+        >
           <Download className="h-3.5 w-3.5" />
-          <span>卷宗 HTML</span>
+          <span className="hidden sm:inline">卷宗 HTML</span>
         </Button>
       </div>
     </div>
@@ -408,17 +461,6 @@ export function WorkbenchView({
     </div>
   );
 
-  const activeClassicHex = useMemo(() => {
-    if (!chart) return null;
-    if (classicTab === 'bian' && chart.hexagrams.bian) {
-      return getHexagramDetail(chart.hexagrams.bian.number) ?? null;
-    }
-    if (classicTab === 'hu' && chart.hexagrams.hu) {
-      return getHexagramDetail(chart.hexagrams.hu.number) ?? null;
-    }
-    return null;
-  }, [chart, classicTab]);
-
   const classicsHexView = activeClassicHex
     ? {
         number: activeClassicHex.number,
@@ -459,13 +501,19 @@ export function WorkbenchView({
           value={classicTab}
           onValueChange={(v) => setClassicTab(v as 'ben' | 'bian' | 'hu')}
         >
-          <TabsList className="w-full justify-start">
-            <TabsTrigger value="ben">本卦 · {chart.hexagrams.ben.name}</TabsTrigger>
+          <TabsList className="w-full justify-start overflow-x-auto">
+            <TabsTrigger value="ben" className="shrink-0 whitespace-nowrap">
+              本卦 · {chart.hexagrams.ben.name}
+            </TabsTrigger>
             {chart.hexagrams.bian && (
-              <TabsTrigger value="bian">变卦 · {chart.hexagrams.bian.name}</TabsTrigger>
+              <TabsTrigger value="bian" className="shrink-0 whitespace-nowrap">
+                变卦 · {chart.hexagrams.bian.name}
+              </TabsTrigger>
             )}
             {chart.hexagrams.hu && (
-              <TabsTrigger value="hu">互卦 · {chart.hexagrams.hu.name}</TabsTrigger>
+              <TabsTrigger value="hu" className="shrink-0 whitespace-nowrap">
+                互卦 · {chart.hexagrams.hu.name}
+              </TabsTrigger>
             )}
           </TabsList>
         </Tabs>
@@ -564,9 +612,9 @@ export function WorkbenchView({
   );
 
   const aiPane = (
-    <div className="flex h-full flex-col gap-3" data-testid="ai-pane">
+    <div className="flex h-full min-h-0 flex-col gap-3" data-testid="ai-pane">
       {/* 原盘锁定指示栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent-secondary-border bg-accent-secondary-soft px-3 py-2 text-xs text-accent-secondary">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent-secondary-border bg-accent-secondary-soft px-3 py-2 text-xs text-accent-secondary">
         <span
           className="inline-flex min-w-0 items-center gap-1.5 font-medium"
           data-testid="locked-chart-banner"
@@ -588,7 +636,10 @@ export function WorkbenchView({
       </div>
 
       {/* 对话与解卦流区域 */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1">
+      <div
+        data-testid="ai-messages"
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1"
+      >
         {interpretations.length === 0 && !isStreaming && (
           <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-4 text-xs leading-relaxed text-ink-secondary">
             点击上方「开始 AI 解卦」启动流式解卦。所有推演严格基于当前确定性排盘证据与策略版本{' '}
@@ -600,9 +651,9 @@ export function WorkbenchView({
           <article
             key={turn.id}
             data-turn-role={turn.role}
-            className={`rounded-[var(--radius-control)] border p-3.5 text-xs leading-relaxed ${
+            className={`min-w-0 break-words rounded-[var(--radius-control)] border p-3.5 text-xs leading-relaxed ${
               turn.role === 'user'
-                ? 'ml-6 border-accent-secondary-border bg-accent-secondary-soft text-ink-primary'
+                ? 'ml-4 border-accent-secondary-border bg-accent-secondary-soft text-ink-primary sm:ml-6'
                 : 'border-border-subtle bg-surface-panel text-ink-primary'
             }`}
           >
@@ -654,7 +705,7 @@ export function WorkbenchView({
       </div>
 
       {/* 流派专属快捷追问建议 */}
-      <div className="flex flex-wrap gap-1.5 border-t border-border-subtle pt-2.5">
+      <div className="flex shrink-0 flex-wrap gap-1.5 border-t border-border-subtle pt-2.5">
         {quickFollowUpChips.map((chip) => (
           <button
             key={chip}
@@ -670,7 +721,7 @@ export function WorkbenchView({
 
       {/* 锁定原盘多轮追问输入框 */}
       <form
-        className="flex items-center gap-2"
+        className="flex shrink-0 items-center gap-2"
         onSubmit={(e) => {
           e.preventDefault();
           void startFollowUp();
@@ -678,12 +729,13 @@ export function WorkbenchView({
       >
         <Input
           aria-label="同盘追问输入"
+          className="min-w-0 flex-1"
           value={followUpInput}
           onChange={(e) => setFollowUpInput(e.target.value)}
           placeholder="围绕原盘深入追问（如：应期、风险与建议）…"
           disabled={isStreaming}
         />
-        <Button type="submit" disabled={isStreaming || !followUpInput.trim()}>
+        <Button type="submit" className="shrink-0" disabled={isStreaming || !followUpInput.trim()}>
           <Send className="h-3.5 w-3.5" />
           <span>追问</span>
         </Button>

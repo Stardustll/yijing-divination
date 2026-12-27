@@ -30,10 +30,10 @@ const VARIANT_STYLES: Record<ButtonVariant, string> = {
 };
 
 const SIZE_STYLES: Record<ButtonSize, string> = {
-  sm: 'h-8 px-3 text-xs gap-1.5',
-  md: 'h-9 px-4 text-sm gap-2',
-  lg: 'h-10 px-5 text-sm gap-2',
-  icon: 'h-9 w-9 p-0 justify-center'
+  sm: 'h-8 px-3 text-xs gap-1.5 pointer-coarse:h-10 pointer-coarse:px-3.5',
+  md: 'h-9 px-4 text-sm gap-2 pointer-coarse:h-11',
+  lg: 'h-10 px-5 text-sm gap-2 pointer-coarse:h-11',
+  icon: 'h-9 w-9 p-0 justify-center pointer-coarse:h-11 pointer-coarse:w-11'
 };
 
 /**
@@ -57,7 +57,7 @@ export function Button({
       ref={ref}
       type={asChild ? undefined : type}
       className={cn(
-        'inline-flex items-center justify-center rounded-[var(--radius-control)] border font-medium whitespace-nowrap transition-colors select-none cursor-pointer',
+        'inline-flex touch-manipulation items-center justify-center rounded-[var(--radius-control)] border font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 select-none cursor-pointer active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-secondary focus-visible:ring-offset-2 focus-visible:ring-offset-surface-canvas',
         'disabled:pointer-events-none disabled:opacity-45',
         VARIANT_STYLES[variant],

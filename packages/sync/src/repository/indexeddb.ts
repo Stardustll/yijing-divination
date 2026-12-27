@@ -219,6 +219,8 @@ export class IndexedDbLocalRepository implements LocalRepository {
         },
         { markDirty: false }
       );
+    } else {
+      await this.deleteOne('tombstones', `readings:${copy.chartId}`);
     }
     if (options.markDirty !== false) {
       await this.markDirty({
@@ -240,6 +242,12 @@ export class IndexedDbLocalRepository implements LocalRepository {
     const markDirty = options.markDirty !== false;
 
     if (options.cleared) {
+      const interps = await this.listInterpretations(chartId);
+      await this.deleteOne('dirtyChanges', `readings:${chartId}`);
+      await this.deleteOne('dirtyChanges', `verifications:${chartId}`);
+      for (const item of interps) {
+        await this.deleteOne('dirtyChanges', `interpretations:${item.clientUid}`);
+      }
       await this.deleteOne('readings', chartId);
       await this.deleteOne('verifications', chartId);
       await this.deleteInterpretationsByChart(chartId);
@@ -284,6 +292,8 @@ export class IndexedDbLocalRepository implements LocalRepository {
         },
         { markDirty: false }
       );
+    } else {
+      await this.deleteOne('tombstones', `verifications:${copy.chartId}`);
     }
     if (options.markDirty !== false) {
       await this.markDirty({
@@ -346,6 +356,7 @@ export class IndexedDbLocalRepository implements LocalRepository {
     const rows = await this.listInterpretations(chartId);
     for (const item of rows) {
       await this.deleteOne('interpretations', item.clientUid);
+      await this.deleteOne('dirtyChanges', `interpretations:${item.clientUid}`);
     }
     return rows.length;
   }
@@ -395,6 +406,8 @@ export class IndexedDbLocalRepository implements LocalRepository {
         },
         { markDirty: false }
       );
+    } else {
+      await this.deleteOne('tombstones', `aiConfigs:${copy.name}`);
     }
     if (options.markDirty !== false) {
       await this.markDirty({
@@ -555,8 +568,57 @@ export class IndexedDbLocalRepository implements LocalRepository {
     };
   }
 
+  private async readAllStoresForRollback(): Promise<Record<StoreName, unknown[]>> {
+    const snapshot = {} as Record<StoreName, unknown[]>;
+    for (const store of STORES) {
+      snapshot[store] = await this.getAll<unknown>(store);
+    }
+    return snapshot;
+  }
+
+  private async restoreAllStores(snapshot: Record<StoreName, unknown[]>): Promise<void> {
+    const db = await this.getDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([...STORES], 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+      try {
+        for (const storeName of STORES) {
+          const objectStore = tx.objectStore(storeName);
+          objectStore.clear();
+          for (const value of snapshot[storeName]) {
+            objectStore.put(value);
+          }
+        }
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  /**
+   * Run a serialized top-level transaction. All calls (including concurrent callers)
+   * are queued strictly in order so a failed transaction can only roll back its own
+   * writes. Nested/re-entrant calls are intentionally not supported for IndexedDB
+   * without an explicit transaction context; use a single transaction callback instead.
+   */
   async transaction<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.txChain.then(() => fn());
+    const run = async (): Promise<T> => {
+      await this.getDb();
+      const backup = await this.readAllStoresForRollback();
+      try {
+        return await fn();
+      } catch (err) {
+        try {
+          await this.restoreAllStores(backup);
+        } catch {
+          // Preserve the original transaction failure if rollback itself fails.
+        }
+        throw err;
+      }
+    };
+    const next = this.txChain.then(run);
     this.txChain = next.then(
       () => undefined,
       () => undefined

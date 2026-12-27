@@ -126,9 +126,17 @@ export async function exportYijingArchive(
   const rawChanges = isLocalRepository(source)
     ? (await source.exportSnapshot({ includeDeleted, includeAiKeys })).changes
     : source;
+  const scopedSource = includeDeleted
+    ? rawChanges
+    : {
+        ...rawChanges,
+        readings: rawChanges.readings.filter((reading) => !reading.deletedAt),
+        verifications: rawChanges.verifications.filter((verification) => !verification.deletedAt),
+        aiConfigs: rawChanges.aiConfigs.filter((config) => !config.deletedAt)
+      };
 
   const filtered = YijingArchivePayloadSchema.parse(
-    filterPayloadByScope(rawChanges, scope, includeAiKeys)
+    filterPayloadByScope(scopedSource, scope, includeAiKeys)
   );
 
   if (options.passphrase) {

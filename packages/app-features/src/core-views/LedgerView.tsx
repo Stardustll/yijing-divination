@@ -38,6 +38,7 @@ import {
   LayoutGrid,
   List,
   Search,
+  SlidersHorizontal,
   Trash2
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -93,6 +94,7 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [viewMode, setViewMode] = useState<'cards' | 'timeline'>('cards');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -136,6 +138,20 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
       return;
     }
     onOpenReading(detail.chart as unknown as ChartResult);
+  };
+
+  const activeFiltersCount =
+    (mode ? 1 : 0) +
+    (category ? 1 : 0) +
+    (outcome ? 1 : 0) +
+    (sort !== 'created_desc' || followUp !== 'all' ? 1 : 0);
+
+  const resetFilters = () => {
+    setMode('');
+    setCategory('');
+    setOutcome('');
+    setFollowUp('all');
+    setSort('created_desc');
   };
 
   const openVerifyDialog = async (reading: ReadingRecord) => {
@@ -283,11 +299,11 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-serif text-2xl font-bold tracking-wide text-ink-primary">卦录卷宗</h1>
           <p className="mt-0.5 text-xs text-ink-muted">共收录 {total} 份历史卦盘，支持验卦回溯与离线便携档案</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <Button size="sm" variant="outline" onClick={handleExportArchive}>
             <FileDown className="h-3.5 w-3.5" />
             <span>导出 .yijing</span>
@@ -328,88 +344,133 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
         </div>
       </header>
 
-      {/* 多维筛选工具栏 */}
+      {/* 多维筛选工具栏：搜索始终展示，其余筛选在手机端折叠到可展开面板 */}
       <Card>
-        <CardContent className="grid gap-2.5 p-3 md:grid-cols-6">
-          <div className="relative md:col-span-2">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-ink-muted" />
-            <Input
-              aria-label="搜索卦录"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索占问、卦名或原盘编号…"
-              className="pl-8"
-            />
+        <CardContent className="flex flex-col gap-2.5 p-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-ink-muted" />
+              <Input
+                aria-label="搜索卦录"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="搜索占问、卦名或原盘编号…"
+                className="min-w-0 pl-8"
+              />
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="ledger-filter-toggle"
+              aria-expanded={filtersOpen}
+              aria-controls="ledger-filter-panel"
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              className="shrink-0 md:hidden"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>筛选</span>
+              {activeFiltersCount > 0 && (
+                <span
+                  data-testid="ledger-filter-count"
+                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-primary-soft px-1 font-mono text-[10px] text-accent-primary"
+                >
+                  {activeFiltersCount}
+                </span>
+              )}
+            </Button>
           </div>
 
-          <Select
-            value={mode || '__all__'}
-            onValueChange={(v) => setMode(v === '__all__' ? '' : (v as DivinationMode))}
+          <div
+            id="ledger-filter-panel"
+            data-testid="ledger-filter-panel"
+            data-state={filtersOpen ? 'open' : 'closed'}
+            className={`${filtersOpen ? 'grid' : 'hidden'} min-w-0 gap-2.5 md:grid md:grid-cols-4`}
           >
-            <SelectTrigger aria-label="按流派筛选" className="h-9 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">全部流派</SelectItem>
-              <SelectItem value="liuyao">六爻</SelectItem>
-              <SelectItem value="meihua">梅花</SelectItem>
-              <SelectItem value="zhouyi">周易</SelectItem>
-            </SelectContent>
-          </Select>
+            <Select
+              value={mode || '__all__'}
+              onValueChange={(v) => setMode(v === '__all__' ? '' : (v as DivinationMode))}
+            >
+              <SelectTrigger aria-label="按流派筛选" className="h-9 w-full min-w-0 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">全部流派</SelectItem>
+                <SelectItem value="liuyao">六爻</SelectItem>
+                <SelectItem value="meihua">梅花</SelectItem>
+                <SelectItem value="zhouyi">周易</SelectItem>
+              </SelectContent>
+            </Select>
 
-          <Select
-            value={category || '__all__'}
-            onValueChange={(v) => setCategory(v === '__all__' ? '' : (v as CategoryId))}
-          >
-            <SelectTrigger aria-label="按门类筛选" className="h-9 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">全部门类</SelectItem>
-              {META.categories.map((cat) => (
-                <SelectItem key={cat.id} value={cat.id}>
-                  {cat.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            <Select
+              value={category || '__all__'}
+              onValueChange={(v) => setCategory(v === '__all__' ? '' : (v as CategoryId))}
+            >
+              <SelectTrigger aria-label="按门类筛选" className="h-9 w-full min-w-0 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">全部门类</SelectItem>
+                {META.categories.map((cat) => (
+                  <SelectItem key={cat.id} value={cat.id}>
+                    {cat.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-          <Select
-            value={outcome || '__all__'}
-            onValueChange={(v) => setOutcome(v === '__all__' ? '' : (v as VerificationOutcome))}
-          >
-            <SelectTrigger aria-label="按验卦结论筛选" className="h-9 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__all__">全部验卦状态</SelectItem>
-              <SelectItem value="pending">待验</SelectItem>
-              <SelectItem value="accurate">准确应验</SelectItem>
-              <SelectItem value="partial">部分应验</SelectItem>
-              <SelectItem value="inaccurate">存在偏差</SelectItem>
-            </SelectContent>
-          </Select>
+            <Select
+              value={outcome || '__all__'}
+              onValueChange={(v) => setOutcome(v === '__all__' ? '' : (v as VerificationOutcome))}
+            >
+              <SelectTrigger aria-label="按验卦结论筛选" className="h-9 w-full min-w-0 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__all__">全部验卦状态</SelectItem>
+                <SelectItem value="pending">待验</SelectItem>
+                <SelectItem value="accurate">准确应验</SelectItem>
+                <SelectItem value="partial">部分应验</SelectItem>
+                <SelectItem value="inaccurate">存在偏差</SelectItem>
+              </SelectContent>
+            </Select>
 
-          <Select
-            value={`${sort}|${followUp}`}
-            onValueChange={(v) => {
-              const [s, f] = v.split('|');
-              setSort(s as ReadingSort);
-              setFollowUp(f as ReadingFollowUpFilter);
-            }}
-          >
-            <SelectTrigger aria-label="排序与追问筛选" className="h-9 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="created_desc|all">最新起卦 · 全部</SelectItem>
-              <SelectItem value="created_asc|all">最早起卦 · 全部</SelectItem>
-              <SelectItem value="verified_desc|all">最近验卦 · 全部</SelectItem>
-              <SelectItem value="created_desc|needs_verification">待验复盘优先</SelectItem>
-              <SelectItem value="created_desc|with_ai">已有 AI 解卦</SelectItem>
-              <SelectItem value="created_desc|with_followup">已有同盘追问</SelectItem>
-            </SelectContent>
-          </Select>
+            <Select
+              value={`${sort}|${followUp}`}
+              onValueChange={(v) => {
+                const [s, f] = v.split('|');
+                setSort(s as ReadingSort);
+                setFollowUp(f as ReadingFollowUpFilter);
+              }}
+            >
+              <SelectTrigger aria-label="排序与追问筛选" className="h-9 w-full min-w-0 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="created_desc|all">最新起卦 · 全部</SelectItem>
+                <SelectItem value="created_asc|all">最早起卦 · 全部</SelectItem>
+                <SelectItem value="verified_desc|all">最近验卦 · 全部</SelectItem>
+                <SelectItem value="created_desc|needs_verification">待验复盘优先</SelectItem>
+                <SelectItem value="created_desc|with_ai">已有 AI 解卦</SelectItem>
+                <SelectItem value="created_desc|with_followup">已有同盘追问</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 md:col-span-4">
+              <span data-testid="ledger-filter-status" className="text-[11px] text-ink-muted">
+                已启用筛选：{activeFiltersCount} 项
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={activeFiltersCount === 0}
+                onClick={resetFilters}
+              >
+                重置筛选
+              </Button>
+            </div>
+          </div>
         </CardContent>
       </Card>
 
@@ -476,7 +537,7 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
                       {item.benName}
                       {item.bianName ? ` 之 ${item.bianName}` : '（六静卦）'}
                     </h3>
-                    <p className="mt-0.5 text-xs text-ink-secondary">
+                    <p className="mt-0.5 min-w-0 break-words text-xs text-ink-secondary">
                       {item.question || '（无具体占问）'} · {METHOD_LABELS[item.method]} ·{' '}
                       <span className="font-mono">{item.chartId}</span>
                     </p>
@@ -488,7 +549,7 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
                     </p>
                   )}
 
-                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
+                  <div className="mt-1 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
                     <div className="flex flex-wrap items-center gap-1">
                       <Button size="sm" variant="primary" onClick={() => void handleOpen(item.chartId)}>
                         <ExternalLink className="h-3.5 w-3.5" />
@@ -586,15 +647,15 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="flex flex-col gap-1.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex min-w-0 flex-col gap-1.5">
                   <div className="flex items-center justify-between">
                     <span className="font-medium text-ink-secondary">准确度评分（可选）</span>
                     <span className="font-mono tabular-nums text-[11px] text-ink-muted">
                       {draftScore !== null ? `${draftScore} 分` : '未评分'}
                     </span>
                   </div>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     {[1, 2, 3, 4, 5].map((n) => (
                       <Button
                         key={n}
@@ -602,7 +663,7 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
                         variant={draftScore === n ? 'primary' : 'outline'}
                         aria-label={`评分 ${n} 分`}
                         aria-pressed={draftScore === n}
-                        className="flex-1 px-0 font-mono tabular-nums"
+                        className="min-w-10 flex-1 px-0 font-mono tabular-nums"
                         onClick={() => handleSelectScore(n)}
                       >
                         {n}
@@ -611,7 +672,7 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
+                <div className="flex min-w-0 flex-col gap-1.5">
                   <label htmlFor="ledger-verify-timing" className="font-medium text-ink-secondary">
                     应期吻合度（可选）
                   </label>

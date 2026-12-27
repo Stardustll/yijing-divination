@@ -22,6 +22,12 @@ const BLOCKED_METADATA_HOSTS: &[&str] = &[
     "metadata.goog",
     "100.100.100.200",
 ];
+const BLOCKED_METADATA_IPV4: &[std::net::Ipv4Addr] = &[
+    std::net::Ipv4Addr::new(169, 254, 169, 254),
+    std::net::Ipv4Addr::new(100, 100, 100, 200),
+];
+const BLOCKED_METADATA_IPV6: &[std::net::Ipv6Addr] =
+    &[std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,6 +197,30 @@ impl HttpProxyState {
     }
 }
 
+fn is_blocked_metadata_host(raw_host: &str) -> bool {
+    let normalized = raw_host
+        .trim_matches(|c| c == '[' || c == ']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if BLOCKED_METADATA_HOSTS.contains(&normalized.as_str()) {
+        return true;
+    }
+    if let Ok(ip) = normalized.parse::<std::net::IpAddr>() {
+        match ip {
+            std::net::IpAddr::V4(v4) => return BLOCKED_METADATA_IPV4.contains(&v4),
+            std::net::IpAddr::V6(v6) => {
+                if BLOCKED_METADATA_IPV6.contains(&v6) {
+                    return true;
+                }
+                if let Some(mapped) = v6.to_ipv4() {
+                    return BLOCKED_METADATA_IPV4.contains(&mapped);
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn validate_outbound_url(raw: &str) -> Result<Url, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -205,9 +235,8 @@ pub fn validate_outbound_url(raw: &str) -> Result<Url, String> {
     }
     let host = parsed
         .host_str()
-        .ok_or_else(|| "目标 URL 缺少主机名".to_string())?
-        .to_ascii_lowercase();
-    if BLOCKED_METADATA_HOSTS.contains(&host.as_str()) {
+        .ok_or_else(|| "目标 URL 缺少主机名".to_string())?;
+    if is_blocked_metadata_host(host) {
         return Err("禁止访问云元数据保留地址".to_string());
     }
     Ok(parsed)
@@ -447,6 +476,10 @@ mod tests {
         assert!(validate_outbound_url("http://user:pass@example.com/v1").is_err());
         assert!(validate_outbound_url("http://169.254.169.254/latest/meta-data/").is_err());
         assert!(validate_outbound_url("http://metadata.google.internal/computeMetadata/v1/").is_err());
+        assert!(validate_outbound_url("http://metadata.google.internal./computeMetadata/v1/").is_err());
+        assert!(validate_outbound_url("http://100.100.100.200/latest/meta-data/").is_err());
+        assert!(validate_outbound_url("http://[::ffff:169.254.169.254]/latest/meta-data/").is_err());
+        assert!(validate_outbound_url("http://[fd00:ec2::254]/latest/meta-data/").is_err());
         assert!(validate_outbound_url("file:///etc/passwd").is_err());
         assert!(validate_outbound_url("https://api.example.com/v1\nX-Injected: 1").is_err());
     }

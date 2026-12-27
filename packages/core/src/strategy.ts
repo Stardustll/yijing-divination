@@ -319,13 +319,16 @@ export function validateAndClampStrategyPatch(
   const applyScalarField = (section: string, field: string, spec: ScalarBoundSpec, attempted: unknown): void => {
     const path = `${section}.${field}`;
     if (spec.type === 'number') {
-      const num = Number(attempted);
-      if (!Number.isFinite(num)) {
+      const numericCandidate = typeof attempted === 'number'
+        ? attempted
+        : (typeof attempted === 'string' && attempted.trim() !== '' ? Number(attempted) : Number.NaN);
+      if (!Number.isFinite(numericCandidate)) {
         const reason = `${spec.label}（${path}）数值非法，已保持原值 ${configMap[section][field]}`;
         warnings.push(reason);
         clampedFields.push({ path, attempted, applied: configMap[section][field], reason });
         return;
       }
+      const num = numericCandidate;
       const clamped = Math.round(Math.min(spec.max, Math.max(spec.min, num)) * 100) / 100;
       if (clamped !== num) {
         const reason = `${spec.label}（${path}）超出安全范围 [${spec.min}, ${spec.max}]，已由 ${num} 裁剪为 ${clamped}`;
@@ -365,10 +368,12 @@ export function validateAndClampStrategyPatch(
       if (key === 'defaultMethodByMode' && src.defaultMethodByMode && typeof src.defaultMethodByMode === 'object') {
         const methodBounds = bounds.defaultMethodByMode as Record<string, { enum: readonly string[] }>;
         for (const [mKey, mVal] of Object.entries(src.defaultMethodByMode as Record<string, unknown>)) {
-          const mSpec = methodBounds[mKey];
+          const mSpec = Object.prototype.hasOwnProperty.call(methodBounds, mKey) ? methodBounds[mKey] : undefined;
           const path = `castingStrategy.defaultMethodByMode.${mKey}`;
           if (!mSpec || typeof mVal !== 'string' || !mSpec.enum.includes(mVal)) {
-            const applied = (config.castingStrategy.defaultMethodByMode as Record<string, unknown>)[mKey];
+            const applied = Object.prototype.hasOwnProperty.call(config.castingStrategy.defaultMethodByMode, mKey)
+              ? (config.castingStrategy.defaultMethodByMode as Record<string, unknown>)[mKey]
+              : undefined;
             const reason = `流派 ${mKey} 的起卦法「${mVal}」不合法，已拒收`;
             warnings.push(reason);
             clampedFields.push({ path, attempted: mVal, applied, reason });
@@ -396,7 +401,7 @@ export function validateAndClampStrategyPatch(
             config.castingStrategy.categoryPreferredMode[catId] = prefMode as DivinationMode;
           }
         }
-      } else if (key in bounds && key !== 'defaultMethodByMode' && key !== 'categoryPreferredMode') {
+      } else if (Object.prototype.hasOwnProperty.call(bounds, key) && key !== 'defaultMethodByMode' && key !== 'categoryPreferredMode') {
         applyScalarField('castingStrategy', key, (bounds as unknown as Record<string, ScalarBoundSpec>)[key], src[key]);
       } else {
         const path = `castingStrategy.${key}`;
@@ -412,7 +417,7 @@ export function validateAndClampStrategyPatch(
     if (!src || typeof src !== 'object') continue;
     const bounds = STRATEGY_BOUNDS[section] as Record<string, ScalarBoundSpec>;
     for (const [field, val] of Object.entries(src as Record<string, unknown>)) {
-      if (bounds[field]) {
+      if (Object.prototype.hasOwnProperty.call(bounds, field)) {
         applyScalarField(section, field, bounds[field], val);
       } else {
         const path = `${section}.${field}`;
@@ -487,7 +492,8 @@ export function validateAndClampStrategyPatch(
               clampedFields.push({ path: `aiReadingStyle.customGuidelines[${idx}].scope`, attempted: scope, applied: 'all', reason });
               scope = 'all';
             }
-            const id = String(e.id || `guide-${sanitized.length + 1}`).trim().slice(0, 48);
+            const rawId = String(e.id ?? '').trim();
+            const id = (rawId || `guide-${sanitized.length + 1}`).slice(0, 48);
             const evidenceChartIds = Array.isArray(e.evidenceChartIds)
               ? [...new Set(e.evidenceChartIds.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 10)
               : [];

@@ -107,7 +107,7 @@ export function AnnouncementsAuditWorkspace({ adminApi }: AnnouncementsAuditWork
               onChange={(e) => setContent(e.target.value)}
               placeholder="输入全站通知内容…"
             />
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <Select
                 value={level}
                 onValueChange={(v) => setLevel(v as AnnouncementLevel)}
@@ -151,19 +151,22 @@ export function AnnouncementsAuditWorkspace({ adminApi }: AnnouncementsAuditWork
             {announcements.map((ann) => (
               <div
                 key={ann.id}
-                className="flex items-start justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3"
+                className="flex flex-wrap items-start justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3"
               >
-                <div>
-                  <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Badge tone={ANNOUNCEMENT_LEVEL_TONE[ann.level]}>{ann.level}</Badge>
-                    <span className="font-semibold text-ink-primary">{ann.title || '系统公告'}</span>
+                    <span className="break-words font-semibold text-ink-primary">
+                      {ann.title || '系统公告'}
+                    </span>
                     <Badge tone="neutral">{ann.effectiveStatus}</Badge>
                   </div>
-                  <p className="mt-1 text-ink-secondary">{ann.content}</p>
+                  <p className="mt-1 break-words text-ink-secondary">{ann.content}</p>
                 </div>
                 <Button
                   size="icon"
                   variant="ghost"
+                  className="shrink-0"
                   aria-label={`删除公告 ${ann.id}`}
                   onClick={async () => {
                     await adminApi.deleteAnnouncement(ann.id);
@@ -181,16 +184,16 @@ export function AnnouncementsAuditWorkspace({ adminApi }: AnnouncementsAuditWork
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle>安全审计日志（支持 requestId 精确溯源）</CardTitle>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
+            <CardTitle className="min-w-0">安全审计日志（支持 requestId 精确溯源）</CardTitle>
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+              <div className="relative w-full sm:w-auto">
                 <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-ink-muted" />
                 <Input
                   aria-label="按 requestId 检索审计日志"
                   value={requestIdFilter}
                   onChange={(e) => setRequestIdFilter(e.target.value)}
                   placeholder="按 requestId 检索…"
-                  className="h-8 w-44 pl-8 text-xs"
+                  className="h-8 w-full pl-8 text-xs sm:w-44"
                 />
               </div>
               <Input
@@ -198,13 +201,13 @@ export function AnnouncementsAuditWorkspace({ adminApi }: AnnouncementsAuditWork
                 value={actionFilter}
                 onChange={(e) => setActionFilter(e.target.value)}
                 placeholder="动作如 admin.user.update"
-                className="h-8 w-44 text-xs"
+                className="h-8 w-full text-xs sm:w-44"
               />
             </div>
           </div>
         </CardHeader>
         <CardContent className="overflow-x-auto p-0">
-          <table className="w-full text-left text-xs">
+          <table className="w-full min-w-[680px] text-left text-xs">
             <thead className="border-y border-border-subtle bg-surface-elevated text-ink-secondary">
               <tr>
                 <th className="p-2.5">时间</th>

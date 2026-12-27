@@ -28,10 +28,17 @@ export function canonicalJson(value: unknown): string {
   const sortValue = (input: unknown): unknown => {
     if (Array.isArray(input)) return input.map(sortValue);
     if (input && typeof input === 'object') {
-      const sorted: Record<string, unknown> = {};
+      const sorted: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
       for (const key of Object.keys(input as Record<string, unknown>).sort()) {
         const val = (input as Record<string, unknown>)[key];
-        if (val !== undefined) sorted[key] = sortValue(val);
+        if (val !== undefined) {
+          Object.defineProperty(sorted, key, {
+            value: sortValue(val),
+            enumerable: true,
+            configurable: true,
+            writable: true
+          });
+        }
       }
       return sorted;
     }
@@ -427,14 +434,18 @@ export async function mergeSyncChanges(
         if (tomb.cleared && acceptClearReceipts) {
           clearedReadingIds.add(tomb.key);
           await localRepo.deleteReading(tomb.key, tomb.deletedAt, { cleared: true, markDirty: markAppliedDirty });
+          if (!markAppliedDirty) acceptedRemoteKeys.push({ entity: 'readings', key: tomb.key });
           byEntity.readings.accepted += 1;
           byEntity.readings.pulled += 1;
           continue;
         }
         if (decision === 'both' && local && !local.deletedAt) {
-          const copyKey = makeDistinctCopyKey(local.chartId, readingKeys, 64);
-          readingKeys.add(copyKey);
-          readingCopyMap.set(local.chartId, copyKey);
+          let copyKey = readingCopyMap.get(local.chartId);
+          if (!copyKey) {
+            copyKey = makeDistinctCopyKey(local.chartId, readingKeys, 64);
+            readingKeys.add(copyKey);
+            readingCopyMap.set(local.chartId, copyKey);
+          }
           const localCopy: SyncReadingPayload = {
             ...structuredClone(local),
             chartId: copyKey,
@@ -442,7 +453,30 @@ export async function mergeSyncChanges(
             chart: { ...structuredClone(local.chart), chartId: copyKey }
           };
           await localRepo.upsertReading(localCopy, { markDirty: markConflictCopyDirty });
+          const localVer = await localRepo.getVerification(tomb.key);
+          if (localVer && !localVer.deletedAt) {
+            await localRepo.upsertVerification(
+              { ...structuredClone(localVer), chartId: copyKey, updatedAt: now },
+              { markDirty: markConflictCopyDirty }
+            );
+          }
+          const localInterps = await localRepo.listInterpretations(tomb.key);
+          for (const interp of localInterps) {
+            const suffix = `-copy-${copyKey.slice(-6)}`;
+            const copyUid = `${interp.clientUid.slice(0, 128 - suffix.length)}${suffix}`;
+            await localRepo.upsertInterpretation(
+              { ...structuredClone(interp), chartId: copyKey, clientUid: copyUid },
+              { markDirty: markConflictCopyDirty }
+            );
+            if (!markAppliedDirty) {
+              acceptedRemoteKeys.push({ entity: 'interpretations', key: interp.clientUid });
+            }
+          }
           await localRepo.deleteReading(tomb.key, tomb.deletedAt, { markDirty: markAppliedDirty });
+          if (!markAppliedDirty) {
+            acceptedRemoteKeys.push({ entity: 'readings', key: tomb.key });
+            acceptedRemoteKeys.push({ entity: 'verifications', key: tomb.key });
+          }
           duplicatedKeys.push({ entity: 'readings', originalKey: tomb.key, copyKey });
           byEntity.readings.duplicated += 1;
           byEntity.readings.accepted += 1;
@@ -468,6 +502,37 @@ export async function mergeSyncChanges(
       } else if (tomb.entity === 'verifications') {
         const local = await localRepo.getVerification(tomb.key);
         const existingTomb = await localRepo.getTombstone('verifications', tomb.key);
+        if (decision === 'both' && local && !local.deletedAt) {
+          let copyKey = readingCopyMap.get(tomb.key);
+          if (!copyKey) {
+            copyKey = makeDistinctCopyKey(tomb.key, readingKeys, 64);
+            readingKeys.add(copyKey);
+            readingCopyMap.set(tomb.key, copyKey);
+            const parentReading = await localRepo.getReading(tomb.key);
+            if (parentReading) {
+              await localRepo.upsertReading(
+                {
+                  ...structuredClone(parentReading),
+                  chartId: copyKey,
+                  updatedAt: now,
+                  chart: { ...structuredClone(parentReading.chart), chartId: copyKey }
+                },
+                { markDirty: markConflictCopyDirty }
+              );
+            }
+          }
+          await localRepo.upsertVerification(
+            { ...structuredClone(local), chartId: copyKey, updatedAt: now },
+            { markDirty: markConflictCopyDirty }
+          );
+          await localRepo.deleteVerification(tomb.key, tomb.deletedAt, { markDirty: markAppliedDirty });
+          if (!markAppliedDirty) acceptedRemoteKeys.push({ entity: 'verifications', key: tomb.key });
+          duplicatedKeys.push({ entity: 'verifications', originalKey: tomb.key, copyKey });
+          byEntity.verifications.duplicated += 1;
+          byEntity.verifications.accepted += 1;
+          byEntity.verifications.pulled += 1;
+          continue;
+        }
         const localTs = local?.updatedAt ?? existingTomb?.deletedAt ?? '';
         const cmp = compareIsoTimestamps(tomb.deletedAt, localTs);
         if (decision === 'cloud' || !local || cmp > 0 || (cmp === 0 && !local.deletedAt)) {
@@ -476,6 +541,7 @@ export async function mergeSyncChanges(
           } else {
             await localRepo.upsertTombstone(tomb, { markDirty: markAppliedDirty });
           }
+          if (!markAppliedDirty) acceptedRemoteKeys.push({ entity: 'verifications', key: tomb.key });
           byEntity.verifications.accepted += 1;
           byEntity.verifications.pulled += 1;
         } else if (cmp === 0 && Boolean(local.deletedAt)) {
@@ -486,6 +552,21 @@ export async function mergeSyncChanges(
       } else if (tomb.entity === 'aiConfigs') {
         const local = await localRepo.getAiConfig(tomb.key);
         const existingTomb = await localRepo.getTombstone('aiConfigs', tomb.key);
+        if (decision === 'both' && local && !local.deletedAt) {
+          const copyName = makeDistinctCopyKey(tomb.key, aiConfigNames, 120);
+          aiConfigNames.add(copyName);
+          await localRepo.upsertAiConfig(
+            { ...structuredClone(local), name: copyName, isActive: false, updatedAt: now },
+            { markDirty: markConflictCopyDirty }
+          );
+          await localRepo.deleteAiConfig(tomb.key, tomb.deletedAt, { markDirty: markAppliedDirty });
+          if (!markAppliedDirty) acceptedRemoteKeys.push({ entity: 'aiConfigs', key: tomb.key });
+          duplicatedKeys.push({ entity: 'aiConfigs', originalKey: tomb.key, copyKey: copyName });
+          byEntity.aiConfigs.duplicated += 1;
+          byEntity.aiConfigs.accepted += 1;
+          byEntity.aiConfigs.pulled += 1;
+          continue;
+        }
         const localTs = local?.updatedAt ?? existingTomb?.deletedAt ?? '';
         const cmp = compareIsoTimestamps(tomb.deletedAt, localTs);
         if (decision === 'cloud' || !local || cmp > 0 || (cmp === 0 && !local.deletedAt)) {
@@ -494,6 +575,7 @@ export async function mergeSyncChanges(
           } else {
             await localRepo.upsertTombstone(tomb, { markDirty: markAppliedDirty });
           }
+          if (!markAppliedDirty) acceptedRemoteKeys.push({ entity: 'aiConfigs', key: tomb.key });
           byEntity.aiConfigs.accepted += 1;
           byEntity.aiConfigs.pulled += 1;
         } else if (cmp === 0 && Boolean(local.deletedAt)) {
@@ -513,6 +595,7 @@ export async function mergeSyncChanges(
           cleared: true,
           markDirty: markAppliedDirty
         });
+        if (!markAppliedDirty) acceptedRemoteKeys.push({ entity: 'readings', key: chartId });
         byEntity.readings.accepted += 1;
         byEntity.readings.pulled += 1;
         continue;
@@ -559,19 +642,22 @@ export async function mergeSyncChanges(
       }
 
       if (decision === 'both') {
-        const copyKey = makeDistinctCopyKey(chartId, readingKeys, 64);
-        readingKeys.add(copyKey);
-        readingCopyMap.set(chartId, copyKey);
-        const localCopy: SyncReadingPayload = {
-          ...structuredClone(local),
-          chartId: copyKey,
-          updatedAt: now,
-          chart: { ...structuredClone(local.chart), chartId: copyKey }
-        };
-        await localRepo.upsertReading(localCopy, { markDirty: markConflictCopyDirty });
+        let copyKey = readingCopyMap.get(chartId);
+        if (!copyKey) {
+          copyKey = makeDistinctCopyKey(chartId, readingKeys, 64);
+          readingKeys.add(copyKey);
+          readingCopyMap.set(chartId, copyKey);
+          const localCopy: SyncReadingPayload = {
+            ...structuredClone(local),
+            chartId: copyKey,
+            updatedAt: now,
+            chart: { ...structuredClone(local.chart), chartId: copyKey }
+          };
+          await localRepo.upsertReading(localCopy, { markDirty: markConflictCopyDirty });
+        }
 
         const localVer = await localRepo.getVerification(chartId);
-        if (localVer) {
+        if (localVer && !localVer.deletedAt) {
           await localRepo.upsertVerification(
             { ...structuredClone(localVer), chartId: copyKey, updatedAt: now },
             { markDirty: markConflictCopyDirty }
@@ -585,6 +671,9 @@ export async function mergeSyncChanges(
             { ...structuredClone(interp), chartId: copyKey, clientUid: copyUid },
             { markDirty: markConflictCopyDirty }
           );
+          if (!markAppliedDirty) {
+            acceptedRemoteKeys.push({ entity: 'interpretations', key: interp.clientUid });
+          }
         }
 
         await localRepo.upsertReading(incomingReading, { markDirty: markAppliedDirty });
