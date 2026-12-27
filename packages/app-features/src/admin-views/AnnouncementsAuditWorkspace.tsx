@@ -85,7 +85,7 @@ export function AnnouncementsAuditWorkspace({ adminApi }: AnnouncementsAuditWork
 
   return (
     <div className="flex flex-col gap-4" data-admin-workspace="announcements_audit">
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-1.5">

@@ -205,7 +205,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 md:p-6">
+     <div className="mx-auto flex w-full max-w-5xl flex-col gap-3 p-3 sm:gap-4 sm:p-4 md:gap-5 md:p-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <h1 className="font-serif text-2xl font-bold tracking-wide text-ink-primary">起卦排盘</h1>
@@ -227,7 +227,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
               data-school-option={modeMeta.id}
               aria-pressed={active}
               onClick={() => handleSchoolChange(modeMeta.id)}
-              className={`flex w-full min-w-0 flex-col gap-1 rounded-[var(--radius-panel)] border p-2.5 text-left transition-colors cursor-pointer md:gap-1.5 md:p-4 ${
+              className={`flex w-full min-w-0 flex-col gap-1 rounded-[var(--radius-panel)] border p-2.5 text-left transition-colors pointer-coarse:min-h-11 cursor-pointer md:gap-1.5 md:p-4 ${
                 active
                   ? 'border-accent-primary-border bg-accent-primary-soft shadow-subtle'
                   : 'border-border-subtle bg-surface-panel hover:border-border-strong hover:bg-surface-elevated'
@@ -293,8 +293,11 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
               onChange={(e) => setQuestion(e.target.value)}
               placeholder="例：本月申请调岗晋升能否顺利落地？或：与合作方签约新项目前景如何？"
             />
-            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-              <span className="text-[11px] text-ink-muted">示例：</span>
+            <div
+              data-testid="cast-sample-prompts"
+              className="flex flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              <span className="shrink-0 text-[11px] text-ink-muted">示例：</span>
               {[
                 '下个月换新工作发展如何？',
                 '这笔合作投资近期能顺利回款吗？',
@@ -305,7 +308,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                   key={sample}
                   type="button"
                   onClick={() => setQuestion(sample)}
-                  className="rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 text-[11px] text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary cursor-pointer"
+                  className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 text-[11px] text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary pointer-coarse:min-h-11 cursor-pointer"
                 >
                   {sample}
                 </button>
@@ -334,7 +337,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
             aria-expanded={advancedOpen}
             aria-controls="cast-advanced-settings"
             onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary md:hidden cursor-pointer"
+            className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-3 py-2.5 text-xs font-medium text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary md:hidden pointer-coarse:min-h-11 cursor-pointer"
           >
             <span className="inline-flex min-w-0 items-center gap-1.5">
               <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
@@ -354,7 +357,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
             data-state={advancedOpen ? 'open' : 'closed'}
             className={`${advancedOpen ? 'flex' : 'hidden'} min-w-0 flex-col gap-4 md:flex`}
           >
-          <div className="grid min-w-0 gap-3 md:grid-cols-3">
+          <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3">
             <div className="flex min-w-0 flex-col gap-1.5">
               <label htmlFor="cast-category" className="text-xs font-medium text-ink-secondary">
                 占问门类（18 类）
@@ -426,7 +429,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
           </div>
 
           {effectiveCategoryId === 'custom' && (
-            <div className="grid min-w-0 gap-3 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3 md:grid-cols-2">
+            <div className="grid min-w-0 grid-cols-1 gap-3 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3 md:grid-cols-2">
               <div className="flex min-w-0 flex-col gap-1.5">
                 <label htmlFor="cast-custom-cat-name" className="text-xs font-medium text-ink-secondary">
                   自定义事项名称
@@ -464,7 +467,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
           )}
 
           {/* 历法、真太阳时与子时换日口径 */}
-          <div className="grid min-w-0 gap-3 rounded-[var(--radius-control)] border border-border-subtle bg-surface-canvas p-3 md:grid-cols-3">
+          <div className="grid min-w-0 grid-cols-1 gap-3 rounded-[var(--radius-control)] border border-border-subtle bg-surface-canvas p-3 md:grid-cols-3">
             <div className="flex min-w-0 flex-col gap-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="cast-datetime" className="text-xs font-medium text-ink-secondary">

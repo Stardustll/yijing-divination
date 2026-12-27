@@ -581,7 +581,7 @@ export function SettingsStrategyView({
   const activePreset = resolveAvatarPreset(avatarUrl);
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:p-6">
+     <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3 sm:gap-4 sm:p-4 md:p-6">
       <header>
         <h1 className="font-serif text-2xl font-bold tracking-wide text-ink-primary">设置与策略中心</h1>
         <p className="mt-0.5 text-xs text-ink-muted">
@@ -663,7 +663,7 @@ export function SettingsStrategyView({
           )}
 
           {analytics && analytics.verifiedCount > 0 && (
-            <div className="grid gap-4 lg:grid-cols-2">
+            <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
               <Card>
                 <CardHeader className="py-3">
                   <CardTitle className="text-sm">各流派准确率分布</CardTitle>
@@ -732,7 +732,7 @@ export function SettingsStrategyView({
             </div>
           )}
 
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
             {/* 手动调参（完整三派 + 解卦风格） & 双引擎进化 */}
             <Card>
               <CardHeader>
@@ -1256,7 +1256,7 @@ export function SettingsStrategyView({
                 即时生效并持久化到本地偏好，所有排盘 SVG、卦线与卡片自动随语义令牌切换
               </CardDescription>
             </CardHeader>
-            <CardContent className="grid gap-4 sm:grid-cols-2">
+            <CardContent className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
               {themes.map((item) => {
                 const selected = theme === item.id;
                 return (
@@ -1316,7 +1316,7 @@ export function SettingsStrategyView({
         </TabsContent>
 
         {/* Tab 3: AI 服务与托管渠道配置 */}
-        <TabsContent value="ai" className="grid gap-4 lg:grid-cols-2">
+        <TabsContent value="ai" className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle>已配置的 AI 渠道（含托管与私有）</CardTitle>
@@ -1546,7 +1546,7 @@ export function SettingsStrategyView({
         </TabsContent>
 
         {/* Tab 4: 账号资料、8 款古典预设头像与 160x160 Canvas 上传 */}
-        <TabsContent value="account" className="grid gap-4 lg:grid-cols-2">
+        <TabsContent value="account" className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
               <CardTitle>个人资料与古典印章头像</CardTitle>
@@ -1721,7 +1721,7 @@ export function SettingsStrategyView({
 
         {/* Tab 5: 多通道同步中心（Server Sync v3 / WebDAV / S3 E2EE / .yijing） */}
         <TabsContent value="sync" className="flex flex-col gap-4">
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
             {/* 通道 A：自建服务器 Sync v3 */}
             <Card>
               <CardHeader>
@@ -1961,7 +1961,7 @@ export function SettingsStrategyView({
             <CardHeader>
               <CardTitle>核心参考文献与三派古籍底座</CardTitle>
             </CardHeader>
-            <CardContent className="grid gap-2 sm:grid-cols-2 text-xs">
+            <CardContent className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
               {META.classics.map((book) => (
                 <div
                   key={book.title}

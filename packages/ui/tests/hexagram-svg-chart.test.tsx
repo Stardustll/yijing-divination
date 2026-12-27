@@ -366,4 +366,43 @@ describe('HexagramSvgChart', () => {
     expect(legendMeihua.textContent).toContain('上下经卦同气');
     expect(legendMeihua.textContent).not.toMatch(/世应|三合|伏神|纳甲|六亲|六神/);
   });
+
+  it('compacts mobile chart rows to one line and hides duplicated chrome panels', () => {
+    const compactLines = SAMPLE_LIUYAO_LINES.map((line) =>
+      line.position === 3
+        ? { ...line, isMoving: false, value: 7 as const, isYuepo: false }
+        : line
+    );
+    const { container } = render(
+      <HexagramSvgChart
+        school="liuyao"
+        ben={{ fullName: '水地比', unicode: '䷇', binary: '000010' }}
+        hu={{ fullName: '山地剥', unicode: '䷖', binary: '000001' }}
+        lines={compactLines}
+      />
+    );
+
+    const huPanel = screen.getByTestId('hexagram-hu-panel');
+    expect(huPanel.className).toContain('hidden');
+    expect(huPanel.className).toContain('@[540px]:flex');
+
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-line-row]'));
+    expect(rows).toHaveLength(6);
+    for (const row of rows) {
+      expect(row.className).toContain('py-1.5');
+      expect(row.className).toContain('gap-x-1.5');
+      expect(row.querySelector('.basis-full')).toBeNull();
+    }
+
+    const row3 = container.querySelector<HTMLElement>('[data-line-row="3"]')!;
+    expect(row3.className).toContain('bg-accent-primary-soft');
+    expect(row3.textContent).toContain('九三');
+    expect(row3.textContent).not.toContain('三爻');
+    expect(row3.querySelector('svg')?.getAttribute('class')).toContain('w-[64px]');
+
+    const row2 = container.querySelector<HTMLElement>('[data-line-row="2"]')!;
+    const strength = within(row2).getByText('相');
+    expect(strength.className).toContain('hidden');
+    expect(strength.className).toContain('@[540px]:inline-flex');
+  });
 });

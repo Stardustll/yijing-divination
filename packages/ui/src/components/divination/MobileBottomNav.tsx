@@ -34,7 +34,7 @@ export function MobileBottomNav({
     <nav
       aria-label="移动端工作台导航"
       className={cn(
-        'grid w-full min-w-0 shrink-0 grid-flow-col auto-cols-fr items-stretch gap-0.5 border-t border-border-subtle bg-surface-rail px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom,0px))]',
+        'grid w-full min-w-0 shrink-0 grid-flow-col auto-cols-fr items-stretch gap-0.5 border-t border-border-subtle bg-surface-rail px-2 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]',
         className
       )}
     >
@@ -48,13 +48,13 @@ export function MobileBottomNav({
             title={item.label}
             onClick={() => onSelect(item.id)}
             className={cn(
-              'relative flex min-h-11 w-full min-w-0 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-[var(--radius-control)] px-1 py-1.5 text-[11px] leading-tight font-medium transition-[color,background-color,transform] duration-150 select-none cursor-pointer active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100',
+              'relative flex min-h-11 w-full min-w-0 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-[var(--radius-control)] px-1 py-1 text-[10px] leading-tight font-medium transition-[color,background-color,transform] duration-150 select-none cursor-pointer active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100',
               isActive
                 ? 'bg-accent-primary-soft text-accent-primary'
                 : 'text-ink-muted hover:text-ink-primary active:bg-surface-hover'
             )}
           >
-            <span className="relative flex h-5 w-5 shrink-0 items-center justify-center">
+            <span className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center">
               {item.icon}
               {item.badge !== undefined && (
                 <span className="pointer-events-none absolute -right-2 -top-1 flex h-4 min-w-4 max-w-9 items-center justify-center overflow-hidden whitespace-nowrap rounded-full bg-accent-primary-solid px-1 font-mono text-[9px] leading-none text-accent-primary-fg">

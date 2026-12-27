@@ -877,6 +877,27 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     const rows = await capSql.query<{ ok: number }>('SELECT 1 AS ok');
     expect(rows[0].ok).toBe(1);
     expect(executedSql[0]).toContain('PRAGMA journal_mode = WAL');
+    expect(executedSql).toContain('PRAGMA synchronous = NORMAL');
+    expect(executedSql).toContain('PRAGMA foreign_keys = ON');
+
+    let configAttempts = 0;
+    const flakyDb: CapacitorSqliteHandle = {
+      open: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+      query: vi.fn(async (sql) => {
+        if (sql.includes('journal_mode') && configAttempts++ === 0) {
+          throw new Error('pragma-fail');
+        }
+        return { values: [] };
+      }),
+      run: vi.fn(async () => ({})),
+      execute: vi.fn(async () => ({}))
+    };
+    const retryingSql = new CapacitorSqlExecutor({ connection: flakyDb });
+    await expect(retryingSql.query('SELECT 1')).rejects.toThrow('pragma-fail');
+    await expect(retryingSql.query('SELECT 1')).resolves.toEqual([]);
+    expect(flakyDb.open).toHaveBeenCalledTimes(2);
+    await retryingSql.close();
 
     await capSql.transaction(async () => {
       await capSql.execute('INSERT INTO t VALUES (?)', ['a']);

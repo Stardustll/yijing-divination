@@ -597,10 +597,10 @@ function YijingAppInner({
         {/* < 768px 移动端精简顶栏 */}
         <header
           aria-label="移动端顶部栏"
-          className="flex h-14 shrink-0 items-center justify-between gap-1.5 border-b border-border-subtle bg-surface-rail px-2.5 md:hidden"
+          className="flex h-12 shrink-0 items-center justify-between gap-1.5 border-b border-border-subtle bg-surface-rail px-2 md:hidden"
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent-primary-solid font-serif text-sm font-bold text-accent-primary-fg">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-accent-primary-solid font-serif text-sm font-bold text-accent-primary-fg">
               易
             </div>
             <span className="truncate font-serif text-sm font-bold tracking-wide text-ink-primary">
@@ -622,7 +622,7 @@ function YijingAppInner({
                 setSettingsTab('sync');
                 setActiveSpace('settings');
               }}
-              className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-border-subtle bg-surface-panel px-2 text-[10px] text-ink-secondary cursor-pointer"
+              className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-border-subtle bg-surface-panel px-2 text-[10px] text-ink-secondary pointer-coarse:h-11 cursor-pointer"
             >
               <span className={`h-2 w-2 shrink-0 rounded-full ${mobileSyncDotClass}`} />
               <span className="max-[359px]:hidden">
@@ -752,7 +752,7 @@ function YijingAppInner({
               fallback={
                 <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-6" aria-label="正在加载管理中心">
                   <Skeleton className="h-8 w-56" />
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <Skeleton className="h-20 w-full" />
                     <Skeleton className="h-20 w-full" />
                     <Skeleton className="h-20 w-full" />

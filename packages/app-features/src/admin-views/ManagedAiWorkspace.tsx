@@ -109,7 +109,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
   return (
     <div className="flex flex-col gap-4" data-admin-workspace="managed_ai">
       {stats && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Card>
             <CardContent className="p-3.5">
               <div className="text-xs text-ink-muted">启用 / 健康渠道</div>
@@ -151,7 +151,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
             <CardTitle>全站托管分发与配额策略</CardTitle>
             <CardDescription>严格隔离管理员与普通用户私钥，管控每日免费托管调用额度</CardDescription>
           </CardHeader>
-          <CardContent className="grid gap-3 sm:grid-cols-3 text-xs">
+          <CardContent className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
             <label className="flex items-center justify-between rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3">
               <span>启用站点托管 AI</span>
               <Switch
@@ -192,7 +192,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
         </Card>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
             <CardTitle>托管渠道池（{configs.length}）</CardTitle>
@@ -242,7 +242,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
             <CardTitle>新增托管 AI 渠道</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-2.5 text-xs">
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
               <Input
                 aria-label="托管渠道名称"
                 value={name}
@@ -271,7 +271,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
               onChange={(e) => setBaseUrl(e.target.value)}
               placeholder="https://api.deepseek.com/v1"
             />
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
               <Input
                 aria-label="托管模型名"
                 value={model}

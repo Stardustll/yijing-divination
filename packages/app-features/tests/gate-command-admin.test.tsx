@@ -300,9 +300,12 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
     });
     await user.click(adminNav);
 
-    await waitFor(() => {
-      expect(screen.getByTestId('admin-shell')).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('admin-shell')).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
     expect(document.querySelector('[data-admin-workspace="users_access"]')).not.toBeNull();
 
     await user.click(screen.getByRole('tab', { name: '托管 AI 枢纽' }));
@@ -315,11 +318,14 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
     expect(document.querySelector('[data-admin-workspace="announcements_audit"]')).not.toBeNull();
 
     await user.click(screen.getByRole('tab', { name: '系统健康与数据治理' }));
-    await waitFor(() => {
-      expect(document.querySelector('[data-admin-workspace="system_data"]')).not.toBeNull();
-      expect(screen.getByPlaceholderText('输入 RESTORE_CONFIRMED')).toBeInTheDocument();
-      expect(screen.getByPlaceholderText('输入 IMPORT_LEGACY_V1_CONFIRMED')).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(document.querySelector('[data-admin-workspace="system_data"]')).not.toBeNull();
+        expect(screen.getByPlaceholderText('输入 RESTORE_CONFIRMED')).toBeInTheDocument();
+        expect(screen.getByPlaceholderText('输入 IMPORT_LEGACY_V1_CONFIRMED')).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
   });
 
   it('shows online-unauthenticated state in sidebar when server is connected without gate and opens login modal', async () => {

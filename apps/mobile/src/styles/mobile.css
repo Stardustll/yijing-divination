@@ -5,7 +5,37 @@
 @import "@yijing/ui/tokens.css";
 @import "@yijing/ui/base.css";
 
+/* 安卓/移动端紧凑字号：仅缩小文字与行高，保留 44px 触控目标与间距 */
+@theme {
+  --text-xs: 0.6875rem;
+  --text-xs--line-height: 1.55;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.55;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.6;
+  --text-lg: 0.9375rem;
+  --text-lg--line-height: 1.55;
+  --text-xl: 1.0625rem;
+  --text-xl--line-height: 1.4;
+  --text-2xl: 1.25rem;
+  --text-2xl--line-height: 1.25;
+  --text-3xl: 1.625rem;
+  --text-3xl--line-height: 1.25;
+  --text-4xl: 1.875rem;
+  --text-4xl--line-height: 1.15;
+}
+
 @layer base {
+  /* 设计稿为无滚动条移动界面：隐藏 Android WebView 滚动条，保留触控滚动 */
+  * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
+  }
+
   html,
   body,
   #root {

@@ -19,8 +19,8 @@ const SIDE_STYLES: Record<SheetSide, string> = {
   right: 'inset-y-0 right-0 h-full w-full max-w-md border-l border-border-subtle',
   left: 'inset-y-0 left-0 h-full w-full max-w-md border-r border-border-subtle',
   bottom:
-    'inset-x-0 bottom-0 max-h-[85vh] w-full rounded-t-[var(--radius-panel)] border-t border-border-subtle pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] supports-[height:100dvh]:max-h-[85dvh]',
-  top: 'inset-x-0 top-0 max-h-[85vh] w-full rounded-b-[var(--radius-panel)] border-b border-border-subtle pt-[max(1.5rem,env(safe-area-inset-top,0px))] supports-[height:100dvh]:max-h-[85dvh]'
+    'inset-x-0 bottom-0 max-h-[85vh] w-full rounded-t-[var(--radius-panel)] border-t border-border-subtle pb-[max(1rem,env(safe-area-inset-bottom,0px))] supports-[height:100dvh]:max-h-[85dvh]',
+  top: 'inset-x-0 top-0 max-h-[85vh] w-full rounded-b-[var(--radius-panel)] border-b border-border-subtle pt-[max(1rem,env(safe-area-inset-top,0px))] supports-[height:100dvh]:max-h-[85dvh]'
 };
 
 /**
@@ -42,7 +42,7 @@ export function SheetContent({
   ref?: Ref<HTMLDivElement>;
 }) {
   const positionClass = responsive
-    ? 'inset-x-0 bottom-0 max-h-[85vh] w-full rounded-t-[var(--radius-panel)] border-t border-border-subtle pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] supports-[height:100dvh]:max-h-[85dvh] md:inset-x-auto md:inset-y-0 md:right-0 md:max-h-none md:h-full md:max-w-md md:rounded-none md:border-t-0 md:border-l md:pb-6'
+    ? 'inset-x-0 bottom-0 max-h-[85vh] w-full rounded-t-[var(--radius-panel)] border-t border-border-subtle pb-[max(1rem,env(safe-area-inset-bottom,0px))] supports-[height:100dvh]:max-h-[85dvh] md:inset-x-auto md:inset-y-0 md:right-0 md:max-h-none md:h-full md:max-w-md md:rounded-none md:border-t-0 md:border-l md:pb-6'
     : SIDE_STYLES[side];
 
   return (
@@ -52,7 +52,7 @@ export function SheetContent({
         ref={ref}
         data-sheet-side={side}
         className={cn(
-          'fixed z-50 flex flex-col gap-4 overscroll-contain overflow-y-auto bg-surface-panel p-6 text-ink-primary shadow-popover focus-visible:outline-none',
+          'fixed z-50 flex flex-col gap-3 overscroll-contain overflow-y-auto bg-surface-panel p-4 text-ink-primary shadow-popover focus-visible:outline-none sm:gap-4 sm:p-6',
           positionClass,
           className
         )}

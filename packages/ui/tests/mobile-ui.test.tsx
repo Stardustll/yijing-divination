@@ -5,6 +5,11 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import {
   Button,
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  CardTitle,
   CommandPalette,
   Dialog,
   DialogContent,
@@ -152,8 +157,10 @@ describe('Mobile UI hardening', () => {
     );
 
     const dialog = screen.getByRole('dialog');
-    expect(dialog.className).toContain('max-h-[calc(100vh-2rem)]');
-    expect(dialog.className).toContain('supports-[height:100dvh]:max-h-[calc(100dvh-2rem)]');
+    expect(dialog.className).toContain('max-h-[calc(100vh-1.5rem)]');
+    expect(dialog.className).toContain('supports-[height:100dvh]:max-h-[calc(100dvh-1.5rem)]');
+    expect(dialog.className).toContain('p-4');
+    expect(dialog.className).toContain('sm:p-6');
     expect(dialog.className).toContain('overflow-y-auto');
     expect(dialog.className).toContain('overscroll-contain');
 
@@ -162,6 +169,28 @@ describe('Mobile UI hardening', () => {
     expect(close.className).toContain('pointer-coarse:h-11');
     expect(close.className).toContain('pointer-coarse:w-11');
     expect(close.className).toContain('active:scale-95');
+  });
+
+  it('Card uses compact mobile padding and typography while restoring desktop spacing at sm', () => {
+    render(
+      <Card>
+        <CardHeader>
+          <CardTitle>移动端卡片</CardTitle>
+        </CardHeader>
+        <CardContent>正文内容</CardContent>
+        <CardFooter>底部操作</CardFooter>
+      </Card>
+    );
+
+    const title = screen.getByRole('heading', { name: '移动端卡片' });
+    expect(title.className).toContain('text-sm');
+    expect(title.className).toContain('sm:text-base');
+    expect(title.parentElement?.className).toContain('px-3');
+    expect(title.parentElement?.className).toContain('sm:px-5');
+    expect(screen.getByText('正文内容').className).toContain('px-3');
+    expect(screen.getByText('正文内容').className).toContain('sm:px-5');
+    expect(screen.getByText('底部操作').className).toContain('px-3');
+    expect(screen.getByText('底部操作').className).toContain('sm:px-5');
   });
 
   it('SheetContent adds dvh max height, safe-area padding, overscroll containment and desktop side restoration', () => {

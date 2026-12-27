@@ -242,7 +242,7 @@ export function MarkdownProse({ content, className }: MarkdownProseProps) {
           }
           if (block.level === 3) {
             return (
-              <h3 key={key} className="mt-1 font-serif text-[13px] font-semibold text-accent-primary">
+              <h3 key={key} className="mt-1 font-serif text-xs font-semibold text-accent-primary sm:text-[13px]">
                 {renderInline(block.text, key)}
               </h3>
             );

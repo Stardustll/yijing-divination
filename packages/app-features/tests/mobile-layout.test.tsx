@@ -28,11 +28,19 @@ describe('mobile layout (320-430dp)', () => {
 
     const liuyaoBtn = screen.getByRole('button', { name: /京房纳甲六爻/ });
     expect(liuyaoBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(liuyaoBtn).toHaveClass('pointer-coarse:min-h-11');
+    expect(screen.getByRole('button', { name: '下个月换新工作发展如何？' })).toHaveClass(
+      'pointer-coarse:min-h-11'
+    );
+    const sampleRow = screen.getByTestId('cast-sample-prompts');
+    expect(sampleRow).toHaveClass('flex-nowrap');
+    expect(sampleRow).toHaveClass('overflow-x-auto');
 
     const toggle = screen.getByTestId('cast-advanced-toggle');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(toggle).toHaveTextContent('高级设置');
     expect(toggle).toHaveClass('md:hidden');
+    expect(toggle).toHaveClass('pointer-coarse:min-h-11');
 
     const panel = screen.getByTestId('cast-advanced-settings');
     expect(panel).toHaveAttribute('data-state', 'closed');
@@ -262,6 +270,12 @@ describe('mobile layout (320-430dp)', () => {
     expect(messages).toHaveClass('min-h-0');
     expect(messages).toHaveClass('flex-1');
     expect(messages).toHaveClass('overflow-y-auto');
+
+    const banner = screen.getByTestId('locked-chart-banner');
+    expect(banner.parentElement?.className || '').not.toContain('flex-wrap');
+    const chipRow = screen.getByTestId('quick-followup-chips');
+    expect(chipRow).toHaveClass('flex-nowrap');
+    expect(chipRow).toHaveClass('overflow-x-auto');
 
     const followUpInput = screen.getByLabelText('同盘追问输入');
     expect(followUpInput).toHaveClass('min-w-0');

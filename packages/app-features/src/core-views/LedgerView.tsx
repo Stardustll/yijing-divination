@@ -297,7 +297,7 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:p-6">
+     <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3 sm:gap-4 sm:p-4 md:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="font-serif text-2xl font-bold tracking-wide text-ink-primary">卦录卷宗</h1>
@@ -475,7 +475,7 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
       </Card>
 
       {loading ? (
-        <div className="grid gap-3 md:grid-cols-2" aria-label="正在加载卦录卷宗">
+        <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2" aria-label="正在加载卦录卷宗">
           {[1, 2, 3, 4].map((idx) => (
             <Card key={idx}>
               <CardContent className="flex flex-col gap-3 p-4">

@@ -117,7 +117,15 @@ describe('@yijing/mobile shell, navigation history, back button, and access gate
     expect(mobileCss).toContain('env(safe-area-inset-top');
     expect(mobileCss).toContain('env(safe-area-inset-bottom');
     expect(mobileCss).toContain('@import "@yijing/ui/base.css"');
-    expect(mobileCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      expect(mobileCss).toContain('--text-xs: 0.6875rem');
+      expect(mobileCss).toContain('--text-xs--line-height: 1.55');
+      expect(mobileCss).toContain('--text-sm--line-height: 1.55');
+      expect(mobileCss).toContain('--text-base--line-height: 1.6');
+      expect(mobileCss).toContain('--text-2xl: 1.25rem');
+      expect(mobileCss).toContain('--text-2xl--line-height: 1.25');
+      expect(mobileCss).toContain('scrollbar-width: none');
+      expect(mobileCss).toContain('*::-webkit-scrollbar');
+      expect(mobileCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 
   it('应用内路由历史：首次 replaceState，切换空间 pushState 去重，popstate/hashchange 恢复状态', async () => {

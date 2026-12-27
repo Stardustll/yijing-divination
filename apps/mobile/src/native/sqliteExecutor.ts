@@ -112,13 +112,15 @@ export class CapacitorSqlExecutor implements SqlExecutor {
         db = conn;
       }
 
-      await db.execute(
-        'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;',
-        false
-      );
+      await db.query('PRAGMA journal_mode = WAL');
+      await db.query('PRAGMA synchronous = NORMAL');
+      await db.query('PRAGMA foreign_keys = ON');
       this.handle = db;
       return db;
-    })();
+    })().catch((err) => {
+      this.openPromise = null;
+      throw err;
+    });
 
     return this.openPromise;
   }

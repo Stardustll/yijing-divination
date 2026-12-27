@@ -353,7 +353,7 @@ export function WorkbenchView({
   const headerBar = (
     <div
       data-testid="workbench-header"
-      className="flex min-w-0 items-center justify-between gap-2 px-3 py-2 sm:px-4 sm:py-2.5"
+      className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1.5 sm:px-4 sm:py-2.5"
     >
       <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
         <Badge tone="accent" className="shrink-0">
@@ -612,12 +612,13 @@ export function WorkbenchView({
   );
 
   const aiPane = (
-    <div className="flex h-full min-h-0 flex-col gap-3" data-testid="ai-pane">
-      {/* 原盘锁定指示栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent-secondary-border bg-accent-secondary-soft px-3 py-2 text-xs text-accent-secondary">
+    <div className="flex h-full min-h-0 flex-col gap-2" data-testid="ai-pane">
+      {/* 原盘锁定指示栏：小屏单行保持高度，长编号省略并提供长按/标题提示 */}
+      <div className="flex shrink-0 items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent-secondary-border bg-accent-secondary-soft px-2.5 py-1.5 text-xs text-accent-secondary">
         <span
-          className="inline-flex min-w-0 items-center gap-1.5 font-medium"
+          className="inline-flex min-w-0 flex-1 items-center gap-1.5 font-medium"
           data-testid="locked-chart-banner"
+          title={`一事不二占 · 原盘锁定 ${chart.chartId}`}
         >
           <Lock className="h-3.5 w-3.5 shrink-0" />
           <span className="truncate">一事不二占 · 原盘锁定 {chart.chartId}</span>
@@ -638,7 +639,7 @@ export function WorkbenchView({
       {/* 对话与解卦流区域 */}
       <div
         data-testid="ai-messages"
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1"
+        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1"
       >
         {interpretations.length === 0 && !isStreaming && (
           <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-4 text-xs leading-relaxed text-ink-secondary">
@@ -651,14 +652,14 @@ export function WorkbenchView({
           <article
             key={turn.id}
             data-turn-role={turn.role}
-            className={`min-w-0 break-words rounded-[var(--radius-control)] border p-3.5 text-xs leading-relaxed ${
+            className={`min-w-0 break-words rounded-[var(--radius-control)] border p-2.5 text-xs leading-relaxed ${
               turn.role === 'user'
                 ? 'ml-4 border-accent-secondary-border bg-accent-secondary-soft text-ink-primary sm:ml-6'
                 : 'border-border-subtle bg-surface-panel text-ink-primary'
             }`}
           >
-            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-ink-muted">
-              <span className="font-semibold">
+            <div className="mb-1 flex min-w-0 items-center justify-between gap-2 text-[10px] text-ink-muted">
+              <span className="min-w-0 truncate font-semibold">
                 {turn.role === 'user' ? `同盘追问（${turn.chartId}）` : `${turn.providerName} · ${turn.model}`}
               </span>
               <div className="flex items-center gap-1.5">
@@ -667,13 +668,13 @@ export function WorkbenchView({
                     type="button"
                     aria-label="复制解卦内容"
                     onClick={() => handleCopyMarkdown(turn.content)}
-                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-ink-muted hover:bg-surface-elevated hover:text-ink-primary cursor-pointer"
+                    className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] text-ink-muted hover:bg-surface-elevated hover:text-ink-primary cursor-pointer"
                   >
                     <Copy className="h-3 w-3" />
                     <span>复制</span>
                   </button>
                 )}
-                <span className="font-mono">{turn.createdAt.slice(11, 19)}</span>
+                <span className="shrink-0 font-mono">{turn.createdAt.slice(11, 19)}</span>
               </div>
             </div>
             {turn.role === 'assistant' ? (
@@ -687,7 +688,7 @@ export function WorkbenchView({
         {isStreaming && (
           <article
             data-testid="ai-streaming-card"
-            className="rounded-[var(--radius-control)] border border-accent-primary-border bg-surface-panel p-3.5 text-xs leading-relaxed"
+            className="rounded-[var(--radius-control)] border border-accent-primary-border bg-surface-panel p-2.5 text-xs leading-relaxed"
           >
             {streamingReasoning && (
               <details className="mb-2 rounded border border-border-subtle bg-surface-elevated p-2 text-[11px] text-ink-muted">
@@ -704,15 +705,18 @@ export function WorkbenchView({
         )}
       </div>
 
-      {/* 流派专属快捷追问建议 */}
-      <div className="flex shrink-0 flex-wrap gap-1.5 border-t border-border-subtle pt-2.5">
+      {/* 流派专属快捷追问建议：小屏单行横滑，避免多行占用解卦阅读高度 */}
+      <div
+        data-testid="quick-followup-chips"
+        className="flex shrink-0 flex-nowrap gap-1.5 overflow-x-auto overscroll-x-contain border-t border-border-subtle pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         {quickFollowUpChips.map((chip) => (
           <button
             key={chip}
             type="button"
             disabled={isStreaming}
             onClick={() => setFollowUpInput(chip)}
-            className="rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 text-[11px] text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary disabled:opacity-50 cursor-pointer"
+            className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-1 text-[11px] text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary disabled:opacity-50 pointer-coarse:min-h-11 cursor-pointer"
           >
             {chip}
           </button>
@@ -721,7 +725,7 @@ export function WorkbenchView({
 
       {/* 锁定原盘多轮追问输入框 */}
       <form
-        className="flex shrink-0 items-center gap-2"
+        className="flex shrink-0 items-center gap-1.5"
         onSubmit={(e) => {
           e.preventDefault();
           void startFollowUp();
@@ -769,7 +773,7 @@ export function WorkbenchView({
                   key={step}
                   type="button"
                   onClick={() => setVerifyStep(step)}
-                  className={`flex-1 rounded-[var(--radius-control)] border py-1.5 text-xs font-medium cursor-pointer ${
+                  className={`inline-flex flex-1 items-center justify-center rounded-[var(--radius-control)] border py-1.5 text-xs font-medium pointer-coarse:min-h-11 cursor-pointer ${
                     verifyStep === step
                       ? 'border-accent-primary-border bg-accent-primary-soft text-accent-primary'
                       : 'border-border-subtle bg-surface-elevated text-ink-muted'
@@ -852,7 +856,7 @@ export function WorkbenchView({
                           type="button"
                           title={META.feedbackTagGuide[tag]}
                           onClick={() => toggleFeedbackTag(tag)}
-                          className={`rounded-full border px-2.5 py-1 text-xs transition-colors cursor-pointer ${
+                          className={`inline-flex items-center justify-center rounded-full border px-2.5 py-1 text-xs transition-colors pointer-coarse:min-h-11 cursor-pointer ${
                             active
                               ? 'border-accent-primary-border bg-accent-primary-solid text-accent-primary-fg'
                               : 'border-border-subtle bg-surface-elevated text-ink-secondary hover:border-border-strong'

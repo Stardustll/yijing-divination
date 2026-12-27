@@ -236,7 +236,18 @@ export function WorkbenchLayout({
       data-layout-tier={layoutTier}
       className={cn('flex h-full min-h-0 w-full flex-col bg-surface-canvas text-ink-primary', className)}
     >
-      {header && <div className="shrink-0 border-b border-border-subtle bg-surface-rail">{header}</div>}
+      {header && (
+        <div
+          className={cn(
+            'shrink-0',
+            viewportTier === 'mobile'
+              ? 'bg-surface-canvas'
+              : 'border-b border-border-subtle bg-surface-rail'
+          )}
+        >
+          {header}
+        </div>
+      )}
 
       {viewportTier === 'mobile' ? (
         <div className="flex min-h-0 flex-1 flex-col">
@@ -245,22 +256,22 @@ export function WorkbenchLayout({
             onValueChange={(next) => setMobileTab(next as WorkbenchPaneId)}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <div className="border-b border-border-subtle bg-surface-rail px-3 py-2">
-              <TabsList className="w-full grid grid-flow-col auto-cols-fr">
+            <div className="px-2 pb-2">
+              <TabsList className="w-full grid grid-flow-col auto-cols-fr p-1">
                 <TabsTrigger value="chart">{chartTitle}</TabsTrigger>
                 {classicsPane && <TabsTrigger value="classics">{classicsTitle}</TabsTrigger>}
                 <TabsTrigger value="ai">{aiTitle}</TabsTrigger>
               </TabsList>
             </div>
-            <TabsContent value="chart" className="mt-0 min-h-0 flex-1 overflow-auto p-3">
+            <TabsContent value="chart" className="mt-0 min-h-0 flex-1 overflow-auto p-2">
               {chartPane}
             </TabsContent>
             {classicsPane && (
-              <TabsContent value="classics" className="mt-0 min-h-0 flex-1 overflow-auto p-3">
+              <TabsContent value="classics" className="mt-0 min-h-0 flex-1 overflow-auto p-2">
                 {classicsPane}
               </TabsContent>
             )}
-            <TabsContent value="ai" className="mt-0 min-h-0 flex-1 overflow-auto p-3">
+            <TabsContent value="ai" className="mt-0 min-h-0 flex-1 overflow-auto p-2">
               {aiPane}
             </TabsContent>
           </Tabs>

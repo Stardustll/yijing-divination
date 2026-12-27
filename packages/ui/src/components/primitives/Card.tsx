@@ -35,7 +35,10 @@ export function CardHeader({ className, ref, ...props }: CardProps) {
   return (
     <div
       ref={ref}
-      className={cn('flex flex-col gap-1.5 px-5 py-4 border-b border-border-subtle', className)}
+      className={cn(
+        'flex flex-col gap-1 px-3 py-2.5 border-b border-border-subtle sm:gap-1.5 sm:px-5 sm:py-4',
+        className
+      )}
       {...props}
     />
   );
@@ -55,7 +58,10 @@ export function CardTitle({
   return (
     <h3
       ref={ref}
-      className={cn('font-serif text-base font-semibold tracking-wide text-ink-primary leading-snug', className)}
+      className={cn(
+        'font-serif text-sm font-semibold tracking-wide text-ink-primary leading-snug sm:text-base',
+        className
+      )}
       {...props}
     />
   );
@@ -88,7 +94,9 @@ export function CardDescription({
  * @returns 正文容器元素
  */
 export function CardContent({ className, ref, ...props }: CardProps) {
-  return <div ref={ref} className={cn('px-5 py-4', className)} {...props} />;
+  return (
+    <div ref={ref} className={cn('px-3 py-2.5 sm:px-5 sm:py-4', className)} {...props} />
+  );
 }
 
 /**
@@ -101,7 +109,10 @@ export function CardFooter({ className, ref, ...props }: CardProps) {
   return (
     <div
       ref={ref}
-      className={cn('flex items-center justify-end gap-2 px-5 py-3 border-t border-border-subtle', className)}
+      className={cn(
+        'flex items-center justify-end gap-2 px-3 py-2 border-t border-border-subtle sm:px-5 sm:py-3',
+        className
+      )}
       {...props}
     />
   );

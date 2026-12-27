@@ -116,7 +116,7 @@ export function SystemDataWorkspace({ adminApi }: SystemDataWorkspaceProps) {
 
   return (
     <div className="flex flex-col gap-4" data-admin-workspace="system_data">
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">

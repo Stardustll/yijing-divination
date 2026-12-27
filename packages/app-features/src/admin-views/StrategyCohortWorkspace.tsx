@@ -99,7 +99,7 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
   return (
     <div className="flex flex-col gap-4" data-admin-workspace="strategy_cohort">
       {cohort && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Card>
             <CardContent className="p-3.5">
               <div className="text-xs text-ink-muted">全局默认策略</div>
@@ -186,7 +186,7 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
                   className="h-8 w-full min-w-0 max-w-full sm:max-w-xs"
                 />
               </div>
-              <div className="grid max-h-40 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid min-w-0 grid-cols-1 max-h-40 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
                 {availableUsers
                   .filter((u) => {
                     const kw = userSearch.trim().toLowerCase();

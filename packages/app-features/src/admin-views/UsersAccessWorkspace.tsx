@@ -269,7 +269,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                 <CardDescription>动态控制 5 种注册治理流程与强制登录访问门禁</CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-4 text-xs">
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
                   {(Object.keys(REGISTRATION_MODE_META) as RegistrationMode[]).map((mode) => (
                     <button
                       key={mode}
@@ -289,7 +289,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                   ))}
                 </div>
 
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
                   <label className="flex items-center justify-between rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3">
                     <span>启用全站访问门禁（需登录或持访问码）</span>
                     <Switch
@@ -403,7 +403,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
               <span>生成邀请码</span>
             </Button>
           </div>
-          <div className="grid gap-2 md:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-2 md:grid-cols-2">
             {invitations.map((inv) => (
               <div
                 key={inv.id}
@@ -470,7 +470,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
             </Button>
           </div>
 
-          <div className="grid gap-2 md:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-2 md:grid-cols-2">
             {accessCodes.map((ac) => (
               <div
                 key={ac.id}
