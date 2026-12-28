@@ -1,7 +1,7 @@
 /**
  * Isomorphic cryptographic helpers (zero `node:crypto` imports).
  * Uses Web Crypto `globalThis.crypto.getRandomValues` for CSPRNG and pure FIPS 180-4 SHA-256
- * for synchronous deterministic seeding parity across Node 22, Browsers, Tauri, and Capacitor.
+ * for synchronous deterministic seeding parity across Node 24, Browsers, Tauri, and Capacitor.
  */
 
 const SHA256_K = new Uint32Array([

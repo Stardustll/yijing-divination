@@ -303,7 +303,7 @@ describe('LocalRepository drivers', () => {
     await runRepositoryContractSuite(async () => new MemoryLocalRepository({ ownerId: 'user-mem', deviceId: 'dev-mem' }));
   });
 
-  it('passes full repository contract on SqlLocalRepository backed by real Node 22 node:sqlite', async () => {
+  it('passes full repository contract on SqlLocalRepository backed by real Node 24 node:sqlite', async () => {
     const db = new DatabaseSync(':memory:');
     const executor = createNodeSqliteExecutor(db);
     const repo = new SqlLocalRepository(executor, { ownerId: 'user-sql', deviceId: 'dev-sql' });

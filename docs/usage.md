@@ -42,7 +42,7 @@ flowchart LR
     DB --> A1 --> A2 --> A3 --> DB
 ```
 
-服务端基于纯 ESM 的 Hono + Drizzle ORM，使用 Node 22 内置的 `node:sqlite`、`node:crypto` 等模块；部署时由 `pnpm deploy` 打入生产依赖。桌面端为 Rust 原生宿主，不依赖 Node 运行时。
+服务端基于纯 ESM 的 Hono + Drizzle ORM，使用 Node 24 内置的 `node:sqlite`、`node:crypto` 等模块；部署时由 `pnpm deploy` 打入生产依赖。桌面端为 Rust 原生宿主，不依赖 Node 运行时。
 
 ### 规则与数据来源
 
@@ -87,7 +87,7 @@ YIJING_SERVER_MODE=cloud-server YIJING_ADMIN_PASSWORD='至少12位密码' pnpm s
 
 ### 2. Docker Compose
 
-Compose 使用 Alpine + Node 22 镜像，进程以 uid 1001 运行，数据只写 `/data` 卷。
+Compose 使用 Alpine + Node 24 镜像，进程以 uid 1001 运行，数据只写 `/data` 卷。
 
 从仓库源码构建：
 
@@ -148,7 +148,7 @@ AI 主密钥不需要手填：首次启动会自动生成，用宿主密钥包�
 
 桌面端使用 Tauri 2 + 系统 WebView（WebView2 / WKWebView / WebKitGTK），零 Node Sidecar，自带托盘、中文菜单和单实例锁。本地数据由 Rust `rusqlite`（SQLite WAL）存放在系统应用数据目录（按 `com.yijing.divination.desktop` 分目录）的 `yijing-v2.db`；AI Key 等凭据写入系统 Keyring（Windows Credential Manager / macOS Keychain / Linux Secret Service）；出站 HTTP/SSE 经 Rust 原生代理并受 SSRF/URL 白名单约束。
 
-需要 Node 22.12.0、pnpm 11 与 Rust stable。Ubuntu / Debian 先装系统依赖：
+需要 Node 24、pnpm 11 与 Rust stable。Ubuntu / Debian 先装系统依赖：
 
 ```bash
 sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
@@ -286,7 +286,7 @@ yijing-divination/
 │   ├── ai/              # 多服务商协议适配、SSE 解析与策略优化
 │   └── sync/            # LocalRepository、Sync v3、WebDAV/S3 E2EE 与 .yijing 归档
 ├── apps/
-│   ├── server/          # Hono + Zod OpenAPI + Drizzle ORM（Node 22 node:sqlite WAL）
+│   ├── server/          # Hono + Zod OpenAPI + Drizzle ORM（Node 24 node:sqlite WAL）
 │   ├── web/             # Vite 7 + React 19 Web SPA / PWA
 │   ├── desktop/         # Tauri 2 零 Sidecar 桌面端（Rust rusqlite + OS Keyring）
 │   │   └── src-tauri/   # Rust 宿主与 Tauri 配置

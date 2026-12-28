@@ -7,7 +7,7 @@ export default defineConfig({
   clean: true,
   splitting: true,
   sourcemap: true,
-  target: 'node22',
+  target: 'node24',
   platform: 'node',
   removeNodeProtocol: false,
   external: ['node:sqlite']

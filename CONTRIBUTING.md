@@ -6,7 +6,7 @@
 
 ## 环境
 
-- **Node.js `>= 22.12.0`**。主程序只允许用内置模块（`node:sqlite`、`node:crypto`、`node:test`），`package.json` 里不要加 `dependencies`。
+- **Node.js `>= 24`**。主程序只允许用内置模块（`node:sqlite`、`node:crypto`、`node:test`），`package.json` 里不要加 `dependencies`。
 - 改 `packaging/tauri/` 才需要 Rust stable，依赖隔离在该目录内，`npm run desktop:tauri:install`。
 - 实验脚本、临时数据库、截图产物统一放 `temp/`，不要提交，也不要在仓库根目录乱建文件。
 

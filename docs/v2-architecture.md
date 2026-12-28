@@ -12,7 +12,7 @@ v2.0 彻底拆分「易学排盘与多端应用平台」与「AI Agent 技能分
 
 | 仓库 | 定位 | 包含内容 | 明确不包含 |
 | --- | --- | --- | --- |
-| **`yijing-divination`（本仓库）** | 跨平台本地优先易学排盘、AI 解卦、验卦演进与自托管同步平台 | Web SPA/PWA、Node 22 API 服务端、Tauri 2 桌面端、Capacitor 7 移动端、纯 TypeScript 核心引擎与共享 UI | **零 CLI 工具、零 Agent Skill 安装器、零宿主机 Harness 扫描** |
+| **`yijing-divination`（本仓库）** | 跨平台本地优先易学排盘、AI 解卦、验卦演进与自托管同步平台 | Web SPA/PWA、Node 24 API 服务端、Tauri 2 桌面端、Capacitor 7 移动端、纯 TypeScript 核心引擎与共享 UI | **零 CLI 工具、零 Agent Skill 安装器、零宿主机 Harness 扫描** |
 | **[`yijing-divination-skill`](https://github.com/Stardustll/yijing-divination-skill)** | 面向 Claude Code / Codex / OpenClaw 等 Agent 的独立技能包仓库 | `SKILL.md`、精简典籍参考与独立 CLI 排盘脚本 | Web UI、数据库、自托管服务、桌面/移动客户端 |
 
 ---
@@ -32,12 +32,12 @@ packages/
 
 apps/
 ├── web/           # @yijing/web —— Vite 7 + React 19 SPA/PWA（IndexedDbLocalRepository + ServerSyncEngine + CloudSyncEngine + @yijing/ai）
-├── server/        # @yijing/server —— Hono + @hono/zod-openapi + Drizzle ORM（Node 22 内置 node:sqlite WAL）+ 静态 Web SPA 托管
+├── server/        # @yijing/server —— Hono + @hono/zod-openapi + Drizzle ORM（Node 24 内置 node:sqlite WAL）+ 静态 Web SPA 托管
 ├── desktop/       # @yijing/desktop —— Tauri 2 零 Sidecar 桌面客户端（Rust rusqlite WAL + OS Keyring + CORS-free HTTP/SSE 代理）
 └── mobile/        # @yijing/mobile —— Capacitor 7 Android/iOS 客户端（@capacitor-community/sqlite + 安全密库 + CapacitorHttp + SAF/Share）
 
 deploy/
-├── Dockerfile           # 多阶段 Node 22 Alpine 非 root 镜像（内置 node:sqlite，零原生编译）
+├── Dockerfile           # 多阶段 Node 24 Alpine 非 root 镜像（内置 node:sqlite，零原生编译）
 └── docker-compose.yml   # 生产自托管编排模板（强制 >=12 位管理员初始密码与 /data 持久化卷）
 ```
 
@@ -91,7 +91,7 @@ Web、Desktop、Mobile 三端共享 `@yijing/app-features` 中的同一 `<Yijing
 
 | 维度 | Web SPA/PWA (`apps/web`) | Desktop (`apps/desktop`) | Mobile (`apps/mobile`) |
 | --- | --- | --- | --- |
-| **运行形态** | Vite 7 SPA + Service Worker（`/api/*` 永不缓存），可由 `apps/server` 原生托管静态产物 | **Tauri 2 零 Node Sidecar**（纯 Rust 原生宿主 + WebView） | **Capacitor 7** Android / iOS 原生壳 |
+| **运行形态** | Vite 7 SPA + Service Worker（`/api/*` 永不缓存），可由 `apps/server` 原生托管静态产物 | **Tauri 2 零 Node 24 Sidecar**（纯 Rust 原生宿主 + WebView） | **Capacitor 7** Android / iOS 原生壳 |
 | **本地存储** | `@yijing/sync` `IndexedDbLocalRepository` | `SqlLocalRepository` → Rust `rusqlite` SQLite WAL | `SqlLocalRepository` → `@capacitor-community/sqlite` |
 | **凭据安全** | 运行时内存令牌 + `HttpOnly` Cookie | OS 原生 Keyring（Windows Credential Manager / macOS Keychain / Linux Secret Service） | 系统安全存储（Android Keystore / iOS Keychain） |
 | **网络与流式 AI** | `createFetchTransport` + 同源/CORS SSE | Rust 原生 CORS-free HTTP & SSE `Channel` 代理（支持 `AbortSignal` 实时中止） | 原生 `CapacitorHttp` 通道 + 流式适配 |

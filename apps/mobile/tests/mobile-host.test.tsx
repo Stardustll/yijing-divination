@@ -29,7 +29,7 @@ import {
 } from '../src/native/sqliteExecutor';
 
 /**
- * Create a real Node 22 `node:sqlite` in-memory `SqlExecutor` for integration tests.
+ * Create a real Node 24 `node:sqlite` in-memory `SqlExecutor` for integration tests.
  */
 function createNodeSqliteExecutor(): SqlExecutor & { close(): void } {
   const db = new DatabaseSync(':memory:');
