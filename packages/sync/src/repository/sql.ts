@@ -30,7 +30,7 @@ export interface SqlExecuteResult {
 
 /**
  * Thin cross-platform SQLite executor contract compatible with Tauri `tauri-plugin-sql`,
- * Capacitor `@capacitor-community/sqlite`, and Node 24 `node:sqlite`.
+ * Capacitor `@capacitor-community/sqlite`, and Node 22 `node:sqlite`.
  */
 export interface SqlExecutor {
   query<T = Record<string, unknown>>(sql: string, params?: readonly SqlParam[]): Promise<T[]> | T[];

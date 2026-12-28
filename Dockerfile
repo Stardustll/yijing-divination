@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Stage 1: Build @yijing/server, @yijing/web, and all shared workspace packages
-FROM --platform=$BUILDPLATFORM node:24.19.0-alpine AS builder
+FROM --platform=$BUILDPLATFORM node:22.22.2-alpine AS builder
 WORKDIR /workspace
 
 RUN corepack enable && corepack prepare pnpm@11.24.0 --activate
@@ -32,8 +32,8 @@ COPY apps/web apps/web
 RUN pnpm --filter @yijing/server... --filter @yijing/web... build \
  && pnpm deploy --filter @yijing/server --prod --legacy /stage
 
-# Stage 2: Minimal non-root Node 24 runtime serving both /api/v1/* and the React 19 Web SPA
-FROM node:24.19.0-alpine AS runtime
+# Stage 2: Minimal non-root Node 22 runtime serving both /api/v1/* and the React 19 Web SPA
+FROM node:22.22.2-alpine AS runtime
 LABEL org.opencontainers.image.title="yijing-divination" \
       org.opencontainers.image.description="Yijing Divination v2.0 Hono + Drizzle SQLite WAL API, Sync v3 server, and built React 19 Web SPA" \
       org.opencontainers.image.licenses="MIT"
