@@ -4,72 +4,74 @@
 
 ---
 
-## 环境
+## 环境与边界
 
-- **Node.js `>= 22.12.0`**。主程序只允许用内置模块（`node:sqlite`、`node:crypto`、`node:test`），`package.json` 里不要加 `dependencies`。
-- 改 `packaging/tauri/` 才需要 Rust stable，依赖隔离在该目录内，`npm run desktop:tauri:install`。
-- 实验脚本、临时数据库、截图产物统一放 `temp/`，不要提交，也不要在仓库根目录乱建文件。
+- **Node.js `>= 22.12.0` + pnpm `>= 11`（`corepack enable`）+ Turborepo + TypeScript 5.8**。统一使用 pnpm，不要切换到 npm / yarn / bun。
+- 修改 Tauri 2 桌面端（`apps/desktop/src-tauri/`）需要 Rust stable。
+- 构建 Capacitor 7 Android 安装包（`apps/mobile/`）需要 **JDK 21** 与 Android SDK（Platform 35）。
+- 面向 AI Agent 的独立零依赖技能包与 CLI 脚本维护于 [`Stardustll/yijing-divination-skill`](https://github.com/Stardustll/yijing-divination-skill)。本仓库**严禁包含 CLI 入口、本机 Agent Skill 安装器或宿主机 Harness 扫描**。
+- 一次性实验脚本、临时数据库、截图产物统一放 `temp/`，不要提交，也不要在仓库根目录乱建文件。
 
 ---
 
 ## 古法与数据约束
 
-这几条是项目的正确性底线，PR 和策略优化都不能碰：
+这几条是项目的正确性底线，PR、UI 改版和策略优化都不能碰：
 
 1. **节气**：立春（太阳黄经 315°）换年柱，十二节（每 30°）换月建，不能用农历初一代替。
 2. **起卦概率**：大衍筮法用 CSPRNG 模拟十八变，收敛到 `6: 1/16, 7: 5/16, 8: 7/16, 9: 3/16`；三钱卦按背阳 3、字阴 2，收敛到 `1:3:3:1`。
-3. **流派隔离**：
-   - 梅花易数里不要混入六亲、六神、世应、纳甲地支、旬空这些六爻概念，并保持「乾坤无互，互其变卦」；
-   - 六爻变爻的六亲按本卦本宫五行排，注意「动爻不言散」「水土共长生于申」；
+3. **三派严隔**：
+   - 梅花易数界面、图例、追问词与提示词里严禁混入六爻概念（`纳甲`、`世应`、`六亲`、`六神`、`用神`、`忌神`、`三合`、`伏神`、`旬空`、`月破`），并保持「乾坤无互，互其变卦」；
+   - 京房纳甲六爻变爻的六亲按本卦本宫五行排，保留「动爻不言散」「水土共长生于申」等口径；
    - 周易古筮按朱熹《易学启蒙》0~6 爻变七法，包含乾用九、坤用六。
-4. **经文**：`src/data/` 下的 64 卦 384 爻原文只接受有出处的勘误，运行时不允许改写原典数据。
-5. **隐私**：API 响应、导出文件和日志里不能出现密码哈希、明文会话 Token、`token_hash` 或明文 AI API Key。同步会传输 Key，公网必须 HTTPS（本机与内网可用 HTTP），写入数据库前必须经过 `encryptSecret` 加密。
+4. **经文**：`packages/core/` 下的 64 卦 384 爻原文只接受有出处的勘误，运行时不允许改写原典数据。
+5. **隐私**：API 响应、默认导出文件和日志里不能出现密码哈希、`token_hash`、明文会话 Token 或明文 AI API Key；写入数据库前必须经 AES-256-GCM 密库加密。
 
 ---
 
 ## 代码风格
 
-### 后端与核心（`src/`）
+### 共享包与服务端（`packages/*`、`apps/server/`）
 
-- 标准 ESM，函数保持扁平，不做没有业务意义的抽象和兜底；服务端路由按域拆分维护在 `src/server/auth-routes.mjs`、`src/server/ai-strategy-routes.mjs` 与 `src/server/admin-routes.mjs`。
-- 改表结构时递增 `src/db/schema.mjs` 的 `SCHEMA_VERSION`，并在 `initDatabaseSchema` 里补对应迁移；不要只改 `CREATE TABLE`。
-- 顶层函数写 JSDoc，`src/`、`web/`、`skill/scripts/` 都算。
-- 新增或修改 HTTP 接口时，安全响应头、2 MB 体积上限、RBAC / 访问门禁守卫和审计日志要一起覆盖。
-- 编写跨平台 `node:test` 测试时注意：`t.after()` 按 FIFO 顺序执行，须先关闭 SQLite 连接及 HTTP 服务（并调用 `closeAllConnections?.()`），再清理临时目录，避免 Windows `EBUSY`。
+- `packages/*` 保持纯 ESM 同构（无 Node 原生编译依赖），只能通过 `package.json#exports` 公开入口跨包引用，不得反向依赖 `apps/*` 或深度导入 `src/**`。
+- 服务端 `apps/server/` 基于 Hono + `@hono/zod-openapi` + Drizzle ORM（Node 22 内置 `node:sqlite` WAL），路由按域拆分在 `apps/server/src/routes/`，边界数据统一经 `@yijing/contracts` Zod Schema 校验。
+- 函数保持扁平，不做没有业务意义的抽象、兜底和无效 `try-catch`；所有顶层函数添加标准 JSDoc 注释。
+- 不新增 `any`；类型使用标准顶层 `import type`。
+- 新增或修改 `/api/v1/*` 接口时，同步覆盖安全响应头、2 MB 体积上限、RBAC / 访问门禁守卫和审计日志；涉及 `HostApiClient` / `AppHostAdapter` 变更时，同步更新 `memoryHost`、`webHost`、`desktopHost` 与 `mobileHost` 四端宿主。
+- 编写跨平台 SQLite 测试时先关闭连接与 HTTP 服务，再删除临时目录，避免 Windows `EBUSY`。
 
-### 前端（`web/`）
+### 前端与 UI（`packages/ui/`、`packages/app-features/`、`apps/web/`、`apps/desktop/`、`apps/mobile/`）
 
-- 原生 HTML + CSS + ES Modules，不加构建步骤，不引 CDN；主视图按域拆分在 `web/workbench-view.js`、`web/ledger-view.js`、`web/strategy-view.js`、`web/admin-view.js` 与 `web/skill-view.js`。
-- 新增或调整 `web/` 下的 JS/CSS/静态模块时，同步更新 `web/sw.js` 中的 `STATIC_ASSETS` 与 `CACHE_NAME` 版本号，切勿将 `/data/*.json` 加入 `install` 预缓存。
-- 不用 `backdrop-filter` 和 `transition: all`；抽屉和侧栏里不用 `position: sticky`，开关时保持 CLS 为 0。
-- 不用原生 `confirm` / `alert` / `prompt`，走内置确认对话框。
-- 1440 / 1024 / 768 / 390 四个断点和明暗主题下都不能横向溢出。
-- AI 配置面板不引入 `temperature` 滑块，用上下文窗口和思考深度。
+- React 19 + Vite 7 + Tailwind v4；全部色彩与层次通过 `@yijing/ui` 四套语义 Design Tokens（`xuanzhi` / `yaomo` / `minimal-light` / `minimal-dark`）驱动，组件层禁止硬编码色值。
+- 下拉框统一使用 `@yijing/ui` Radix `<Select>`（禁止原生 `<select>`），确认框统一使用内置 `Dialog`（禁止原生 `confirm` / `alert` / `prompt`）。
+- AI 解卦、历史对话与策略报告统一使用无 XSS 的 `MarkdownProse` 渲染；统计 KPI 使用 `tabular-nums`。
+- 兼容容器级自适应布局与移动端安全区，桌面与移动端断点下保持零横向溢出。
+- 调整 `apps/web/public/sw.js` 时不要将 `/api/*` 或受保护接口加入缓存。
+- `apps/mobile/android/` 与 `apps/mobile/ios/` 为生成目录（已 gitignore），原生改动统一维护在 `apps/mobile/scripts/prepare-android.mjs`；Shell 脚本（`*.sh`）保持纯 LF 换行。
 
 ---
 
 ## 提交前检查
 
-在项目根目录跑完：
+在项目根目录按需运行定向检查，或在提交完整改动前执行全仓验证：
 
-```bash
-npm test
-npm run check:skill-bundle
-```
+```sh
+# 全仓构建、类型检查、Lint 与测试
+pnpm build
+pnpm typecheck
+pnpm lint
+pnpm exec turbo run test --concurrency=4
 
-`check:skill-bundle` 会重新打包并检查 `dist` 是否有未提交差异；有差异就按提示提交，别把旧包带进发行。
+# 修改 Tauri 2 桌面端 Rust 代码时
+pnpm test:rust
 
-改了 Tauri 桌面壳再加：
-
-```bash
-node packaging/tauri/scripts/prepare-assets.mjs
-cargo check --manifest-path packaging/tauri/src-tauri/Cargo.toml
-cargo clippy --manifest-path packaging/tauri/src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path packaging/tauri/src-tauri/Cargo.toml
+# 修改 Android 原生配置脚本时（验证后清理临时 apps/mobile/android）
+pnpm --filter @yijing/mobile... build
+pnpm --filter @yijing/mobile run android:prepare
 ```
 
 ---
 
 ## 提交信息
 
-尽量按模块拆分提交，例如把服务端、前端、部署和文档改动分开。提交前运行与改动相关的检查；完整改动建议跑完上面的检查。提交信息用中文或清晰的语义化前缀，说明改了什么即可。
+按单一逻辑变更拆分提交，遵循仓库现有语义化前缀风格（如 `feat(workbench): ...`、`fix(sync): ...`、`docs: ...`、`ci: ...`），非微小改动使用「标题 + 空行 + 简短正文」格式说明改动动机与影响，不添加 `Co-Authored-By` 等作者尾注。

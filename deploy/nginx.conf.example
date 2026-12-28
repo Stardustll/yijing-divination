@@ -1,8 +1,8 @@
 # ==============================================================================
 # Yijing Divination (易道卷宗) - Production Nginx Reverse Proxy Configuration
 # Includes TLS 1.2/1.3 hardening, security headers, 2MB payload alignment, and
-# zero-buffering SSE streaming for POST /api/v1/ai/interpret.
-# ==============================================================================
+# zero-buffering SSE streaming for POST /api/v1/ai/{interpret,followup}.
+# ================================================================================
 
 upstream yijing_backend {
     server 127.0.0.1:3864;
@@ -54,8 +54,8 @@ server {
     proxy_set_header X-Request-Id      $request_id;
     proxy_set_header Connection        "";
 
-    # Dedicated SSE streaming route: disable proxy buffering & caching for real-time AI tokens
-    location = /api/v1/ai/interpret {
+    # Dedicated SSE streaming routes: disable proxy buffering & caching for real-time AI tokens
+    location ~ ^/api/v1/ai/(interpret|followup)$ {
         proxy_pass              http://yijing_backend;
         proxy_buffering         off;
         proxy_cache             off;

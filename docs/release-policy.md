@@ -1,30 +1,54 @@
 > [返回首页](../README.md) &nbsp;│&nbsp; [v2 架构指南](v2-architecture.md) &nbsp;│&nbsp; [使用与部署](usage.md) &nbsp;│&nbsp; **发布规则** &nbsp;│&nbsp; [发布验收](acceptance.md) &nbsp;│&nbsp; [变更日志](../CHANGELOG.md)
 
-# 发布候选包规则
+# 发布规则
 
-一次发布对应一个已有的 Git 标签及其指向的提交。Release 工作流负责校验版本、构建产物并创建 GitHub Release（`workflow_dispatch` 提供 `draft` 输入），不会代替人工验收；公开发布前按[发行验收](acceptance.md)核对安装包。
+一次正式发布对应一个已推送的 `v<major>.<minor>.<patch>` Git 标签及其指向的提交。推送 tag 后由 [`.github/workflows/release.yml`](../.github/workflows/release.yml) 自动校验版本一致性、跑通 CI 门禁、构建各端发行包、创建 GitHub Release 并联动推送 Docker Hub 多架构镜像；工作流不会代替人工验收。
 
-## 版本与标签
+## 版本与标签一致性
 
-- 根目录 `package.json` 是发行版本来源。标签名必须是 `v` 加该版本，例如 `1.2.3` 对应 `v1.2.3`。推送 tag 会自动触发；手动运行时也必须在 GitHub Actions 的 ref 选择器中选择这个已有 tag。`verify` 作业会校验标签、`tauri.conf.json`、`Cargo.toml` 与全部 workspace `package.json` 的版本一致。
-- 使用三段无前导零的十进制数字：主版本 0–255，次版本和修订号 0–99，不使用 `0.0.0`、后缀或构建元数据。草稿可以单独标记为预发行版。Android 的 `versionCode = major × 10000 + minor × 100 + patch`，例如 `1.2.3 → 10203`。需要可升级的不同构建时，递增版本，不复用标签。
-- 轻量标签、附注标签都支持。`verify` 作业会校验标签名与 `package.json` 版本一致。管理员应为 `v*` 配置仓库标签规则，限制创建并禁止移动或删除；工作流检查不能替代服务端保护。
-- 同一标签的推送和手动触发共享并发组，不取消当前运行。已有同名草稿或正式发行时，新运行失败，不覆盖旧资产。若验收失败，保留失败原因，修订后用新版本构建。
+正式发版前，以下位置的版本号必须完全一致，且与 Git 标签 `v<version>` 精确匹配（Release `verify` 作业会强制拦截不一致）：
+
+1. 11 个 `package.json`（根目录 + 6 个 `packages/*` + 4 个 `apps/*`）
+2. `apps/desktop/src-tauri/tauri.conf.json`、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/Cargo.lock`（仅 `yijing-divination-desktop` 条目）
+3. `apps/server/src/app.ts`（健康探针与 OpenAPI 版本）
+4. `apps/web/public/sw.js`（`CACHE_NAME`）
+5. 4 端宿主默认 `appVersion`（`memoryHost.ts`、`webHost.ts`、`desktopHost.ts`、`mobileHost.ts`）
+6. `CHANGELOG.md`（从 `Unreleased` 归档至新版本段）与 `README.md` 版本说明
+
+版本号使用三段无前导零的十进制数字（主版本 `0–255`，次版本和修订号 `0–99`，不得为 `0.0.0`），用于自动计算 Android 整数 `versionCode`：
+
+```text
+versionCode = major * 10000 + minor * 100 + patch   （例：2.1.1 → 20101）
+```
+
+轻量标签、附注标签都支持。管理员应为 `v*` 配置仓库标签规则，限制创建并禁止移动或删除；工作流检查不能替代服务端保护。同一标签的推送和手动触发共享并发组，不取消当前运行；已有同名草稿或正式发行时，新运行失败，不覆盖旧资产。若验收失败，保留失败原因，修订后用新版本构建。
 
 ## 构建输入
 
 | 输入 | 约束 |
 | --- | --- |
-| 版本 | 根 `package.json` 是唯一版本来源；`v` 标签与 `tauri.conf.json`、`Cargo.toml`、全部 workspace `package.json` 版本由 `verify` 作业校验一致。 |
-| 平台与运行时 | Windows x64（NSIS/MSI）、macOS arm64 与 Intel x64（DMG）、Linux x64（AppImage/DEB）、Android（签名 APK）和 Web/PWA 静态包。桌面端为 Tauri 2 零 Node Sidecar，不内嵌 Node 运行时；Android 使用 JDK 21 与 Capacitor 7 工程。 |
+| 版本 | 根 `package.json` 是版本来源；`v` 标签与 `tauri.conf.json`、`Cargo.toml`、全部 workspace `package.json` 版本由 `verify` 作业校验一致。 |
+| 平台与运行时 | Windows x64（NSIS/MSI）、macOS arm64 与 Intel x64（DMG）、Linux x64（AppImage/DEB）、Android（签名 APK）和 Web/PWA 静态包。桌面端为 Tauri 2 零 Node Sidecar；Android 使用 JDK 21 与 Capacitor 7 工程。 |
 | 依赖 | 使用固定提交的 Action、`pnpm-lock.yaml` 与 `Cargo.lock`。升级依赖需同步更新锁文件并验证所有目标；runner 镜像、系统软件包仍可能变化。 |
 | 签名 | Android 密钥通过 Secrets 提供，信任的证书指纹通过仓库变量独立配置。缺失或不匹配时阻断发布，详见[签名与放行](acceptance.md)。 |
 
-标签校验通过后，发布复用 CI 的 Monorepo 构建/类型检查/Lint/测试、桌面端 Rust 测试、Docker 冒烟与 Android debug 构建（传入 `skip_android: true` 时跳过 Android debug 作业）。所有构建成功后，只收集该次运行的八个预期资产，检查名称、数量和非空内容，生成并校验 `SHA256SUMS.txt`，然后创建 GitHub Release（`workflow_dispatch` 可用 `draft: true` 生成草稿）。发布作业拥有仓库写权限；Release 发布后，`docker-publish.yml` 构建并推送 Docker 镜像。校验和不能代替 APK 签名、桌面安装或 Android 真机验收。
+## 构建与发布产物
 
-本地预检（不推送标签、不发布）：
+1. **CI 门禁**：复用 `.github/workflows/ci.yml`（传入 `skip_android: true` 避免与 Release 签名 APK 重复构建），覆盖 Monorepo 构建、类型检查、Lint、测试、桌面端 Rust 单元测试及 Docker 冒烟检查。
+2. **四平台桌面端（Tauri 2 零 Sidecar）**：Windows x64（`.exe` / `.msi`）、macOS arm64（`.dmg`）、macOS x64（`.dmg`）、Linux x64（`.AppImage` / `.deb`）。
+3. **Android 签名 APK（Capacitor 7）**：基于 **JDK 21** 与 Gradle Wrapper 构建，通过 `apps/mobile/scripts/prepare-android.mjs` 生成原生工程，并使用仓库 Secrets 签名，随后由 `apps/mobile/scripts/verify-android-release.sh` 校验签名证书唯一且精确匹配 `ANDROID_RELEASE_CERT_SHA256`、拒绝 debuggable 变体并校验 `assets/public/index.html` 存在。
+4. **Web / PWA 静态包**：归档 `apps/web/dist` 为 `yijing-divination-v<version>-web-pwa.zip`。
+5. **完整性校验与发布**：收集全部 **8 个发行资产**，生成并校验 `SHA256SUMS.txt` 后创建 GitHub Release（`workflow_dispatch` 可选 `draft` / `prerelease`）。
+6. **Docker Hub 多架构镜像**：非草稿 Release 发布成功后，自动调用 [`.github/workflows/docker-publish.yml`](../.github/workflows/docker-publish.yml) 构建并推送 `linux/amd64` 与 `linux/arm64` 镜像。
+
+标签校验通过后，发布复用 CI 的 Monorepo 构建/类型检查/Lint/测试、桌面端 Rust 测试、Docker 冒烟与 Android debug 构建（传入 `skip_android: true` 时跳过 Android debug 作业）。所有构建成功后，只收集该次运行的预期资产，检查名称、数量和非空内容，生成并校验 `SHA256SUMS.txt`，然后创建 GitHub Release。校验和不能代替 APK 签名、桌面安装或 Android 真机验收。
+
+## 本地预检（不推送标签、不发布）
 
 ```sh
+pnpm build
+pnpm typecheck
+pnpm lint
 pnpm exec turbo run test --concurrency=4
 cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```

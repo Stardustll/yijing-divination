@@ -38,7 +38,8 @@ task-*/
 Thumbs.db
 *.log
 node_modules/
-CLAUDE.md
+
+# 设计画布和 Android/MuMu 本地验证产物
 /design.vetd/components/BottomNav.tsx
 /design.vetd/components/CastTab.tsx
 /design.vetd/components/data.ts
