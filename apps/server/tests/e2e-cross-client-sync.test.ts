@@ -268,7 +268,7 @@ describe('Cross-Client E2E Interoperability (Web + Desktop SQLite + Mobile SQLit
     const sessions = await webHost.apiClient.listSessions();
     expect(sessions.length).toBeGreaterThanOrEqual(3);
 
-    // 2. Desktop Client (real SqlLocalRepository on Node 24 node:sqlite WAL + ServerSyncEngine)
+    // 2. Desktop Client (real SqlLocalRepository on Node 22 node:sqlite WAL + ServerSyncEngine)
     const desktopSql = createNodeSqliteExecutor(join(dir, 'desktop.db'));
     const desktopRepo = new SqlLocalRepository(desktopSql.executor, { ownerId: userId, deviceId: 'desktop-client-1' });
     await desktopRepo.init();
@@ -280,7 +280,7 @@ describe('Cross-Client E2E Interoperability (Web + Desktop SQLite + Mobile SQLit
       fetch: serverFetch
     });
 
-    // 3. Mobile Client (real SqlLocalRepository on Node 24 node:sqlite WAL + ServerSyncEngine)
+    // 3. Mobile Client (real SqlLocalRepository on Node 22 node:sqlite WAL + ServerSyncEngine)
     const mobileSql = createNodeSqliteExecutor(join(dir, 'mobile.db'));
     const mobileRepo = new SqlLocalRepository(mobileSql.executor, { ownerId: userId, deviceId: 'mobile-client-1' });
     await mobileRepo.init();

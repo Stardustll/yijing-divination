@@ -78,7 +78,7 @@ function createTimestampedBackup(sqlite: DatabaseSync, dbPath: string): string |
 /**
  * Ensure the full v2 SQLite schema DDL (all tables + indices) exists on a connection.
  *
- * @param sqlite Open Node 24 `DatabaseSync` connection.
+ * @param sqlite Open Node 22 `DatabaseSync` connection.
  */
 export function ensureV2SchemaTables(sqlite: DatabaseSync): void {
   sqlite.exec(`

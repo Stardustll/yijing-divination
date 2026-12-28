@@ -1,5 +1,5 @@
 /**
- * Node 24 zero-native-addon SQLite WAL + Drizzle ORM (`drizzle-orm/sqlite-proxy`) database client.
+ * Node 22 zero-native-addon SQLite WAL + Drizzle ORM (`drizzle-orm/sqlite-proxy`) database client.
  */
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -116,7 +116,7 @@ function normalizeSqlParams(params: unknown[]): SQLInputValue[] {
 }
 
 /**
- * Open a SQLite WAL database via Node 24 built-in `node:sqlite` (`DatabaseSync`),
+ * Open a SQLite WAL database via Node 22 built-in `node:sqlite` (`DatabaseSync`),
  * wire Drizzle ORM (`sqlite-proxy`), run automatic zero-CLI v1.4.3 -> v2 migration,
  * initialize the AES-256-GCM keyring, and encrypt any legacy plaintext secrets.
  *

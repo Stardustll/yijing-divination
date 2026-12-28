@@ -18,7 +18,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1D1C1A?style=flat-square" alt="MIT License" /></a>
 </p>
 <p>
-  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D24-2B6B50?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 24+" /></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D22.12-2B6B50?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22.12+" /></a>
   <a href="https://pnpm.io/"><img src="https://img.shields.io/badge/pnpm-11%20Monorepo-8B6424?style=flat-square&logo=pnpm&logoColor=white" alt="pnpm 11" /></a>
   <a href="apps/desktop"><img src="https://img.shields.io/badge/Desktop-Tauri%202-2E5266?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" /></a>
   <a href="apps/mobile"><img src="https://img.shields.io/badge/Mobile-Capacitor%207-2B6B50?style=flat-square&logo=capacitor&logoColor=white" alt="Capacitor 7" /></a>
@@ -70,7 +70,7 @@
 
 ### 方式一：Docker Compose 自托管（推荐）
 
-镜像内置 Node 24、API 服务端与 React 19 Web SPA，默认非 root 用户（`1001:1001`）运行并持久化 `/data` 卷，同源自动识别在线协作模式：
+镜像内置 Node 22、API 服务端与 React 19 Web SPA，默认非 root 用户（`1001:1001`）运行并持久化 `/data` 卷，同源自动识别在线协作模式：
 
 ```sh
 cp .env.example .env
@@ -80,7 +80,7 @@ docker compose up -d
 
 打开 `http://127.0.0.1:3864` 即可使用（健康探针：`/api/v1/system/health`；OpenAPI 文档：`/openapi.json`）。镜像地址：`stardustll/yijing-divination:latest`。
 
-### 方式二：从源码构建运行（Node `>= 24` + pnpm `>= 11`）
+### 方式二：从源码构建运行（Node `>= 22.12.0` + pnpm `>= 11`）
 
 ```sh
 git clone https://github.com/Stardustll/yijing-divination.git

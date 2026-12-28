@@ -1,6 +1,6 @@
 /**
  * Pluggable isomorphic HTTP transport abstraction for `@yijing/ai`.
- * Enables the exact same AI adapter to run in Node 24, Browsers, Tauri Rust proxy, and Capacitor.
+ * Enables the exact same AI adapter to run in Node 22, Browsers, Tauri Rust proxy, and Capacitor.
  */
 
 export interface HttpRequestOptions {
@@ -123,7 +123,7 @@ function headersToRecord(headers: Headers): Record<string, string> {
  * Enforces `redirect: 'error'` to block open-redirect SSRF tricks and wires `AbortSignal` into chunk reading.
  *
  * @param customFetch Optional Fetch implementation override (useful for testing or custom runtimes).
- * @returns An `HttpTransport` implementation compatible with Node 24, Browsers, Tauri, and Capacitor.
+ * @returns An `HttpTransport` implementation compatible with Node 22, Browsers, Tauri, and Capacitor.
  */
 export function createFetchTransport(customFetch: typeof globalThis.fetch = globalThis.fetch): HttpTransport {
   return {

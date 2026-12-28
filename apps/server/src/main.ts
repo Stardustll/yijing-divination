@@ -1,5 +1,5 @@
 /**
- * Production Node 24 HTTP server entrypoint using `@hono/node-server` with graceful shutdown.
+ * Production Node 22 HTTP server entrypoint using `@hono/node-server` with graceful shutdown.
  */
 import { serve } from '@hono/node-server';
 import { createServerApp } from './app.js';
