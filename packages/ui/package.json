@@ -14,12 +14,21 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./tokens.css": "./dist/styles/tokens.css",
-    "./base.css": "./dist/styles/base.css",
+    "./tokens.css": {
+      "development": "./src/styles/tokens.css",
+      "style": "./dist/styles/tokens.css",
+      "default": "./dist/styles/tokens.css"
+    },
+    "./base.css": {
+      "development": "./src/styles/base.css",
+      "style": "./dist/styles/base.css",
+      "default": "./dist/styles/base.css"
+    },
     "./styles.css": "./dist/styles/styles.css"
   },
   "files": [
-    "dist"
+    "dist",
+    "src/styles"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

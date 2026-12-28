@@ -378,10 +378,20 @@ describe('Mobile UI hardening', () => {
     const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
       version: string;
       exports: Record<string, unknown>;
+      files: string[];
     };
     expect(pkg.version).toBe('2.1.1');
-    expect(pkg.exports['./base.css']).toBe('./dist/styles/base.css');
-    expect(pkg.exports['./tokens.css']).toBe('./dist/styles/tokens.css');
+    expect(pkg.exports['./base.css']).toEqual({
+      development: './src/styles/base.css',
+      style: './dist/styles/base.css',
+      default: './dist/styles/base.css'
+    });
+    expect(pkg.exports['./tokens.css']).toEqual({
+      development: './src/styles/tokens.css',
+      style: './dist/styles/tokens.css',
+      default: './dist/styles/tokens.css'
+    });
+    expect(pkg.files).toContain('src/styles');
 
     const tsupConfig = readFileSync(resolve(root, 'tsup.config.ts'), 'utf8');
     expect(tsupConfig).toContain("resolve('src/styles/base.css')");
