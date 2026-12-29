@@ -3,7 +3,7 @@ import { defineConfig } from 'tsup';
 export default defineConfig({
   entry: ['src/index.ts', 'src/main.ts'],
   format: ['esm'],
-  dts: { entry: 'src/index.ts' },
+  dts: false,
   clean: true,
   splitting: true,
   sourcemap: true,

@@ -6,7 +6,7 @@
 
 ## 版本与标签一致性
 
-正式发版前，以下位置的版本号必须完全一致，且与 Git 标签 `v<version>` 精确匹配（Release `verify` 作业会强制拦截不一致）：
+正式发版前，以下位置的版本号必须完全一致，且与 Git 标签 `v<version>` 精确匹配（Release `verify` 作业当前强制校验 Git 标签、`tauri.conf.json`、`Cargo.toml` 与全部 workspace `package.json`；其余位置由发版清单人工核对）：
 
 1. 11 个 `package.json`（根目录 + 6 个 `packages/*` + 4 个 `apps/*`）
 2. `apps/desktop/src-tauri/tauri.conf.json`、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/Cargo.lock`（仅 `yijing-divination-desktop` 条目）
@@ -41,7 +41,7 @@ versionCode = major * 10000 + minor * 100 + patch   （例：2.1.1 → 20101）
 5. **完整性校验与发布**：收集全部 **8 个发行资产**，生成并校验 `SHA256SUMS.txt` 后创建 GitHub Release（`workflow_dispatch` 可选 `draft` / `prerelease`）。
 6. **Docker Hub 多架构镜像**：非草稿 Release 发布成功后，自动调用 [`.github/workflows/docker-publish.yml`](../.github/workflows/docker-publish.yml) 构建并推送 `linux/amd64` 与 `linux/arm64` 镜像。
 
-标签校验通过后，发布复用 CI 的 Monorepo 构建/类型检查/Lint/测试、桌面端 Rust 测试、Docker 冒烟与 Android debug 构建（传入 `skip_android: true` 时跳过 Android debug 作业）。所有构建成功后，只收集该次运行的预期资产，检查名称、数量和非空内容，生成并校验 `SHA256SUMS.txt`，然后创建 GitHub Release。校验和不能代替 APK 签名、桌面安装或 Android 真机验收。
+标签校验通过后，发布复用 CI 的 Monorepo 构建/类型检查/Lint/测试、桌面端 Rust 测试与 Docker 冒烟（调用 CI 时固定传入 `skip_android: true`，跳过 Android debug 作业；签名 APK 由独立的 Release 作业构建）。所有构建成功后，只收集该次运行的预期资产，检查名称、数量和非空内容，生成并校验 `SHA256SUMS.txt`，然后创建 GitHub Release。校验和不能代替 APK 签名、桌面安装或 Android 真机验收。
 
 ## 本地预检（不推送标签、不发布）
 

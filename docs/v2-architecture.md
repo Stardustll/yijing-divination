@@ -19,7 +19,7 @@ v2.0 彻底拆分「易学排盘与多端应用平台」与「AI Agent 技能分
 
 ## 2. pnpm Monorepo 工程结构
 
-项目基于 `pnpm 11` + `Turborepo` + `TypeScript 5.8` 构建，所有共享包保持严格同构（无 Node 原生编译依赖，纯 ESM 输出）：
+项目基于 `pnpm 11` + `Turborepo` + `TypeScript 5.9`（`pnpm-lock.yaml` 实装 `5.9.3`）构建，所有共享包保持严格同构（无 Node 原生编译依赖，纯 ESM 输出）：
 
 ```text
 packages/
@@ -36,9 +36,9 @@ apps/
 ├── desktop/       # @yijing/desktop —— Tauri 2 零 Sidecar 桌面客户端（Rust rusqlite WAL + OS Keyring + CORS-free HTTP/SSE 代理）
 └── mobile/        # @yijing/mobile —— Capacitor 7 Android/iOS 客户端（@capacitor-community/sqlite + 安全密库 + CapacitorHttp + SAF/Share）
 
+Dockerfile               # 仓库根唯一镜像构建来源：多阶段 Node 22 Alpine 非 root 镜像（内置 node:sqlite，零原生编译）
 deploy/
-├── Dockerfile           # 多阶段 Node 22 Alpine 非 root 镜像（内置 node:sqlite，零原生编译）
-└── docker-compose.yml   # 生产自托管编排模板（强制 >=12 位管理员初始密码与 /data 持久化卷）
+└── docker-compose.yml   # 基于根 Dockerfile 的源码构建编排模板（强制 >=12 位管理员初始密码与 /data 持久化卷）
 ```
 
 ---
@@ -52,9 +52,10 @@ deploy/
 - **单调游标（`syncSeq`）**：以服务端每租户单调递增整数序列替代墙钟时间戳，彻底消除跨设备时钟偏移导致的漏同步。
 - **统一内容哈希预检（`GET/POST /api/v1/sync/preflight`）**：`apps/server` 与 `@yijing/sync` 共享同一套规范化 JSON（`canonicalJson`）与 SHA-256 摘要算法（剥离 `updatedAt`/`syncSeq`/`deletedAt` 易变字段），在传输完整负载前精准计算推/拉数量与并发冲突对。
 - **确定性合并与冲突仲裁（`POST /api/v1/sync/push-pull`）**：
-  - 常规更新按 `updatedAt` 执行 LWW；AI 解卦对话按 `clientUid` 实现幂等去重；
-  - 冲突支持显式决策：`local`（保留本地）、`cloud`（采纳云端）、`both`（无损保留双方副本）；
-  - 软删除通过 `deletedAt` 墓碑跨端传播；清空账号历史通过 `cleared` 回执确保远端不再复活已清空记录；
+  - 常规更新按 `updatedAt` 执行 LWW（时间等价时删除墓碑优先，再按 `contentHash` 字典序裁决）；AI 解卦对话按 `clientUid` 实现幂等去重；
+  - 冲突支持显式决策：`local`（保留本地）、`cloud`（采纳云端）、`both`（无损保留双方副本）；`both` 的副本 ID 与策略版本由服务端单一权威分配并受 64 字符长度上限约束，响应通过 `duplicatedKeys` 告知客户端；
+  - 软删除通过 `deletedAt` 墓碑跨端传播（墓碑只升不降、清空回执 `cleared` 粘性保留）；清空账号历史通过 `cleared` 回执确保远端不再复活已清空记录，但不会覆盖离线产生的新编辑；
+  - 游标绑定服务器地址（`cursorServerUrl`），云端水位按 WebDAV / S3 目标身份隔离（`cloudTargetKey`），切换目标后不会漏拉；
   - 个人 AI API Key 在服务端密库中以 AES-256-GCM 静态加密，同步时仅在本人授权通道内按需解密流转（管理员托管渠道永不进入个人同步集）；
   - 响应附带服务端定向下发的 `strategyDeployment` 策略版本回执。
 
@@ -64,7 +65,7 @@ deploy/
 
 - **零明文泄漏**：客户端使用 `PBKDF2-SHA256`（默认 310,000 迭代）派生 `AES-256-GCM` 密钥，并将对象路径绑定为 AAD，云端仅见 `EncryptedBlobEnvelope` 密文。
 - **对象布局与无冲突并发**：
-  - `manifest.json`：记录 KDF 参数、最新压缩快照指针及各设备水位线，通过 HTTP `ETag`（`If-Match` / `If-None-Match`）乐观锁 CAS 更新；
+  - `manifest.json`：记录 KDF 参数、固定 `keyCheck` 口令校验器、最新压缩快照指针及各设备水位线，通过 HTTP `ETag`（`If-Match` / `If-None-Match`）乐观锁 CAS 更新；每次派生密钥后先校验 `keyCheck`，口令不匹配立即停止同步且不写入任何对象；旧空间（无 `keyCheck`）先用已有快照/增量试解验证口令，验证通过后才 CAS 补写 `keyCheck` 再推送；
   - `deltas/<deviceId>-<seq>.enc`：每台设备独立追加增量密文包，避免覆盖冲突；
   - `snapshots/snap-<epoch>.enc`：增量达到阈值后自动压缩为带 SHA-256 校验的加密全量快照并清理旧增量。
 
@@ -127,7 +128,7 @@ Web、Desktop、Mobile 三端共享 `@yijing/app-features` 中的同一 `<Yijing
 管理后台仅对已登录的活跃 `admin` 角色挂载（异步懒加载 `AdminShell`，普通用户与离线用户永不下载管理代码），服务端对应 5 组严格 RBAC 保护的 `/api/v1/admin/*` 路由域：
 
 1. **用户与准入治理（`/api/v1/admin/users-access/*`）**：用户目录与批量 RBAC（保护最后一位活跃管理员）、5 种注册治理模式（`open` / `approval` / `invite_only` / `invite_or_approval` / `closed`）、待审队列审批、邀请码管理、全站访问门禁与有限次访客访问码（隔离 `guest_<sessionId>` 沙盒及吊销即清）。
-2. **托管 AI 枢纽（`/api/v1/admin/managed-ai/*`）**：站点统一托管渠道池 CRUD、分发范围（`all_users` / `selected_users` / `admins_only`）、健康探测、每日每用户配额与并发槽位守卫（覆盖解卦、追问与策略优化）、调用统计与明细。**严格隐私红线：管理员接口与全站备份绝不暴露普通用户的私有 AI 配置与密钥。**
-3. **策略与群组演进（`/api/v1/admin/strategy-cohort/*`）**：跨用户脱敏验卦群组分析、全局默认策略管理、手动或双引擎优化提案定向下发（`global_default` / `all_users` / `selected_users`）及原子回滚。
+2. **托管 AI 枢纽（`/api/v1/admin/managed-ai/*`）**：站点统一托管渠道池 CRUD、分发范围（`all_users` / `selected_users` / `admins_only`，可由管理员搜索并分页选择目标用户）、健康探测、每日每用户配额与并发槽位守卫（默认并发上限 `3`，覆盖解卦、追问、策略优化与 `YIJING_AI_*` 环境变量兜底渠道，超限 `429` `MANAGED_AI_CONCURRENCY_EXCEEDED`）、调用统计与明细（含 `aborted` 状态，失败/中止调用同样计额）。**严格隐私红线：管理员接口与全站备份绝不暴露普通用户的私有 AI 配置与密钥。**
+3. **策略与群组演进（`/api/v1/admin/strategy-cohort/*`）**：跨用户脱敏验卦群组分析、全局默认策略管理、手动或双引擎优化提案定向下发（`global_default` / `all_users` / `selected_users`）及原子回滚（返回实际恢复的 `restoredVersion` / `restoredVersions`）；无合格样本时返回 `400` `NO_ELIGIBLE_SAMPLES`。
 4. **公告与安全审计（`/api/v1/admin/announcements-audit/*`）**：全站定时/置顶/分级公告管理，以及按 `requestId`、操作者、动作、状态精确检索的安全审计日志。
-5. **系统健康与数据治理（`/api/v1/admin/system-data/*`）**：站点概览、运行与密库诊断、孤立记录与游标对账、零明文脱敏全站备份导出、显式口令确认恢复（`RESTORE_CONFIRMED`）以及旧版 v1.4.3 导入（`IMPORT_LEGACY_V1_CONFIRMED`）。
+5. **系统健康与数据治理（`/api/v1/admin/system-data/*`）**：站点概览、运行与密库诊断、孤立记录与游标对账、零明文脱敏全站备份导出、显式口令确认恢复（`RESTORE_CONFIRMED`，支持 `merge` / `replace` 与 `dryRun`，恢复用户/邀请码/访问码/托管渠道元数据；新用户为不可登录哨兵密码待管理员重置，新托管渠道 Key 为空待重填，孤儿归属返回 `400` `ORPHAN_OWNER` 并回滚）以及旧版 v1.4.3 导入（`IMPORT_LEGACY_V1_CONFIRMED`，跨实例需提供 `sourceMasterKey`）。

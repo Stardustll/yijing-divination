@@ -6,19 +6,19 @@
   "type": "module",
   "packageManager": "pnpm@11.24.0",
   "engines": {
-    "node": ">=22.12.0",
+    "node": ">=22.13.0",
     "pnpm": ">=11.0.0"
   },
   "scripts": {
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",
-    "test": "turbo run test",
+    "test": "turbo run test --concurrency=4",
     "start": "node apps/server/dist/main.js",
     "dev:server": "pnpm --filter @yijing/server... build && node apps/server/dist/main.js",
-    "dev:web": "pnpm --filter @yijing/web... build && pnpm --filter @yijing/web dev",
-    "dev:desktop": "pnpm --filter @yijing/desktop... build && pnpm --filter @yijing/desktop tauri dev",
-    "build:desktop": "pnpm --filter @yijing/desktop... build && pnpm --filter @yijing/desktop tauri build",
+    "dev:web": "pnpm --filter @yijing/web^... build && pnpm --filter @yijing/web dev",
+    "dev:desktop": "pnpm --filter @yijing/desktop^... build && pnpm --filter @yijing/desktop tauri dev",
+    "build:desktop": "pnpm --filter @yijing/desktop^... build && pnpm --filter @yijing/desktop tauri build",
     "dev:mobile": "pnpm --filter @yijing/mobile dev",
     "build:mobile": "pnpm --filter @yijing/mobile... build",
     "test:rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"

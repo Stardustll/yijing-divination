@@ -6,14 +6,14 @@
 
 ## 项目概览
 
-易道卷宗（Yijing Divination）是一套跨平台、本地优先的正统《易经》排盘、AI 解卦、验卦演进与自托管多端同步平台（当前版本 `v2.1.1`）：基于 **Node.js 24 + pnpm 11 + Turborepo + TypeScript 5.8** Monorepo，交付 Hono API 服务端、React 19 Web/PWA、Tauri 2 零 Sidecar Rust 桌面端与 Capacitor 7 移动端。面向外部贡献者的入口是 [`CONTRIBUTING.md`](CONTRIBUTING.md)，不要把本文件当成对外贡献指南。
+易道卷宗（Yijing Divination）是一套跨平台、本地优先的正统《易经》排盘、AI 解卦、验卦演进与自托管多端同步平台（当前版本 `v2.1.1`）：基于 **Node.js 22（`>=22.13.0`，CI/Docker 固定 `22.22.2`）+ pnpm 11 + Turborepo + TypeScript 5.9（lockfile 实装 `5.9.3`）** Monorepo，交付 Hono API 服务端、React 19 Web/PWA、Tauri 2 零 Sidecar Rust 桌面端与 Capacitor 7 移动端。面向外部贡献者的入口是 [`CONTRIBUTING.md`](CONTRIBUTING.md)，不要把本文件当成对外贡献指南。
 
 **双仓库解耦边界**：面向 AI Agent 的独立零依赖技能包与 CLI 排盘脚本已拆分至独立仓库 [`Stardustll/yijing-divination-skill`](https://github.com/Stardustll/yijing-divination-skill)。**本仓库严禁包含 CLI 命令行入口、本机 Agent Skill 安装器或宿主机 Harness 扫描代码**（设置关于页仅允许保留外部 GitHub 文档静态链接）。
 
 顶层目录按「是否被别的包依赖」划分，新增目录必须遵守：
 
 - `apps/`：可交付的应用，依赖图的叶子节点，不被任何包 import：
-  - `server`（`@yijing/server`）：Hono + `@hono/zod-openapi` + Drizzle ORM（Node 24 内置 `node:sqlite` WAL）+ 同源托管 `apps/web/dist`
+  - `server`（`@yijing/server`）：Hono + `@hono/zod-openapi` + Drizzle ORM（Node 22 内置 `node:sqlite` WAL）+ 同源托管 `apps/web/dist`
   - `web`（`@yijing/web`）：Vite 7 + React 19 Web SPA / PWA（`IndexedDbLocalRepository`）
   - `desktop`（`@yijing/desktop`）：Tauri 2 零 Sidecar 桌面客户端（纯 Rust `rusqlite` WAL + OS Keyring + CORS-free HTTP/SSE 代理）
   - `mobile`（`@yijing/mobile`）：Capacitor 7 Android / iOS 客户端（`@capacitor-community/sqlite` + 系统安全密库 + `CapacitorHttp`）
@@ -129,7 +129,7 @@ apps/*  (server / web / desktop / mobile)
 
 ## TypeScript、UI 与跨端约束
 
-- 统一使用 **Node.js `>= 24`**、**pnpm `>= 11`** 与 **Turborepo** 管理工作区；不要切换到 npm/yarn/bun。
+- 统一使用 **Node.js `>=22.13.0`（CI/Docker 固定 `22.22.2`）**、**pnpm `>= 11`** 与 **Turborepo** 管理工作区；不要切换到 npm/yarn/bun。
 - 不新增 `any`；无法确定外部 API 时先检查已安装依赖的类型定义。边界数据使用 `unknown` 并经 `@yijing/contracts` Zod Schema 校验或收窄。
 - 类型使用标准顶层 `import type`，不得使用 `import("pkg").Type`。运行时动态 `import()` 仅用于明确的懒加载或代码分割（如 `AdminShell`）。
 - 不通过删除功能、降低类型安全或降级依赖来消除类型错误。依赖升级会扩大任务范围时，先说明影响并征得用户同意。

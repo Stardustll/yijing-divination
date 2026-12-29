@@ -18,7 +18,9 @@ COPY apps/web/package.json apps/web/
 COPY apps/desktop/package.json apps/desktop/
 COPY apps/mobile/package.json apps/mobile/
 
-RUN pnpm install --frozen-lockfile --filter @yijing/server... --filter @yijing/web...
+RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store \
+    pnpm config set store-dir /root/.local/share/pnpm/store && \
+    pnpm install --frozen-lockfile --filter @yijing/server... --filter @yijing/web...
 
 COPY packages/core packages/core
 COPY packages/contracts packages/contracts
