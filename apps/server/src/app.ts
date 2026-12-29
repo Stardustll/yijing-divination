@@ -5,7 +5,7 @@
  */
 import { existsSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -112,7 +112,7 @@ function resolveWebDistDir(option?: string | false): string | null {
       ? resolve(process.env.YIJING_WEB_DIST_DIR.trim())
       : resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist'));
   if (!existsSync(join(configured, 'index.html'))) return null;
-  return realpathSync(configured);
+  return realpathSync.native(configured);
 }
 
 /**
@@ -284,13 +284,18 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
         || p.includes('\\')
         || p.split('/').some((seg) => seg === '..' || seg.startsWith('.'));
 
+      const isInsideDistRoot = (targetPath: string) => {
+        const rel = relative(webDistRoot, targetPath);
+        return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+      };
+
       if (isForbiddenPath(decodedRaw) || isForbiddenPath(decodedPath)) {
         return c.json({ error: 'Forbidden path', requestId: c.get('requestId') }, 403);
       }
 
       const relPath = decodedPath.replace(/^\/+/, '');
       const candidate = resolve(webDistRoot, relPath);
-      if (candidate !== webDistRoot && !candidate.startsWith(`${webDistRoot}${sep}`)) {
+      if (!isInsideDistRoot(candidate)) {
         return c.json({ error: 'Forbidden path', requestId: c.get('requestId') }, 403);
       }
 
@@ -310,7 +315,7 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
 
       if (relPath && existsSync(candidate)) {
         const realCandidate = await realpath(candidate);
-        if (!realCandidate.startsWith(`${webDistRoot}${sep}`)) {
+        if (!isInsideDistRoot(realCandidate)) {
           return c.json({ error: 'Forbidden path', requestId: c.get('requestId') }, 403);
         }
         if ((await stat(realCandidate)).isFile()) {

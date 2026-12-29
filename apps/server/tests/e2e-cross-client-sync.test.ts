@@ -905,4 +905,31 @@ describe('Cross-Client E2E Interoperability (Web + Desktop SQLite + Mobile SQLit
     expect(unknownApiRes.status).toBe(404);
     expect(unknownApiRes.headers.get('content-type')).toContain('application/json');
   });
+
+  it('serves static files when Windows webDistDir casing differs from on-disk casing', async () => {
+    if (process.platform !== 'win32') return;
+    const dir = createTempDir('yijing-e2e-spa-case-');
+    const distDir = join(dir, 'dist');
+    mkdirSync(join(distDir, 'assets'), { recursive: true });
+    writeFileSync(join(distDir, 'index.html'), '<!doctype html><html><body>Yijing SPA</body></html>', 'utf8');
+    writeFileSync(join(distDir, 'sw.js'), 'self.addEventListener("fetch", () => {});', 'utf8');
+    writeFileSync(join(distDir, 'assets', 'index-hash123.js'), 'console.log("yijing-v2");', 'utf8');
+
+    const instance = createServerApp({
+      dbPath: ':memory:',
+      keyring: false,
+      masterKey: 'e2e-spa-master-key-1234567890',
+      adminUsername: 'admin',
+      adminPassword: 'AdminPassword123!',
+      rateLimit: false,
+      webDistDir: distDir.replace(/[A-Z]/g, (char) => char.toLowerCase())
+    });
+    cleanupCallbacks.push(() => instance.close());
+
+    const swRes = await instance.app.request('/sw.js');
+    expect(swRes.status).toBe(200);
+    expect(swRes.headers.get('cache-control')).toBe('no-cache');
+    const assetRes = await instance.app.request('/assets/index-hash123.js');
+    expect(assetRes.status).toBe(200);
+  });
 });
