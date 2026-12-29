@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EARTHLY_BRANCH_SET, SEXAGENARY_CYCLE_SET } from '@yijing/core/calendar';
 import {
   CastingMethodSchema,
   CategoryIdSchema,
@@ -69,76 +70,12 @@ export const TimingMatchSchema = z.enum([
 export type TimingMatch = z.infer<typeof TimingMatchSchema>;
 
 /**
- * School-scoped canonical verification feedback tags matching strategy-schema.mjs.
+ * School-scoped canonical verification feedback tags re-exported from `@yijing/core/strategy`.
  */
-export const FEEDBACK_TAGS_BY_MODE = {
-  liuyao: [
-    '用神准确',
-    '用神偏差',
-    '应期准确',
-    '应期偏早',
-    '应期偏晚',
-    '忽视空破',
-    '忽视进退神',
-    '忽视飞伏',
-    '断语含糊',
-    '过于乐观',
-    '过于悲观',
-    '流派不合',
-    '细节精准'
-  ],
-  meihua: [
-    '体用准确',
-    '应期准确',
-    '应期偏早',
-    '应期偏晚',
-    '忽视旺衰',
-    '忽视体党用党',
-    '外应吻合',
-    '类象精准',
-    '断语含糊',
-    '过于乐观',
-    '过于悲观',
-    '流派不合',
-    '细节精准'
-  ],
-  zhouyi: [
-    '象辞切事',
-    '时位精准',
-    '忽视当位承乘',
-    '断语含糊',
-    '过于乐观',
-    '过于悲观',
-    '流派不合',
-    '细节精准'
-  ]
-} as const;
+export { FEEDBACK_TAGS, FEEDBACK_TAGS_BY_MODE } from '@yijing/core/strategy';
+import { FEEDBACK_TAGS as CORE_FEEDBACK_TAGS } from '@yijing/core/strategy';
 
-export const FEEDBACK_TAGS = [
-  '用神准确',
-  '用神偏差',
-  '应期准确',
-  '应期偏早',
-  '应期偏晚',
-  '忽视空破',
-  '忽视进退神',
-  '忽视飞伏',
-  '断语含糊',
-  '过于乐观',
-  '过于悲观',
-  '流派不合',
-  '细节精准',
-  '体用准确',
-  '忽视旺衰',
-  '忽视体党用党',
-  '外应吻合',
-  '类象精准',
-  '象辞切事',
-  '时位精准',
-  '忽视当位承乘'
-] as const;
-
-export const FeedbackTagSchema = z.enum(FEEDBACK_TAGS);
+export const FeedbackTagSchema = z.enum(CORE_FEEDBACK_TAGS as [string, ...string[]]);
 export type FeedbackTag = z.infer<typeof FeedbackTagSchema>;
 
 /**
@@ -235,27 +172,64 @@ export const ReadingRecordSchema = z.object({
   interpretationCount: z.number().int().nonnegative().optional(),
   hasAiInterpretation: z.boolean().optional(),
   followUpCount: z.number().int().nonnegative().optional(),
+  starred: z.boolean().optional(),
+  tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
+  remindAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   verification: VerificationRecordSchema.nullable().optional(),
   chart: z.record(z.unknown()).optional()
 });
 export type ReadingRecord = z.infer<typeof ReadingRecordSchema>;
 
 /**
+ * Partial metadata update payload for starring, tagging, or scheduling a reading review reminder.
+ */
+export const UpdateReadingMetaRequestSchema = z.object({
+  starred: z.boolean().optional(),
+  tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
+  remindAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional()
+});
+export type UpdateReadingMetaRequest = z.infer<typeof UpdateReadingMetaRequestSchema>;
+
+/**
+ * 校验干支字段为六十甲子中真实存在的合法组合（拒绝仅单字存在但非六十甲子的伪干支）。
+ *
+ * @param label 柱位名称（年/月/日/时）
+ * @returns 干支字符串校验 Schema
+ */
+function ganzhiPairSchema(label: string) {
+  return z.string().trim().refine(
+    (value) => SEXAGENARY_CYCLE_SET.has(value),
+    { message: `${label}干支须为六十甲子合法组合` }
+  );
+}
+
+/**
  * Classical Ganzhi override used when reproducing historical divination cases (matching calendar.mjs).
  */
-const GANZHI_PAIR_RE = /^[甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]$/;
-const BRANCH_CHAR_RE = /^[子丑寅卯辰巳午未申酉戌亥]$/;
-
 export const GanzhiOverrideSchema = z.object({
-  yearGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '年干支须为天干+地支合法组合').optional(),
-  monthBranch: z.string().trim().regex(BRANCH_CHAR_RE, '月建须为合法地支字符').optional(),
-  monthGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '月干支须为天干+地支合法组合').optional(),
-  dayGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '日干支须为天干+地支合法组合').optional(),
-  hourGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '时干支须为天干+地支合法组合').optional()
-}).strict().refine(
-  (v) => Boolean(v.yearGanZhi || v.monthBranch || v.monthGanZhi || v.dayGanZhi || v.hourGanZhi),
-  { message: '干支覆盖至少需提供年、月、日、时其中一项' }
-);
+  yearGanZhi: ganzhiPairSchema('年').optional(),
+  monthBranch: z.string().trim().refine(
+    (value) => EARTHLY_BRANCH_SET.has(value),
+    { message: '月建须为合法地支字符' }
+  ).optional(),
+  monthGanZhi: ganzhiPairSchema('月').optional(),
+  dayGanZhi: ganzhiPairSchema('日').optional(),
+  hourGanZhi: ganzhiPairSchema('时').optional()
+}).strict().superRefine((v, ctx) => {
+  if (!v.yearGanZhi && !v.monthBranch && !v.monthGanZhi && !v.dayGanZhi && !v.hourGanZhi) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '干支覆盖至少需提供年、月、日、时其中一项'
+    });
+  }
+  if (v.monthBranch && v.monthGanZhi && v.monthGanZhi.slice(-1) !== v.monthBranch) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['monthBranch'],
+      message: `月建 ${v.monthBranch} 与月干支 ${v.monthGanZhi} 的地支不一致`
+    });
+  }
+});
 export type GanzhiOverride = z.infer<typeof GanzhiOverrideSchema>;
 
 /**
@@ -376,12 +350,22 @@ export type ReadingFollowUpFilter = z.infer<typeof ReadingFollowUpFilterSchema>;
 /**
  * Query parameters for listing readings with filtering, sorting, and pagination.
  */
+const OptionalBooleanQuerySchema = z.preprocess(
+  (v) => (v === '' || v === undefined ? undefined : v === true || v === 'true' || v === '1' ? true : v === false || v === 'false' || v === '0' ? false : v),
+  z.boolean().optional()
+);
+
 export const ListReadingsQuerySchema = z.object({
   mode: DivinationModeSchema.optional(),
   category: CategoryIdSchema.optional(),
   outcome: VerificationOutcomeSchema.optional(),
   search: z.string().trim().max(200).optional(),
   followUp: ReadingFollowUpFilterSchema.optional(),
+  starred: OptionalBooleanQuerySchema,
+  tag: z.string().trim().max(32).optional(),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  dueRemindOnly: OptionalBooleanQuerySchema,
   sort: ReadingSortSchema.default('created_desc'),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0)

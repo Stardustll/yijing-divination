@@ -16,6 +16,7 @@ import {
   type RunOptimizationRequest,
   type StrategyProfileRecord,
   type SyncChangeSet,
+  type UpdateReadingMetaRequest,
   type UpdateStrategyRequest,
   type UpsertVerificationRequest,
   type VerificationRecord
@@ -37,6 +38,9 @@ import type {
   HostSyncStatus,
   HostWindowControls
 } from './types';
+import { runOfflineAiStream } from './shared';
+
+const LOCAL_RULE_PRESET = AI_PROVIDER_PRESETS.find((preset) => preset.provider === 'local-rule')!;
 
 /** 创建内存宿主时的可选初始化配置。 */
 export interface MemoryHostOptions {
@@ -109,8 +113,8 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       baseUrl: '',
       apiKey: '',
       hasApiKey: false,
-      model: 'yijing-classical-engine-v2',
-      contextWindow: 32768,
+      model: LOCAL_RULE_PRESET.defaultModel,
+      contextWindow: LOCAL_RULE_PRESET.defaultContextWindow,
       reasoningEffort: 'auto',
       isActive: true,
       enabled: true,
@@ -196,6 +200,24 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       if (query.outcome) {
         items = items.filter((r) => (r.verification?.outcome ?? 'pending') === query.outcome);
       }
+      if (query.starred === true) items = items.filter((r) => Boolean(r.starred));
+      else if (query.starred === false) items = items.filter((r) => !r.starred);
+      if (query.tag?.trim()) {
+        const targetTag = query.tag.trim();
+        items = items.filter((r) => (r.tags ?? []).includes(targetTag));
+      }
+      if (query.from) items = items.filter((r) => r.createdAt.slice(0, 10) >= query.from!);
+      if (query.to) items = items.filter((r) => r.createdAt.slice(0, 10) <= query.to!);
+      if (query.dueRemindOnly === true) {
+        const d = new Date();
+        const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        items = items.filter(
+          (r) =>
+            Boolean(r.remindAt) &&
+            r.remindAt! <= today &&
+            (!r.verification || r.verification.outcome === 'pending')
+        );
+      }
       if (query.followUp === 'with_ai') items = items.filter((r) => r.hasAiInterpretation);
       else if (query.followUp === 'without_ai') items = items.filter((r) => !r.hasAiInterpretation);
       else if (query.followUp === 'with_followup') items = items.filter((r) => (r.followUpCount ?? 0) > 0);
@@ -250,6 +272,23 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
 
     async saveReading(chart: ChartResult): Promise<ReadingRecord> {
       return addChartRecord(chart);
+    },
+
+    async updateReadingMeta(
+      chartId: string,
+      patch: UpdateReadingMetaRequest
+    ): Promise<ReadingRecord> {
+      const rec = readingsMap.get(chartId);
+      if (!rec || rec.deletedAt) throw new Error('未找到指定卦录');
+      const next: ReadingRecord = {
+        ...rec,
+        ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
+        ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
+        ...(patch.remindAt !== undefined ? { remindAt: patch.remindAt } : {}),
+        updatedAt: nowIso()
+      };
+      readingsMap.set(chartId, next);
+      return enrichReading(next);
     },
 
     async deleteReading(chartId: string): Promise<void> {
@@ -499,11 +538,11 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       return {
         configured: Boolean(active),
         provider: active?.provider ?? 'local-rule',
-        model: active?.model ?? 'yijing-classical-engine-v2',
+        model: active?.model ?? LOCAL_RULE_PRESET.defaultModel,
         name: active?.name ?? '本地古典理法引擎',
         id: active?.id ?? null,
         isLocalRule: !active || active.provider === 'local-rule',
-        contextWindow: active?.contextWindow ?? 32768,
+        contextWindow: active?.contextWindow ?? LOCAL_RULE_PRESET.defaultContextWindow,
         reasoningEffort: active?.reasoningEffort ?? 'auto',
         source: active?.isManaged ? 'managed' : 'personal',
         isManaged: Boolean(active?.isManaged),
@@ -586,60 +625,28 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
     onEvent: (event: AiSseEvent) => void,
     followUpQuestion?: string
   ) => {
-    const start = Date.now();
     const activeStrategy = await storage.getActiveStrategy();
     const activeAi = await storage.getAiStatus();
-    if (followUpQuestion) {
-      await storage.appendInterpretation({
-        clientUid: `u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        chartId: chart.chartId,
-        role: 'user',
-        content: followUpQuestion,
-        providerName: activeAi.name,
-        model: activeAi.model,
-        strategyVersionId: activeStrategy.id,
-        strategyVersion: activeStrategy.version,
-        promptSnapshot: null,
-        usage: null,
-        createdAt: nowIso()
-      });
-    }
-    onEvent({
-      type: 'meta',
+    // 内存宿主无外部直连能力（未提供 streamExternal）：无论当前配置何种渠道，均固定以本地古典理法引擎输出，
+    // 不允许共享状态机因 allowLocalFallback=false 而抛「缺少 API Key 或 Base URL」。
+    await runOfflineAiStream({
       chartId: chart.chartId,
       strategy: { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name },
-      isManaged: false,
-      provider: activeAi.provider ?? 'local-rule',
-      model: activeAi.model,
-      contextWindow: activeAi.contextWindow,
-      reasoningEffort: activeAi.reasoningEffort
-    });
-    const fullText = buildLocalRuleInterpretation(chart, followUpQuestion);
-    onEvent({ type: 'delta', text: fullText });
-    const saved = await storage.appendInterpretation({
-      clientUid: `a-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      chartId: chart.chartId,
-      role: 'assistant',
-      content: fullText,
-      providerName: activeAi.name,
-      model: activeAi.model,
-      strategyVersionId: activeStrategy.id,
-      strategyVersion: activeStrategy.version,
-      promptSnapshot: null,
-      usage: null,
-      createdAt: nowIso()
-    });
-    onEvent({
-      type: 'done',
-      chartId: chart.chartId,
-      interpretation: fullText,
-      interpretationRecord: saved,
-      provider: activeAi.provider ?? 'local-rule',
-      model: activeAi.model,
-      latencyMs: Date.now() - start,
-      usedFallback: true,
-      isManaged: false,
-      usage: null
+      runtime: {
+        name: activeAi.name,
+        provider: activeAi.provider ?? 'local-rule',
+        protocol: 'local-rule',
+        model: activeAi.model,
+        contextWindow: activeAi.contextWindow,
+        reasoningEffort: activeAi.reasoningEffort
+      },
+      followUpQuestion,
+      allowLocalFallback: true,
+      clientUidPrefix: 'mem',
+      nowIso,
+      onEvent,
+      storage,
+      buildLocalRuleText: () => buildLocalRuleInterpretation(chart, followUpQuestion)
     });
   };
 
@@ -778,7 +785,7 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       return {
         ok: true,
         provider: cfg.provider ?? 'local-rule',
-        model: cfg.model ?? 'yijing-classical-engine-v2',
+        model: cfg.model ?? LOCAL_RULE_PRESET.defaultModel,
         latencyMs: 12
       };
     },
@@ -788,7 +795,7 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
         return {
           ok: true,
           provider,
-          models: ['yijing-classical-engine-v2'],
+          models: [LOCAL_RULE_PRESET.defaultModel],
           source: 'preset'
         };
       }
@@ -883,7 +890,17 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       return { ok: true, summary: '端到端加密云端同步完成', syncedAt: ts };
     },
     async exportArchive(opts = {}) {
-      return buildPlainYijingArchiveV2(buildCurrentChangeSet(), {
+      const changeSet = buildCurrentChangeSet();
+      const idSet = opts.chartIds && opts.chartIds.length > 0 ? new Set(opts.chartIds) : null;
+      const filtered: SyncChangeSet = idSet
+        ? {
+            ...changeSet,
+            readings: changeSet.readings.filter((r) => idSet.has(r.chartId)),
+            verifications: changeSet.verifications.filter((v) => idSet.has(v.chartId)),
+            interpretations: changeSet.interpretations.filter((i) => idSet.has(i.chartId))
+          }
+        : changeSet;
+      return buildPlainYijingArchiveV2(filtered, {
         scope: opts.scope ?? 'full',
         includeAiKeys: opts.includeAiKeys ?? false,
         appVersion

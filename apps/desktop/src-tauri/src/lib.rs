@@ -9,9 +9,10 @@ use std::fs;
 use tauri::Manager;
 use vault::{vault_delete, vault_get, vault_set, VaultStore};
 use window::{
-    desktop_open_data_dir, desktop_open_url, desktop_window_close, desktop_window_minimize,
-    desktop_window_start_drag, desktop_window_state, desktop_window_toggle_maximize,
-    desktop_window_toggle_pin, handle_menu_command, setup_system_tray, DataDirState,
+    desktop_open_data_dir, desktop_open_url, desktop_read_text_file, desktop_window_close,
+    desktop_window_minimize, desktop_window_start_drag, desktop_window_state,
+    desktop_window_toggle_maximize, desktop_window_toggle_pin, desktop_write_text_file,
+    handle_menu_command, setup_system_tray, DataDirState,
 };
 
 #[cfg(target_os = "macos")]
@@ -67,7 +68,9 @@ pub fn run() {
             desktop_window_start_drag,
             desktop_window_state,
             desktop_open_data_dir,
-            desktop_open_url
+            desktop_open_url,
+            desktop_write_text_file,
+            desktop_read_text_file
         ])
         .run(tauri::generate_context!())
         .expect("启动易道卷宗 Tauri 2 桌面客户端失败");

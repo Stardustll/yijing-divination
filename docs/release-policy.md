@@ -6,7 +6,7 @@
 
 ## 版本与标签一致性
 
-正式发版前，以下位置的版本号必须完全一致，且与 Git 标签 `v<version>` 精确匹配（Release `verify` 作业会强制拦截不一致）：
+正式发版前，以下位置的版本号必须完全一致，且与 Git 标签 `v<version>` 精确匹配。Release `verify` 作业直接运行 `node scripts/verify-release.mjs --skip-dist --github-output` 强制校验 Git 标签与下列完整版本清单并输出发行元数据；CI `monorepo-linux` 作业在 `pnpm build` 之后运行 `node scripts/verify-release.mjs`，同时校验各包 `dist` 出口产物：
 
 1. 11 个 `package.json`（根目录 + 6 个 `packages/*` + 4 个 `apps/*`）
 2. `apps/desktop/src-tauri/tauri.conf.json`、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/Cargo.lock`（仅 `yijing-divination-desktop` 条目）
@@ -14,6 +14,9 @@
 4. `apps/web/public/sw.js`（`CACHE_NAME`）
 5. 4 端宿主默认 `appVersion`（`memoryHost.ts`、`webHost.ts`、`desktopHost.ts`、`mobileHost.ts`）
 6. `CHANGELOG.md`（从 `Unreleased` 归档至新版本段）与 `README.md` 版本说明
+7. 各包 `package.json` 的 `main` / `module` / `types` / `exports` 目标文件已在 `dist` 构建产物中存在
+
+校验脚本 [scripts/verify-release.mjs](../scripts/verify-release.mjs) 为零第三方依赖的纯 Node 脚本，以根 `package.json` 版本为基准；可传入期望版本（`node scripts/verify-release.mjs 2.1.1`、`--expect=2.1.1` 或 `EXPECTED_VERSION` 环境变量，`v` 前缀会被去掉）额外比对，未构建 `dist` 时用 `--skip-dist` 只校验版本清单，`--github-output` 在全部校验通过后写入 `GITHUB_OUTPUT`。
 
 版本号使用三段无前导零的十进制数字（主版本 `0–255`，次版本和修订号 `0–99`，不得为 `0.0.0`），用于自动计算 Android 整数 `versionCode`：
 
@@ -27,30 +30,31 @@ versionCode = major * 10000 + minor * 100 + patch   （例：2.1.1 → 20101）
 
 | 输入 | 约束 |
 | --- | --- |
-| 版本 | 根 `package.json` 是版本来源；`v` 标签与 `tauri.conf.json`、`Cargo.toml`、全部 workspace `package.json` 版本由 `verify` 作业校验一致。 |
+| 版本 | 根 `package.json` 是版本来源；`v` 标签与上述版本清单由 `verify` 作业与 `scripts/verify-release.mjs` 强制校验一致，CI 构建后同时校验 `dist` 出口产物。 |
 | 平台与运行时 | Windows x64（NSIS/MSI）、macOS arm64 与 Intel x64（DMG）、Linux x64（AppImage/DEB）、Android（签名 APK）和 Web/PWA 静态包。桌面端为 Tauri 2 零 Node Sidecar；Android 使用 JDK 21 与 Capacitor 7 工程。 |
 | 依赖 | 使用固定提交的 Action、`pnpm-lock.yaml` 与 `Cargo.lock`。升级依赖需同步更新锁文件并验证所有目标；runner 镜像、系统软件包仍可能变化。 |
 | 签名 | Android 密钥通过 Secrets 提供，信任的证书指纹通过仓库变量独立配置。缺失或不匹配时阻断发布，详见[签名与放行](acceptance.md)。 |
 
 ## 构建与发布产物
 
-1. **CI 门禁**：复用 `.github/workflows/ci.yml`（传入 `skip_android: true` 避免与 Release 签名 APK 重复构建），覆盖 Monorepo 构建、类型检查、Lint、测试、桌面端 Rust 单元测试及 Docker 冒烟检查。
+1. **CI 门禁**：复用 `.github/workflows/ci.yml`（传入 `skip_android: true` 避免与 Release 签名 APK 重复构建；在 `workflow_call`、`workflow_dispatch`、每周定时任务及推送 `main`/`master` 时执行全矩阵），覆盖 `monorepo-linux`（带 `.turbo` 缓存的构建、版本与 `dist` 入口校验、类型检查、Lint 与测试）、`monorepo-cross-os`（Windows / macOS 构建与测试）、动态矩阵 `desktop-rust` 单元测试、Buildx 缓存加速的 `docker` 冒烟检查与按需 `android-apk`。
 2. **四平台桌面端（Tauri 2 零 Sidecar）**：Windows x64（`.exe` / `.msi`）、macOS arm64（`.dmg`）、macOS x64（`.dmg`）、Linux x64（`.AppImage` / `.deb`）。
 3. **Android 签名 APK（Capacitor 7）**：基于 **JDK 21** 与 Gradle Wrapper 构建，通过 `apps/mobile/scripts/prepare-android.mjs` 生成原生工程，并使用仓库 Secrets 签名，随后由 `apps/mobile/scripts/verify-android-release.sh` 校验签名证书唯一且精确匹配 `ANDROID_RELEASE_CERT_SHA256`、拒绝 debuggable 变体并校验 `assets/public/index.html` 存在。
 4. **Web / PWA 静态包**：归档 `apps/web/dist` 为 `yijing-divination-v<version>-web-pwa.zip`。
 5. **完整性校验与发布**：收集全部 **8 个发行资产**，生成并校验 `SHA256SUMS.txt` 后创建 GitHub Release（`workflow_dispatch` 可选 `draft` / `prerelease`）。
 6. **Docker Hub 多架构镜像**：非草稿 Release 发布成功后，自动调用 [`.github/workflows/docker-publish.yml`](../.github/workflows/docker-publish.yml) 构建并推送 `linux/amd64` 与 `linux/arm64` 镜像。
 
-标签校验通过后，发布复用 CI 的 Monorepo 构建/类型检查/Lint/测试、桌面端 Rust 测试、Docker 冒烟与 Android debug 构建（传入 `skip_android: true` 时跳过 Android debug 作业）。所有构建成功后，只收集该次运行的预期资产，检查名称、数量和非空内容，生成并校验 `SHA256SUMS.txt`，然后创建 GitHub Release。校验和不能代替 APK 签名、桌面安装或 Android 真机验收。
+标签校验通过后，发布复用 CI 的 Monorepo 构建/类型检查/Lint/测试、桌面端 Rust 测试与 Docker 冒烟（调用 CI 时固定传入 `skip_android: true`，跳过 Android debug 作业；签名 APK 由独立的 Release 作业构建）。所有构建成功后，只收集该次运行的预期资产，检查名称、数量和非空内容，生成并校验 `SHA256SUMS.txt`，然后创建 GitHub Release。校验和不能代替 APK 签名、桌面安装或 Android 真机验收。
 
 ## 本地预检（不推送标签、不发布）
 
 ```sh
 pnpm build
+node scripts/verify-release.mjs
 pnpm typecheck
 pnpm lint
 pnpm exec turbo run test --concurrency=4
 cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
-标签、版本号与签名密钥校验由 Release 工作流的 `verify` 作业和 Android 发布步骤执行；这些检查不读取开发者本机签名密钥，也不向远端推送。
+标签、版本号与签名密钥校验由 Release 工作流的 `verify` 作业（`node scripts/verify-release.mjs --skip-dist --github-output`）、CI `monorepo-linux` 作业（`node scripts/verify-release.mjs`，含 `dist` 出口产物）和 Android 发布步骤执行；这些检查不读取开发者本机签名密钥，也不向远端推送。

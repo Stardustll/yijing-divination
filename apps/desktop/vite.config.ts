@@ -16,20 +16,12 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          // 仅固定 React 单实例与 Tauri 桥接，其余模块交给 Rollup 沿动态 import 边界自然分包
           if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
             return 'vendor-react';
           }
           if (id.includes('node_modules/@tauri-apps/')) {
             return 'vendor-tauri';
-          }
-          if (id.includes('node_modules/lucide-react/')) {
-            return 'vendor-icons';
-          }
-          if (id.includes('packages/core') || id.includes('@yijing/core')) {
-            return 'yijing-core';
-          }
-          if (id.includes('packages/sync') || id.includes('@yijing/sync')) {
-            return 'yijing-sync';
           }
           return undefined;
         }

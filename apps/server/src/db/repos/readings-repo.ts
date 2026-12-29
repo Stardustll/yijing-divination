@@ -10,6 +10,7 @@ import type {
   ListReadingsResponse,
   ReadingDetail,
   ReadingRecord,
+  UpdateReadingMetaRequest,
   UpsertVerificationRequest,
   VerificationRecord
 } from '@yijing/contracts';
@@ -20,7 +21,8 @@ import {
   enrichVerifiedCasesWithSnapshots,
   escapeSqlLike,
   formatInterpretationRow,
-  formatVerificationRow
+  formatVerificationRow,
+  type AggregatedVerifiedCase
 } from './formatters.js';
 import type { StrategyRepo } from './strategy-repo.js';
 
@@ -28,6 +30,7 @@ export interface ReadingsRepo {
   saveReading(ownerId: string, chart: ChartResult, strategyVersionId?: number | null): ReadingRecord;
   listReadings(ownerId: string, query?: Partial<ListReadingsQuery>): ListReadingsResponse;
   getReading(ownerId: string, chartId: string): ReadingDetail | null;
+  updateReadingMeta(ownerId: string, chartId: string, patch: UpdateReadingMetaRequest): ReadingRecord | null;
   deleteReading(ownerId: string, chartId: string, options?: { soft?: boolean }): { deleted: boolean; chartId: string };
   upsertVerification(ownerId: string, chartId: string, input: UpsertVerificationRequest): VerificationRecord;
   listInterpretations(ownerId: string, chartId: string): AiInterpretationRecord[];
@@ -46,6 +49,7 @@ export interface ReadingsRepo {
     }
   ): AiInterpretationRecord;
   getVerificationAnalytics(ownerId: string): ReturnType<typeof aggregateVerificationRows>;
+  listRecentVerifiedCases(ownerId: string, limit?: number): AggregatedVerifiedCase[];
 }
 
 const SORT_SQL: Record<string, string> = {
@@ -65,90 +69,96 @@ const SORT_SQL: Record<string, string> = {
 export function createReadingsRepo(client: DatabaseClient, strategyRepo: StrategyRepo): ReadingsRepo {
   const { sqlite, runInTransaction, nextTimestamp, nextSyncSeq } = client;
 
-  const saveReading: ReadingsRepo['saveReading'] = (ownerId, chart, strategyVersionId) => {
-    const owner = ownerId || DEFAULT_OWNER;
-    if (!chart.chartId) throw new HttpStatusError(400, '排盘数据缺少 chartId');
-    const now = nextTimestamp();
-    const createdAt = chart.createdAt || now;
-    const mode = chart.mode || 'liuyao';
-    const method = chart.method || chart.casting?.method || 'coins';
-    const question = String(chart.question || '').trim();
-    const categoryId = (chart.category?.id || 'general') as ReadingRecord['categoryId'];
-    const categoryName = chart.category?.name || '综合占问';
-    const benName = chart.hexagrams?.ben?.fullName || chart.hexagrams?.ben?.name || '';
-    const bianName = chart.hexagrams?.bian?.fullName || chart.hexagrams?.bian?.name || '';
-    const modeData = chart[mode];
-    const ruleSummary = modeData?.diagnosis?.summary || '';
-    const sid = strategyVersionId ?? chart.strategy?.id ?? strategyRepo.getActiveStrategy(owner).id;
-    const syncSeq = nextSyncSeq(owner);
+  const saveReading: ReadingsRepo['saveReading'] = (ownerId, chart, strategyVersionId) =>
+    runInTransaction(() => {
+      const owner = ownerId || DEFAULT_OWNER;
+      if (!chart.chartId) throw new HttpStatusError(400, '排盘数据缺少 chartId');
+      const now = nextTimestamp();
+      const createdAt = chart.createdAt || now;
+      const mode = chart.mode || 'liuyao';
+      const method = chart.method || chart.casting?.method || 'coins';
+      const question = String(chart.question || '').trim();
+      const categoryId = (chart.category?.id || 'general') as ReadingRecord['categoryId'];
+      const categoryName = chart.category?.name || '综合占问';
+      const benName = chart.hexagrams?.ben?.fullName || chart.hexagrams?.ben?.name || '';
+      const bianName = chart.hexagrams?.bian?.fullName || chart.hexagrams?.bian?.name || '';
+      const modeData = chart[mode];
+      const ruleSummary = modeData?.diagnosis?.summary || '';
+      const sid = strategyVersionId ?? chart.strategy?.id ?? strategyRepo.getActiveStrategy(owner).id;
+      const syncSeq = nextSyncSeq(owner);
 
-    sqlite.prepare(`
-      INSERT INTO readings (
-        chart_id, owner_id, created_at, updated_at, deleted_at, sync_seq, mode, method, question,
-        category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id
-      ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(owner_id, chart_id) DO UPDATE SET
-        updated_at = excluded.updated_at,
-        deleted_at = NULL,
-        sync_seq = excluded.sync_seq,
-        mode = excluded.mode,
-        method = excluded.method,
-        question = excluded.question,
-        category_id = excluded.category_id,
-        category_name = excluded.category_name,
-        ben_name = excluded.ben_name,
-        bian_name = excluded.bian_name,
-        chart_json = excluded.chart_json,
-        rule_summary = excluded.rule_summary,
-        strategy_version_id = COALESCE(excluded.strategy_version_id, readings.strategy_version_id)
-    `).run(
-      chart.chartId,
-      owner,
-      createdAt,
-      now,
-      syncSeq,
-      mode,
-      method,
-      question,
-      categoryId,
-      categoryName,
-      benName,
-      bianName,
-      JSON.stringify(chart),
-      ruleSummary,
-      sid
-    );
-    sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ? AND chart_id = ?').run(owner, chart.chartId);
+      sqlite.prepare(`
+        INSERT INTO readings (
+          chart_id, owner_id, created_at, updated_at, deleted_at, sync_seq, mode, method, question,
+          category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id
+        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(owner_id, chart_id) DO UPDATE SET
+          updated_at = excluded.updated_at,
+          deleted_at = NULL,
+          sync_seq = excluded.sync_seq,
+          mode = excluded.mode,
+          method = excluded.method,
+          question = excluded.question,
+          category_id = excluded.category_id,
+          category_name = excluded.category_name,
+          ben_name = excluded.ben_name,
+          bian_name = excluded.bian_name,
+          chart_json = excluded.chart_json,
+          rule_summary = excluded.rule_summary,
+          strategy_version_id = COALESCE(excluded.strategy_version_id, readings.strategy_version_id),
+          content_hash = NULL
+      `).run(
+        chart.chartId,
+        owner,
+        createdAt,
+        now,
+        syncSeq,
+        mode,
+        method,
+        question,
+        categoryId,
+        categoryName,
+        benName,
+        bianName,
+        JSON.stringify(chart),
+        ruleSummary,
+        sid
+      );
+      sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ? AND chart_id = ?').run(owner, chart.chartId);
 
-    return {
-      chartId: chart.chartId,
-      ownerId: owner,
-      createdAt,
-      updatedAt: now,
-      deletedAt: null,
-      syncSeq,
-      mode,
-      method,
-      question,
-      categoryId,
-      categoryName,
-      benName,
-      bianName,
-      ruleSummary,
-      strategyVersionId: sid,
-      interpretationCount: 0,
-      hasAiInterpretation: false,
-      followUpCount: 0,
-      verification: null
-    };
-  };
+      return {
+        chartId: chart.chartId,
+        ownerId: owner,
+        createdAt,
+        updatedAt: now,
+        deletedAt: null,
+        syncSeq,
+        mode,
+        method,
+        question,
+        categoryId,
+        categoryName,
+        benName,
+        bianName,
+        ruleSummary,
+        strategyVersionId: sid,
+        starred: false,
+        tags: [],
+        remindAt: null,
+        interpretationCount: 0,
+        hasAiInterpretation: false,
+        followUpCount: 0,
+        verification: null
+      };
+    });
 
   const listInterpretations: ReadingsRepo['listInterpretations'] = (ownerId, chartId) => {
     const owner = ownerId || DEFAULT_OWNER;
     const rows = sqlite.prepare(`
-      SELECT ai.*
+      SELECT ai.*, sp.version AS strategy_version
       FROM ai_interpretations ai
       JOIN readings r ON r.chart_id = ai.chart_id AND r.owner_id = ai.owner_id
+      LEFT JOIN strategy_profiles sp ON sp.id = ai.strategy_version_id
       WHERE ai.chart_id = ? AND ai.owner_id = ? AND r.deleted_at IS NULL
       ORDER BY ai.id ASC
     `).all(chartId, owner) as Array<Record<string, unknown>>;
@@ -179,7 +189,12 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       now,
       syncSeq
     );
-    const row = sqlite.prepare('SELECT * FROM ai_interpretations WHERE id = ?').get(Number(res.lastInsertRowid)) as Record<string, unknown>;
+    const row = sqlite.prepare(`
+      SELECT ai.*, sp.version AS strategy_version
+      FROM ai_interpretations ai
+      LEFT JOIN strategy_profiles sp ON sp.id = ai.strategy_version_id
+      WHERE ai.id = ?
+    `).get(Number(res.lastInsertRowid)) as Record<string, unknown>;
     return formatInterpretationRow(row)!;
   };
 
@@ -246,6 +261,28 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
         params.push(query.outcome);
       }
     }
+    if (query.starred !== undefined) {
+      where.push('r.starred = ?');
+      params.push(query.starred ? 1 : 0);
+    }
+    if (query.tag?.trim()) {
+      where.push('EXISTS (SELECT 1 FROM json_each(r.tags_json) WHERE value = ?)');
+      params.push(query.tag.trim());
+    }
+    if (query.from) {
+      where.push('substr(r.created_at, 1, 10) >= ?');
+      params.push(query.from);
+    }
+    if (query.to) {
+      where.push('substr(r.created_at, 1, 10) <= ?');
+      params.push(query.to);
+    }
+    if (query.dueRemindOnly) {
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      where.push("r.remind_at IS NOT NULL AND r.remind_at <= ? AND (v.outcome IS NULL OR v.outcome = 'pending')");
+      params.push(today);
+    }
     if (query.followUp === 'with_ai') {
       where.push("EXISTS (SELECT 1 FROM ai_interpretations ai WHERE ai.chart_id = r.chart_id AND ai.owner_id = r.owner_id AND ai.role = 'assistant')");
     } else if (query.followUp === 'without_ai') {
@@ -282,6 +319,7 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       SELECT
         r.chart_id, r.owner_id, r.created_at, r.updated_at, r.sync_seq, r.mode, r.method, r.question,
         r.category_id, r.category_name, r.ben_name, r.bian_name, r.rule_summary, r.strategy_version_id,
+        r.starred, r.tags_json, r.remind_at,
         sp.version AS strategy_version, sp.name AS strategy_name,
         v.outcome AS v_outcome, v.accuracy_score AS v_score, v.timing_match AS v_timing,
         v.actual_event AS v_actual_event, v.feedback_tags_json AS v_tags,
@@ -314,6 +352,9 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id),
       strategyVersion: row.strategy_version === null ? null : Number(row.strategy_version),
       strategyName: row.strategy_name ? String(row.strategy_name) : null,
+      starred: Boolean(row.starred),
+      tags: row.tags_json ? (JSON.parse(String(row.tags_json)) as string[]) : [],
+      remindAt: row.remind_at ? String(row.remind_at) : null,
       interpretationCount: Number(row.ai_count || 0),
       hasAiInterpretation: Number(row.ai_count || 0) > 0,
       followUpCount: Number(row.followup_count || 0),
@@ -364,6 +405,9 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id),
       strategyVersion: strat?.version ?? null,
       strategyName: strat?.name ?? null,
+      starred: Boolean(row.starred),
+      tags: row.tags_json ? (JSON.parse(String(row.tags_json)) as string[]) : [],
+      remindAt: row.remind_at ? String(row.remind_at) : null,
       interpretationCount: interpretations.filter((i) => i.role === 'assistant').length,
       hasAiInterpretation: interpretations.some((i) => i.role === 'assistant'),
       followUpCount: interpretations.filter((i) => i.role === 'user').length
@@ -376,6 +420,28 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       strategyVersion: strat ? (strat as unknown as Record<string, unknown>) : null
     };
   };
+
+  const updateReadingMeta: ReadingsRepo['updateReadingMeta'] = (ownerId, chartId, patch) =>
+    runInTransaction(() => {
+      const owner = ownerId || DEFAULT_OWNER;
+      const existing = sqlite.prepare(
+        'SELECT starred, tags_json, remind_at FROM readings WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL'
+      ).get(chartId, owner) as { starred: number; tags_json: string; remind_at: string | null } | undefined;
+      if (!existing) return null;
+      const nextStarred = patch.starred !== undefined ? (patch.starred ? 1 : 0) : Number(existing.starred || 0);
+      const nextTagsJson = patch.tags !== undefined
+        ? JSON.stringify([...new Set(patch.tags.map((t) => t.trim()).filter(Boolean))])
+        : String(existing.tags_json || '[]');
+      const nextRemindAt = patch.remindAt !== undefined ? patch.remindAt : existing.remind_at;
+      const now = nextTimestamp();
+      const syncSeq = nextSyncSeq(owner);
+      sqlite.prepare(`
+        UPDATE readings
+        SET starred = ?, tags_json = ?, remind_at = ?, updated_at = ?, sync_seq = ?, content_hash = NULL
+        WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL
+      `).run(nextStarred, nextTagsJson, nextRemindAt ?? null, now, syncSeq, chartId, owner);
+      return getReading(owner, chartId)?.reading ?? null;
+    });
 
   const deleteReading: ReadingsRepo['deleteReading'] = (ownerId, chartId, options = { soft: true }) => {
     const owner = ownerId || DEFAULT_OWNER;
@@ -415,18 +481,48 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       ORDER BY r.created_at DESC
     `).all(owner) as Array<Record<string, unknown>>;
     const analytics = aggregateVerificationRows(rows, { includeOwner: false, caseLimit: 30 });
-    enrichVerifiedCasesWithSnapshots(sqlite, analytics.recentVerifiedCases);
+    enrichVerifiedCasesWithSnapshots(sqlite, analytics.recentVerifiedCases, owner);
     return analytics;
+  };
+
+  const listRecentVerifiedCases: ReadingsRepo['listRecentVerifiedCases'] = (ownerId, limit = 30) => {
+    const owner = ownerId || DEFAULT_OWNER;
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 30));
+    const rows = sqlite.prepare(`
+      SELECT
+        r.chart_id, r.owner_id, r.created_at, r.updated_at, r.mode, r.method, r.question,
+        r.category_id, r.category_name, r.ben_name, r.bian_name, r.rule_summary, r.strategy_version_id,
+        sp.version AS strategy_version, sp.name AS strategy_name,
+        v.outcome, v.accuracy_score, v.timing_match, v.actual_event, v.feedback_tags_json, v.user_notes
+      FROM readings r
+      LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
+      LEFT JOIN strategy_profiles sp ON sp.id = r.strategy_version_id
+      WHERE r.owner_id = ? AND r.deleted_at IS NULL
+        AND COALESCE(v.outcome, '') <> ''
+        AND (
+          v.outcome IN ('accurate','partial','inaccurate')
+          OR COALESCE(v.user_notes, '') <> ''
+          OR COALESCE(v.actual_event, '') <> ''
+          OR (v.feedback_tags_json IS NOT NULL AND TRIM(v.feedback_tags_json) NOT IN ('', '[]'))
+        )
+      ORDER BY r.created_at DESC
+      LIMIT ?
+    `).all(owner, safeLimit) as Array<Record<string, unknown>>;
+    const analytics = aggregateVerificationRows(rows, { includeOwner: false, caseLimit: safeLimit });
+    enrichVerifiedCasesWithSnapshots(sqlite, analytics.recentVerifiedCases, owner);
+    return analytics.recentVerifiedCases;
   };
 
   return {
     saveReading,
     listReadings,
     getReading,
+    updateReadingMeta,
     deleteReading,
     upsertVerification,
     listInterpretations,
     saveInterpretation,
-    getVerificationAnalytics
+    getVerificationAnalytics,
+    listRecentVerifiedCases
   };
 }

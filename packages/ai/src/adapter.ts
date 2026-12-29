@@ -37,6 +37,12 @@ export interface AiCallOptions {
   validateUrl?: (url: string) => Promise<void> | void;
   /** Internal probe limit for Anthropic's required `max_tokens` field during connection tests. */
   _internalProbeLimit?: number;
+  /** Optional upstream response body byte cap forwarded to `HttpRequestOptions.maxBytes`. */
+  maxResponseBytes?: number;
+  /** Optional SSE single-line byte cap for stream parsing (default 1 MiB). */
+  maxSseLineBytes?: number;
+  /** Optional SSE cumulative byte cap for stream parsing (default 32 MiB). */
+  maxSseTotalBytes?: number;
 }
 
 export interface AiStreamOptions extends AiCallOptions {
@@ -77,6 +83,17 @@ const GEMINI_THINKING_BUDGET: Record<Exclude<ReasoningEffort, 'auto'>, number> =
   max: 24576
 };
 
+// Anthropic extended thinking requires `budget_tokens >= 1024` and strictly less than `max_tokens`.
+const ANTHROPIC_THINKING_BUDGET: Record<Exclude<ReasoningEffort, 'auto' | 'off'>, number> = {
+  low: 1024,
+  medium: 4096,
+  high: 16384,
+  max: 32768
+};
+
+export const DEFAULT_SSE_MAX_LINE_BYTES = 1024 * 1024;
+export const DEFAULT_SSE_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+
 const VALID_REASONING_EFFORTS = new Set<string>(['auto', 'off', 'low', 'medium', 'high', 'max']);
 
 /**
@@ -108,6 +125,40 @@ export function normalizeUsageTokens(usage: unknown): AiUsageTokens | null {
     return null;
   }
   return { promptTokens, completionTokens, totalTokens, reasoningTokens };
+}
+
+/**
+ * Normalize chat messages into system contents plus strict user/assistant alternating turns.
+ * Adjacent same-role turns are merged and a leading assistant turn is prefixed with a user turn
+ * so Anthropic/Gemini never receive duplicate or leading assistant roles from message history.
+ *
+ * @param messages Raw chat messages which may include `system` roles.
+ * @returns Extracted system contents and normalized alternating turns.
+ */
+function normalizeAlternatingConversation(messages: AiChatMessage[]): {
+  systemContents: string[];
+  turns: Array<{ role: 'user' | 'assistant'; content: string }>;
+} {
+  const systemContents: string[] = [];
+  const turns: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  for (const m of messages) {
+    const content = String(m.content || '');
+    if (m.role === 'system') {
+      if (content.trim()) systemContents.push(content);
+      continue;
+    }
+    const role: 'user' | 'assistant' = m.role === 'assistant' ? 'assistant' : 'user';
+    const prev = turns[turns.length - 1];
+    if (prev && prev.role === role) {
+      prev.content = prev.content ? `${prev.content}\n\n${content}` : content;
+    } else {
+      turns.push({ role, content });
+    }
+  }
+  if (turns.length > 0 && turns[0].role === 'assistant') {
+    turns.unshift({ role: 'user', content: '请继续。' });
+  }
+  return { systemContents, turns };
 }
 
 /**
@@ -156,25 +207,34 @@ export function buildProtocolRequest(
       'anthropic-version': '2023-06-01'
     };
     if (runtimeConfig.apiKey) headers['x-api-key'] = runtimeConfig.apiKey;
-    const protocolMaxTokens = Number(_internalProbeLimit) > 0 ? Math.round(Number(_internalProbeLimit)) : 16384;
+    const probeLimit = Number(_internalProbeLimit) > 0 ? Math.round(Number(_internalProbeLimit)) : null;
+    const protocolMaxTokens = probeLimit ?? 16384;
+    const { systemContents, turns } = normalizeAlternatingConversation(messages);
+    const mergedSystem = [systemPrompt, ...systemContents]
+      .filter((text) => Boolean(text && text.trim()))
+      .join('\n\n');
     const body: Record<string, unknown> = {
       model: runtimeConfig.model,
       max_tokens: protocolMaxTokens,
-      messages: messages.map((m) => ({
-        role: m.role === 'assistant' ? 'assistant' : 'user',
-        content: String(m.content || '')
-      }))
+      messages: turns.map((m) => ({ role: m.role, content: m.content }))
     };
-    if (systemPrompt) body.system = systemPrompt;
+    let sentReasoningControl = false;
+    if (!omitReasoningEffort && probeLimit === null && reasoningEffort !== 'auto' && reasoningEffort !== 'off') {
+      const budget = ANTHROPIC_THINKING_BUDGET[reasoningEffort];
+      body.thinking = { type: 'enabled', budget_tokens: budget };
+      body.max_tokens = Math.max(protocolMaxTokens, budget + 8192);
+      sentReasoningControl = true;
+    }
+    if (mergedSystem) body.system = mergedSystem;
     if (stream) body.stream = true;
-    return { url, headers, body, sentReasoningControl: false };
+    return { url, headers, body, sentReasoningControl };
   }
 
   if (runtimeConfig.protocol === 'gemini') {
     const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-    const sep = action.includes('?') ? '&' : '?';
-    const keyQuery = runtimeConfig.apiKey ? `${sep}key=${encodeURIComponent(runtimeConfig.apiKey)}` : '';
-    const url = `${cleanBase}/models/${encodeURIComponent(runtimeConfig.model)}:${action}${keyQuery}`;
+    const url = `${cleanBase}/models/${encodeURIComponent(runtimeConfig.model)}:${action}`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (runtimeConfig.apiKey) headers['x-goog-api-key'] = runtimeConfig.apiKey;
     const generationConfig: Record<string, unknown> = {};
     let sentReasoningControl = false;
     if (responseFormatJson && !stream) {
@@ -184,19 +244,23 @@ export function buildProtocolRequest(
       generationConfig.thinkingConfig = { thinkingBudget: GEMINI_THINKING_BUDGET[reasoningEffort] };
       sentReasoningControl = true;
     }
+    const { systemContents, turns } = normalizeAlternatingConversation(messages);
+    const mergedSystem = [systemPrompt, ...systemContents]
+      .filter((text) => Boolean(text && text.trim()))
+      .join('\n\n');
     const body: Record<string, unknown> = {
-      contents: messages.map((m) => ({
+      contents: turns.map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: String(m.content || '') }]
+        parts: [{ text: m.content }]
       }))
     };
     if (Object.keys(generationConfig).length > 0) {
       body.generationConfig = generationConfig;
     }
-    if (systemPrompt) {
-      body.systemInstruction = { parts: [{ text: systemPrompt }] };
+    if (mergedSystem) {
+      body.systemInstruction = { parts: [{ text: mergedSystem }] };
     }
-    return { url, headers: { 'Content-Type': 'application/json' }, body, sentReasoningControl };
+    return { url, headers, body, sentReasoningControl };
   }
 
   // OpenAI-compatible protocol: omit deprecated temperature and artificial max_tokens.
@@ -252,6 +316,15 @@ export function parseCompletionJson(
   data: Record<string, unknown>,
   fallbackModel: string
 ): { text: string; reasoning: string; usage: AiUsageTokens | null; model: string } {
+  if (data.error) {
+    const errObj = data.error as Record<string, unknown> | string;
+    const errDetail = (typeof errObj === 'object' && errObj ? errObj.message : errObj)
+      || data.message
+      || 'AI 服务返回错误';
+    throw new Error(
+      sanitizeSecretText(typeof errDetail === 'string' ? errDetail : JSON.stringify(errDetail)).slice(0, 300)
+    );
+  }
   if (protocol === 'anthropic') {
     const blocks = Array.isArray(data.content) ? (data.content as Array<Record<string, unknown>>) : [];
     const text = blocks.filter((b) => b.type === 'text').map((b) => String(b.text || '')).join('');
@@ -301,33 +374,76 @@ export function parseCompletionJson(
  * @param protocol Provider wire protocol.
  * @param chunks Async iterable of decoded UTF-8 chunks.
  * @param fallbackModel Fallback model identifier if omitted in SSE payloads.
+ * @param limits Optional byte caps for single-line buffer and cumulative stream size.
  * @returns AsyncGenerator yielding `delta`/`reasoning` events and returning completion totals.
  */
 export async function* parseSseStream(
   protocol: AiProtocol,
   chunks: AsyncIterable<string>,
-  fallbackModel: string
+  fallbackModel: string,
+  limits: { maxLineBytes?: number; maxTotalBytes?: number } = {}
 ): AsyncGenerator<
   Extract<AiSseEvent, { type: 'delta' | 'reasoning' }>,
   { text: string; reasoning: string; usage: AiUsageTokens | null; model: string }
 > {
+  const maxLineBytes = typeof limits.maxLineBytes === 'number' && Number.isFinite(limits.maxLineBytes) && limits.maxLineBytes > 0
+    ? Math.floor(limits.maxLineBytes)
+    : DEFAULT_SSE_MAX_LINE_BYTES;
+  const maxTotalBytes = typeof limits.maxTotalBytes === 'number' && Number.isFinite(limits.maxTotalBytes) && limits.maxTotalBytes > 0
+    ? Math.floor(limits.maxTotalBytes)
+    : DEFAULT_SSE_MAX_TOTAL_BYTES;
+  const encoder = new TextEncoder();
+  const utf8Bytes = (text: string): number => (text ? encoder.encode(text).byteLength : 0);
   let buffer = '';
+  let bufferBytes = 0;
+  let pendingCr = false;
+  let totalBytes = 0;
   let fullText = '';
   let fullReasoning = '';
   let rawUsage: Record<string, unknown> | null = null;
   let resolvedModel = fallbackModel;
+  let dataLines: string[] = [];
+  let completed = false;
 
-  const parseLine = (rawLine: string): Array<Extract<AiSseEvent, { type: 'delta' | 'reasoning' }>> => {
-    const line = rawLine.trim();
-    if (!line || !line.startsWith('data:')) return [];
-    const payload = line.slice(5).trim();
-    if (!payload || payload === '[DONE]') return [];
+  const isJsonObjectText = (text: string): boolean => {
+    const trimmed = text.trim();
+    if (!trimmed) return false;
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      return Boolean(parsed) && typeof parsed === 'object' && !Array.isArray(parsed);
+    } catch {
+      return false;
+    }
+  };
+
+  const handlePayload = (
+    payload: string,
+    atEof: boolean
+  ): Array<Extract<AiSseEvent, { type: 'delta' | 'reasoning' }>> => {
+    const trimmed = payload.trim();
+    if (!trimmed) return [];
+    if (trimmed === '[DONE]') {
+      completed = true;
+      return [];
+    }
 
     let chunk: Record<string, unknown>;
     try {
-      chunk = JSON.parse(payload) as Record<string, unknown>;
+      chunk = JSON.parse(trimmed) as Record<string, unknown>;
     } catch {
-      return [];
+      // 兼容每行都是完整 JSON 但以单换行分隔（无空行帧分隔）的旧式上游流
+      const lines = trimmed.split('\n').map((line) => line.trim()).filter(Boolean);
+      const lineFrames = lines.length > 0 && lines.every((line) => line === '[DONE]' || isJsonObjectText(line));
+      if (lineFrames) {
+        const events: Array<Extract<AiSseEvent, { type: 'delta' | 'reasoning' }>> = [];
+        for (const line of lines) {
+          events.push(...handlePayload(line, atEof));
+          if (completed) break;
+        }
+        return events;
+      }
+      const reason = atEof ? 'AI 流式响应帧不完整（连接提前结束）' : 'AI 流式响应帧解析失败';
+      throw new Error(`${reason}: ${sanitizeSecretText(trimmed).slice(0, 120)}`);
     }
 
     if (chunk.error || chunk.type === 'error') {
@@ -405,26 +521,120 @@ export async function* parseSseStream(
     return events;
   };
 
-  for await (const piece of chunks) {
-    buffer += piece;
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? '';
-    for (const line of lines) {
-      for (const ev of parseLine(line)) yield ev;
+  const extractLines = (flush: boolean): string[] => {
+    const lines: string[] = [];
+    const pushLine = (start: number, end: number): void => {
+      const line = buffer.slice(start, end);
+      if (utf8Bytes(line) > maxLineBytes) {
+        throw new Error(`AI 流式响应单行超过大小上限（上限 ${maxLineBytes} 字节）`);
+      }
+      lines.push(line);
+    };
+    let lineStart = 0;
+    let i = 0;
+    if (pendingCr && buffer.length > 0) {
+      if (buffer[0] === '\n') {
+        lineStart = 1;
+        i = 1;
+      }
+      pendingCr = false;
     }
-  }
-  if (buffer.trim()) {
-    for (const line of buffer.split(/\r?\n/)) {
-      for (const ev of parseLine(line)) yield ev;
+    while (i < buffer.length) {
+      const ch = buffer[i];
+      if (ch === '\n' || ch === '\r') {
+        pushLine(lineStart, i);
+        if (ch === '\r') {
+          if (i + 1 === buffer.length) {
+            if (!flush) pendingCr = true;
+            i++;
+            lineStart = i;
+            break;
+          }
+          if (buffer[i + 1] === '\n') i++;
+        }
+        i++;
+        lineStart = i;
+        continue;
+      }
+      i++;
     }
-  }
+    if (flush) {
+      if (lineStart < buffer.length) pushLine(lineStart, buffer.length);
+      buffer = '';
+      bufferBytes = 0;
+      pendingCr = false;
+    } else {
+      const consumed = buffer.slice(0, lineStart);
+      if (consumed) bufferBytes -= utf8Bytes(consumed);
+      buffer = buffer.slice(lineStart);
+    }
+    return lines;
+  };
 
-  return {
+  const processLine = (
+    line: string,
+    atEof: boolean
+  ): Array<Extract<AiSseEvent, { type: 'delta' | 'reasoning' }>> => {
+    if (line === '') {
+      if (dataLines.length === 0) return [];
+      const payload = dataLines.join('\n');
+      dataLines = [];
+      return handlePayload(payload, atEof);
+    }
+    if (line.startsWith(':')) return [];
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field !== 'data') return [];
+
+    if (value.trim() === '[DONE]') {
+      dataLines = [];
+      return handlePayload(value, atEof);
+    }
+    const candidate = dataLines.length > 0 ? `${dataLines.join('\n')}\n${value}` : value;
+    if (isJsonObjectText(candidate)) {
+      dataLines = [];
+      return handlePayload(candidate, atEof);
+    }
+    dataLines.push(value);
+    return [];
+  };
+
+  const finalResult = () => ({
     text: fullText,
     reasoning: fullReasoning,
     usage: normalizeUsageTokens(rawUsage),
     model: resolvedModel
-  };
+  });
+
+  for await (const piece of chunks) {
+    const pieceBytes = utf8Bytes(piece);
+    totalBytes += pieceBytes;
+    if (totalBytes > maxTotalBytes) {
+      throw new Error(`AI 流式响应超过总大小上限（上限 ${maxTotalBytes} 字节）`);
+    }
+    buffer += piece;
+    bufferBytes += pieceBytes;
+    for (const line of extractLines(false)) {
+      for (const ev of processLine(line, false)) yield ev;
+      if (completed) return finalResult();
+    }
+    if (bufferBytes > maxLineBytes) {
+      throw new Error(`AI 流式响应单行超过大小上限（上限 ${maxLineBytes} 字节）`);
+    }
+  }
+  for (const line of extractLines(true)) {
+    for (const ev of processLine(line, true)) yield ev;
+    if (completed) return finalResult();
+  }
+  if (dataLines.length > 0) {
+    const payload = dataLines.join('\n');
+    dataLines = [];
+    for (const ev of handlePayload(payload, true)) yield ev;
+  }
+
+  return finalResult();
 }
 
 async function assertEndpointSafe(baseUrl: string, validateUrl?: (url: string) => Promise<void> | void): Promise<void> {
@@ -437,6 +647,25 @@ async function assertEndpointSafe(baseUrl: string, validateUrl?: (url: string) =
   if (validateUrl) {
     await validateUrl(baseUrl);
   }
+}
+
+/**
+ * 归一化底层 HttpTransport 抛出的异常：对普通错误消息脱敏并限长，
+ * 同时保留 AbortError / TimeoutError 的取消语义供上游识别。
+ *
+ * @param err 传输层抛出的异常。
+ * @param signal 用户传入的 AbortSignal。
+ * @returns 取消/超时原异常，或脱敏后的普通 Error。
+ */
+function sanitizeTransportError(err: unknown, signal?: AbortSignal): unknown {
+  if (
+    signal?.aborted
+    || (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'))
+  ) {
+    return err;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return new Error(sanitizeSecretText(msg).slice(0, 500));
 }
 
 /**
@@ -476,10 +705,15 @@ export async function callAiCompletion(
       headers: reqSpec.headers,
       body: JSON.stringify(reqSpec.body),
       signal: options.signal,
-      timeoutMs
+      timeoutMs,
+      maxBytes: options.maxResponseBytes
+    }).catch((err: unknown) => {
+      throw sanitizeTransportError(err, options.signal);
     });
     lastStatus = res.status;
-    rawText = await res.text();
+    rawText = await res.text().catch((err: unknown) => {
+      throw sanitizeTransportError(err, options.signal);
+    });
     if (res.ok || res.status !== 400) break;
 
     let retried = false;
@@ -509,6 +743,9 @@ export async function callAiCompletion(
   }
 
   const parsed = parseCompletionJson(runtimeConfig.protocol, data, runtimeConfig.model);
+  if (!parsed.text.trim()) {
+    throw new Error('AI 服务未返回有效解卦内容');
+  }
   return {
     text: parsed.text,
     reasoning: parsed.reasoning,
@@ -555,10 +792,15 @@ export async function streamAiCompletion(
       headers: reqSpec.headers,
       body: JSON.stringify(reqSpec.body),
       signal: options.signal,
-      timeoutMs
+      timeoutMs,
+      maxBytes: options.maxResponseBytes
+    }).catch((err: unknown) => {
+      throw sanitizeTransportError(err, options.signal);
     });
     if (streamRes.ok) break;
-    errText = await streamRes.text();
+    errText = await streamRes.text().catch((err: unknown) => {
+      throw sanitizeTransportError(err, options.signal);
+    });
     let retried = false;
     if (streamRes.status === 400 && !omitStreamOptions && /stream_options/i.test(errText)) {
       omitStreamOptions = true;
@@ -580,16 +822,25 @@ export async function streamAiCompletion(
   const contentType =
     Object.entries(streamRes.headers).find(([key]) => key.toLowerCase() === 'content-type')?.[1] || '';
   if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
-    const data = JSON.parse(await streamRes.text()) as Record<string, unknown>;
+    const bodyText = await streamRes.text().catch((err: unknown) => {
+      throw sanitizeTransportError(err, options.signal);
+    });
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(bodyText) as Record<string, unknown>;
+    } catch {
+      throw new Error(`AI 服务返回非 JSON 响应: ${sanitizeSecretText(bodyText).slice(0, 200)}`);
+    }
     const parsed = parseCompletionJson(runtimeConfig.protocol, data, runtimeConfig.model);
+    if (!parsed.text.trim()) {
+      throw new Error('AI 服务未返回有效解卦内容');
+    }
     if (parsed.reasoning) {
       options.onReasoning?.(parsed.reasoning);
       options.onEvent?.({ type: 'reasoning', text: parsed.reasoning });
     }
-    if (parsed.text) {
-      options.onDelta?.(parsed.text);
-      options.onEvent?.({ type: 'delta', text: parsed.text });
-    }
+    options.onDelta?.(parsed.text);
+    options.onEvent?.({ type: 'delta', text: parsed.text });
     return {
       text: parsed.text,
       reasoning: parsed.reasoning,
@@ -599,14 +850,27 @@ export async function streamAiCompletion(
     };
   }
 
-  const gen = parseSseStream(runtimeConfig.protocol, streamRes.stream(), runtimeConfig.model);
-  let next = await gen.next();
-  while (!next.done) {
-    const ev = next.value;
-    if (ev.type === 'delta') options.onDelta?.(ev.text);
-    else options.onReasoning?.(ev.text);
-    options.onEvent?.(ev);
-    next = await gen.next();
+  const gen = parseSseStream(runtimeConfig.protocol, streamRes.stream(), runtimeConfig.model, {
+    maxLineBytes: options.maxSseLineBytes,
+    maxTotalBytes: options.maxSseTotalBytes
+  });
+  let next = await gen.next().catch((err: unknown) => {
+    throw sanitizeTransportError(err, options.signal);
+  });
+  try {
+    while (!next.done) {
+      const ev = next.value;
+      if (ev.type === 'delta') options.onDelta?.(ev.text);
+      else options.onReasoning?.(ev.text);
+      options.onEvent?.(ev);
+      next = await gen.next().catch((err: unknown) => {
+        throw sanitizeTransportError(err, options.signal);
+      });
+    }
+  } finally {
+    if (!next.done) {
+      await gen.return({ text: '', reasoning: '', usage: null, model: runtimeConfig.model }).catch(() => {});
+    }
   }
   const final = next.value;
   if (!final.text.trim()) {
@@ -654,8 +918,9 @@ export async function fetchProviderModels(
   try {
     await assertEndpointSafe(cleanBase, options.validateUrl);
     if (runtimeConfig.protocol === 'gemini') {
-      const keyQuery = runtimeConfig.apiKey ? `?key=${encodeURIComponent(runtimeConfig.apiKey)}` : '';
-      const res = await transport.request({ url: `${cleanBase}/models${keyQuery}`, method: 'GET', signal: options.signal, timeoutMs: 12000 });
+      const geminiHeaders: Record<string, string> = {};
+      if (runtimeConfig.apiKey) geminiHeaders['x-goog-api-key'] = runtimeConfig.apiKey;
+      const res = await transport.request({ url: `${cleanBase}/models`, method: 'GET', headers: geminiHeaders, signal: options.signal, timeoutMs: 12000 });
       if (!res.ok) {
         return { ok: false, provider: runtimeConfig.provider, models: fallbackModels, source: 'preset', error: `Gemini 模型拉取失败 (HTTP ${res.status}): ${sanitizeSecretText(await res.text()).slice(0, 180)}` };
       }
@@ -674,7 +939,8 @@ export async function fetchProviderModels(
       if (!runtimeConfig.apiKey) {
         return { ok: true, provider: runtimeConfig.provider, models: fallbackModels, source: 'preset' };
       }
-      const v1Base = /\/v1$/.test(cleanBase) ? cleanBase : `${cleanBase}/v1`;
+      const anthropicBase = cleanBase.replace(/\/messages$/i, '');
+      const v1Base = /\/v1$/.test(anthropicBase) ? anthropicBase : `${anthropicBase}/v1`;
       const res = await transport.request({
         url: `${v1Base}/models`,
         method: 'GET',
@@ -720,6 +986,8 @@ export async function fetchProviderModels(
         const tagData = await tagRes.json<{ models?: Array<{ name?: string; model?: string }> }>();
         const models = dedupeModels((tagData.models ?? []).map((m) => m.name || m.model));
         if (models.length > 0) return { ok: true, provider: runtimeConfig.provider, models, source: 'remote' };
+      } else {
+        await tagRes.text().catch(() => '');
       }
     }
 
@@ -767,12 +1035,23 @@ export async function testAiConnection(
       signal: options.signal,
       validateUrl: options.validateUrl
     });
+    const reply = res.text.trim();
+    if (!reply) {
+      return {
+        ok: false,
+        provider: runtimeConfig.provider,
+        model: res.model || runtimeConfig.model,
+        latencyMs: Date.now() - start,
+        reply: '',
+        error: '探测请求成功但模型未返回有效文本（可能为内容过滤、配额或模型名配置问题）'
+      };
+    }
     return {
       ok: true,
       provider: runtimeConfig.provider,
       model: res.model || runtimeConfig.model,
       latencyMs: Date.now() - start,
-      reply: res.text.trim()
+      reply
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -2,7 +2,7 @@
  * Consolidated 5-workspace admin governance repository:
  * Users directory/CRUD/batch/reviews, announcements, cross-tenant readings,
  * reconciliation diagnostics, sanitized backup export (ZERO private user AI configs/keys!),
- * explicit-confirm restore, and v1.4.3 DB/JSON migration import.
+ * and explicit-confirm restore.
  */
 import { randomBytes } from 'node:crypto';
 import type {
@@ -26,15 +26,12 @@ import type {
   UserRole,
   UserStatus
 } from '@yijing/contracts';
-import { hashPassword } from '../../security/auth-crypto.js';
 import { HttpStatusError } from '../../security/ssrf.js';
 import { hasVaultKey } from '../../security/vault.js';
-import { GLOBAL_AI_OWNER, type DatabaseClient } from '../client.js';
-import { importLegacyV1SqliteFile } from '../migrate-v1.js';
+import { GLOBAL_AI_OWNER, GLOBAL_STRATEGY_OWNER, type DatabaseClient } from '../client.js';
 import type { AiRepo } from './ai-repo.js';
 import type { AuthRepo } from './auth-repo.js';
 import {
-  aggregateVerificationRows,
   escapeSqlLike,
   formatAnnouncementRow,
   formatAuditLogRow,
@@ -45,6 +42,8 @@ import {
   formatVerificationRow
 } from './formatters.js';
 import type { StrategyRepo } from './strategy-repo.js';
+
+const UNRESTORABLE_PASSWORD_HASH = '!password-reset-required!';
 
 const USER_SORT_SQL: Record<string, string> = {
   role_created: "CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END ASC, u.created_at DESC",
@@ -68,8 +67,8 @@ export interface AdminRepo {
     limit: number;
     offset: number;
   };
-  adminCreateUser(input: AdminCreateUserRequest): UserRecord;
-  adminUpdateUser(userId: string, patch: AdminUpdateUserRequest, operatorId: string): UserRecord;
+  adminCreateUser(input: AdminCreateUserRequest, passwordHash: string): UserRecord;
+  adminUpdateUser(userId: string, patch: AdminUpdateUserRequest, operatorId: string, resetPasswordHash?: string): UserRecord;
   adminDeleteUser(userId: string, operatorId: string): { deleted: boolean; username: string };
   adminApproveUser(userId: string, decision: { role?: UserRole; reviewNote?: string }, operatorId: string): UserRecord;
   adminRejectUser(userId: string, decision: { reviewNote?: string }, operatorId: string): UserRecord;
@@ -92,7 +91,6 @@ export interface AdminRepo {
   getReconciliationStats(): AdminReconciliationStats;
   exportSanitizedBackup(): AdminSanitizedBackupExport;
   restoreSanitizedBackup(req: AdminRestoreBackupRequest): { dryRun: boolean; restored: Record<string, number> };
-  importLegacyV1(input: { sourceType: 'sqlite_v1_4_3' | 'admin_json_v1' | 'account_json_v1'; sourcePath?: string; payload?: Record<string, unknown>; targetOwnerId?: string; dryRun?: boolean }): Record<string, unknown>;
 }
 
 /**
@@ -117,15 +115,36 @@ export function createAdminRepo(
   };
 
   const listAnnouncementsAdmin: AdminRepo['listAnnouncementsAdmin'] = (query = {}) => {
-    const rows = sqlite.prepare('SELECT * FROM announcements ORDER BY pinned DESC, updated_at DESC').all() as Array<Record<string, unknown>>;
-    const all = rows.map((r) => formatAnnouncementRow(r)!);
-    const activeCount = all.filter((a) => a.effectiveStatus === 'active').length;
-    let items = all;
-    if (query.status && query.status !== 'all') items = items.filter((a) => a.effectiveStatus === query.status);
-    if (query.search?.trim()) {
-      const kw = query.search.trim().toLowerCase();
-      items = items.filter((a) => a.title.toLowerCase().includes(kw) || a.content.toLowerCase().includes(kw));
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const activeCount = Number((sqlite.prepare(`
+      SELECT COUNT(*) AS cnt FROM announcements
+      WHERE enabled = 1 AND (expires_at IS NULL OR expires_at > ?) AND (starts_at IS NULL OR starts_at <= ?)
+    `).get(nowIso, nowIso) as { cnt: number }).cnt);
+    const where: string[] = [];
+    const params: string[] = [];
+    if (query.status && query.status !== 'all') {
+      if (query.status === 'disabled') where.push('enabled = 0');
+      else if (query.status === 'expired') {
+        where.push('enabled = 1 AND expires_at IS NOT NULL AND expires_at <= ?');
+        params.push(nowIso);
+      } else if (query.status === 'scheduled') {
+        where.push('enabled = 1 AND (expires_at IS NULL OR expires_at > ?) AND starts_at IS NOT NULL AND starts_at > ?');
+        params.push(nowIso, nowIso);
+      } else {
+        where.push('enabled = 1 AND (expires_at IS NULL OR expires_at > ?) AND (starts_at IS NULL OR starts_at <= ?)');
+        params.push(nowIso, nowIso);
+      }
     }
+    if (query.search?.trim()) {
+      const kw = `%${escapeSqlLike(query.search.trim())}%`;
+      where.push("(title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')");
+      params.push(kw, kw);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const rows = sqlite.prepare(`SELECT * FROM announcements ${whereSql} ORDER BY pinned DESC, updated_at DESC`)
+      .all(...params) as Array<Record<string, unknown>>;
+    const items = rows.map((r) => formatAnnouncementRow(r, nowMs)!);
     return { items, activeCount, total: items.length };
   };
 
@@ -197,26 +216,46 @@ export function createAdminRepo(
 
     const nowIso = new Date().toISOString();
     const activeSessionsCount = Number((sqlite.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE expires_at > ?').get(nowIso) as { cnt: number }).cnt);
-    const invSummary = authRepo.listInvitationsAdmin();
-    const activeInvitesCount = invSummary.items.filter((i) => i.effectiveStatus === 'active').length;
-    const totalInviteUsages = invSummary.items.reduce((acc, i) => acc + i.usedCount, 0);
-    const accessSummary = authRepo.listAccessCodesAdmin();
-    const accessCodesActiveCount = accessSummary.items.filter((a) => a.effectiveStatus === 'active').length;
+    const invAgg = sqlite.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN i.status <> 'revoked' AND (i.expires_at IS NULL OR i.expires_at > ?)
+          AND (i.max_uses = 0 OR i.used_count < i.max_uses) THEN 1 ELSE 0 END), 0) AS active_cnt,
+        COALESCE(SUM(i.used_count), 0) AS used_sum
+      FROM invitations i
+    `).get(nowIso) as { active_cnt: number; used_sum: number };
+    const activeInvitesCount = Number(invAgg.active_cnt || 0);
+    const totalInviteUsages = Number(invAgg.used_sum || 0);
+    const accessCodesActiveCount = Number((sqlite.prepare(`
+      SELECT COUNT(*) AS cnt FROM access_codes a
+      WHERE a.status <> 'revoked' AND (a.expires_at IS NULL OR a.expires_at > ?)
+        AND (a.max_uses = 0 OR a.used_count < a.max_uses)
+    `).get(nowIso) as { cnt: number }).cnt);
 
     const managedConfigs = aiRepo.listGlobalAiConfigs();
     const managedStats = aiRepo.getManagedAiStats();
     const defaultManaged = managedConfigs.find((c) => c.isActive && c.enabled) ?? managedConfigs.find((c) => c.enabled);
 
-    const readingRows = sqlite.prepare(`
-      SELECT r.chart_id, r.owner_id, r.created_at, r.updated_at, r.mode, r.method, r.question,
-             r.category_id, r.category_name, r.ben_name, r.bian_name, r.rule_summary, r.strategy_version_id,
-             v.outcome, v.accuracy_score, v.timing_match, v.actual_event, v.feedback_tags_json, v.user_notes
+    const readingAgg = sqlite.prepare(`
+      SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN v.outcome IN ('accurate','partial','inaccurate') THEN 1 ELSE 0 END), 0) AS verified,
+        COALESCE(SUM(CASE WHEN v.outcome = 'accurate' THEN 1.0 WHEN v.outcome = 'partial' THEN 0.5 ELSE 0 END), 0) AS weighted,
+        COUNT(v.accuracy_score) AS score_count,
+        COALESCE(SUM(v.accuracy_score), 0) AS score_sum
       FROM readings r
       LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
       WHERE r.deleted_at IS NULL AND r.owner_id NOT LIKE 'guest_%'
-    `).all() as Array<Record<string, unknown>>;
-    const agg = aggregateVerificationRows(readingRows, { caseLimit: 0 });
+    `).get() as { total: number; verified: number; weighted: number; score_count: number; score_sum: number };
+    const totalReadings = Number(readingAgg.total || 0);
+    const verifiedReadings = Number(readingAgg.verified || 0);
+    const globalAccuracyRate = verifiedReadings > 0 ? Math.round((Number(readingAgg.weighted || 0) / verifiedReadings) * 10000) / 10000 : 0;
+    const scoreCount = Number(readingAgg.score_count || 0);
+    const averageScore = scoreCount > 0 ? Math.round((Number(readingAgg.score_sum || 0) / scoreCount) * 100) / 100 : null;
     const recentOptCount = Number((sqlite.prepare("SELECT COUNT(*) AS cnt FROM optimization_runs WHERE scope_type = 'admin_cohort'").get() as { cnt: number }).cnt);
+    const activeAnnouncementsCount = Number((sqlite.prepare(`
+      SELECT COUNT(*) AS cnt FROM announcements
+      WHERE enabled = 1 AND (expires_at IS NULL OR expires_at > ?) AND (starts_at IS NULL OR starts_at <= ?)
+    `).get(nowIso, nowIso) as { cnt: number }).cnt);
 
     return {
       totalUsers,
@@ -241,12 +280,12 @@ export function createAdminRepo(
         callsToday: managedStats.callsToday,
         calls7d: managedStats.calls7d
       },
-      activeAnnouncementsCount: listAnnouncementsAdmin().activeCount,
+      activeAnnouncementsCount,
       vaultActive: hasVaultKey(masterKey),
-      totalReadings: agg.totalReadings,
-      verifiedReadings: agg.verifiedCount,
-      globalAccuracyRate: agg.accuracyRate,
-      averageScore: agg.averageScore,
+      totalReadings,
+      verifiedReadings,
+      globalAccuracyRate,
+      averageScore,
       activeGlobalStrategy: strategyRepo.getGlobalDefaultStrategy(),
       recentOptimizationsCount: recentOptCount
     };
@@ -297,23 +336,27 @@ export function createAdminRepo(
       LIMIT ? OFFSET ?
     `).all(nowIso, ...params, limit, offset) as Array<Record<string, unknown>>;
 
-    const items: AdminUserSummary[] = rows.map((row) => {
+    const baseItems: AdminUserSummary[] = rows.map((row) => {
       const base = formatUserRow(row)!;
-      const aiAccess = aiRepo.computeUserAiAccess(base.id, base.role);
       return {
         ...base,
         readingsCount: Number(row.readings_count || 0),
         verifiedCount: Number(row.verified_count || 0),
         activeSessionsCount: Number(row.active_sessions_count || 0),
-        aiAccessMode: aiAccess.aiAccessMode,
-        aiEffectiveLabel: aiAccess.aiEffectiveLabel
+        aiAccessMode: 'none',
+        aiEffectiveLabel: '未配置（离线规则）'
       };
+    });
+    const accessMap = aiRepo.computeUsersAiAccessBatch(baseItems.map((item) => ({ id: item.id, role: item.role })));
+    const items: AdminUserSummary[] = baseItems.map((item) => {
+      const aiAccess = accessMap.get(item.id)!;
+      return { ...item, aiAccessMode: aiAccess.aiAccessMode, aiEffectiveLabel: aiAccess.aiEffectiveLabel };
     });
 
     return { items, total, statusCounts, limit, offset };
   };
 
-  const adminCreateUser: AdminRepo['adminCreateUser'] = (input) =>
+  const adminCreateUser: AdminRepo['adminCreateUser'] = (input, passwordHash) =>
     runInTransaction(() => {
       const username = input.username.trim();
       const email = input.email ? input.email.trim().toLowerCase() : null;
@@ -328,7 +371,7 @@ export function createAdminRepo(
       sqlite.prepare(`
         INSERT INTO users (id, username, email, display_name, password_hash, role, status, bio, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, username, email, (input.displayName || username).trim().slice(0, 64), hashPassword(input.password), input.role, input.status, input.bio || '', now, now);
+      `).run(id, username, email, (input.displayName || username).trim().slice(0, 64), passwordHash, input.role, input.status, input.bio || '', now, now);
       strategyRepo.ensureOwnerBaselineStrategy(id);
       return authRepo.getUserById(id)!;
     });
@@ -341,7 +384,7 @@ export function createAdminRepo(
     }
   };
 
-  const adminUpdateUser: AdminRepo['adminUpdateUser'] = (userId, patch, operatorId) =>
+  const adminUpdateUser: AdminRepo['adminUpdateUser'] = (userId, patch, operatorId, resetPasswordHash) =>
     runInTransaction(() => {
       const target = authRepo.getUserById(userId, true);
       if (!target) throw new HttpStatusError(404, `未找到用户账号: ${userId}`);
@@ -356,7 +399,10 @@ export function createAdminRepo(
         }
       }
       const now = nextTimestamp();
-      const nextPasswordHash = patch.resetPassword ? hashPassword(patch.resetPassword) : target.passwordHash;
+      const nextPasswordHash = patch.resetPassword ? String(resetPasswordHash || '') : target.passwordHash;
+      if (patch.resetPassword && !nextPasswordHash) {
+        throw new HttpStatusError(400, '重置密码失败：缺少已派生的密码哈希');
+      }
       sqlite.prepare(`
         UPDATE users
         SET display_name = ?, email = ?, bio = ?, role = ?, status = ?, password_hash = ?,
@@ -563,12 +609,28 @@ export function createAdminRepo(
     return { items, total, limit, offset };
   };
 
-  const adminDeleteReading: AdminRepo['adminDeleteReading'] = (chartId, ownerId) => {
-    const res = ownerId
-      ? sqlite.prepare('DELETE FROM readings WHERE chart_id = ? AND owner_id = ?').run(chartId, ownerId)
-      : sqlite.prepare('DELETE FROM readings WHERE chart_id = ?').run(chartId);
-    return { deleted: Number(res.changes) > 0, chartId };
-  };
+  const adminDeleteReading: AdminRepo['adminDeleteReading'] = (chartId, ownerId) =>
+    runInTransaction(() => {
+      const targets = (ownerId
+        ? sqlite.prepare('SELECT owner_id, chart_id FROM readings WHERE chart_id = ? AND owner_id = ?').all(chartId, ownerId)
+        : sqlite.prepare('SELECT owner_id, chart_id FROM readings WHERE chart_id = ?').all(chartId)) as Array<{ owner_id: string; chart_id: string }>;
+      if (targets.length === 0) return { deleted: false, chartId };
+      const now = nextTimestamp();
+      const upsertCleared = sqlite.prepare(`
+        INSERT INTO cleared_readings (owner_id, chart_id, cleared_at, sync_seq)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(owner_id, chart_id) DO UPDATE SET
+          cleared_at = excluded.cleared_at,
+          sync_seq = excluded.sync_seq
+      `);
+      for (const row of targets) {
+        upsertCleared.run(row.owner_id, row.chart_id, now, nextSyncSeq(row.owner_id));
+      }
+      const res = ownerId
+        ? sqlite.prepare('DELETE FROM readings WHERE chart_id = ? AND owner_id = ?').run(chartId, ownerId)
+        : sqlite.prepare('DELETE FROM readings WHERE chart_id = ?').run(chartId);
+      return { deleted: Number(res.changes) > 0, chartId };
+    });
 
   const adminBatchDeleteReadings: AdminRepo['adminBatchDeleteReadings'] = (input) =>
     runInTransaction(() => {
@@ -617,7 +679,13 @@ export function createAdminRepo(
 
     const readingRows = sqlite.prepare("SELECT * FROM readings WHERE deleted_at IS NULL AND owner_id NOT LIKE 'guest_%' ORDER BY created_at ASC").all() as Array<Record<string, unknown>>;
     const verRows = sqlite.prepare("SELECT * FROM verifications WHERE deleted_at IS NULL AND owner_id NOT LIKE 'guest_%' ORDER BY created_at ASC").all() as Array<Record<string, unknown>>;
-    const interpRows = sqlite.prepare("SELECT * FROM ai_interpretations WHERE owner_id NOT LIKE 'guest_%' ORDER BY id ASC").all() as Array<Record<string, unknown>>;
+    const interpRows = sqlite.prepare(`
+      SELECT ai.*, sp.version AS strategy_version
+      FROM ai_interpretations ai
+      LEFT JOIN strategy_profiles sp ON sp.id = ai.strategy_version_id
+      WHERE ai.owner_id NOT LIKE 'guest_%'
+      ORDER BY ai.id ASC
+    `).all() as Array<Record<string, unknown>>;
     const stratRows = sqlite.prepare("SELECT * FROM strategy_profiles WHERE owner_id NOT LIKE 'guest_%' ORDER BY owner_id ASC, version ASC").all() as Array<Record<string, unknown>>;
     const optRows = sqlite.prepare("SELECT * FROM optimization_runs WHERE owner_id NOT LIKE 'guest_%' ORDER BY id ASC").all() as Array<Record<string, unknown>>;
     const auditRows = sqlite.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 200').all() as Array<Record<string, unknown>>;
@@ -668,6 +736,10 @@ export function createAdminRepo(
       return {
         dryRun: true,
         restored: {
+          users: b.users.length,
+          invitations: b.invitations.length,
+          accessCodes: b.accessCodes.length,
+          managedAiConfigs: b.managedAiConfigs.length,
           announcements: b.announcements.length,
           readings: b.readings.length,
           verifications: b.verifications.length,
@@ -677,14 +749,210 @@ export function createAdminRepo(
       };
     }
 
-    const counts = { announcements: 0, readings: 0, verifications: 0, interpretations: 0, strategies: 0 };
+    const counts = {
+      users: 0,
+      invitations: 0,
+      accessCodes: 0,
+      managedAiConfigs: 0,
+      announcements: 0,
+      readings: 0,
+      verifications: 0,
+      interpretations: 0,
+      strategies: 0
+    };
     runInTransaction(() => {
       authRepo.updateAuthPolicy(b.settings, 'restore');
       aiRepo.updateAiPolicy(b.aiPolicy, 'restore');
       if (req.mode === 'replace') {
         sqlite.prepare('DELETE FROM announcements').run();
         sqlite.prepare("DELETE FROM readings WHERE owner_id NOT LIKE 'guest_%'").run();
+        sqlite.prepare("DELETE FROM cleared_readings WHERE owner_id NOT LIKE 'guest_%'").run();
       }
+
+      // 1) Users: sanitized backups never contain password hashes. Existing accounts keep their credentials;
+      //    newly created accounts get an unusable sentinel hash until an administrator resets the password.
+      const findUserById = sqlite.prepare('SELECT * FROM users WHERE id = ?');
+      const findUserIdByUsername = sqlite.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
+      const findUserIdByEmail = sqlite.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1');
+      const updateRestoredUser = sqlite.prepare(`
+        UPDATE users SET display_name = ?, email = ?, role = ?, status = ?, bio = ?, avatar_url = ?,
+          invited_by = ?, invite_code = ?, register_note = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?,
+          last_login_at = ?, login_count = ?, updated_at = ?
+        WHERE id = ?
+      `);
+      const insertRestoredUser = sqlite.prepare(`
+        INSERT INTO users (
+          id, username, email, display_name, password_hash, role, status, bio, avatar_url,
+          invited_by, invite_code, register_note, reviewed_by, reviewed_at, review_note,
+          last_login_at, login_count, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const ownerMap = new Map<string, string>();
+      for (const u of b.users) {
+        let targetId: string | undefined = findUserById.get(u.id) ? u.id : undefined;
+        if (!targetId) {
+          const sameName = findUserIdByUsername.get(u.username) as { id: string } | undefined;
+          if (sameName) targetId = sameName.id;
+          else if (u.email) {
+            const sameEmail = findUserIdByEmail.get(u.email) as { id: string } | undefined;
+            if (sameEmail) targetId = sameEmail.id;
+          }
+        }
+        ownerMap.set(u.id, targetId ?? u.id);
+      }
+      const mapOwnerId = (id: string | null | undefined): string | null => {
+        if (!id) return null;
+        return ownerMap.get(id) ?? id;
+      };
+      for (const u of b.users) {
+        const targetId = ownerMap.get(u.id)!;
+        if (findUserById.get(targetId)) {
+          updateRestoredUser.run(
+            u.displayName, u.email ?? null, u.role, u.status, u.bio ?? '', u.avatarUrl ?? null,
+            mapOwnerId(u.invitedBy), u.inviteCode ?? null, u.registerNote ?? '',
+            mapOwnerId(u.reviewedBy), u.reviewedAt ?? null, u.reviewNote ?? '',
+            u.lastLoginAt ?? null, u.loginCount ?? 0, u.updatedAt || u.createdAt, targetId
+          );
+        } else {
+          insertRestoredUser.run(
+            targetId, u.username, u.email ?? null, u.displayName, UNRESTORABLE_PASSWORD_HASH, u.role, u.status,
+            u.bio ?? '', u.avatarUrl ?? null, mapOwnerId(u.invitedBy), u.inviteCode ?? null, u.registerNote ?? '',
+            mapOwnerId(u.reviewedBy), u.reviewedAt ?? null, u.reviewNote ?? '',
+            u.lastLoginAt ?? null, u.loginCount ?? 0, u.createdAt, u.updatedAt || u.createdAt
+          );
+        }
+        counts.users += 1;
+      }
+
+      // 2) Invitations + redemption history
+      const upsertInvitation = sqlite.prepare(`
+        INSERT INTO invitations (
+          id, code, created_by, created_by_role, role, auto_approve, max_uses, used_count,
+          bound_email, note, status, expires_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          code = excluded.code,
+          created_by = excluded.created_by,
+          created_by_role = excluded.created_by_role,
+          role = excluded.role,
+          auto_approve = excluded.auto_approve,
+          max_uses = excluded.max_uses,
+          used_count = excluded.used_count,
+          bound_email = excluded.bound_email,
+          note = excluded.note,
+          status = excluded.status,
+          expires_at = excluded.expires_at,
+          updated_at = excluded.updated_at
+      `);
+      const insertInvitationUsage = sqlite.prepare(`
+        INSERT INTO invitation_usages (invitation_id, code, user_id, username, used_at)
+        SELECT ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (
+          SELECT 1 FROM invitation_usages WHERE invitation_id = ? AND user_id = ? AND used_at = ?
+        )
+      `);
+      for (const inv of b.invitations) {
+        const createdBy = mapOwnerId(inv.createdBy) ?? inv.createdBy;
+        const createdByRole = inv.createdByRole === 'user' ? 'user' : 'admin';
+        upsertInvitation.run(
+          inv.id, inv.code, createdBy, createdByRole, inv.role === 'admin' && createdByRole === 'admin' ? 'admin' : 'user',
+          inv.autoApprove ? 1 : 0, inv.maxUses, inv.usedCount, inv.boundEmail ?? null, inv.note ?? '',
+          inv.status === 'revoked' ? 'revoked' : 'active', inv.expiresAt ?? null, inv.createdAt, inv.updatedAt || inv.createdAt
+        );
+        for (const usage of inv.usages || []) {
+          const userId = mapOwnerId(usage.userId) ?? usage.userId;
+          insertInvitationUsage.run(inv.id, inv.code, userId, usage.username, usage.usedAt, inv.id, userId, usage.usedAt);
+        }
+        counts.invitations += 1;
+      }
+
+      // 3) Access codes + redemption history
+      const upsertAccessCode = sqlite.prepare(`
+        INSERT INTO access_codes (
+          id, code, created_by, max_uses, used_count, session_hours, note, status,
+          expires_at, last_used_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          code = excluded.code,
+          created_by = excluded.created_by,
+          max_uses = excluded.max_uses,
+          used_count = excluded.used_count,
+          session_hours = excluded.session_hours,
+          note = excluded.note,
+          status = excluded.status,
+          expires_at = excluded.expires_at,
+          last_used_at = excluded.last_used_at,
+          updated_at = excluded.updated_at
+      `);
+      const insertAccessCodeUsage = sqlite.prepare(`
+        INSERT INTO access_code_usages (access_code_id, code, ip, user_agent, used_at)
+        SELECT ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (
+          SELECT 1 FROM access_code_usages
+          WHERE access_code_id = ? AND used_at = ? AND COALESCE(ip, '') = COALESCE(?, '')
+        )
+      `);
+      for (const ac of b.accessCodes) {
+        const createdBy = mapOwnerId(ac.createdBy) ?? ac.createdBy;
+        upsertAccessCode.run(
+          ac.id, ac.code, createdBy, ac.maxUses, ac.usedCount, ac.sessionHours, ac.note ?? '',
+          ac.status === 'revoked' ? 'revoked' : 'active', ac.expiresAt ?? null, ac.lastUsedAt ?? null,
+          ac.createdAt, ac.updatedAt || ac.createdAt
+        );
+        for (const usage of ac.usages || []) {
+          insertAccessCodeUsage.run(ac.id, ac.code, usage.ip ?? null, usage.deviceLabel ?? '', usage.usedAt, ac.id, usage.usedAt, usage.ip ?? null);
+        }
+        counts.accessCodes += 1;
+      }
+
+      // 4) Managed AI pool metadata: sanitized backups only carry masked keys, so restored/new channels require admin re-entry.
+      const findManagedById = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ?');
+      const findManagedByName = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND name = ?');
+      const updateManagedRestore = sqlite.prepare(`
+        UPDATE ai_configs SET name = ?, provider = ?, base_url = ?, api_key = ?, model = ?, context_window = ?,
+          reasoning_effort = ?, is_active = ?, enabled = ?, distribution_scope = ?, target_user_ids_json = ?,
+          description = ?, updated_at = ?, deleted_at = NULL
+        WHERE id = ? AND owner_id = ?
+      `);
+      const insertManagedRestore = sqlite.prepare(`
+        INSERT INTO ai_configs (
+          owner_id, name, provider, base_url, api_key, model, temperature, max_tokens,
+          context_window, max_output_tokens, reasoning_effort, is_active, enabled,
+          distribution_scope, target_user_ids_json, description, created_at, updated_at, deleted_at
+        ) VALUES (?, ?, ?, ?, '', ?, NULL, 0, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+      `);
+      for (const cfg of b.managedAiConfigs) {
+        const mappedTargets = (cfg.targetUserIds || [])
+          .map((id) => ownerMap.get(id) ?? id)
+          .filter((id, idx, arr) => arr.indexOf(id) === idx && Boolean(findUserById.get(id)));
+        const existing = (findManagedById.get(cfg.id, GLOBAL_AI_OWNER)
+          ?? findManagedByName.get(GLOBAL_AI_OWNER, cfg.name)) as Record<string, unknown> | undefined;
+        const sameEndpoint = Boolean(existing)
+          && String(existing!.base_url || '') === String(cfg.baseUrl || '')
+          && String(existing!.provider || '') === cfg.provider;
+        const nextKey = sameEndpoint ? String(existing!.api_key || '') : '';
+        if (cfg.isActive) {
+          sqlite.prepare('UPDATE ai_configs SET is_active = 0 WHERE owner_id = ?').run(GLOBAL_AI_OWNER);
+        }
+        const now = nextTimestamp();
+        if (existing) {
+          updateManagedRestore.run(
+            cfg.name, cfg.provider, cfg.baseUrl || '', nextKey, cfg.model || '', cfg.contextWindow || 1048576,
+            cfg.reasoningEffort || 'auto', cfg.isActive ? 1 : 0, cfg.enabled ? 1 : 0,
+            cfg.distributionScope || 'all_users', JSON.stringify(mappedTargets), cfg.description || '',
+            cfg.updatedAt || now, Number(existing.id), GLOBAL_AI_OWNER
+          );
+        } else {
+          insertManagedRestore.run(
+            GLOBAL_AI_OWNER, cfg.name, cfg.provider, cfg.baseUrl || '', cfg.model || '', cfg.contextWindow || 1048576,
+            cfg.reasoningEffort || 'auto', cfg.isActive ? 1 : 0, cfg.enabled ? 1 : 0,
+            cfg.distributionScope || 'all_users', JSON.stringify(mappedTargets), cfg.description || '',
+            cfg.createdAt || now, cfg.updatedAt || now
+          );
+        }
+        counts.managedAiConfigs += 1;
+      }
+
       const insAnn = sqlite.prepare(`
         INSERT OR REPLACE INTO announcements (
           id, title, content, level, audience, dismissible, pinned, enabled,
@@ -696,40 +964,127 @@ export function createAdminRepo(
         counts.announcements += 1;
       }
 
+      const assertOwnerRestorable = (owner: string, kind: string): void => {
+        if (owner === 'local' || owner === GLOBAL_STRATEGY_OWNER) return;
+        if (!findUserById.get(owner)) {
+          throw new HttpStatusError(400, `备份中的${kind}归属用户不存在: ${owner}`, 'ORPHAN_OWNER');
+        }
+      };
+
+      const findStrategyId = sqlite.prepare('SELECT id FROM strategy_profiles WHERE owner_id = ? AND version = ?');
+      const hasReading = sqlite.prepare('SELECT 1 FROM readings WHERE owner_id = ? AND chart_id = ?');
+      const hasInterpretation = sqlite.prepare('SELECT 1 FROM ai_interpretations WHERE owner_id = ? AND client_uid = ?');
+      const revokeSessionsStmt = sqlite.prepare('DELETE FROM sessions WHERE user_id = ?');
+      const activeAdminsAfter = Number(
+        (sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active'").get() as { cnt: number }).cnt
+      );
+      if (activeAdminsAfter < 1) {
+        throw new HttpStatusError(400, '备份恢复后系统至少需要保留 1 位活跃管理员，已回滚', 'LAST_ADMIN_REQUIRED');
+      }
+      const revokeRows = sqlite.prepare("SELECT id FROM users WHERE status <> 'active'").all() as Array<{ id: string }>;
+      for (const row of revokeRows) {
+        revokeSessionsStmt.run(row.id);
+      }
+
+      const strategyIdMap = new Map<number, number>();
+      const touchedStrategyOwners = new Set<string>();
       const insStrat = sqlite.prepare(`
-        INSERT OR IGNORE INTO strategy_profiles (
+        INSERT INTO strategy_profiles (
           owner_id, version, name, is_active, parent_version_id, config_json,
           change_summary, rationale, evidence_chart_ids_json, created_by, created_at, updated_at, sync_seq
         ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(owner_id, version) DO UPDATE SET
+          name = excluded.name,
+          is_active = excluded.is_active,
+          config_json = excluded.config_json,
+          change_summary = excluded.change_summary,
+          rationale = excluded.rationale,
+          evidence_chart_ids_json = excluded.evidence_chart_ids_json,
+          created_by = excluded.created_by,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at,
+          sync_seq = excluded.sync_seq
       `);
       for (const s of b.strategies) {
-        const owner = s.ownerId || 'local';
+        const owner = ownerMap.get(s.ownerId || 'local') ?? (s.ownerId || 'local');
+        assertOwnerRestorable(owner, '策略');
+        touchedStrategyOwners.add(owner);
         const res = insStrat.run(owner, s.version, s.name, s.isActive ? 1 : 0, JSON.stringify(s.config), s.changeSummary, s.rationale, JSON.stringify(s.evidenceChartIds), s.createdBy, s.createdAt, s.updatedAt, nextSyncSeq(owner));
+        const restoredStrategy = findStrategyId.get(owner, s.version) as { id: number } | undefined;
+        if (restoredStrategy) strategyIdMap.set(s.id, Number(restoredStrategy.id));
         if (Number(res.changes) > 0) counts.strategies += 1;
+      }
+      const listActiveStrat = sqlite.prepare('SELECT id, version FROM strategy_profiles WHERE owner_id = ? AND is_active = 1 ORDER BY version DESC');
+      const listLatestStrat = sqlite.prepare('SELECT id FROM strategy_profiles WHERE owner_id = ? ORDER BY version DESC LIMIT 1');
+      const clearActiveStrat = sqlite.prepare('UPDATE strategy_profiles SET is_active = 0 WHERE owner_id = ? AND is_active = 1');
+      const setActiveStrat = sqlite.prepare('UPDATE strategy_profiles SET is_active = 1 WHERE id = ?');
+      for (const owner of touchedStrategyOwners) {
+        const actives = listActiveStrat.all(owner) as Array<{ id: number; version: number }>;
+        if (actives.length === 1) continue;
+        const keepId = actives.length > 1
+          ? actives[0]!.id
+          : (listLatestStrat.get(owner) as { id: number } | undefined)?.id;
+        if (keepId !== undefined) {
+          clearActiveStrat.run(owner);
+          setActiveStrat.run(keepId);
+        }
       }
 
       const insReading = sqlite.prepare(`
-        INSERT OR REPLACE INTO readings (
+        INSERT INTO readings (
           chart_id, owner_id, created_at, updated_at, deleted_at, sync_seq, mode, method,
           question, category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id
-        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(owner_id, chart_id) DO UPDATE SET
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at,
+          deleted_at = NULL,
+          sync_seq = excluded.sync_seq,
+          mode = excluded.mode,
+          method = excluded.method,
+          question = excluded.question,
+          category_id = excluded.category_id,
+          category_name = excluded.category_name,
+          ben_name = excluded.ben_name,
+          bian_name = excluded.bian_name,
+          chart_json = excluded.chart_json,
+          rule_summary = excluded.rule_summary,
+          strategy_version_id = COALESCE(excluded.strategy_version_id, readings.strategy_version_id),
+          content_hash = NULL
       `);
+      const delClearedReading = sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ? AND chart_id = ?');
       for (const r of b.readings) {
-        const owner = r.ownerId || 'local';
-        insReading.run(r.chartId, owner, r.createdAt, r.updatedAt, nextSyncSeq(owner), r.mode, r.method, r.question, r.categoryId, r.categoryName, r.benName, r.bianName, JSON.stringify(r.chart || { chartId: r.chartId }), r.ruleSummary);
+        const owner = ownerMap.get(r.ownerId || 'local') ?? (r.ownerId || 'local');
+        assertOwnerRestorable(owner, '卦录');
+        const mappedStrategyId = r.strategyVersionId !== null && r.strategyVersionId !== undefined
+          ? (strategyIdMap.get(r.strategyVersionId) ?? null)
+          : null;
+        insReading.run(r.chartId, owner, r.createdAt, r.updatedAt, nextSyncSeq(owner), r.mode, r.method, r.question, r.categoryId, r.categoryName, r.benName, r.bianName, JSON.stringify(r.chart || { chartId: r.chartId }), r.ruleSummary, mappedStrategyId);
+        delClearedReading.run(owner, r.chartId);
         counts.readings += 1;
       }
 
       const insVer = sqlite.prepare(`
-        INSERT OR REPLACE INTO verifications (
+        INSERT INTO verifications (
           chart_id, owner_id, outcome, accuracy_score, timing_match, actual_event,
           feedback_tags_json, user_notes, created_at, updated_at, deleted_at, sync_seq
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(owner_id, chart_id) DO UPDATE SET
+          outcome = excluded.outcome,
+          accuracy_score = excluded.accuracy_score,
+          timing_match = excluded.timing_match,
+          actual_event = excluded.actual_event,
+          feedback_tags_json = excluded.feedback_tags_json,
+          user_notes = excluded.user_notes,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at,
+          deleted_at = excluded.deleted_at,
+          sync_seq = excluded.sync_seq
       `);
       for (const v of b.verifications) {
-        const owner = v.ownerId || 'local';
-        if (!sqlite.prepare('SELECT 1 FROM readings WHERE owner_id = ? AND chart_id = ?').get(owner, v.chartId)) continue;
-        insVer.run(v.chartId, owner, v.outcome, v.accuracyScore, v.timingMatch, v.actualEvent, JSON.stringify(v.feedbackTags), v.userNotes, v.createdAt, v.updatedAt, nextSyncSeq(owner));
+        const owner = ownerMap.get(v.ownerId || 'local') ?? (v.ownerId || 'local');
+        if (!hasReading.get(owner, v.chartId)) continue;
+        insVer.run(v.chartId, owner, v.outcome, v.accuracyScore, v.timingMatch, v.actualEvent, JSON.stringify(v.feedbackTags), v.userNotes, v.createdAt, v.updatedAt, v.deletedAt ?? null, nextSyncSeq(owner));
         counts.verifications += 1;
       }
 
@@ -737,63 +1092,22 @@ export function createAdminRepo(
         INSERT INTO ai_interpretations (
           owner_id, client_uid, chart_id, role, content, provider_name, model,
           strategy_version_id, prompt_snapshot, usage_json, created_at, sync_seq
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const a of b.interpretations) {
-        const owner = a.ownerId || 'local';
-        if (!sqlite.prepare('SELECT 1 FROM readings WHERE owner_id = ? AND chart_id = ?').get(owner, a.chartId)) continue;
+        const owner = ownerMap.get(a.ownerId || 'local') ?? (a.ownerId || 'local');
+        if (!hasReading.get(owner, a.chartId)) continue;
         const uid = a.clientUid || `${a.chartId}:${a.role}:${a.createdAt}`;
-        if (sqlite.prepare('SELECT 1 FROM ai_interpretations WHERE owner_id = ? AND client_uid = ?').get(owner, uid)) continue;
-        insInterp.run(owner, uid, a.chartId, a.role, a.content, a.providerName, a.model, a.promptSnapshot, a.usage ? JSON.stringify(a.usage) : null, a.createdAt, nextSyncSeq(owner));
+        if (hasInterpretation.get(owner, uid)) continue;
+        const mappedStrategyId = a.strategyVersionId !== null && a.strategyVersionId !== undefined
+          ? (strategyIdMap.get(a.strategyVersionId) ?? null)
+          : null;
+        insInterp.run(owner, uid, a.chartId, a.role, a.content, a.providerName, a.model, mappedStrategyId, a.promptSnapshot, a.usage ? JSON.stringify(a.usage) : null, a.createdAt, nextSyncSeq(owner));
         counts.interpretations += 1;
       }
     });
     return { dryRun: false, restored: counts };
   };
-
-  const importLegacyV1: AdminRepo['importLegacyV1'] = (input) => {
-    if (input.sourceType === 'sqlite_v1_4_3') {
-      if (!input.sourcePath) throw new HttpStatusError(400, '缺少 sourcePath');
-      return importLegacyV1SqliteFile(sqlite, input.sourcePath, {
-        runInTransaction,
-        nextSyncSeq,
-        targetMasterKey: masterKey,
-        sourceMasterKey: masterKey,
-        dryRun: input.dryRun
-      });
-    }
-    const payload = input.payload || {};
-    const targetOwner = input.targetOwnerId || 'local';
-    const readingsList = Array.isArray(payload.readings) ? (payload.readings as Array<Record<string, unknown>>) : [];
-    if (input.dryRun) return { dryRun: true, sourceType: input.sourceType, readings: readingsList.length };
-    let importedReadings = 0;
-    runInTransaction(() => {
-      const ins = sqlite.prepare(`
-        INSERT OR IGNORE INTO readings (
-          chart_id, owner_id, created_at, updated_at, deleted_at, sync_seq, mode, method,
-          question, category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id
-        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-      `);
-      for (const r of readingsList) {
-        const chartId = String(r.chartId || r.chart_id || '');
-        if (!chartId) continue;
-        const owner = String(r.ownerId || r.owner_id || targetOwner);
-        const now = nextTimestamp();
-        const res = ins.run(
-          chartId, owner, String(r.createdAt || r.created_at || now), String(r.updatedAt || r.updated_at || now),
-          nextSyncSeq(owner), String(r.mode || 'liuyao'), String(r.method || 'coins'),
-          String(r.question || ''), String(r.categoryId || r.category_id || 'general'),
-          String(r.categoryName || r.category_name || '综合占问'), String(r.benName || r.ben_name || ''),
-          String(r.bianName || r.bian_name || ''), JSON.stringify(r.chart || { chartId }),
-          String(r.ruleSummary || r.rule_summary || '')
-        );
-        if (Number(res.changes) > 0) importedReadings += 1;
-      }
-    });
-    return { dryRun: false, sourceType: input.sourceType, readings: importedReadings };
-  };
-
-  void GLOBAL_AI_OWNER;
 
   return {
     getAdminOverview,
@@ -816,7 +1130,6 @@ export function createAdminRepo(
     adminBatchDeleteReadings,
     getReconciliationStats,
     exportSanitizedBackup,
-    restoreSanitizedBackup,
-    importLegacyV1
+    restoreSanitizedBackup
   };
 }

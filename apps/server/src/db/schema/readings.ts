@@ -18,7 +18,8 @@ export const readings = sqliteTable(
     bianName: text('bian_name').notNull().default(''),
     chartJson: text('chart_json').notNull(),
     ruleSummary: text('rule_summary').notNull().default(''),
-    strategyVersionId: integer('strategy_version_id')
+    strategyVersionId: integer('strategy_version_id'),
+    contentHash: text('content_hash')
   },
   (t) => [
     primaryKey({ columns: [t.ownerId, t.chartId] }),

@@ -116,7 +116,7 @@ const SAMPLE_SANHE: SanheGroup[] = [
 
 describe('HexagramSvgChart', () => {
   it('renders liuyao chart with ben/hu/bian, school badges, and interactive shi-ying/moving/fushen/sanhe linkage', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onLineSelect = vi.fn();
     const onTextRefSelect = vi.fn();
 
@@ -223,7 +223,7 @@ describe('HexagramSvgChart', () => {
   });
 
   it('strictly isolates meihua from liuyao tags and highlights ti-yong trigram group on hover', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { container } = render(
       <HexagramSvgChart
         school="meihua"
@@ -270,7 +270,7 @@ describe('HexagramSvgChart', () => {
   });
 
   it('renders zhouyi chart with zhengying hover linkage, clickable texts, and zero liuyao leakage', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onTextRefSelect = vi.fn();
 
     const zhouyiLines: LineAnnotation[] = SAMPLE_LIUYAO_LINES.map((item) => ({
@@ -330,7 +330,7 @@ describe('HexagramSvgChart', () => {
   });
 
   it('supports ArrowUp/ArrowDown keyboard line navigation and renders school-isolated legend', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onLineSelect = vi.fn();
 
     const { container, rerender } = render(
@@ -404,5 +404,49 @@ describe('HexagramSvgChart', () => {
     const strength = within(row2).getByText('相');
     expect(strength.className).toContain('hidden');
     expect(strength.className).toContain('@[540px]:inline-flex');
+  });
+
+  it('skips re-render when memo props are unchanged', () => {
+    let fieldReads = 0;
+    const ben = {
+      get fullName() {
+        fieldReads += 1;
+        return '乾为天';
+      },
+      binary: '111111'
+    };
+    const onLineSelect = () => {};
+    const { rerender } = render(
+      <div data-tick={1}>
+        <HexagramSvgChart
+          school="liuyao"
+          ben={ben}
+          lines={SAMPLE_LIUYAO_LINES}
+          onLineSelect={onLineSelect}
+        />
+      </div>
+    );
+    const initialReads = fieldReads;
+    rerender(
+      <div data-tick={2}>
+        <HexagramSvgChart
+          school="liuyao"
+          ben={ben}
+          lines={SAMPLE_LIUYAO_LINES}
+          onLineSelect={onLineSelect}
+        />
+      </div>
+    );
+    rerender(
+      <div data-tick={3}>
+        <HexagramSvgChart
+          school="liuyao"
+          ben={ben}
+          lines={SAMPLE_LIUYAO_LINES}
+          onLineSelect={onLineSelect}
+        />
+      </div>
+    );
+    expect(fieldReads).toBe(initialReads);
   });
 });

@@ -38,6 +38,8 @@ export class MemoryLocalRepository implements LocalRepository {
   private tombstones = new Map<string, SyncTombstone>();
   private dirty = new Map<string, DirtyChangeEntry>();
   private syncState: LocalSyncState;
+  private txChain: Promise<unknown> = Promise.resolve();
+  private inTransaction = false;
 
   constructor(options: MemoryRepositoryOptions = {}) {
     this.ownerId = options.ownerId ?? 'local';
@@ -59,16 +61,29 @@ export class MemoryLocalRepository implements LocalRepository {
 
   async listReadings(options: ListReadingsOptions = {}): Promise<SyncReadingPayload[]> {
     const kw = options.search?.trim().toLowerCase() ?? '';
+    const tagFilter = options.tag?.trim() ?? '';
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     let rows = [...this.readings.values()]
       .filter((r) => options.includeDeleted || !r.deletedAt)
       .filter((r) => !options.mode || r.mode === options.mode)
       .filter((r) => !options.categoryId || r.categoryId === options.categoryId)
+      .filter((r) => options.starred === undefined || Boolean(r.starred) === options.starred)
+      .filter((r) => !tagFilter || Boolean(r.tags?.includes(tagFilter)))
+      .filter((r) => !options.from || r.createdAt.slice(0, 10) >= options.from)
+      .filter((r) => !options.to || r.createdAt.slice(0, 10) <= options.to)
+      .filter((r) => {
+        if (!options.dueRemindOnly) return true;
+        if (!r.remindAt || r.remindAt > today) return false;
+        const ver = this.verifications.get(r.chartId);
+        return !ver || Boolean(ver.deletedAt) || ver.outcome === 'pending';
+      })
       .filter((r) => {
         if (!kw) return true;
         const hay = `${r.chartId} ${r.question} ${r.benName} ${r.bianName} ${r.categoryName} ${r.ruleSummary}`.toLowerCase();
         return hay.includes(kw);
       })
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || (a.chartId < b.chartId ? -1 : a.chartId > b.chartId ? 1 : 0));
 
     const offset = options.offset ?? 0;
     if (offset > 0 || options.limit !== undefined) {
@@ -379,7 +394,13 @@ export class MemoryLocalRepository implements LocalRepository {
   }
 
   async upsertTombstone(tombstone: SyncTombstone, options: WriteEntityOptions = {}): Promise<SyncTombstone> {
-    const record = structuredClone(tombstone);
+    const existing = this.tombstones.get(`${tombstone.entity}:${tombstone.key}`);
+    const cleared = Boolean(existing?.cleared || tombstone.cleared);
+    const record: SyncTombstone = structuredClone({
+      ...tombstone,
+      ...(cleared ? { cleared: true } : {})
+    });
+    if (!cleared) delete record.cleared;
     this.tombstones.set(`${record.entity}:${record.key}`, record);
     if (options.markDirty !== false) {
       this.dirty.set(`${record.entity}:${record.key}`, {
@@ -415,13 +436,25 @@ export class MemoryLocalRepository implements LocalRepository {
     this.dirty.set(`${entry.entity}:${entry.key}`, structuredClone(entry));
   }
 
-  async clearDirtyChanges(entries?: ReadonlyArray<{ entity: SyncEntityType; key: string }>): Promise<void> {
+  async clearDirtyChanges(
+    entries?: ReadonlyArray<{
+      entity: SyncEntityType;
+      key: string;
+      expectedUpdatedAt?: string;
+      expectedDeleted?: boolean;
+    }>
+  ): Promise<void> {
     if (!entries) {
       this.dirty.clear();
       return;
     }
     for (const item of entries) {
-      this.dirty.delete(`${item.entity}:${item.key}`);
+      const id = `${item.entity}:${item.key}`;
+      const current = this.dirty.get(id);
+      if (!current) continue;
+      if (item.expectedUpdatedAt !== undefined && current.updatedAt !== item.expectedUpdatedAt) continue;
+      if (item.expectedDeleted !== undefined && current.deleted !== item.expectedDeleted) continue;
+      this.dirty.delete(id);
     }
   }
 
@@ -477,29 +510,43 @@ export class MemoryLocalRepository implements LocalRepository {
     };
   }
 
-  async transaction<T>(fn: () => Promise<T>): Promise<T> {
-    const backup = {
-      readings: structuredClone(this.readings),
-      verifications: structuredClone(this.verifications),
-      interpretations: structuredClone(this.interpretations),
-      strategies: structuredClone(this.strategies),
-      aiConfigs: structuredClone(this.aiConfigs),
-      tombstones: structuredClone(this.tombstones),
-      dirty: structuredClone(this.dirty),
-      syncState: structuredClone(this.syncState)
-    };
-    try {
-      return await fn();
-    } catch (err) {
-      this.readings = backup.readings;
-      this.verifications = backup.verifications;
-      this.interpretations = backup.interpretations;
-      this.strategies = backup.strategies;
-      this.aiConfigs = backup.aiConfigs;
-      this.tombstones = backup.tombstones;
-      this.dirty = backup.dirty;
-      this.syncState = backup.syncState;
-      throw err;
+  async transaction<T>(fn: (txRepo: LocalRepository) => Promise<T>): Promise<T> {
+    if (this.inTransaction) {
+      return fn(this);
     }
+    const run = async (): Promise<T> => {
+      const backup = {
+        readings: structuredClone(this.readings),
+        verifications: structuredClone(this.verifications),
+        interpretations: structuredClone(this.interpretations),
+        strategies: structuredClone(this.strategies),
+        aiConfigs: structuredClone(this.aiConfigs),
+        tombstones: structuredClone(this.tombstones),
+        dirty: structuredClone(this.dirty),
+        syncState: structuredClone(this.syncState)
+      };
+      this.inTransaction = true;
+      try {
+        return await fn(this);
+      } catch (err) {
+        this.readings = backup.readings;
+        this.verifications = backup.verifications;
+        this.interpretations = backup.interpretations;
+        this.strategies = backup.strategies;
+        this.aiConfigs = backup.aiConfigs;
+        this.tombstones = backup.tombstones;
+        this.dirty = backup.dirty;
+        this.syncState = backup.syncState;
+        throw err;
+      } finally {
+        this.inTransaction = false;
+      }
+    };
+    const next = this.txChain.then(run, run);
+    this.txChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
   }
 }

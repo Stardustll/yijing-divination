@@ -53,6 +53,7 @@ function normalizePath(path: string): string {
  * WebDAV personal cloud transport supporting `GET`, `PUT`, `MKCOL`, `PROPFIND`, `DELETE`, and `If-Match` ETag CAS.
  */
 export class WebDavSyncTransport implements CloudBlobStore {
+  readonly targetKey: string;
   private readonly endpointUrl: string;
   private readonly basePath: string;
   private readonly authHeader: string;
@@ -67,6 +68,7 @@ export class WebDavSyncTransport implements CloudBlobStore {
     this.endpointUrl = parsed.endpointUrl.replace(/\/+$/, '');
     const cleanBase = normalizePath(parsed.basePath || 'yijing-sync');
     this.basePath = cleanBase ? `/${cleanBase}` : '/yijing-sync';
+    this.targetKey = `webdav|${this.endpointUrl}|${this.basePath}`;
     this.authHeader = `Basic ${bytesToBase64(utf8ToBytes(`${parsed.username}:${parsed.password}`))}`;
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.timeoutMs = options.timeoutMs ?? 30000;

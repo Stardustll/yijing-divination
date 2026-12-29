@@ -11,7 +11,7 @@ import { YijingApp } from '../src/shell/YijingApp';
 
 describe('v2.1 P0 + P1 regressions', () => {
   it('LedgerView quick-verify preserves existing notes/tags/event and delete requires confirmation dialog', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const chart = divine({
       mode: 'liuyao',
       method: 'coins',
@@ -19,6 +19,7 @@ describe('v2.1 P0 + P1 regressions', () => {
       question: '合同回款何时到账',
       datetime: '2025-06-01T09:00:00+08:00'
     });
+    expect(chart.casting.lines).toEqual([7, 8, 7, 8, 9, 6]);
     const host = createMemoryHost({ initialCharts: [chart] });
     await host.storage.upsertVerification(chart.chartId, {
       outcome: 'pending',
@@ -109,7 +110,7 @@ describe('v2.1 P0 + P1 regressions', () => {
   });
 
   it('WorkbenchView renders assistant markdown cleanly and switches Ben/Bian/Hu classics tabs', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const chart = divine({
       mode: 'liuyao',
       method: 'coins',
@@ -117,6 +118,7 @@ describe('v2.1 P0 + P1 regressions', () => {
       question: '下月项目交付是否顺利',
       datetime: '2025-06-02T10:00:00+08:00'
     });
+    expect(chart.casting.lines).toEqual([7, 8, 9, 8, 7, 8]);
     const host = createMemoryHost({ initialCharts: [chart] });
     await host.storage.appendInterpretation({
       clientUid: 'test-md-1',
@@ -124,7 +126,7 @@ describe('v2.1 P0 + P1 regressions', () => {
       role: 'assistant',
       content: '## 研判摘要\n核心结论：**先紧后松**，按节点推进即可。',
       providerName: 'local-rule',
-      model: 'yijing-classical-engine-v2',
+      model: 'classical-rule-engine',
       strategyVersionId: null,
       promptSnapshot: null,
       usage: null,
@@ -156,7 +158,7 @@ describe('v2.1 P0 + P1 regressions', () => {
   });
 
   it('SettingsStrategyView supports proposal review/apply/reject, auto-sync toggle, and fixed GitHub URL', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const chart = divine({
       mode: 'liuyao',
       method: 'coins',
@@ -164,6 +166,7 @@ describe('v2.1 P0 + P1 regressions', () => {
       question: '求学进修趋势',
       datetime: '2025-06-03T11:00:00+08:00'
     });
+    expect(chart.casting.lines).toEqual([7, 8, 7, 8, 7, 8]);
     const host = createMemoryHost({ initialCharts: [chart] });
     await host.storage.upsertVerification(chart.chartId, {
       outcome: 'partial',
@@ -246,9 +249,12 @@ describe('v2.1 P0 + P1 regressions', () => {
     render(<YijingApp host={host} />);
 
     expect(screen.getByLabelText('移动端顶部栏')).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByText(/第 1 卦 · 乾为天/)).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByText(/第 1 卦 · 乾为天/)).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
     expect(window.location.hash).toBe('#library/1');
     window.location.hash = '';
   });

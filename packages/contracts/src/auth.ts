@@ -298,8 +298,7 @@ export type AccessCodeSessionRecord = z.infer<typeof AccessCodeSessionRecordSche
 export const LoginRequestSchema = z.object({
   account: z.string().trim().min(1).max(254),
   password: z.string().min(1).max(128),
-  deviceLabel: z.string().trim().max(120).optional(),
-  claimLocalData: z.boolean().optional()
+  deviceLabel: z.string().trim().max(120).optional()
 });
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 
@@ -313,8 +312,7 @@ export const RegisterRequestSchema = z.object({
   displayName: z.string().trim().min(1).max(64).optional(),
   inviteCode: z.string().trim().max(64).optional(),
   registerNote: z.string().trim().max(500).optional(),
-  deviceLabel: z.string().trim().max(120).optional(),
-  claimLocalData: z.boolean().optional()
+  deviceLabel: z.string().trim().max(120).optional()
 });
 export type RegisterRequest = z.infer<typeof RegisterRequestSchema>;
 

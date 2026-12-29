@@ -1,17 +1,49 @@
+name: yijing-divination
+
 services:
-  yijing-server:
+  yijing-divination:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile
-    container_name: yijing-server-v2
+      dockerfile: Dockerfile
+    container_name: yijing-divination
     user: "1001:1001"
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${HOST:-127.0.0.1}:${PORT:-3864}:3864"
     environment:
+      # 容器内监听地址固定，避免 .env 中的 HOST（宿主机绑定地址）覆盖
+      HOST: "0.0.0.0"
+      PORT: "3864"
       YIJING_SERVER_MODE: "${YIJING_SERVER_MODE:-cloud-server}"
       YIJING_TRUST_PROXY: "${YIJING_TRUST_PROXY:-0}"
+      YIJING_ADMIN_USERNAME: "${YIJING_ADMIN_USERNAME:-admin}"
+      YIJING_ADMIN_NAME: "${YIJING_ADMIN_NAME:-}"
       YIJING_ADMIN_PASSWORD: "${YIJING_ADMIN_PASSWORD:?Set an initial administrator password (>=12 chars) in .env}"
       YIJING_CORS_ORIGINS: "${YIJING_CORS_ORIGINS:-}"
+      YIJING_REGISTRATION_MODE: "${YIJING_REGISTRATION_MODE:-open}"
+      YIJING_REQUIRE_LOGIN_TO_ACCESS: "${YIJING_REQUIRE_LOGIN_TO_ACCESS:-0}"
+      YIJING_ALLOW_ACCESS_CODE: "${YIJING_ALLOW_ACCESS_CODE:-0}"
+      YIJING_ALLOW_PRIVATE_AI_URLS: "${YIJING_ALLOW_PRIVATE_AI_URLS:-0}"
+      YIJING_RATE_LIMIT_WINDOW_MS: "${YIJING_RATE_LIMIT_WINDOW_MS:-60000}"
+      YIJING_RATE_LIMIT_AUTH_MAX: "${YIJING_RATE_LIMIT_AUTH_MAX:-30}"
+      YIJING_RATE_LIMIT_API_MAX: "${YIJING_RATE_LIMIT_API_MAX:-300}"
+      YIJING_LOGIN_LOCK_MAX: "${YIJING_LOGIN_LOCK_MAX:-10}"
+      YIJING_LOGIN_LOCK_WINDOW_MS: "${YIJING_LOGIN_LOCK_WINDOW_MS:-900000}"
+      YIJING_DISABLE_RATE_LIMIT: "${YIJING_DISABLE_RATE_LIMIT:-0}"
+      YIJING_DB_PATH: "${YIJING_DB_PATH:-/data/yijing.db}"
+      YIJING_KEY_FILE: "${YIJING_KEY_FILE:-}"
+      YIJING_MASTER_KEY: "${YIJING_MASTER_KEY:-}"
+      YIJING_WEB_DIST_DIR: "/app/apps/web/dist"
+      YIJING_AI_PROVIDER: "${YIJING_AI_PROVIDER:-}"
+      YIJING_AI_BASE_URL: "${YIJING_AI_BASE_URL:-}"
+      YIJING_AI_API_KEY: "${YIJING_AI_API_KEY:-}"
+      YIJING_AI_MODEL: "${YIJING_AI_MODEL:-}"
+      YIJING_AI_CONTEXT_WINDOW: "${YIJING_AI_CONTEXT_WINDOW:-}"
+      YIJING_AI_REASONING_EFFORT: "${YIJING_AI_REASONING_EFFORT:-}"
     volumes:
       - yijing_data:/data
     restart: unless-stopped

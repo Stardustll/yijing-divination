@@ -22,7 +22,7 @@ import {
   useToast
 } from '@yijing/ui';
 import { Rocket, RotateCcw, Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HostAdminApi } from '../host/types';
 
 /** StrategyCohortWorkspace 管理工作区 3 属性。 */
@@ -43,8 +43,10 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
   const [targetScope, setTargetScope] = useState<OptimizationTargetScope>('global_default');
   const [focusNote, setFocusNote] = useState('');
   const [availableUsers, setAvailableUsers] = useState<AdminUserSummary[]>([]);
+  const [availableTotal, setAvailableTotal] = useState(0);
   const [userSearch, setUserSearch] = useState('');
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
+  const usersSeqRef = useRef(0);
 
   const load = useCallback(async () => {
     const [co, optRes] = await Promise.all([
@@ -59,16 +61,28 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
     void load();
   }, [load]);
 
+  const fetchCandidateUsers = useCallback(
+    async (keyword: string, offset: number, append: boolean) => {
+      const seq = ++usersSeqRef.current;
+      const res = await adminApi.listUsers({
+        search: keyword.trim() || undefined,
+        limit: 50,
+        offset
+      });
+      if (seq !== usersSeqRef.current) return;
+      setAvailableTotal(res.total);
+      setAvailableUsers((prev) => (append ? [...prev, ...res.items] : res.items));
+    },
+    [adminApi]
+  );
+
   useEffect(() => {
     if (targetScope !== 'selected_users') return;
-    let cancelled = false;
-    void adminApi.listUsers({ limit: 100 }).then((res) => {
-      if (!cancelled) setAvailableUsers(res.items);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [adminApi, targetScope]);
+    const timer = setTimeout(() => {
+      void fetchCandidateUsers(userSearch, 0, false);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [fetchCandidateUsers, targetScope, userSearch]);
 
   const toggleTargetUser = (id: string) => {
     setSelectedUserIds((prev) =>
@@ -81,19 +95,51 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
       toast({ title: '定向下发至少需要选择 1 位目标用户', tone: 'warn' });
       return;
     }
-    const res = await adminApi.runCohortOptimization({
-      targetScope,
-      userIds: targetScope === 'selected_users' ? selectedUserIds : undefined,
-      apply,
-      preferAi: true,
-      focusNote: focusNote.trim()
-    });
-    setFocusNote('');
-    toast({
-      title: apply ? '群组策略优化已下发部署' : `已生成群组提案 #${res.run.id}`,
-      tone: 'good'
-    });
-    await load();
+    try {
+      const res = await adminApi.runCohortOptimization({
+        targetScope,
+        userIds: targetScope === 'selected_users' ? selectedUserIds : undefined,
+        apply,
+        preferAi: true,
+        focusNote: focusNote.trim()
+      });
+      const payload = res as {
+        run?: OptimizationRunRecord | null;
+        ok?: boolean;
+        message?: string;
+      } | null;
+      const run = payload?.run ?? null;
+      if (!run || payload?.ok === false) {
+        toast({
+          title: '无符合条件的验卦样本',
+          description: payload?.message || '请先积累已应验卦记录后再发起群组优化',
+          tone: 'warn'
+        });
+        return;
+      }
+      setFocusNote('');
+      toast({
+        title: apply ? '群组策略优化已下发部署' : `已生成群组提案 #${run.id}`,
+        tone: 'good'
+      });
+      try {
+        await load();
+      } catch (err) {
+        toast({
+          title: '刷新群组数据失败',
+          description: err instanceof Error ? err.message : String(err),
+          tone: 'danger'
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'NO_ELIGIBLE_SAMPLES' || msg.includes('样本')) {
+        toast({ title: '无符合条件的验卦样本', description: msg, tone: 'warn' });
+      } else {
+        toast({ title: '群组优化失败', description: msg, tone: 'danger' });
+      }
+    }
   };
 
   return (
@@ -144,7 +190,11 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
           <div className="flex flex-wrap items-center gap-2">
             <Select
               value={targetScope}
-              onValueChange={(v) => setTargetScope(v as OptimizationTargetScope)}
+              onValueChange={(v) => {
+                const next = v as OptimizationTargetScope;
+                setTargetScope(next);
+                if (next !== 'selected_users') setSelectedUserIds([]);
+              }}
             >
               <SelectTrigger aria-label="目标下发范围" className="h-9 w-full min-w-0 text-xs sm:w-auto sm:min-w-[240px]">
                 <SelectValue />
@@ -187,18 +237,17 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
                 />
               </div>
               <div className="grid min-w-0 grid-cols-1 max-h-40 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
-                {availableUsers
-                  .filter((u) => {
-                    const kw = userSearch.trim().toLowerCase();
-                    return !kw || `${u.username} ${u.displayName}`.toLowerCase().includes(kw);
-                  })
-                  .map((u) => (
+                {availableUsers.length === 0 ? (
+                  <span className="text-ink-muted">暂无可选用户</span>
+                ) : (
+                  availableUsers.map((u) => (
                     <label
                       key={u.id}
                       className="flex items-center gap-2 rounded border border-border-subtle bg-surface-panel px-2.5 py-1.5 cursor-pointer"
                     >
                       <input
                         type="checkbox"
+                        aria-label={`选择定向用户 ${u.username}`}
                         checked={selectedUserIds.includes(u.id)}
                         onChange={() => toggleTargetUser(u.id)}
                       />
@@ -209,8 +258,20 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
                         {u.username}
                       </span>
                     </label>
-                  ))}
+                  ))
+                )}
               </div>
+              {availableUsers.length < availableTotal && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="self-start"
+                  onClick={() => void fetchCandidateUsers(userSearch, availableUsers.length, true)}
+                >
+                  加载更多（已显示 {availableUsers.length} / {availableTotal}）
+                </Button>
+              )}
             </div>
           )}
         </CardContent>
@@ -245,15 +306,23 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
                     <Button
                       size="sm"
                       onClick={async () => {
-                        await adminApi.applyCohortProposal(run.id, {
-                          targetScope: run.targetScope ?? 'global_default',
-                          userIds:
-                            run.targetScope === 'selected_users'
-                              ? run.selectedUserIds
-                              : undefined
-                        });
-                        toast({ title: `提案 #${run.id} 已部署生效`, tone: 'good' });
-                        await load();
+                        try {
+                          await adminApi.applyCohortProposal(run.id, {
+                            targetScope: run.targetScope ?? 'global_default',
+                            userIds:
+                              run.targetScope === 'selected_users'
+                                ? run.selectedUserIds
+                                : undefined
+                          });
+                          toast({ title: `提案 #${run.id} 已部署生效`, tone: 'good' });
+                          await load();
+                        } catch (err) {
+                          toast({
+                            title: '部署提案失败',
+                            description: err instanceof Error ? err.message : String(err),
+                            tone: 'danger'
+                          });
+                        }
                       }}
                     >
                       <Rocket className="h-3.5 w-3.5" />
@@ -265,9 +334,21 @@ export function StrategyCohortWorkspace({ adminApi }: StrategyCohortWorkspacePro
                       size="sm"
                       variant="danger"
                       onClick={async () => {
-                        const res = await adminApi.rollbackCohortProposal(run.id);
-                        toast({ title: `已回滚至策略 v${res.restoredVersion}`, tone: 'warn' });
-                        await load();
+                        try {
+                          const res = await adminApi.rollbackCohortProposal(run.id);
+                          if (!res.ok) {
+                            toast({ title: '回滚失败', tone: 'danger' });
+                            return;
+                          }
+                          toast({ title: `已回滚至策略 v${res.restoredVersion}`, tone: 'warn' });
+                          await load();
+                        } catch (err) {
+                          toast({
+                            title: '回滚失败',
+                            description: err instanceof Error ? err.message : String(err),
+                            tone: 'danger'
+                          });
+                        }
                       }}
                     >
                       <RotateCcw className="h-3.5 w-3.5" />

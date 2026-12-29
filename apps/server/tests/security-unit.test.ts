@@ -1,4 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const dnsMocks = vi.hoisted(() => ({
+  lookup: vi.fn<(host: string, opts: { all: true }) => Promise<Array<{ address: string }>>>()
+}));
+
+vi.mock('node:dns/promises', () => ({
+  lookup: dnsMocks.lookup
+}));
+
 import { HttpStatusError, classifyIpAddress, validateAiUpstreamUrl } from '../src/security/ssrf.js';
 import {
   ACCESS_PASS_COOKIE_NAME,
@@ -23,6 +32,7 @@ import {
 
 afterEach(() => {
   vi.useRealTimers();
+  dnsMocks.lookup.mockReset();
   setRuntimeMasterKey(null);
 });
 
@@ -178,7 +188,25 @@ describe('SSRF address classification and validateAiUpstreamUrl', () => {
     }
   });
 
+  it('blocks DNS hostnames resolving to cloud metadata IPs even when allowPrivate=true', async () => {
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '169.254.169.254' }]);
+    await expectRejected('http://rebind-aws.example/v1', { allowPrivate: true }, '云元数据');
+
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '100.100.100.200' }]);
+    await expectRejected('https://rebind-aliyun.example/v1', { allowPrivate: true }, '云元数据');
+
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '10.0.0.5' }]);
+    const allowed = await validateAiUpstreamUrl('http://intranet-ollama.example/v1', { allowPrivate: true });
+    expect(allowed.hostname).toBe('intranet-ollama.example');
+
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '127.0.0.1' }]);
+    await expectRejected('https://rebind-loopback.example/v1', { allowPrivate: false }, '受限内网或元数据');
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '10.0.0.5' }]);
+    await expectRejected('https://rebind-rfc1918.example/v1', { allowPrivate: false }, '受限内网或元数据');
+  });
+
   it('preserves local/admin allowPrivate policy while still rejecting metadata', async () => {
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '127.0.0.1' }]);
     for (const url of [
       'http://127.0.0.1:11434/v1',
       'http://[::ffff:7f00:1]:11434/v1',
@@ -205,22 +233,22 @@ describe('SSRF address classification and validateAiUpstreamUrl', () => {
 });
 
 describe('auth-crypto hardening checks', () => {
-  it('hashes with scrypt$<16-byte salt hex>$<64-byte derived hex> and verifies in constant time path', () => {
-    const hash = hashPassword('CorrectHorseBatteryStaple');
+  it('hashes with scrypt$<16-byte salt hex>$<64-byte derived hex> and verifies in constant time path', async () => {
+    const hash = await hashPassword('CorrectHorseBatteryStaple');
     const parts = hash.split('$');
     expect(parts).toHaveLength(3);
     expect(parts[0]).toBe('scrypt');
     expect(parts[1]).toMatch(/^[0-9a-f]{32}$/);
     expect(parts[2]).toMatch(/^[0-9a-f]{128}$/);
-    expect(verifyPassword('CorrectHorseBatteryStaple', hash)).toBe(true);
-    expect(verifyPassword('WrongPassword', hash)).toBe(false);
-    expect(verifyPassword('', hash)).toBe(false);
-    expect(verifyPassword('anything', DUMMY_PASSWORD_HASH)).toBe(false);
-    expect(hashPassword('CorrectHorseBatteryStaple')).not.toBe(hash);
+    expect(await verifyPassword('CorrectHorseBatteryStaple', hash)).toBe(true);
+    expect(await verifyPassword('WrongPassword', hash)).toBe(false);
+    expect(await verifyPassword('', hash)).toBe(false);
+    expect(await verifyPassword('anything', DUMMY_PASSWORD_HASH)).toBe(false);
+    expect(await hashPassword('CorrectHorseBatteryStaple')).not.toBe(hash);
   });
 
-  it('rejects malformed stored hashes without throwing', () => {
-    const valid = hashPassword('Password123');
+  it('rejects malformed stored hashes without throwing', async () => {
+    const valid = await hashPassword('Password123');
     const [, salt, derived] = valid.split('$');
     for (const bad of [
       null,
@@ -233,7 +261,7 @@ describe('auth-crypto hardening checks', () => {
       `scrypt$${salt}$${derived}0`,
       'scrypt$$'
     ]) {
-      expect(verifyPassword('Password123', bad as string | null | undefined)).toBe(false);
+      expect(await verifyPassword('Password123', bad as string | null | undefined)).toBe(false);
     }
   });
 
@@ -359,7 +387,8 @@ describe('vault AES-256-GCM envelope', () => {
       delete process.env.YIJING_MASTER_KEY;
       setRuntimeMasterKey(null);
       expect(hasVaultKey()).toBe(false);
-      expect(encryptSecret('plaintext')).toBe('plaintext');
+      expect(() => encryptSecret('plaintext')).toThrow('主密钥');
+      expect(encryptSecret('')).toBe('');
       expect(decryptSecret('plaintext')).toBe('plaintext');
       expect(() => decryptSecret('enc:v1:000000000000000000000000:00000000000000000000000000000000:00')).toThrow();
 

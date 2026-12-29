@@ -10,7 +10,7 @@ import { createStrategyRepo, type StrategyRepo } from './repos/strategy-repo.js'
 import { createSyncRepo, type SyncRepo } from './repos/sync-repo.js';
 
 export * from './client.js';
-export * from './migrate-v1.js';
+export * from './schema-ddl.js';
 export * as schema from './schema/index.js';
 
 export interface ServerDatabase {
@@ -25,7 +25,7 @@ export interface ServerDatabase {
 }
 
 /**
- * Initialize the full server database (SQLite WAL + Drizzle ORM + auto v1.4.3 migrator + keyring + repositories).
+ * Initialize the full server database (SQLite WAL + Drizzle ORM + v2 schema + keyring + repositories).
  *
  * @param options Database path, keyring toggle, and optional explicit master key.
  * @returns Fully wired `ServerDatabase`.
@@ -35,7 +35,7 @@ export function createServerDatabase(options: DatabaseClientOptions = {}): Serve
   const strategies = createStrategyRepo(client);
   const readings = createReadingsRepo(client, strategies);
   const ai = createAiRepo(client);
-  const auth = createAuthRepo(client, strategies, readings);
+  const auth = createAuthRepo(client, strategies);
   const sync = createSyncRepo(client, strategies);
   const admin = createAdminRepo(client, { authRepo: auth, aiRepo: ai, strategyRepo: strategies });
 

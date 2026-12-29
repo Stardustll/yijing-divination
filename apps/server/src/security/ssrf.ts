@@ -1,8 +1,14 @@
 /**
  * Server-side SSRF and cloud-metadata guard for AI upstream URLs using Node DNS resolution.
  */
+import { lookup as dnsLookupCallback, type LookupAddress, type LookupOptions } from 'node:dns';
 import { lookup } from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import { isIP } from 'node:net';
+import type { HttpRequestOptions, HttpResponse, HttpStreamResponse, HttpTransport } from '@yijing/ai';
+
+const DEFAULT_AI_RESPONSE_MAX_BYTES = 32 * 1024 * 1024;
 
 const BLOCKED_METADATA_HOSTS = new Set([
   'metadata.google.internal',
@@ -253,22 +259,326 @@ export async function validateAiUpstreamUrl(
   if (!allowPrivate && (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal'))) {
     throw new HttpStatusError(400, '公网云端模式禁止普通用户将 AI 上游指向本机或内网域名');
   }
-  if (!allowPrivate) {
-    let records: Array<{ address: string }>;
-    try {
-      records = await lookup(host, { all: true });
-    } catch {
-      if (requireDnsResolution) {
-        throw new HttpStatusError(400, `无法解析自定义 AI 上游域名: ${host}`);
-      }
-      return parsed;
+  let records: Array<{ address: string }>;
+  try {
+    records = await lookup(host, { all: true });
+  } catch {
+    if (!allowPrivate && requireDnsResolution) {
+      throw new HttpStatusError(400, `无法解析 AI 上游域名: ${host}`);
     }
-    for (const rec of records) {
-      const info = classifyIpAddress(rec.address);
-      if (info.metadata || info.privateOrLoopback) {
-        throw new HttpStatusError(400, `自定义 AI 上游域名解析到受限内网或元数据地址 (${host})，已拦截`);
-      }
+    return parsed;
+  }
+  if (!Array.isArray(records)) return parsed;
+  for (const rec of records) {
+    const info = classifyIpAddress(rec.address);
+    if (info.metadata) {
+      throw new HttpStatusError(400, `AI 上游域名解析到云元数据地址 (${host})，已拦截`);
+    }
+    if (!allowPrivate && info.privateOrLoopback) {
+      throw new HttpStatusError(400, `自定义 AI 上游域名解析到受限内网或元数据地址 (${host})，已拦截`);
     }
   }
   return parsed;
+}
+
+function normalizeNodeHeaders(raw: http.IncomingHttpHeaders): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    out[key.toLowerCase()] = Array.isArray(value) ? value.join(', ') : value;
+  }
+  return out;
+}
+
+function createAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  if (reason instanceof Error) return reason;
+  return new DOMException('AI 请求已中止', 'AbortError');
+}
+
+function createSafeLookup(allowPrivate: boolean) {
+  return (
+    hostname: string,
+    options: LookupOptions,
+    callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void
+  ): void => {
+    const wantAll = Boolean(options && typeof options === 'object' && options.all);
+    dnsLookupCallback(hostname, { ...options, all: true }, (err, addresses) => {
+      if (err) {
+        callback(err, wantAll ? [] : '');
+        return;
+      }
+      const list = Array.isArray(addresses) ? addresses : [];
+      if (list.length === 0) {
+        callback(new HttpStatusError(400, `无法解析 AI 上游域名: ${hostname}`), wantAll ? [] : '');
+        return;
+      }
+      for (const rec of list) {
+        const info = classifyIpAddress(rec.address);
+        if (info.metadata) {
+          callback(new HttpStatusError(400, `AI 上游域名解析到云元数据地址 (${hostname})，已拦截`), wantAll ? [] : '');
+          return;
+        }
+        if (!allowPrivate && info.privateOrLoopback) {
+          callback(new HttpStatusError(400, `自定义 AI 上游域名解析到受限内网或元数据地址 (${hostname})，已拦截`), wantAll ? [] : '');
+          return;
+        }
+      }
+      if (wantAll) {
+        callback(null, list);
+      } else {
+        callback(null, list[0]!.address, list[0]!.family);
+      }
+    });
+  };
+}
+
+function readNodeResponseTextWithLimit(
+  res: http.IncomingMessage,
+  maxBytes: number,
+  signal?: AbortSignal,
+  cleanup?: () => void
+): Promise<string> {
+  const declaredLength = Number(res.headers['content-length']);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    res.destroy();
+    cleanup?.();
+    const mb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+    return Promise.reject(new Error(`AI 上游响应体超过大小上限（上限约 ${mb}MB）`));
+  }
+  return new Promise<string>((resolve, reject) => {
+    const decoder = new TextDecoder('utf-8');
+    let totalBytes = 0;
+    let text = '';
+    let settled = false;
+
+    const finish = (err?: unknown, value?: string) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      cleanup?.();
+      if (err !== undefined) {
+        res.destroy();
+        reject(err);
+      } else {
+        resolve(value ?? '');
+      }
+    };
+
+    const onAbort = () => finish(createAbortError(signal));
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    res.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        const mb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+        finish(new Error(`AI 上游响应体超过大小上限（上限约 ${mb}MB）`));
+        return;
+      }
+      text += decoder.decode(chunk, { stream: true });
+    });
+    res.on('end', () => finish(undefined, text + decoder.decode()));
+    res.on('error', (err) => finish(err));
+    res.on('aborted', () => finish(createAbortError(signal)));
+  });
+}
+
+/**
+ * Create a zero-dependency Node `http`/`https` `HttpTransport` that validates every resolved IP
+ * against cloud metadata (and optionally private/loopback ranges) inside the socket `lookup`
+ * callback immediately before TCP connect, rejects all redirects, and enforces `AbortSignal`,
+ * timeouts, streaming cancellation, and response byte limits.
+ *
+ * @param transportOptions Transport policy options (`allowPrivate` defaults to `true` for shared server pool).
+ * @returns An `HttpTransport` implementation for server-side AI upstream calls.
+ */
+export function createSafeNodeAiTransport(transportOptions: { allowPrivate?: boolean } = {}): HttpTransport {
+  const allowPrivate = transportOptions.allowPrivate ?? true;
+  const safeLookup = createSafeLookup(allowPrivate);
+
+  const openRequest = (
+    options: HttpRequestOptions,
+    defaultMethod: 'GET' | 'POST'
+  ): Promise<{ res: http.IncomingMessage; combinedSignal?: AbortSignal; cleanup: () => void }> => {
+    let parsed: URL;
+    try {
+      parsed = new URL(options.url);
+    } catch {
+      return Promise.reject(new HttpStatusError(400, `AI 服务 Base URL 格式无效: ${options.url}`));
+    }
+    if (parsed.username || parsed.password) {
+      return Promise.reject(new HttpStatusError(400, 'AI 服务 Base URL 不允许包含用户名或密码'));
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return Promise.reject(new HttpStatusError(400, `不支持的 AI 上游协议: ${parsed.protocol}`));
+    }
+    if (!allowPrivate && parsed.protocol !== 'https:') {
+      return Promise.reject(new HttpStatusError(400, '公网云端模式仅允许 HTTPS 协议的自定义 AI 上游地址'));
+    }
+
+    const rawHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const host = rawHost.replace(/\.+$/, '');
+    if (BLOCKED_METADATA_HOSTS.has(rawHost) || BLOCKED_METADATA_HOSTS.has(host)) {
+      return Promise.reject(new HttpStatusError(400, '出于安全限制，禁止访问云元数据服务地址'));
+    }
+    if (isIP(host)) {
+      const info = classifyIpAddress(host);
+      if (info.metadata) {
+        return Promise.reject(new HttpStatusError(400, '出于安全限制，禁止访问云元数据 IP 地址'));
+      }
+      if (!allowPrivate && info.privateOrLoopback) {
+        return Promise.reject(new HttpStatusError(400, '公网云端模式禁止普通用户将 AI 上游指向内网或本机回环地址'));
+      }
+    }
+
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onExternalAbort = () => {
+      if (!controller.signal.aborted) {
+        controller.abort(createAbortError(options.signal));
+      }
+    };
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      options.signal?.removeEventListener('abort', onExternalAbort);
+    };
+
+    if (options.signal?.aborted) {
+      return Promise.reject(createAbortError(options.signal));
+    }
+    options.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    if (options.timeoutMs && options.timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (!controller.signal.aborted) {
+          controller.abort(new DOMException('AI 请求超时', 'TimeoutError'));
+        }
+      }, options.timeoutMs);
+    }
+
+    const mod = parsed.protocol === 'https:' ? https : http;
+    const headers: Record<string, string> = { ...(options.headers ?? {}) };
+    if (options.body !== undefined && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-length')) {
+      headers['content-length'] = String(Buffer.byteLength(options.body));
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const req = mod.request(
+        parsed,
+        {
+          method: options.method ?? defaultMethod,
+          headers,
+          lookup: safeLookup,
+          signal: controller.signal
+        },
+        (res) => {
+          const status = res.statusCode ?? 0;
+          if (status >= 300 && status < 400) {
+            res.resume();
+            res.destroy();
+            fail(new HttpStatusError(400, '出于安全限制，禁止跟随 AI 上游重定向'));
+            return;
+          }
+          if (settled) {
+            res.destroy();
+            return;
+          }
+          settled = true;
+          resolve({ res, combinedSignal: controller.signal, cleanup });
+        }
+      );
+      req.on('error', (err) => {
+        if (controller.signal.aborted) {
+          fail(createAbortError(controller.signal));
+          return;
+        }
+        fail(err);
+      });
+      if (options.body !== undefined) {
+        req.write(options.body);
+      }
+      req.end();
+    });
+  };
+
+  const resolveMaxBytes = (maxBytes?: number): number =>
+    typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0
+      ? Math.floor(maxBytes)
+      : DEFAULT_AI_RESPONSE_MAX_BYTES;
+
+  return {
+    async request(options: HttpRequestOptions): Promise<HttpResponse> {
+      const { res, combinedSignal, cleanup } = await openRequest(options, 'GET');
+      const status = res.statusCode ?? 0;
+      const headers = normalizeNodeHeaders(res.headers);
+      const maxBytes = resolveMaxBytes(options.maxBytes);
+      let cachedText: string | null = null;
+      const readText = async (): Promise<string> => {
+        if (cachedText === null) {
+          cachedText = await readNodeResponseTextWithLimit(res, maxBytes, combinedSignal, cleanup);
+        }
+        return cachedText;
+      };
+      return {
+        status,
+        ok: status >= 200 && status < 300,
+        headers,
+        text: readText,
+        async json<T = unknown>(): Promise<T> {
+          return JSON.parse(await readText()) as T;
+        }
+      };
+    },
+
+    async stream(options: HttpRequestOptions): Promise<HttpStreamResponse> {
+      const { res, combinedSignal, cleanup } = await openRequest(options, 'POST');
+      const status = res.statusCode ?? 0;
+      const headers = normalizeNodeHeaders(res.headers);
+      const maxBytes = resolveMaxBytes(options.maxBytes);
+      return {
+        status,
+        ok: status >= 200 && status < 300,
+        headers,
+        text: () => readNodeResponseTextWithLimit(res, maxBytes, combinedSignal, cleanup),
+        async *stream(): AsyncIterable<string> {
+          const decoder = new TextDecoder('utf-8');
+          const onAbort = () => {
+            res.destroy(createAbortError(combinedSignal));
+          };
+          combinedSignal?.addEventListener('abort', onAbort, { once: true });
+          try {
+            if (combinedSignal?.aborted) {
+              throw createAbortError(combinedSignal);
+            }
+            for await (const chunk of res) {
+              if (combinedSignal?.aborted) {
+                throw createAbortError(combinedSignal);
+              }
+              const decoded = decoder.decode(chunk as Buffer, { stream: true });
+              if (decoded) yield decoded;
+            }
+            const trailing = decoder.decode();
+            if (trailing) yield trailing;
+          } finally {
+            combinedSignal?.removeEventListener('abort', onAbort);
+            res.destroy();
+            cleanup();
+          }
+        }
+      };
+    }
+  };
 }

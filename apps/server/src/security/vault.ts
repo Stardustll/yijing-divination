@@ -59,17 +59,19 @@ export function isEncryptedSecret(value: unknown): value is string {
 
 /**
  * Encrypt a secret with AES-256-GCM into `enc:v1:<ivHex>:<tagHex>:<cipherHex>`.
- * Empty values and already-encrypted strings are returned unchanged; without a master key plaintext is preserved.
+ * Empty values and already-encrypted strings are returned unchanged; fails closed when no master key is configured.
  *
  * @param plaintext Secret string to encrypt.
  * @param masterKey Optional explicit master key.
- * @returns Encrypted ciphertext or original string.
+ * @returns Encrypted ciphertext or empty/already-encrypted input.
  */
 export function encryptSecret(plaintext: string | null | undefined, masterKey?: string): string {
   const raw = String(plaintext || '');
   if (!raw || isEncryptedSecret(raw)) return raw;
   const key = resolveDerivedKey(masterKey);
-  if (!key) return raw;
+  if (!key) {
+    throw new Error('缺少加密主密钥（YIJING_MASTER_KEY），已拒绝明文存储敏感凭据');
+  }
 
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv('aes-256-gcm', key, iv);

@@ -17,6 +17,12 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Input,
   Switch,
   Tabs,
@@ -26,7 +32,7 @@ import {
   useToast
 } from '@yijing/ui';
 import { Check, KeyRound, Plus, ShieldCheck, Ticket, UserCheck, Users, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HostAdminApi } from '../host/types';
 import { REGISTRATION_MODE_META } from '../lib/labels';
 
@@ -34,6 +40,15 @@ import { REGISTRATION_MODE_META } from '../lib/labels';
 export interface UsersAccessWorkspaceProps {
   adminApi: HostAdminApi;
 }
+
+const BATCH_ACTION_LABELS: Record<AdminBatchUserAction, string> = {
+  approve: '批量批准',
+  reject: '批量拒绝',
+  enable: '批量启用',
+  disable: '批量禁用',
+  set_role: '设为管理员',
+  revoke_sessions: '强制下线'
+};
 
 /**
  * 管理工作区 1：用户与准入治理（用户目录/批量 RBAC、五模式注册策略、待审队列、邀请码与站点访问码及访客会话）。
@@ -46,6 +61,12 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [userSearch, setUserSearch] = useState('');
+  const [pendingBatch, setPendingBatch] = useState<{
+    action: AdminBatchUserAction;
+    role?: UserRole;
+    userIds: string[];
+  } | null>(null);
+  const usersSeqRef = useRef(0);
   const [policy, setPolicy] = useState<AuthPolicy | null>(null);
   const [reviews, setReviews] = useState<UserRecord[]>([]);
   const [invitations, setInvitations] = useState<InvitationRecord[]>([]);
@@ -58,26 +79,51 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
   const [accessCodeMaxUses, setAccessCodeMaxUses] = useState('5');
   const [accessCodeNote, setAccessCodeNote] = useState('');
 
-  const load = useCallback(async () => {
-    const [uRes, pol, rev, inv, codes, sess] = await Promise.all([
-      adminApi.listUsers({ search: userSearch.trim() || undefined }),
+  const loadPanels = useCallback(async () => {
+    const [pol, rev, inv, codes, sess] = await Promise.all([
       adminApi.getAuthPolicy(),
       adminApi.listReviews({ status: 'pending' }),
       adminApi.listInvitations({ status: 'all' }),
       adminApi.listAccessCodes({ status: 'all' }),
       adminApi.listAccessCodeSessions()
     ]);
-    setUsers(uRes.items);
     setPolicy(pol);
     setReviews(rev);
     setInvitations(inv);
     setAccessCodes(codes);
     setGuestSessions(sess);
-  }, [adminApi, userSearch]);
+  }, [adminApi]);
+
+  const loadUsers = useCallback(
+    async (keyword: string) => {
+      const seq = ++usersSeqRef.current;
+      const res = await adminApi.listUsers({ search: keyword.trim() || undefined });
+      if (seq !== usersSeqRef.current) return;
+      setUsers(res.items);
+      setSelectedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const visible = new Set(res.items.map((item) => item.id));
+        const next = new Set([...prev].filter((id) => visible.has(id)));
+        return next.size === prev.size ? prev : next;
+      });
+    },
+    [adminApi]
+  );
+
+  const reloadAll = useCallback(async () => {
+    await Promise.all([loadPanels(), loadUsers(userSearch)]);
+  }, [loadPanels, loadUsers, userSearch]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadPanels();
+  }, [loadPanels]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadUsers(userSearch);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [loadUsers, userSearch]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -88,13 +134,30 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
     });
   };
 
-  const handleBatch = async (action: AdminBatchUserAction, role?: UserRole) => {
-    const userIds = [...selectedIds];
+  const handleBatch = (action: AdminBatchUserAction, role?: UserRole) => {
+    const visibleIds = new Set(users.map((item) => item.id));
+    const userIds = [...selectedIds].filter((id) => visibleIds.has(id));
     if (userIds.length === 0) return;
-    const res = await adminApi.batchUsers({ userIds, action, role });
-    toast({ title: `批量操作完成（影响 ${res.affected} 位用户）`, tone: 'good' });
-    setSelectedIds(new Set());
-    await load();
+    setPendingBatch({ action, role, userIds });
+  };
+
+  const handleConfirmBatch = async () => {
+    if (!pendingBatch) return;
+    const { action, role, userIds } = pendingBatch;
+    try {
+      const res = await adminApi.batchUsers({ userIds, action, role });
+      toast({ title: `批量操作完成（影响 ${res.affected} 位用户）`, tone: 'good' });
+      setPendingBatch(null);
+      setSelectedIds(new Set());
+      await reloadAll();
+    } catch (err) {
+      setPendingBatch(null);
+      toast({
+        title: '批量操作失败',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'danger'
+      });
+    }
   };
 
   const handlePolicyPatch = async (patch: Partial<AuthPolicy>) => {
@@ -114,7 +177,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
     });
     setInviteNote('');
     toast({ title: `已生成 ${created.length} 枚邀请码`, tone: 'good' });
-    await load();
+    await reloadAll();
   };
 
   const handleCreateAccessCodes = async () => {
@@ -126,7 +189,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
     });
     setAccessCodeNote('');
     toast({ title: `已生成 ${created.length} 枚访问码`, tone: 'good' });
-    await load();
+    await reloadAll();
   };
 
   return (
@@ -160,7 +223,10 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
             <Input
               aria-label="筛选用户"
               value={userSearch}
-              onChange={(e) => setUserSearch(e.target.value)}
+              onChange={(e) => {
+                setUserSearch(e.target.value);
+                setSelectedIds(new Set());
+              }}
               placeholder="按用户名、昵称或邮箱检索…"
               className="max-w-xs"
             />
@@ -169,33 +235,33 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                 size="sm"
                 variant="outline"
                 disabled={selectedIds.size === 0}
-                onClick={() => void handleBatch('enable')}
+                onClick={() => handleBatch('enable')}
               >
-                批量启用
+                批量启用（已选 {selectedIds.size} 人）
               </Button>
               <Button
                 size="sm"
                 variant="outline"
                 disabled={selectedIds.size === 0}
-                onClick={() => void handleBatch('disable')}
+                onClick={() => handleBatch('disable')}
               >
-                批量禁用
+                批量禁用（已选 {selectedIds.size} 人）
               </Button>
               <Button
                 size="sm"
                 variant="outline"
                 disabled={selectedIds.size === 0}
-                onClick={() => void handleBatch('set_role', 'admin')}
+                onClick={() => handleBatch('set_role', 'admin')}
               >
-                设为管理员
+                设为管理员（已选 {selectedIds.size} 人）
               </Button>
               <Button
                 size="sm"
                 variant="danger"
                 disabled={selectedIds.size === 0}
-                onClick={() => void handleBatch('revoke_sessions')}
+                onClick={() => handleBatch('revoke_sessions')}
               >
-                强制下线
+                强制下线（已选 {selectedIds.size} 人）
               </Button>
             </div>
           </div>
@@ -248,7 +314,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                           await adminApi.updateUser(u.id, {
                             status: u.status === 'active' ? 'disabled' : 'active'
                           });
-                          await load();
+                          await reloadAll();
                         }}
                       >
                         {u.status === 'active' ? '禁用' : '启用'}
@@ -355,7 +421,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                       onClick={async () => {
                         await adminApi.approveReview(u.id, { reviewNote: '审批通过' });
                         toast({ title: `已批准 @${u.username}`, tone: 'good' });
-                        await load();
+                        await reloadAll();
                       }}
                     >
                       <Check className="h-3.5 w-3.5" />
@@ -367,7 +433,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                       onClick={async () => {
                         await adminApi.rejectReview(u.id, { reviewNote: '暂未通过审批' });
                         toast({ title: `已拒绝 @${u.username}`, tone: 'warn' });
-                        await load();
+                        await reloadAll();
                       }}
                     >
                       <X className="h-3.5 w-3.5" />
@@ -425,7 +491,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                       variant="ghost"
                       onClick={async () => {
                         await adminApi.updateInvitation(inv.id, { status: 'revoked' });
-                        await load();
+                        await reloadAll();
                       }}
                     >
                       吊销
@@ -492,7 +558,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                       variant="ghost"
                       onClick={async () => {
                         await adminApi.updateAccessCode(ac.id, { status: 'revoked' });
-                        await load();
+                        await reloadAll();
                       }}
                     >
                       吊销
@@ -524,7 +590,7 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
                       className="shrink-0"
                       onClick={async () => {
                         await adminApi.revokeAccessCodeSession(gs.id);
-                        await load();
+                        await reloadAll();
                       }}
                     >
                       踢出
@@ -536,6 +602,31 @@ export function UsersAccessWorkspace({ adminApi }: UsersAccessWorkspaceProps) {
           )}
         </TabsContent>
       </Tabs>
+
+      <Dialog open={pendingBatch !== null} onOpenChange={(open) => !open && setPendingBatch(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              确认{pendingBatch ? BATCH_ACTION_LABELS[pendingBatch.action] : ''}？
+            </DialogTitle>
+            <DialogDescription>
+              将对当前可见的 {pendingBatch?.userIds.length ?? 0}{' '}
+              位已选用户执行「{pendingBatch ? BATCH_ACTION_LABELS[pendingBatch.action] : ''}」，操作立即生效。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPendingBatch(null)}>
+              取消
+            </Button>
+            <Button
+              variant={pendingBatch?.action === 'revoke_sessions' ? 'danger' : 'primary'}
+              onClick={() => void handleConfirmBatch()}
+            >
+              确认执行
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

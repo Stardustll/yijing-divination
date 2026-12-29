@@ -63,6 +63,25 @@ function requestToPromise<T>(req: IDBRequest<T>): Promise<T> {
 }
 
 /**
+ * Normalize a stored sync state object, filling fields introduced after older IndexedDB records were written.
+ *
+ * @param stored Stored state record or undefined.
+ * @param initialDeviceId Optional fallback device identifier.
+ * @returns Complete LocalSyncState.
+ */
+function normalizeSyncState(stored: StoredSyncState | undefined, initialDeviceId?: string): LocalSyncState {
+  if (!stored) return createDefaultSyncState(initialDeviceId);
+  const { id: _id, ...rest } = stored;
+  return {
+    ...createDefaultSyncState(rest.deviceId ?? initialDeviceId),
+    ...rest,
+    cloudWatermarks: { ...(rest.cloudWatermarks ?? {}) },
+    cloudTargetKey: rest.cloudTargetKey ?? null,
+    cursorServerUrl: rest.cursorServerUrl ?? null
+  };
+}
+
+/**
  * Zero-dependency typed IndexedDB implementation of `LocalRepository` scoped by `ownerId` for PWA offline mode.
  */
 export class IndexedDbLocalRepository implements LocalRepository {
@@ -72,6 +91,7 @@ export class IndexedDbLocalRepository implements LocalRepository {
   private readonly initialDeviceId?: string;
   private dbPromise: Promise<IDBDatabase> | null = null;
   private txChain: Promise<unknown> = Promise.resolve();
+  private txContext: IDBTransaction | null = null;
 
   constructor(options: IndexedDbRepositoryOptions = {}) {
     this.ownerId = options.ownerId ?? 'local';
@@ -124,24 +144,43 @@ export class IndexedDbLocalRepository implements LocalRepository {
     return this.dbPromise;
   }
 
-  private async getAll<T>(store: StoreName): Promise<T[]> {
+  private async runStoreRequest<T>(
+    store: StoreName,
+    mode: IDBTransactionMode,
+    run: (objectStore: IDBObjectStore) => IDBRequest<T>
+  ): Promise<T> {
+    const activeTx = this.txContext;
+    if (activeTx) {
+      return requestToPromise(run(activeTx.objectStore(store)));
+    }
     const db = await this.getDb();
-    return requestToPromise(db.transaction(store, 'readonly').objectStore(store).getAll() as IDBRequest<T[]>);
+    const tx = db.transaction(store, mode);
+    return new Promise<T>((resolve, reject) => {
+      let result: T;
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'));
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
+      const req = run(tx.objectStore(store));
+      req.onsuccess = () => {
+        result = req.result;
+      };
+    });
+  }
+
+  private async getAll<T>(store: StoreName): Promise<T[]> {
+    return this.runStoreRequest<T[]>(store, 'readonly', (s) => s.getAll() as IDBRequest<T[]>);
   }
 
   private async getOne<T>(store: StoreName, key: IDBValidKey): Promise<T | undefined> {
-    const db = await this.getDb();
-    return requestToPromise(db.transaction(store, 'readonly').objectStore(store).get(key) as IDBRequest<T | undefined>);
+    return this.runStoreRequest<T | undefined>(store, 'readonly', (s) => s.get(key) as IDBRequest<T | undefined>);
   }
 
   private async putOne<T>(store: StoreName, value: T): Promise<void> {
-    const db = await this.getDb();
-    await requestToPromise(db.transaction(store, 'readwrite').objectStore(store).put(value));
+    await this.runStoreRequest<IDBValidKey>(store, 'readwrite', (s) => s.put(value));
   }
 
   private async deleteOne(store: StoreName, key: IDBValidKey): Promise<void> {
-    const db = await this.getDb();
-    await requestToPromise(db.transaction(store, 'readwrite').objectStore(store).delete(key));
+    await this.runStoreRequest<undefined>(store, 'readwrite', (s) => s.delete(key));
   }
 
   async init(): Promise<void> {
@@ -183,16 +222,32 @@ export class IndexedDbLocalRepository implements LocalRepository {
 
   async listReadings(options: ListReadingsOptions = {}): Promise<SyncReadingPayload[]> {
     const kw = options.search?.trim().toLowerCase() ?? '';
+    const tagFilter = options.tag?.trim() ?? '';
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const verMap = options.dueRemindOnly
+      ? new Map((await this.getAll<SyncVerificationPayload>('verifications')).filter((v) => !v.deletedAt).map((v) => [v.chartId, v]))
+      : null;
     let rows = (await this.getAll<SyncReadingPayload>('readings'))
       .filter((r) => options.includeDeleted || !r.deletedAt)
       .filter((r) => !options.mode || r.mode === options.mode)
       .filter((r) => !options.categoryId || r.categoryId === options.categoryId)
+      .filter((r) => options.starred === undefined || Boolean(r.starred) === options.starred)
+      .filter((r) => !tagFilter || Boolean(r.tags?.includes(tagFilter)))
+      .filter((r) => !options.from || r.createdAt.slice(0, 10) >= options.from)
+      .filter((r) => !options.to || r.createdAt.slice(0, 10) <= options.to)
+      .filter((r) => {
+        if (!options.dueRemindOnly) return true;
+        if (!r.remindAt || r.remindAt > today) return false;
+        const ver = verMap?.get(r.chartId);
+        return !ver || ver.outcome === 'pending';
+      })
       .filter((r) => {
         if (!kw) return true;
         const hay = `${r.chartId} ${r.question} ${r.benName} ${r.bianName} ${r.categoryName} ${r.ruleSummary}`.toLowerCase();
         return hay.includes(kw);
       })
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || (a.chartId < b.chartId ? -1 : a.chartId > b.chartId ? 1 : 0));
 
     const offset = options.offset ?? 0;
     if (offset > 0 || options.limit !== undefined) {
@@ -233,37 +288,49 @@ export class IndexedDbLocalRepository implements LocalRepository {
     return copy;
   }
 
+  /**
+   * 在既有事务上下文内直接复用，否则开启单个多 store 读写事务执行多步删除。
+   *
+   * @param fn 使用事务视图执行的删除逻辑
+   */
+  private async withTransaction<T>(fn: (repo: IndexedDbLocalRepository) => Promise<T>): Promise<T> {
+    if (this.txContext) return fn(this);
+    return this.transaction((txRepo) => fn(txRepo as IndexedDbLocalRepository));
+  }
+
   async deleteReading(
     chartId: string,
     deletedAt = new Date().toISOString(),
     options: DeleteReadingOptions = {}
   ): Promise<boolean> {
-    const existing = await this.getReading(chartId);
-    const markDirty = options.markDirty !== false;
+    return this.withTransaction(async (repo) => {
+      const existing = await repo.getReading(chartId);
+      const markDirty = options.markDirty !== false;
 
-    if (options.cleared) {
-      const interps = await this.listInterpretations(chartId);
-      await this.deleteOne('dirtyChanges', `readings:${chartId}`);
-      await this.deleteOne('dirtyChanges', `verifications:${chartId}`);
-      for (const item of interps) {
-        await this.deleteOne('dirtyChanges', `interpretations:${item.clientUid}`);
+      if (options.cleared) {
+        const interps = await repo.listInterpretations(chartId);
+        await repo.deleteOne('dirtyChanges', `readings:${chartId}`);
+        await repo.deleteOne('dirtyChanges', `verifications:${chartId}`);
+        for (const item of interps) {
+          await repo.deleteOne('dirtyChanges', `interpretations:${item.clientUid}`);
+        }
+        await repo.deleteOne('readings', chartId);
+        await repo.deleteOne('verifications', chartId);
+        await repo.deleteInterpretationsByChart(chartId);
+        await repo.upsertTombstone({ entity: 'readings', key: chartId, deletedAt, cleared: true }, { markDirty });
+        return Boolean(existing);
       }
-      await this.deleteOne('readings', chartId);
-      await this.deleteOne('verifications', chartId);
-      await this.deleteInterpretationsByChart(chartId);
-      await this.upsertTombstone({ entity: 'readings', key: chartId, deletedAt, cleared: true }, { markDirty });
-      return Boolean(existing);
-    }
 
-    if (!existing) return false;
-    await this.putOne('readings', { ...existing, deletedAt, updatedAt: deletedAt });
-    await this.upsertTombstone({ entity: 'readings', key: chartId, deletedAt }, { markDirty });
-    const verification = await this.getVerification(chartId);
-    if (verification && !verification.deletedAt) {
-      await this.putOne('verifications', { ...verification, deletedAt, updatedAt: deletedAt });
-      await this.upsertTombstone({ entity: 'verifications', key: chartId, deletedAt }, { markDirty });
-    }
-    return true;
+      if (!existing) return false;
+      await repo.putOne('readings', { ...existing, deletedAt, updatedAt: deletedAt });
+      await repo.upsertTombstone({ entity: 'readings', key: chartId, deletedAt }, { markDirty });
+      const verification = await repo.getVerification(chartId);
+      if (verification && !verification.deletedAt) {
+        await repo.putOne('verifications', { ...verification, deletedAt, updatedAt: deletedAt });
+        await repo.upsertTombstone({ entity: 'verifications', key: chartId, deletedAt }, { markDirty });
+      }
+      return true;
+    });
   }
 
   async listVerifications(options: { includeDeleted?: boolean } = {}): Promise<SyncVerificationPayload[]> {
@@ -311,21 +378,21 @@ export class IndexedDbLocalRepository implements LocalRepository {
     deletedAt = new Date().toISOString(),
     options: WriteEntityOptions = {}
   ): Promise<boolean> {
-    const existing = await this.getVerification(chartId);
-    if (!existing) return false;
-    await this.putOne('verifications', { ...existing, deletedAt, updatedAt: deletedAt });
-    await this.upsertTombstone({ entity: 'verifications', key: chartId, deletedAt }, { markDirty: options.markDirty !== false });
-    return true;
+    return this.withTransaction(async (repo) => {
+      const existing = await repo.getVerification(chartId);
+      if (!existing) return false;
+      await repo.putOne('verifications', { ...existing, deletedAt, updatedAt: deletedAt });
+      await repo.upsertTombstone({ entity: 'verifications', key: chartId, deletedAt }, { markDirty: options.markDirty !== false });
+      return true;
+    });
   }
 
   async listInterpretations(chartId?: string): Promise<SyncInterpretationPayload[]> {
     const rows = chartId
-      ? await requestToPromise(
-        (await this.getDb())
-          .transaction('interpretations', 'readonly')
-          .objectStore('interpretations')
-          .index('chartId')
-          .getAll(chartId) as IDBRequest<SyncInterpretationPayload[]>
+      ? await this.runStoreRequest<SyncInterpretationPayload[]>(
+        'interpretations',
+        'readonly',
+        (s) => s.index('chartId').getAll(chartId) as IDBRequest<SyncInterpretationPayload[]>
       )
       : await this.getAll<SyncInterpretationPayload>('interpretations');
     return rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.clientUid.localeCompare(b.clientUid));
@@ -353,12 +420,14 @@ export class IndexedDbLocalRepository implements LocalRepository {
   }
 
   async deleteInterpretationsByChart(chartId: string): Promise<number> {
-    const rows = await this.listInterpretations(chartId);
-    for (const item of rows) {
-      await this.deleteOne('interpretations', item.clientUid);
-      await this.deleteOne('dirtyChanges', `interpretations:${item.clientUid}`);
-    }
-    return rows.length;
+    return this.withTransaction(async (repo) => {
+      const rows = await repo.listInterpretations(chartId);
+      for (const item of rows) {
+        await repo.deleteOne('interpretations', item.clientUid);
+        await repo.deleteOne('dirtyChanges', `interpretations:${item.clientUid}`);
+      }
+      return rows.length;
+    });
   }
 
   async listStrategies(): Promise<SyncStrategyPayload[]> {
@@ -425,11 +494,13 @@ export class IndexedDbLocalRepository implements LocalRepository {
     deletedAt = new Date().toISOString(),
     options: WriteEntityOptions = {}
   ): Promise<boolean> {
-    const existing = await this.getAiConfig(name);
-    if (!existing) return false;
-    await this.putOne('aiConfigs', { ...existing, isActive: false, deletedAt, updatedAt: deletedAt });
-    await this.upsertTombstone({ entity: 'aiConfigs', key: name, deletedAt }, { markDirty: options.markDirty !== false });
-    return true;
+    return this.withTransaction(async (repo) => {
+      const existing = await repo.getAiConfig(name);
+      if (!existing) return false;
+      await repo.putOne('aiConfigs', { ...existing, isActive: false, deletedAt, updatedAt: deletedAt });
+      await repo.upsertTombstone({ entity: 'aiConfigs', key: name, deletedAt }, { markDirty: options.markDirty !== false });
+      return true;
+    });
   }
 
   async listTombstones(): Promise<SyncTombstone[]> {
@@ -446,20 +517,28 @@ export class IndexedDbLocalRepository implements LocalRepository {
   }
 
   async upsertTombstone(tombstone: SyncTombstone, options: WriteEntityOptions = {}): Promise<SyncTombstone> {
-    const record: StoredTombstone = {
-      ...structuredClone(tombstone),
-      compositeKey: `${tombstone.entity}:${tombstone.key}`
-    };
-    await this.putOne('tombstones', record);
-    if (options.markDirty !== false) {
-      await this.markDirty({
-        entity: tombstone.entity,
-        key: tombstone.key,
-        updatedAt: tombstone.deletedAt,
-        deleted: true
-      });
-    }
-    return structuredClone(tombstone);
+    return this.withTransaction(async (repo) => {
+      const existing = await repo.getTombstone(tombstone.entity, tombstone.key);
+      const merged: SyncTombstone = {
+        ...structuredClone(tombstone),
+        ...(existing?.cleared || tombstone.cleared ? { cleared: true } : {})
+      };
+      if (!merged.cleared) delete (merged as { cleared?: boolean }).cleared;
+      const record: StoredTombstone = {
+        ...merged,
+        compositeKey: `${tombstone.entity}:${tombstone.key}`
+      };
+      await repo.putOne('tombstones', record);
+      if (options.markDirty !== false) {
+        await repo.markDirty({
+          entity: tombstone.entity,
+          key: tombstone.key,
+          updatedAt: tombstone.deletedAt,
+          deleted: true
+        });
+      }
+      return merged;
+    });
   }
 
   async getSyncState(): Promise<LocalSyncState> {
@@ -469,19 +548,50 @@ export class IndexedDbLocalRepository implements LocalRepository {
       await this.putOne<StoredSyncState>('syncState', { id: 'state', ...def });
       return def;
     }
-    const { id: _unused, ...state } = found;
-    return state;
+    return normalizeSyncState(found, this.initialDeviceId);
   }
 
   async updateSyncState(patch: Partial<LocalSyncState>): Promise<LocalSyncState> {
-    const cur = await this.getSyncState();
-    const next: LocalSyncState = {
+    const merge = (cur: LocalSyncState): LocalSyncState => ({
       ...cur,
       ...patch,
-      cloudWatermarks: patch.cloudWatermarks ? { ...patch.cloudWatermarks } : { ...cur.cloudWatermarks }
-    };
-    await this.putOne<StoredSyncState>('syncState', { id: 'state', ...next });
-    return next;
+      cloudWatermarks: patch.cloudWatermarks
+        ? { ...patch.cloudWatermarks }
+        : { ...cur.cloudWatermarks },
+      cloudTargetKey: patch.cloudTargetKey !== undefined ? patch.cloudTargetKey : cur.cloudTargetKey,
+      cursorServerUrl: patch.cursorServerUrl !== undefined ? patch.cursorServerUrl : cur.cursorServerUrl
+    });
+    if (this.txContext) {
+      const cur = await this.getSyncState();
+      const next = merge(cur);
+      await this.putOne<StoredSyncState>('syncState', { id: 'state', ...next });
+      return next;
+    }
+    const db = await this.getDb();
+    const initialDeviceId = this.initialDeviceId;
+    return new Promise<LocalSyncState>((resolve, reject) => {
+      let next: LocalSyncState | null = null;
+      let failed: unknown = null;
+      const tx = db.transaction('syncState', 'readwrite');
+      tx.oncomplete = () => resolve(next!);
+      tx.onerror = () => reject(failed ?? tx.error ?? new Error('IndexedDB transaction failed'));
+      tx.onabort = () => reject(failed ?? tx.error ?? new Error('IndexedDB transaction aborted'));
+      const store = tx.objectStore('syncState');
+      const getReq = store.get('state');
+      getReq.onsuccess = () => {
+        const cur = normalizeSyncState(getReq.result as StoredSyncState | undefined, initialDeviceId);
+        next = merge(cur);
+        store.put({ id: 'state', ...next });
+      };
+      getReq.onerror = () => {
+        failed = getReq.error;
+        try {
+          tx.abort();
+        } catch {
+          // Transaction already finished.
+        }
+      };
+    });
   }
 
   async listDirtyChanges(): Promise<DirtyChangeEntry[]> {
@@ -495,14 +605,31 @@ export class IndexedDbLocalRepository implements LocalRepository {
     });
   }
 
-  async clearDirtyChanges(entries?: ReadonlyArray<{ entity: SyncEntityType; key: string }>): Promise<void> {
+  async clearDirtyChanges(
+    entries?: ReadonlyArray<{
+      entity: SyncEntityType;
+      key: string;
+      expectedUpdatedAt?: string;
+      expectedDeleted?: boolean;
+    }>
+  ): Promise<void> {
     if (!entries) {
-      const db = await this.getDb();
-      await requestToPromise(db.transaction('dirtyChanges', 'readwrite').objectStore('dirtyChanges').clear());
+      await this.runStoreRequest<undefined>('dirtyChanges', 'readwrite', (s) => s.clear());
+      return;
+    }
+    if (!this.txContext) {
+      await this.transaction(async (txRepo) => {
+        await txRepo.clearDirtyChanges(entries);
+      });
       return;
     }
     for (const item of entries) {
-      await this.deleteOne('dirtyChanges', `${item.entity}:${item.key}`);
+      const id = `${item.entity}:${item.key}`;
+      const current = await this.getOne<StoredDirty>('dirtyChanges', id);
+      if (!current) continue;
+      if (item.expectedUpdatedAt !== undefined && current.updatedAt !== item.expectedUpdatedAt) continue;
+      if (item.expectedDeleted !== undefined && current.deleted !== item.expectedDeleted) continue;
+      await this.deleteOne('dirtyChanges', id);
     }
   }
 
@@ -568,55 +695,62 @@ export class IndexedDbLocalRepository implements LocalRepository {
     };
   }
 
-  private async readAllStoresForRollback(): Promise<Record<StoreName, unknown[]>> {
-    const snapshot = {} as Record<StoreName, unknown[]>;
-    for (const store of STORES) {
-      snapshot[store] = await this.getAll<unknown>(store);
-    }
-    return snapshot;
-  }
-
-  private async restoreAllStores(snapshot: Record<StoreName, unknown[]>): Promise<void> {
-    const db = await this.getDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([...STORES], 'readwrite');
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-      try {
-        for (const storeName of STORES) {
-          const objectStore = tx.objectStore(storeName);
-          objectStore.clear();
-          for (const value of snapshot[storeName]) {
-            objectStore.put(value);
-          }
-        }
-      } catch (err) {
-        reject(err);
-      }
-    });
-  }
-
   /**
-   * Run a serialized top-level transaction. All calls (including concurrent callers)
-   * are queued strictly in order so a failed transaction can only roll back its own
-   * writes. Nested/re-entrant calls are intentionally not supported for IndexedDB
-   * without an explicit transaction context; use a single transaction callback instead.
+   * Run the callback inside one native multi-store `readwrite` IndexedDB transaction.
+   * The callback receives a transactional repository view whose methods reuse the same
+   * transaction; all non-IDB async work (WebCrypto hashing/decryption) must finish before
+   * entering the callback. Resolves only after `oncomplete`, rejects on `onerror`/`onabort`,
+   * and relies on native IDB rollback instead of snapshot replay.
    */
-  async transaction<T>(fn: () => Promise<T>): Promise<T> {
+  async transaction<T>(fn: (txRepo: LocalRepository) => Promise<T>): Promise<T> {
+    if (this.txContext) {
+      return fn(this);
+    }
     const run = async (): Promise<T> => {
-      await this.getDb();
-      const backup = await this.readAllStoresForRollback();
-      try {
-        return await fn();
-      } catch (err) {
-        try {
-          await this.restoreAllStores(backup);
-        } catch {
-          // Preserve the original transaction failure if rollback itself fails.
-        }
-        throw err;
-      }
+      const db = await this.getDb();
+      return new Promise<T>((resolve, reject) => {
+        const tx = db.transaction([...STORES], 'readwrite');
+        const txRepo = Object.create(this) as IndexedDbLocalRepository;
+        txRepo.txContext = tx;
+        let settled = false;
+        let fnResult: T;
+        let fnFailed = false;
+        let fnError: unknown;
+
+        tx.oncomplete = () => {
+          if (settled) return;
+          settled = true;
+          if (fnFailed) reject(fnError);
+          else resolve(fnResult);
+        };
+        tx.onerror = () => {
+          if (settled) return;
+          settled = true;
+          reject(fnFailed ? fnError : (tx.error ?? new Error('IndexedDB transaction failed')));
+        };
+        tx.onabort = () => {
+          if (settled) return;
+          settled = true;
+          reject(fnFailed ? fnError : (tx.error ?? new Error('IndexedDB transaction aborted')));
+        };
+
+        fn(txRepo).then(
+          (value) => {
+            fnResult = value;
+          },
+          (err) => {
+            fnFailed = true;
+            fnError = err;
+            if (settled) return;
+            try {
+              tx.abort();
+            } catch {
+              settled = true;
+              reject(err);
+            }
+          }
+        );
+      });
     };
     const next = this.txChain.then(run);
     this.txChain = next.then(

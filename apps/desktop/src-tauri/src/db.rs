@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value as JsonValue};
 use std::fs;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -21,8 +21,9 @@ pub struct SqlStatement {
     pub params: Vec<JsonValue>,
 }
 
+#[derive(Clone)]
 pub struct LocalDatabase {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
 }
 
 impl LocalDatabase {
@@ -33,7 +34,7 @@ impl LocalDatabase {
         let conn = Connection::open(path).map_err(|e| format!("打开本地 SQLite 失败: {e}"))?;
         configure_connection(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
         })
     }
 
@@ -43,7 +44,7 @@ impl LocalDatabase {
             Connection::open_in_memory().map_err(|e| format!("创建内存 SQLite 失败: {e}"))?;
         configure_connection(&conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
         })
     }
 
@@ -193,29 +194,38 @@ fn sql_ref_to_json(value: ValueRef<'_>) -> JsonValue {
 }
 
 #[tauri::command]
-pub fn db_query(
+pub async fn db_query(
     state: tauri::State<'_, LocalDatabase>,
     sql: String,
     params: Option<Vec<JsonValue>>,
 ) -> Result<Vec<Map<String, JsonValue>>, String> {
-    state.query(&sql, params.as_deref().unwrap_or(&[]))
+    let db = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.query(&sql, params.as_deref().unwrap_or(&[])))
+        .await
+        .map_err(|e| format!("数据库查询线程异常: {e}"))?
 }
 
 #[tauri::command]
-pub fn db_execute(
+pub async fn db_execute(
     state: tauri::State<'_, LocalDatabase>,
     sql: String,
     params: Option<Vec<JsonValue>>,
 ) -> Result<DbExecuteResult, String> {
-    state.execute(&sql, params.as_deref().unwrap_or(&[]))
+    let db = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.execute(&sql, params.as_deref().unwrap_or(&[])))
+        .await
+        .map_err(|e| format!("数据库写入线程异常: {e}"))?
 }
 
 #[tauri::command]
-pub fn db_batch_transaction(
+pub async fn db_batch_transaction(
     state: tauri::State<'_, LocalDatabase>,
     statements: Vec<SqlStatement>,
 ) -> Result<Vec<DbExecuteResult>, String> {
-    state.batch_transaction(&statements)
+    let db = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || db.batch_transaction(&statements))
+        .await
+        .map_err(|e| format!("数据库事务线程异常: {e}"))?
 }
 
 #[cfg(test)]

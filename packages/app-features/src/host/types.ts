@@ -11,7 +11,6 @@ import type {
   AdminCreateAnnouncementRequest,
   AdminCreateInvitationsRequest,
   AdminCreateUserRequest,
-  AdminLegacyV1ImportRequest,
   AdminListAccessCodesQuery,
   AdminListAnnouncementsQuery,
   AdminListAuditLogsQuery,
@@ -72,6 +71,7 @@ import type {
   SystemHealthStatus,
   SystemReadyStatus,
   UpdateProfileRequest,
+  UpdateReadingMetaRequest,
   UpdateStrategyRequest,
   UpsertVerificationRequest,
   UserRecord,
@@ -91,6 +91,7 @@ export interface HostWindowControls {
   toggleMaximize: () => void | Promise<void>;
   close: () => void | Promise<void>;
   isMaximized?: () => boolean | Promise<boolean>;
+  togglePin?: () => boolean | Promise<boolean>;
 }
 
 /** 宿主鉴权与站点策略快照。 */
@@ -108,6 +109,7 @@ export interface HostLocalStorage {
   listReadings: (query?: Partial<ListReadingsQuery>) => Promise<ListReadingsResponse>;
   getReadingDetail: (chartId: string) => Promise<ReadingDetail | null>;
   saveReading: (chart: ChartResult) => Promise<ReadingRecord>;
+  updateReadingMeta: (chartId: string, patch: UpdateReadingMetaRequest) => Promise<ReadingRecord>;
   deleteReading: (chartId: string) => Promise<void>;
 
   upsertVerification: (chartId: string, input: UpsertVerificationRequest) => Promise<VerificationRecord>;
@@ -168,6 +170,7 @@ export interface HostSyncBridge {
     scope?: ArchiveScope;
     includeAiKeys?: boolean;
     passphrase?: string;
+    chartIds?: string[];
   }) => Promise<YijingArchivePlainV2 | YijingArchiveEncryptedV2>;
   importArchive: (raw: unknown, passphrase?: string) => Promise<ArchiveImportSummary>;
 }
@@ -241,9 +244,6 @@ export interface HostAdminApi {
   restoreSanitizedBackup: (
     req: AdminRestoreBackupRequest
   ) => Promise<{ ok: boolean; dryRun: boolean; summary: string }>;
-  importLegacyV1: (
-    req: AdminLegacyV1ImportRequest
-  ) => Promise<{ ok: boolean; dryRun: boolean; summary: string }>;
 }
 
 /** AI 模型列表拉取结果（支持远端 `/models` 发现或预设回退）。 */
@@ -302,4 +302,8 @@ export interface AppHostAdapter {
   readonly apiClient: HostApiClient;
   readonly syncBridge: HostSyncBridge;
   readonly windowControls?: HostWindowControls;
+  readonly openExternalUrl?: (url: string) => Promise<void>;
+  readonly openDataDir?: () => Promise<void>;
+  readonly exportFile?: (filename: string, content: string, mimeType: string) => Promise<boolean>;
+  readonly importFile?: (accept: string) => Promise<{ filename: string; content: string } | null>;
 }

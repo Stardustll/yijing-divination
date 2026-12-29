@@ -1003,6 +1003,7 @@ export interface ZhouyiAnalysis {
   primaryTexts: ZhouyiTextEntry[];
   secondaryTexts: ZhouyiTextEntry[];
   positionAnalysis: ZhouyiPositionAnalysis[];
+  bianPositionAnalysis?: ZhouyiPositionAnalysis[];
   guaRelations: {
     ben: ZhouyiGuaBrief;
     bian: ZhouyiGuaBrief | null;
@@ -1049,6 +1050,7 @@ export interface DivineOptions extends CalendarOptions {
   customPrimaryYongshen?: string;
   subjectRole?: string;
   illnessDuration?: string;
+  /** 显式六爻值（6/7/8/9，自初爻至上爻）；传入时优先采用并按 manual 录爻起卦，不再按 method 重摇。 */
   lines?: number[] | string;
   numbers?: number[] | string;
   text?: string;
@@ -1090,7 +1092,6 @@ export interface ChartResult {
   meihua: MeihuaAnalysis | null;
   zhouyi: ZhouyiAnalysis | null;
   textChart: string;
-  aiPrompt: string;
   interpretations?: ExportInterpretationItem[];
   aiReading?: string;
   verification?: ExportVerificationRecord | null;

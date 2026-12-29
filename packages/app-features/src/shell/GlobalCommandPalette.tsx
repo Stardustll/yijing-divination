@@ -1,4 +1,4 @@
-import { getMeta } from '@yijing/core';
+import { getMeta } from '@yijing/core/meta';
 import type { ReadingRecord } from '@yijing/contracts';
 import { CommandPalette, useTheme, type CommandItem, type ThemeId } from '@yijing/ui';
 import {
@@ -11,7 +11,7 @@ import {
   ShieldAlert,
   Sparkles
 } from 'lucide-react';
-import { useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppSpaceId } from './AppSidebar';
 
 /** GlobalCommandPalette 全局命令面板属性。 */
@@ -23,6 +23,7 @@ export interface GlobalCommandPaletteProps {
   onNavigateSpace: (space: AppSpaceId) => void;
   onOpenReadingById: (chartId: string) => void;
   onOpenHexagram: (number: number) => void;
+  onSearchReadings?: (query: string) => Promise<ReadingRecord[]>;
 }
 
 const META = getMeta();
@@ -41,9 +42,43 @@ export function GlobalCommandPalette({
   isAdmin,
   onNavigateSpace,
   onOpenReadingById,
-  onOpenHexagram
+  onOpenHexagram,
+  onSearchReadings
 }: GlobalCommandPaletteProps) {
   const { setTheme, themes } = useTheme();
+  const [searchResults, setSearchResults] = useState<ReadingRecord[] | null>(null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seqRef = useRef(0);
+
+  const handleQueryChange = useCallback(
+    (nextQuery: string) => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      if (!onSearchReadings) return;
+      const trimmed = nextQuery.trim();
+      if (!trimmed) {
+        seqRef.current += 1;
+        setSearchResults(null);
+        return;
+      }
+      const seq = ++seqRef.current;
+      debounceRef.current = setTimeout(() => {
+        void onSearchReadings(trimmed)
+          .then((items) => {
+            if (seq === seqRef.current) setSearchResults(items);
+          })
+          .catch(() => {
+            if (seq === seqRef.current) setSearchResults(null);
+          });
+      }, 200);
+    },
+    [onSearchReadings]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, []);
 
   const commands = useMemo<CommandItem[]>(() => {
     const viewCommands: CommandItem[] = [
@@ -114,7 +149,8 @@ export function GlobalCommandPalette({
       onSelect: () => setTheme(t.id as ThemeId)
     }));
 
-    const readingCommands: CommandItem[] = readings.slice(0, 30).map((r) => ({
+    const effectiveReadings = searchResults ?? readings;
+    const readingCommands: CommandItem[] = effectiveReadings.slice(0, 30).map((r) => ({
       id: `reading-${r.chartId}`,
       label: `${r.benName}${r.bianName ? `之${r.bianName}` : ''} · ${r.question || r.chartId}`,
       group: '已存卦录',
@@ -133,12 +169,13 @@ export function GlobalCommandPalette({
     }));
 
     return [...viewCommands, ...themeCommands, ...readingCommands, ...hexagramCommands];
-  }, [isAdmin, onNavigateSpace, onOpenHexagram, onOpenReadingById, readings, setTheme, themes]);
+  }, [isAdmin, onNavigateSpace, onOpenHexagram, onOpenReadingById, readings, searchResults, setTheme, themes]);
 
   return (
     <CommandPalette
       open={open}
       onOpenChange={onOpenChange}
+      onQueryChange={handleQueryChange}
       commands={commands}
       placeholder="搜索 64 卦、历史卦录、空间或切换四套主题…"
       emptyText="未找到匹配的卦象、卦录或命令"

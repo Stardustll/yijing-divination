@@ -1,4 +1,5 @@
 export * from './host/types';
+export * from './host/shared';
 export * from './host/memoryHost';
 export * from './lib/chartMapper';
 export * from './lib/analytics';
@@ -14,4 +15,3 @@ export * from './core-views/CastView';
 export * from './core-views/WorkbenchView';
 export * from './core-views/LedgerView';
 export * from './core-views/LibraryView';
-export * from './core-views/SettingsStrategyView';

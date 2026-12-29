@@ -3,6 +3,7 @@ import {
   buildDualEngineProposal,
   buildLocalRuleInterpretation,
   computeContextBudget,
+  consumeSseStream,
   fetchProviderModels,
   maskApiKey,
   normalizeAiRuntimeConfig,
@@ -14,14 +15,21 @@ import {
 } from '@yijing/ai';
 import {
   computeVerificationAnalytics,
+  createHostAdminApi,
+  createSingleFlight,
+  fetchAuthStateFromServer,
+  isServerFallbackStatus,
+  persistOnlineSseDone,
+  resolveUpdatedApiKey,
+  runOfflineAiStream,
   type AppHostAdapter,
   type ArchiveImportSummary,
-  type HostAdminApi,
   type HostApiClient,
   type HostAuthState,
   type HostLocalStorage,
   type HostSyncBridge,
-  type HostSyncStatus
+  type HostSyncStatus,
+  type OnlineSseTurnStore
 } from '@yijing/app-features';
 import {
   CloudSyncTargetConfigSchema,
@@ -47,6 +55,8 @@ import {
   type SyncConflictResolutionItem,
   type SyncPreflightResponse,
   type SyncPushPullResponse,
+  type SyncReadingPayload,
+  type UpdateReadingMetaRequest,
   type UpdateStrategyRequest,
   type UpsertVerificationRequest,
   type VerificationRecord,
@@ -67,12 +77,12 @@ import {
 } from '@yijing/sync';
 import {
   exportMobileArchiveFile,
+  exportMobileTextFile,
   importMobileArchiveFile,
   type ExportMobileArchiveFileResult,
   type MobileFileBridgeOptions
 } from '../native/fileBridge';
 import {
-  consumeSseFrames,
   createMobileFetch,
   createMobileHttpTransport,
   type CapacitorHttpLike
@@ -90,7 +100,7 @@ const VAULT_KEYS = {
   cloudPassphrase: 'sync.cloudPassphrase',
   cloudCredential: 'sync.cloudCredential',
   autoSyncEnabled: 'sync.autoSyncEnabled',
-  optimizations: 'meta.optimizations',
+  dbEncryptionSecret: 'db.encryptionSecret',
   aiKeyPrefix: 'ai.apiKey.'
 } as const;
 
@@ -144,8 +154,11 @@ export interface InterpretChartStreamParams {
     rawApiKey: string;
   }>;
   fetchFn: typeof globalThis.fetch;
+  useTransportStream?: boolean;
   aiTransport: HttpTransport;
   onEvent: (event: AiSseEvent) => void;
+  /** 在线 SSE 轮次落库仓库（markDirty:false，保持卦录 updatedAt 不变）。 */
+  onlineTurnStore: OnlineSseTurnStore;
   signal?: AbortSignal;
 }
 
@@ -154,21 +167,6 @@ function getChartSummary(chart: ChartResult): string {
   if (chart.mode === 'meihua' && chart.meihua) return chart.meihua.diagnosis.summary;
   if (chart.zhouyi) return chart.zhouyi.diagnosis.summary;
   return '';
-}
-
-function buildQueryString(params: Record<string, unknown> | undefined): string {
-  if (!params) return '';
-  const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v === undefined || v === null || v === '') continue;
-    if (Array.isArray(v)) {
-      for (const item of v) sp.append(k, String(item));
-    } else {
-      sp.set(k, String(v));
-    }
-  }
-  const str = sp.toString();
-  return str ? `?${str}` : '';
 }
 
 function sanitizeCloudTargetForState(target: CloudSyncTargetConfig): {
@@ -190,36 +188,209 @@ function sanitizeCloudTargetForState(target: CloudSyncTargetConfig): {
 }
 
 /**
+ * Check whether an API request error indicates missing/expired authentication rather than
+ * a business or transport failure.
+ *
+ * @param err Error thrown by `apiRequest`.
+ * @returns True for HTTP 401 or `ACCESS_REQUIRED` errors.
+ */
+function isAuthRequiredError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const apiError = err as Error & { status?: number; code?: string };
+  return isServerFallbackStatus(apiError.status, apiError.code);
+}
+
+/**
+ * Wrap a repository so AI API keys are always persisted in the secure vault, never in SQLite,
+ * while read/export calls still expose vault keys to preserve `includeAiKeys` semantics.
+ *
+ * @param repository Underlying local repository.
+ * @param vault Mobile secure vault holding per-channel API keys.
+ * @returns Repository proxy for host storage, sync engines, and archive import/export.
+ */
+function withVaultAiKeys(repository: LocalRepository, vault: MobileSecureVault): LocalRepository {
+  const attachKey = async (cfg: SyncAiConfigPayload): Promise<SyncAiConfigPayload> => {
+    const apiKey = await vault.get(`${VAULT_KEYS.aiKeyPrefix}${cfg.name}`);
+    return apiKey ? { ...cfg, apiKey, hasApiKey: true } : cfg;
+  };
+  const persistAndStripKey = async (config: SyncAiConfigPayload): Promise<SyncAiConfigPayload> => {
+    const { apiKey, ...rest } = config;
+    const trimmed = typeof apiKey === 'string' ? apiKey.trim() : '';
+    if (!trimmed) {
+      return { ...rest, hasApiKey: config.hasApiKey };
+    }
+    await vault.set(`${VAULT_KEYS.aiKeyPrefix}${config.name}`, trimmed);
+    return { ...rest, hasApiKey: true };
+  };
+  const attachSnapshotKeys = async (
+    snapshot: Awaited<ReturnType<LocalRepository['exportSnapshot']>>,
+    includeAiKeys?: boolean
+  ) => {
+    if (!includeAiKeys) return snapshot;
+    const aiConfigs = await Promise.all(
+      snapshot.changes.aiConfigs.map((cfg) => attachKey(cfg))
+    );
+    return { ...snapshot, changes: { ...snapshot.changes, aiConfigs } };
+  };
+  const wrap = (inner: LocalRepository): LocalRepository =>
+    new Proxy(inner, {
+      get(target, prop) {
+        if (prop === 'upsertAiConfig') {
+          return async (
+            config: SyncAiConfigPayload,
+            options?: Parameters<LocalRepository['upsertAiConfig']>[1]
+          ) => inner.upsertAiConfig(await persistAndStripKey(config), options);
+        }
+        if (prop === 'getAiConfig') {
+          return async (name: string) => {
+            const cfg = await inner.getAiConfig(name);
+            return cfg ? attachKey(cfg) : null;
+          };
+        }
+        if (prop === 'listAiConfigs') {
+          return async (options?: Parameters<LocalRepository['listAiConfigs']>[0]) => {
+            const configs = await inner.listAiConfigs(options);
+            return Promise.all(configs.map((cfg) => attachKey(cfg)));
+          };
+        }
+        if (prop === 'deleteAiConfig') {
+          return async (
+            name: string,
+            deletedAt?: string,
+            options?: Parameters<LocalRepository['deleteAiConfig']>[2]
+          ) => {
+            const deleted = await inner.deleteAiConfig(name, deletedAt, options);
+            await vault.remove(`${VAULT_KEYS.aiKeyPrefix}${name}`);
+            return deleted;
+          };
+        }
+        if (prop === 'exportSnapshot') {
+          return async (options?: Parameters<LocalRepository['exportSnapshot']>[0]) =>
+            attachSnapshotKeys(await inner.exportSnapshot(options), options?.includeAiKeys);
+        }
+        if (prop === 'exportDirtyChanges') {
+          return async (options?: Parameters<LocalRepository['exportDirtyChanges']>[0]) =>
+            attachSnapshotKeys(await inner.exportDirtyChanges(options), options?.includeAiKeys);
+        }
+        if (prop === 'transaction') {
+          return <T>(fn: (txRepo: LocalRepository) => Promise<T>) =>
+            inner.transaction((txRepo) => fn(wrap(txRepo)));
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+  return wrap(repository);
+}
+
+/**
  * Stream a chart interpretation or locked-chartId follow-up via `@yijing/ai`:
- * - When connected to a self-hosted server, consumes `/api/v1/ai/interpret` or `/api/v1/ai/followup` SSE;
- * - When offline, builds zero-hallucination messages via `buildDirectReadingMessages`, streams external
- *   providers via `streamAiCompletion` over `HttpTransport`, or runs `buildLocalRuleInterpretation` offline.
+ * - When connected to a self-hosted server, consumes `/api/v1/ai/interpret` or `/api/v1/ai/followup` SSE
+ *   through the shared frame parser and persists user/assistant turns before forwarding `done`;
+ * - When offline, runs the shared offline AI state machine (external stream with explicit local-rule fallback).
  *
  * @param params Online/offline AI execution parameters, storage callbacks, and SSE event handler.
  */
 export async function interpretChartStream(params: InterpretChartStreamParams): Promise<void> {
   const { serverUrl, bearerToken, accessPassToken, onEvent, signal } = params;
+  const hasServerAuth = Boolean(bearerToken || accessPassToken);
+  const trimmedFollowUp = params.followUpQuestion?.trim() || '';
+  const requestChartId = (params.requestBody as { chartId?: string }).chartId;
 
   if (serverUrl) {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'text/event-stream'
-    };
-    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-    else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
-
-    const res = await params.fetchFn(`${serverUrl}${params.endpointPath}`, {
-      method: 'POST',
-      headers,
-      signal,
-      body: JSON.stringify(params.requestBody)
-    });
-    if (!res.ok) {
-      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(errBody?.error || `服务端流式解卦失败（HTTP ${res.status}）`);
+    if (!hasServerAuth && !params.allowLocalFallback) {
+      throw new Error(
+        '尚未登录自建服务器或提供有效访问码，无法调用服务端 AI 解卦；请先登录/兑换访问码或开启本地回退'
+      );
     }
-    await consumeSseFrames(res, onEvent, signal);
-    return;
+    if (hasServerAuth) {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream'
+      };
+      if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+      else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
+
+      let onlineStrategyVersion: number | null = null;
+      const handleOnlineSseEvent = async (event: AiSseEvent) => {
+        if (event.type === 'meta') {
+          if (event.strategy) onlineStrategyVersion = event.strategy.version;
+          onEvent(event);
+          return;
+        }
+        if (event.type !== 'done') {
+          onEvent(event);
+          return;
+        }
+        onEvent(
+          await persistOnlineSseDone({
+            event,
+            store: params.onlineTurnStore,
+            chartId: params.chart?.chartId ?? requestChartId ?? null,
+            followUpQuestion: trimmedFollowUp || undefined,
+            metaStrategyVersion: onlineStrategyVersion,
+            getActiveStrategyVersion: async () => (await params.storage.getActiveStrategy())?.version ?? null,
+            clientUidPrefix: 'mob'
+          })
+        );
+      };
+
+      const targetUrl = `${serverUrl}${params.endpointPath}`;
+      const serializedBody = JSON.stringify(params.requestBody);
+      let resStatus: number;
+      let resOk: boolean;
+      let readErrorBody: () => Promise<{ error?: string; code?: string } | null>;
+      let sseSource: ReadableStream<Uint8Array> | AsyncIterable<string> | null;
+
+      if (params.useTransportStream) {
+        const streamRes = await params.aiTransport.stream({
+          url: targetUrl,
+          method: 'POST',
+          headers,
+          body: serializedBody,
+          signal
+        });
+        resStatus = streamRes.status;
+        resOk = streamRes.ok;
+        readErrorBody = async () => {
+          const text = await streamRes.text().catch(() => '');
+          try {
+            return JSON.parse(text) as { error?: string; code?: string };
+          } catch {
+            return null;
+          }
+        };
+        sseSource = resOk ? streamRes.stream() : null;
+      } else {
+        const res = await params.fetchFn(targetUrl, {
+          method: 'POST',
+          headers,
+          signal,
+          body: serializedBody
+        });
+        resStatus = res.status;
+        resOk = res.ok;
+        readErrorBody = async () =>
+          (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+        sseSource = resOk ? res.body : null;
+      }
+
+      if (resOk) {
+        if (!sseSource) throw new Error('服务端未返回可读 SSE 流');
+        await consumeSseStream<AiSseEvent>(sseSource, handleOnlineSseEvent, { signal });
+        return;
+      }
+      const errBody = await readErrorBody();
+      const requiresAuth = isServerFallbackStatus(resStatus, errBody?.code);
+      if (!requiresAuth || !params.allowLocalFallback) {
+        if (requiresAuth) {
+          throw new Error(
+            `服务端需要登录或有效访问码（ACCESS_REQUIRED）：${errBody?.error || '请重新登录或兑换访问码'}`
+          );
+        }
+        throw new Error(errBody?.error || `服务端流式解卦失败（HTTP ${resStatus}）`);
+      }
+    }
   }
 
   const chart = params.chart;
@@ -253,42 +424,6 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
     !runtimeCfg.baseUrl ||
     (preset.requiresApiKey && !runtimeCfg.apiKey);
 
-  if (useLocalRule && runtimeCfg.protocol !== 'local-rule' && !params.allowLocalFallback) {
-    throw new Error(`当前激活 AI 渠道（${runtimeCfg.name}）缺少 API Key 或 Base URL`);
-  }
-
-  const trimmedFollowUp = params.followUpQuestion?.trim() || '';
-  if (trimmedFollowUp) {
-    await params.storage.appendInterpretation({
-      clientUid: `mob-u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      chartId: chart.chartId,
-      role: 'user',
-      content: trimmedFollowUp,
-      providerName: runtimeCfg.name,
-      model: runtimeCfg.model,
-      strategyVersionId: activeStrategy.id,
-      strategyVersion: activeStrategy.version,
-      promptSnapshot: null,
-      usage: null,
-      createdAt: new Date().toISOString()
-    });
-  }
-
-  onEvent({
-    type: 'meta',
-    chartId: chart.chartId,
-    strategy: {
-      id: activeStrategy.id,
-      version: activeStrategy.version,
-      name: activeStrategy.name
-    },
-    isManaged: false,
-    provider: useLocalRule ? 'local-rule' : runtimeCfg.provider,
-    model: useLocalRule ? 'classical-rule-engine' : runtimeCfg.model,
-    contextWindow: runtimeCfg.contextWindow,
-    reasoningEffort: useLocalRule ? 'off' : runtimeCfg.reasoningEffort
-  });
-
   const budget = computeContextBudget(runtimeCfg.contextWindow);
   const allReadings = await params.storage.listReadings({ limit: 100, sort: 'verified_desc' });
   const relatedCases: RelatedVerifiedCase[] = allReadings.items
@@ -297,7 +432,7 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
         r.chartId !== chart.chartId &&
         r.verification &&
         r.verification.outcome !== 'pending' &&
-        (r.categoryId === chart.category.id || r.mode === chart.mode)
+        r.mode === chart.mode
     )
     .slice(0, budget.maxRelatedCases)
     .map((r) => ({
@@ -311,8 +446,7 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
       timingMatch: r.verification!.timingMatch,
       feedbackTags: r.verification!.feedbackTags,
       actualEvent: r.verification!.actualEvent,
-      userNotes: r.verification!.userNotes,
-      diagnosisSummary: r.ruleSummary
+      userNotes: r.verification!.userNotes
     }));
 
   const prompt = buildDirectReadingMessages(chart, activeStrategy, {
@@ -322,63 +456,49 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
     contextWindow: runtimeCfg.contextWindow
   });
 
-  let finalText = '';
-  let finalUsage: AiInterpretationRecord['usage'] = null;
-  let finalProvider: string = useLocalRule ? 'local-rule' : runtimeCfg.provider;
-  let finalModel: string = useLocalRule ? 'classical-rule-engine' : runtimeCfg.model;
-  let usedFallback = useLocalRule;
-
-  if (!useLocalRule) {
-    const result = await streamAiCompletion(runtimeCfg, {
-      systemPrompt: prompt.systemPrompt,
-      messages: prompt.messages,
-      reasoningEffort: runtimeCfg.reasoningEffort,
-      signal,
-      transport: params.aiTransport,
-      onEvent: (ev) => onEvent(ev)
-    });
-    finalText = result.text;
-    finalUsage = result.usage;
-    finalProvider = result.provider;
-    finalModel = result.model;
-  } else {
-    finalText = buildLocalRuleInterpretation(chart, activeStrategy, {
-      followUpQuestion: trimmedFollowUp,
-      appliedGuidelines: prompt.appliedGuidelines
-    });
-    for (let i = 0; i < finalText.length; i += 96) {
-      if (signal?.aborted) {
-        throw new DOMException('AI 流式生成已中止', 'AbortError');
-      }
-      onEvent({ type: 'delta', text: finalText.slice(i, i + 96) });
-    }
-  }
-
-  const savedAssistant = await params.storage.appendInterpretation({
-    clientUid: `mob-a-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  await runOfflineAiStream({
     chartId: chart.chartId,
-    role: 'assistant',
-    content: finalText,
-    providerName: usedFallback ? '本地古典理法引擎' : runtimeCfg.name,
-    model: finalModel,
-    strategyVersionId: activeStrategy.id,
-    strategyVersion: activeStrategy.version,
-    promptSnapshot: null,
-    usage: finalUsage,
-    createdAt: new Date().toISOString()
-  });
-
-  onEvent({
-    type: 'done',
-    chartId: chart.chartId,
-    interpretation: finalText,
-    interpretationRecord: savedAssistant,
-    provider: finalProvider,
-    model: finalModel,
-    latencyMs: Date.now() - startedAt,
-    usedFallback,
-    isManaged: false,
-    usage: finalUsage
+    strategy: { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name },
+    runtime: {
+      name: runtimeCfg.name,
+      provider: runtimeCfg.provider,
+      protocol: runtimeCfg.protocol,
+      model: runtimeCfg.model,
+      contextWindow: runtimeCfg.contextWindow,
+      reasoningEffort: runtimeCfg.reasoningEffort
+    },
+    followUpQuestion: trimmedFollowUp,
+    allowLocalFallback: params.allowLocalFallback,
+    serverFallback: Boolean(serverUrl),
+    signal,
+    startedMs: startedAt,
+    clientUidPrefix: 'mob',
+    onEvent,
+    storage: params.storage,
+    localDeltaChunkSize: 96,
+    streamExternal: useLocalRule
+      ? undefined
+      : async (emit) => {
+          const result = await streamAiCompletion(runtimeCfg, {
+            systemPrompt: prompt.systemPrompt,
+            messages: prompt.messages,
+            reasoningEffort: runtimeCfg.reasoningEffort,
+            signal,
+            transport: params.aiTransport,
+            onEvent: emit
+          });
+          return {
+            text: result.text,
+            usage: result.usage,
+            provider: result.provider,
+            model: result.model
+          };
+        },
+    buildLocalRuleText: () =>
+      buildLocalRuleInterpretation(chart, activeStrategy, {
+        followUpQuestion: trimmedFollowUp,
+        appliedGuidelines: prompt.appliedGuidelines
+      })
   });
 }
 
@@ -394,6 +514,16 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
  * @returns Configured `MobileHostAdapter`.
  */
 export function createMobileHost(options: CreateMobileHostOptions = {}): MobileHostAdapter {
+  const vault = options.vault ?? createMobileSecureVault();
+  const resolveDbEncryptionSecret = async (): Promise<string> => {
+    const existing = await vault.get(VAULT_KEYS.dbEncryptionSecret);
+    if (existing) return existing;
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    const secret = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    await vault.set(VAULT_KEYS.dbEncryptionSecret, secret);
+    return secret;
+  };
   const repoSelection = options.repository
     ? { repository: options.repository, backend: 'sqlite' as const }
     : createMobileRepository({
@@ -401,10 +531,11 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         deviceId: options.deviceId,
         database: options.database,
         encrypted: options.encryptedDb,
+        encryptionSecret: resolveDbEncryptionSecret,
         sqlExecutor: options.sqlExecutor
       });
   const repo = repoSelection.repository;
-  const vault = options.vault ?? createMobileSecureVault();
+  const syncRepository = withVaultAiKeys(repo, vault);
   const appVersion = options.appVersion ?? '2.1.1';
 
   const mobileFetch = createMobileFetch({
@@ -432,6 +563,8 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
   let runtimeSyncError: string | null = null;
   let readyPromise: Promise<void> | null = null;
   const aiIdByName = new Map<string, number>();
+  const remoteOptimizationIds = new Set<number>();
+  const memoryOptimizations: OptimizationRunRecord[] = [];
   let nextAiId = 1;
 
   const clearAutoSyncTimer = () => {
@@ -459,13 +592,24 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     return assigned;
   };
 
-  const syncAiVaultKeys = async (): Promise<void> => {
-    const configs = await repo.listAiConfigs({ includeDeleted: false });
+  const migrateAiKeysFromDatabase = async (): Promise<void> => {
+    const configs = await repo.listAiConfigs({ includeDeleted: true });
     for (const cfg of configs) {
       ensureAiId(cfg.name);
-      if (cfg.apiKey) {
-        await vault.set(`${VAULT_KEYS.aiKeyPrefix}${cfg.name}`, cfg.apiKey);
+      if (!cfg.apiKey) continue;
+      const vaultKeyName = `${VAULT_KEYS.aiKeyPrefix}${cfg.name}`;
+      const existingVaultKey = await vault.get(vaultKeyName);
+      if (!existingVaultKey) {
+        await vault.set(vaultKeyName, cfg.apiKey);
       }
+      await repo.upsertAiConfig(
+        {
+          ...cfg,
+          apiKey: undefined,
+          hasApiKey: Boolean(existingVaultKey || cfg.apiKey)
+        },
+        { markDirty: false }
+      );
     }
   };
 
@@ -510,13 +654,18 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         { markDirty: false }
       );
     }
-    await syncAiVaultKeys();
+    await migrateAiKeysFromDatabase();
   };
 
   const ensureReady = async (): Promise<void> => {
     if (!readyPromise) {
       readyPromise = (async () => {
         await repo.init();
+        if (options.sqlExecutor) {
+          await options.sqlExecutor.execute(
+            'CREATE TABLE IF NOT EXISTS mobile_optimizations (id INTEGER PRIMARY KEY AUTOINCREMENT, payload_json TEXT NOT NULL, created_at TEXT NOT NULL)'
+          );
+        }
         await ensureBaselineSeeds();
         const [savedUrl, savedToken, savedPass, savedAutoSync] = await Promise.all([
           vault.get(VAULT_KEYS.serverUrl),
@@ -535,7 +684,10 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         }
         cachedBearerToken = savedToken;
         cachedAccessPassToken = savedPass;
-      })();
+      })().catch((err) => {
+        readyPromise = null;
+        throw err;
+      });
     }
     await readyPromise;
   };
@@ -560,12 +712,60 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       redirect: 'error'
     });
     if (!res.ok) {
-      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(errBody?.error || `服务端请求失败（HTTP ${res.status}）`);
+      const errBody = (await res.json().catch(() => null)) as {
+        error?: string;
+        code?: string;
+      } | null;
+      const error = new Error(errBody?.error || `服务端请求失败（HTTP ${res.status}）`) as Error & {
+        status?: number;
+        code?: string;
+      };
+      error.status = res.status;
+      error.code = errBody?.code;
+      throw error;
     }
     if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   };
+
+  type TurnStats = { total: number; hasAssistant: boolean; userCount: number };
+
+  /**
+   * 将同步层卦录映射为移动端列表/统计共用的 ReadingRecord 结构（解卦轮次仅携带计数摘要）。
+   *
+   * @param r 同步层卦录负载
+   * @param verification 已映射的验卦记录或 null
+   * @param stats 解卦轮次计数摘要，缺省视为无对话
+   * @returns 宿主层 ReadingRecord
+   */
+  const mapReading = (
+    r: SyncReadingPayload,
+    verification: VerificationRecord | null,
+    stats?: TurnStats
+  ): ReadingRecord => ({
+    chartId: r.chartId,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+    deletedAt: r.deletedAt ?? null,
+    mode: r.mode,
+    method: r.method,
+    question: r.question,
+    categoryId: r.categoryId,
+    categoryName: r.categoryName,
+    benName: r.benName,
+    bianName: r.bianName,
+    ruleSummary: r.ruleSummary,
+    strategyVersionId: r.strategyVersion ?? 1,
+    strategyVersion: r.strategyVersion ?? 1,
+    starred: Boolean(r.starred),
+    tags: r.tags ? [...r.tags] : [],
+    remindAt: r.remindAt ?? null,
+    chart: r.chart,
+    verification,
+    interpretationCount: stats?.total ?? 0,
+    hasAiInterpretation: stats?.hasAssistant ?? false,
+    followUpCount: stats?.userCount ?? 0
+  });
 
   const mapStrategy = (s: Awaited<ReturnType<LocalRepository['listStrategies']>>[number]): StrategyProfileRecord => ({
     id: s.version,
@@ -584,14 +784,14 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
   const mapAiConfig = async (cfg: SyncAiConfigPayload): Promise<AiConfigRecord> => {
     const id = ensureAiId(cfg.name);
-    const rawKey = (await vault.get(`${VAULT_KEYS.aiKeyPrefix}${cfg.name}`)) ?? cfg.apiKey ?? '';
+    const rawKey = (await vault.get(`${VAULT_KEYS.aiKeyPrefix}${cfg.name}`)) ?? '';
     return {
       id,
       name: cfg.name,
       provider: cfg.provider,
       baseUrl: cfg.baseUrl,
       apiKey: maskApiKey(rawKey),
-      hasApiKey: Boolean(rawKey || cfg.hasApiKey),
+      hasApiKey: Boolean(rawKey),
       model: cfg.model,
       contextWindow: cfg.contextWindow,
       reasoningEffort: cfg.reasoningEffort,
@@ -607,18 +807,60 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
   };
 
   const readOptimizations = async (): Promise<OptimizationRunRecord[]> => {
-    const raw = await vault.get(VAULT_KEYS.optimizations);
-    if (!raw) return [];
-    return JSON.parse(raw) as OptimizationRunRecord[];
+    if (options.sqlExecutor) {
+      const rows = await options.sqlExecutor.query<{ id: number; payload_json: string }>(
+        'SELECT id, payload_json FROM mobile_optimizations ORDER BY id DESC'
+      );
+      return rows.map((row) => ({ ...(JSON.parse(row.payload_json) as OptimizationRunRecord), id: row.id }));
+    }
+    return [...memoryOptimizations].sort((a, b) => b.id - a.id);
+  };
+
+  const insertLocalOptimization = async (run: OptimizationRunRecord): Promise<OptimizationRunRecord> => {
+    if (options.sqlExecutor) {
+      await options.sqlExecutor.execute(
+        'INSERT INTO mobile_optimizations (payload_json, created_at) VALUES (?, ?)',
+        [JSON.stringify(run), run.createdAt]
+      );
+      const rows = await options.sqlExecutor.query<{ id: number }>(
+        'SELECT id FROM mobile_optimizations ORDER BY id DESC LIMIT 1'
+      );
+      return { ...run, id: rows[0]?.id ?? run.id };
+    }
+    const nextId = memoryOptimizations.reduce((max, r) => Math.max(max, r.id), 0) + 1;
+    const saved = { ...run, id: nextId };
+    memoryOptimizations.unshift(saved);
+    return saved;
+  };
+
+  const updateLocalOptimization = async (run: OptimizationRunRecord): Promise<void> => {
+    if (options.sqlExecutor) {
+      await options.sqlExecutor.execute(
+        'UPDATE mobile_optimizations SET payload_json = ? WHERE id = ?',
+        [JSON.stringify(run), run.id]
+      );
+      return;
+    }
+    const idx = memoryOptimizations.findIndex((r) => r.id === run.id);
+    if (idx >= 0) memoryOptimizations[idx] = run;
   };
 
   const storage: HostLocalStorage = {
     async listReadings(query: Partial<ListReadingsQuery> = {}): Promise<ListReadingsResponse> {
       await ensureReady();
-      const [rawReadings, rawVerifications, rawInterps] = await Promise.all([
-        repo.listReadings({ includeDeleted: false }),
-        repo.listVerifications({ includeDeleted: false }),
-        repo.listInterpretations()
+      const [rawReadings, rawVerifications] = await Promise.all([
+        repo.listReadings({
+          includeDeleted: false,
+          mode: query.mode,
+          categoryId: query.category,
+          search: query.search,
+          starred: query.starred,
+          tag: query.tag,
+          from: query.from,
+          to: query.to,
+          dueRemindOnly: query.dueRemindOnly
+        }),
+        repo.listVerifications({ includeDeleted: false })
       ]);
       const verMap = new Map<string, VerificationRecord>(
         rawVerifications.map((v) => [
@@ -627,65 +869,85 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         ])
       );
 
-      let items: ReadingRecord[] = rawReadings.map((r) => {
-        const turns = rawInterps.filter((i) => i.chartId === r.chartId);
-        return {
-          chartId: r.chartId,
-          createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
-          deletedAt: r.deletedAt ?? null,
-          mode: r.mode,
-          method: r.method,
-          question: r.question,
-          categoryId: r.categoryId,
-          categoryName: r.categoryName,
-          benName: r.benName,
-          bianName: r.bianName,
-          ruleSummary: r.ruleSummary,
-          strategyVersionId: r.strategyVersion ?? 1,
-          strategyVersion: r.strategyVersion ?? 1,
-          chart: r.chart,
-          verification: verMap.get(r.chartId) ?? null,
-          interpretationCount: turns.length,
-          hasAiInterpretation: turns.some((t) => t.role === 'assistant'),
-          followUpCount: turns.filter((t) => t.role === 'user').length
-        };
-      });
-
-      if (query.mode) items = items.filter((r) => r.mode === query.mode);
-      if (query.category) items = items.filter((r) => r.categoryId === query.category);
-      if (query.outcome) {
-        items = items.filter((r) => (r.verification?.outcome ?? 'pending') === query.outcome);
-      }
-      if (query.followUp === 'with_ai') items = items.filter((r) => r.hasAiInterpretation);
-      else if (query.followUp === 'without_ai') items = items.filter((r) => !r.hasAiInterpretation);
-      else if (query.followUp === 'with_followup') items = items.filter((r) => (r.followUpCount ?? 0) > 0);
-      else if (query.followUp === 'needs_verification') {
-        items = items.filter((r) => !r.verification || r.verification.outcome === 'pending');
-      }
+      let matched = rawReadings;
       if (query.search?.trim()) {
         const kw = query.search.trim().toLowerCase();
-        items = items.filter((r) =>
-          [r.question, r.benName, r.bianName, r.chartId, r.categoryName, r.ruleSummary]
+        matched = matched.filter((r) =>
+          [r.chartId, r.question, r.benName, r.bianName, r.categoryName, r.ruleSummary]
             .join(' ')
             .toLowerCase()
             .includes(kw)
         );
       }
+      if (query.outcome) {
+        matched = matched.filter(
+          (r) => (verMap.get(r.chartId)?.outcome ?? 'pending') === query.outcome
+        );
+      }
+
+      // Only turn-based follow-up filters need stats for every candidate; other queries read turns for the current page.
+      const needsAllTurnStats =
+        query.followUp === 'with_ai' ||
+        query.followUp === 'without_ai' ||
+        query.followUp === 'with_followup';
+      const turnStatsByChart = new Map<string, TurnStats>();
+      if (needsAllTurnStats) {
+        for (const turn of await repo.listInterpretations()) {
+          let stats = turnStatsByChart.get(turn.chartId);
+          if (!stats) {
+            stats = { total: 0, hasAssistant: false, userCount: 0 };
+            turnStatsByChart.set(turn.chartId, stats);
+          }
+          stats.total += 1;
+          if (turn.role === 'assistant') stats.hasAssistant = true;
+          else if (turn.role === 'user') stats.userCount += 1;
+        }
+        matched = matched.filter((r) => {
+          const stats = turnStatsByChart.get(r.chartId);
+          if (query.followUp === 'with_ai') return Boolean(stats?.hasAssistant);
+          if (query.followUp === 'without_ai') return !stats?.hasAssistant;
+          return (stats?.userCount ?? 0) > 0;
+        });
+      } else if (query.followUp === 'needs_verification') {
+        matched = matched.filter((r) => {
+          const verification = verMap.get(r.chartId);
+          return !verification || verification.outcome === 'pending';
+        });
+      }
 
       const sort = query.sort ?? 'created_desc';
-      items.sort((a, b) => {
+      matched = [...matched].sort((a, b) => {
         if (sort === 'created_asc') return a.createdAt.localeCompare(b.createdAt);
         if (sort === 'updated_desc') return b.updatedAt.localeCompare(a.updatedAt);
         if (sort === 'verified_desc') {
-          return (b.verification?.updatedAt ?? '').localeCompare(a.verification?.updatedAt ?? '');
+          return (verMap.get(b.chartId)?.updatedAt ?? '').localeCompare(
+            verMap.get(a.chartId)?.updatedAt ?? ''
+          );
         }
         return b.createdAt.localeCompare(a.createdAt);
       });
 
       const limit = query.limit ?? 50;
       const offset = query.offset ?? 0;
-      return { items: items.slice(offset, offset + limit), total: items.length, limit, offset };
+      const page = matched.slice(offset, offset + limit);
+      if (!needsAllTurnStats) {
+        await Promise.all(
+          page.map(async (r) => {
+            const stats: TurnStats = { total: 0, hasAssistant: false, userCount: 0 };
+            for (const turn of await repo.listInterpretations(r.chartId)) {
+              stats.total += 1;
+              if (turn.role === 'assistant') stats.hasAssistant = true;
+              else if (turn.role === 'user') stats.userCount += 1;
+            }
+            turnStatsByChart.set(r.chartId, stats);
+          })
+        );
+      }
+
+      const items = page.map((r) =>
+        mapReading(r, verMap.get(r.chartId) ?? null, turnStatsByChart.get(r.chartId))
+      );
+      return { items, total: matched.length, limit, offset };
     },
 
     async getReadingDetail(chartId: string): Promise<ReadingDetail | null> {
@@ -790,6 +1052,29 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       };
     },
 
+    async updateReadingMeta(
+      chartId: string,
+      patch: UpdateReadingMetaRequest
+    ): Promise<ReadingRecord> {
+      await ensureReady();
+      const existing = await repo.getReading(chartId);
+      if (!existing || existing.deletedAt) throw new Error('未找到指定卦录');
+      const updated = {
+        ...existing,
+        ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
+        ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
+        ...(patch.remindAt !== undefined ? { remindAt: patch.remindAt } : {}),
+        updatedAt: new Date().toISOString()
+      };
+      await repo.upsertReading(updated, { markDirty: true });
+      scheduleAutoSync();
+      const ver = await repo.getVerification(chartId);
+      return mapReading(
+        updated,
+        ver && !ver.deletedAt ? { ...ver, deletedAt: ver.deletedAt ?? null } : null
+      );
+    },
+
     async deleteReading(chartId: string): Promise<void> {
       await ensureReady();
       await repo.deleteReading(chartId);
@@ -815,10 +1100,6 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         updatedAt: ts,
         deletedAt: null
       });
-      const reading = await repo.getReading(chartId);
-      if (reading && !reading.deletedAt) {
-        await repo.upsertReading({ ...reading, updatedAt: ts });
-      }
       scheduleAutoSync();
       return { ...saved, deletedAt: null };
     },
@@ -853,15 +1134,19 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async getAnalytics() {
       await ensureReady();
-      const [readingsRes, rawVerifications, strategies] = await Promise.all([
-        storage.listReadings({ limit: 500 }),
+      const [rawReadings, rawVerifications, strategies] = await Promise.all([
+        repo.listReadings({ includeDeleted: false }),
         repo.listVerifications({ includeDeleted: false }),
         storage.listStrategies()
       ]);
       const verMap = new Map<string, VerificationRecord>(
         rawVerifications.map((v) => [v.chartId, { ...v, deletedAt: null }])
       );
-      return computeVerificationAnalytics(readingsRes.items, verMap, strategies);
+      return computeVerificationAnalytics(
+        rawReadings.map((r) => mapReading(r, verMap.get(r.chartId) ?? null)),
+        verMap,
+        strategies
+      );
     },
 
     async listStrategies(): Promise<StrategyProfileRecord[]> {
@@ -886,13 +1171,13 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const ts = new Date().toISOString();
       const nextVersion = raw.reduce((max, s) => Math.max(max, s.version), 0) + 1;
 
-      await repo.transaction(async () => {
+      await repo.transaction(async (txRepo) => {
         for (const s of raw) {
           if (s.isActive) {
-            await repo.upsertStrategy({ ...s, isActive: false, updatedAt: ts });
+            await txRepo.upsertStrategy({ ...s, isActive: false, updatedAt: ts });
           }
         }
-        await repo.upsertStrategy({
+        await txRepo.upsertStrategy({
           version: nextVersion,
           name: input.name || `移动端调优策略 v${nextVersion}`,
           isActive: true,
@@ -917,11 +1202,11 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const target = raw.find((s) => s.version === strategyId);
       if (!target) throw new Error('未找到目标策略版本');
       const ts = new Date().toISOString();
-      await repo.transaction(async () => {
+      await repo.transaction(async (txRepo) => {
         for (const s of raw) {
           const isTarget = s.version === strategyId;
           if (s.isActive !== isTarget) {
-            await repo.upsertStrategy({ ...s, isActive: isTarget, updatedAt: ts });
+            await txRepo.upsertStrategy({ ...s, isActive: isTarget, updatedAt: ts });
           }
         }
       });
@@ -931,17 +1216,43 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async listOptimizations(): Promise<OptimizationRunRecord[]> {
       await ensureReady();
+      if (cachedServerUrl && authenticated) {
+        try {
+          const res = await apiRequest<{ items: OptimizationRunRecord[] }>(
+            '/api/v1/strategies/optimizations?limit=200'
+          );
+          remoteOptimizationIds.clear();
+          for (const item of res.items) remoteOptimizationIds.add(item.id);
+          return res.items;
+        } catch (err) {
+          if (!isAuthRequiredError(err)) throw err;
+        }
+      }
       const items = await readOptimizations();
       return items.sort((a, b) => b.id - a.id);
     },
 
     async runOptimization(input: RunOptimizationRequest): Promise<OptimizationRunRecord> {
       await ensureReady();
-      const [active, analytics, readingsRes, existingRuns] = await Promise.all([
+      if (cachedServerUrl && authenticated) {
+        try {
+          const res = await apiRequest<{ run: OptimizationRunRecord }>(
+            '/api/v1/strategies/optimize',
+            {
+              method: 'POST',
+              body: JSON.stringify(input)
+            }
+          );
+          remoteOptimizationIds.add(res.run.id);
+          return res.run;
+        } catch (err) {
+          if (!isAuthRequiredError(err)) throw err;
+        }
+      }
+      const [active, analytics, readingsRes] = await Promise.all([
         storage.getActiveStrategy(),
         storage.getAnalytics(),
-        storage.listReadings({ limit: 200, sort: 'verified_desc' }),
-        readOptimizations()
+        storage.listReadings({ limit: 200, sort: 'verified_desc' })
       ]);
 
       const verifiedCases = readingsRes.items
@@ -995,9 +1306,8 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       }
 
       const ts = new Date().toISOString();
-      const nextId = existingRuns.reduce((max, r) => Math.max(max, r.id), 0) + 1;
-      const run: OptimizationRunRecord = {
-        id: nextId,
+      const draft: OptimizationRunRecord = {
+        id: 0,
         ownerId: repo.ownerId,
         triggerType: input.triggerType,
         analyzerMode,
@@ -1022,75 +1332,69 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         resolvedAt: appliedStrategyId ? ts : null
       };
 
-      const nextRuns = [run, ...existingRuns].slice(0, 50);
-      await vault.set(VAULT_KEYS.optimizations, JSON.stringify(nextRuns));
-      return run;
+      return insertLocalOptimization(draft);
     },
 
     async applyOptimization(
       runId: number
     ): Promise<{ run: OptimizationRunRecord; strategy: StrategyProfileRecord }> {
       await ensureReady();
-      if (cachedServerUrl && authenticated) {
-        const res = await apiRequest<{ run: OptimizationRunRecord; appliedStrategy: StrategyProfileRecord }>(
-          `/api/v1/strategies/optimizations/${runId}/apply`,
-          { method: 'POST' }
-        );
-        const s = res.appliedStrategy;
-        await repo.upsertStrategy(
-          {
-            version: s.version,
-            name: s.name,
-            isActive: true,
-            config: s.config,
-            changeSummary: s.changeSummary,
-            rationale: s.rationale,
-            evidenceChartIds: s.evidenceChartIds,
-            createdBy: s.createdBy,
-            createdAt: s.createdAt,
-            updatedAt: s.updatedAt
-          },
-          { markDirty: false }
-        );
-        return { run: res.run, strategy: s };
-      }
       const existingRuns = await readOptimizations();
-      const target = existingRuns.find((item) => item.id === runId);
-      if (!target) throw new Error('未找到指定优化提案');
-      if (target.status !== 'proposed') {
+      const localMatch = existingRuns.find((item) => item.id === runId);
+      const isLocalOnly = Boolean(localMatch) && !remoteOptimizationIds.has(runId);
+      if (cachedServerUrl && authenticated && !isLocalOnly) {
+        try {
+          const res = await apiRequest<{
+            run: OptimizationRunRecord;
+            strategy: StrategyProfileRecord;
+          }>(`/api/v1/strategies/optimizations/${runId}/apply`, { method: 'POST' });
+          remoteOptimizationIds.add(res.run.id);
+          return res;
+        } catch (err) {
+          if (!isAuthRequiredError(err) || !localMatch) throw err;
+        }
+      }
+      if (!localMatch) throw new Error('未找到指定优化提案');
+      if (localMatch.status !== 'proposed') {
         const active = await storage.getActiveStrategy();
-        return { run: target, strategy: active };
+        return { run: localMatch, strategy: active };
       }
       const strategy = await storage.saveStrategy({
-        config: target.proposedConfig,
-        changeSummary: `采纳优化提案 #${target.id}`,
-        rationale: target.rationale || '采纳策略优化建议',
-        evidenceChartIds: target.evidenceChartIds,
+        config: localMatch.proposedConfig,
+        changeSummary: `采纳优化提案 #${localMatch.id}`,
+        rationale: localMatch.rationale || '采纳策略优化建议',
+        evidenceChartIds: localMatch.evidenceChartIds,
         recordProposal: false
       });
-      target.status = 'applied';
-      target.appliedStrategyId = strategy.id;
-      target.resolvedAt = new Date().toISOString();
-      await vault.set(VAULT_KEYS.optimizations, JSON.stringify(existingRuns));
-      return { run: { ...target }, strategy };
+      localMatch.status = 'applied';
+      localMatch.appliedStrategyId = strategy.id;
+      localMatch.resolvedAt = new Date().toISOString();
+      await updateLocalOptimization(localMatch);
+      return { run: { ...localMatch }, strategy };
     },
 
     async rejectOptimization(runId: number): Promise<OptimizationRunRecord> {
       await ensureReady();
-      if (cachedServerUrl && authenticated) {
-        const res = await apiRequest<{ run: OptimizationRunRecord }>(
-          `/api/v1/strategies/optimizations/${runId}/reject`,
-          { method: 'POST' }
-        );
-        return res.run;
-      }
       const existingRuns = await readOptimizations();
-      const target = existingRuns.find((item) => item.id === runId);
-      if (!target) throw new Error('未找到指定优化提案');
-      target.status = 'rejected';
-      target.resolvedAt = new Date().toISOString();
-      await vault.set(VAULT_KEYS.optimizations, JSON.stringify(existingRuns));
-      return { ...target };
+      const localMatch = existingRuns.find((item) => item.id === runId);
+      const isLocalOnly = Boolean(localMatch) && !remoteOptimizationIds.has(runId);
+      if (cachedServerUrl && authenticated && !isLocalOnly) {
+        try {
+          const res = await apiRequest<{ run: OptimizationRunRecord }>(
+            `/api/v1/strategies/optimizations/${runId}/reject`,
+            { method: 'POST' }
+          );
+          remoteOptimizationIds.add(res.run.id);
+          return res.run;
+        } catch (err) {
+          if (!isAuthRequiredError(err) || !localMatch) throw err;
+        }
+      }
+      if (!localMatch) throw new Error('未找到指定优化提案');
+      localMatch.status = 'rejected';
+      localMatch.resolvedAt = new Date().toISOString();
+      await updateLocalOptimization(localMatch);
+      return { ...localMatch };
     },
 
     async listAiConfigs(): Promise<AiConfigRecord[]> {
@@ -1110,27 +1414,30 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const ts = new Date().toISOString();
 
       const priorKey = existing
-        ? (await vault.get(`${VAULT_KEYS.aiKeyPrefix}${existing.name}`)) ?? existing.apiKey ?? ''
+        ? (await vault.get(`${VAULT_KEYS.aiKeyPrefix}${existing.name}`)) ?? ''
         : '';
-      const rawApiKey = input.apiKey?.trim() ? input.apiKey.trim() : priorKey;
+      const rawApiKey = resolveUpdatedApiKey(input.apiKey, priorKey);
       if (rawApiKey) {
         await vault.set(`${VAULT_KEYS.aiKeyPrefix}${input.name}`, rawApiKey);
       }
 
       const willActivate = input.isActive ?? existing?.isActive ?? false;
-      await repo.transaction(async () => {
+      await repo.transaction(async (txRepo) => {
+        if (existing && existing.name !== input.name) {
+          await txRepo.deleteAiConfig(existing.name, ts, { markDirty: true });
+          await vault.remove(`${VAULT_KEYS.aiKeyPrefix}${existing.name}`);
+        }
         if (willActivate) {
           for (const item of existingList) {
-            if (item.isActive && item.name !== input.name) {
-              await repo.upsertAiConfig({ ...item, isActive: false, updatedAt: ts });
+            if (item.isActive && item.name !== input.name && item.name !== existing?.name) {
+              await txRepo.upsertAiConfig({ ...item, isActive: false, updatedAt: ts });
             }
           }
         }
-        await repo.upsertAiConfig({
+        await txRepo.upsertAiConfig({
           name: input.name,
           provider: input.provider,
           baseUrl: input.baseUrl,
-          ...(rawApiKey ? { apiKey: rawApiKey } : {}),
           hasApiKey: Boolean(rawApiKey),
           model: input.model,
           contextWindow: input.contextWindow ?? existing?.contextWindow ?? 131072,
@@ -1143,6 +1450,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       });
 
       const saved = await repo.getAiConfig(input.name);
+      scheduleAutoSync();
       return mapAiConfig(saved!);
     },
 
@@ -1162,6 +1470,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           updatedAt: new Date().toISOString()
         });
       }
+      scheduleAutoSync();
     },
 
     async activateAiConfig(id: number): Promise<AiConfigRecord> {
@@ -1170,14 +1479,15 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const target = list.find((c) => aiIdByName.get(c.name) === id);
       if (!target) throw new Error('未找到指定 AI 渠道');
       const ts = new Date().toISOString();
-      await repo.transaction(async () => {
+      await repo.transaction(async (txRepo) => {
         for (const item of list) {
           const isTarget = item.name === target.name;
           if (item.isActive !== isTarget) {
-            await repo.upsertAiConfig({ ...item, isActive: isTarget, updatedAt: ts });
+            await txRepo.upsertAiConfig({ ...item, isActive: isTarget, updatedAt: ts });
           }
         }
       });
+      scheduleAutoSync();
       return mapAiConfig({ ...target, isActive: true, updatedAt: ts });
     },
 
@@ -1207,303 +1517,11 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
   }> => {
     const configs = await storage.listAiConfigs();
     const active = configs.find((c) => c.isActive) ?? configs[0];
-    const stored = await repo.getAiConfig(active.name);
-    const rawApiKey =
-      (await vault.get(`${VAULT_KEYS.aiKeyPrefix}${active.name}`)) ?? stored?.apiKey ?? '';
+    const rawApiKey = (await vault.get(`${VAULT_KEYS.aiKeyPrefix}${active.name}`)) ?? '';
     return { record: active, rawApiKey };
   };
 
-  const adminApi: HostAdminApi = {
-    getOverview: async () =>
-      (await apiRequest<{ overview: Awaited<ReturnType<HostAdminApi['getOverview']>> }>(
-        '/api/v1/admin/system-data/overview'
-      )).overview,
-
-    // Workspace 1: Users & Access Governance
-    listUsers: async (q) => {
-      const res = await apiRequest<{
-        items: Awaited<ReturnType<HostAdminApi['listUsers']>>['items'];
-        total: number;
-      }>(`/api/v1/admin/users-access/users${buildQueryString(q)}`);
-      return { items: res.items ?? [], total: res.total ?? 0 };
-    },
-    createUser: async (req) =>
-      (
-        await apiRequest<{ user: Awaited<ReturnType<HostAdminApi['createUser']>> }>(
-          '/api/v1/admin/users-access/users',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).user,
-    updateUser: async (userId, req) =>
-      (
-        await apiRequest<{ user: Awaited<ReturnType<HostAdminApi['updateUser']>> }>(
-          `/api/v1/admin/users-access/users/${encodeURIComponent(userId)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).user,
-    batchUsers: async (req) => {
-      const res = await apiRequest<{ affectedCount?: number; affected?: number }>(
-        '/api/v1/admin/users-access/users/batch-action',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return { affected: res.affectedCount ?? res.affected ?? 0 };
-    },
-    getAuthPolicy: async () =>
-      (
-        await apiRequest<{ policy: Awaited<ReturnType<HostAdminApi['getAuthPolicy']>> }>(
-          '/api/v1/admin/users-access/policy'
-        )
-      ).policy,
-    updateAuthPolicy: async (req) =>
-      (
-        await apiRequest<{ policy: Awaited<ReturnType<HostAdminApi['updateAuthPolicy']>> }>(
-          '/api/v1/admin/users-access/policy',
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).policy,
-    listReviews: async (q) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listReviews']>> }>(
-          `/api/v1/admin/users-access/reviews${buildQueryString(q)}`
-        )
-      ).items ?? [],
-    approveReview: async (userId, req) =>
-      (
-        await apiRequest<{ user: Awaited<ReturnType<HostAdminApi['approveReview']>> }>(
-          `/api/v1/admin/users-access/reviews/${encodeURIComponent(userId)}/approve`,
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).user,
-    rejectReview: async (userId, req) =>
-      (
-        await apiRequest<{ user: Awaited<ReturnType<HostAdminApi['rejectReview']>> }>(
-          `/api/v1/admin/users-access/reviews/${encodeURIComponent(userId)}/reject`,
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).user,
-    listInvitations: async (q) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listInvitations']>> }>(
-          `/api/v1/admin/users-access/invites${buildQueryString(q)}`
-        )
-      ).items ?? [],
-    createInvitations: async (req) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['createInvitations']>> }>(
-          '/api/v1/admin/users-access/invites',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).items ?? [],
-    updateInvitation: async (id, req) =>
-      (
-        await apiRequest<{ invite: Awaited<ReturnType<HostAdminApi['updateInvitation']>> }>(
-          `/api/v1/admin/users-access/invites/${encodeURIComponent(id)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).invite,
-    listAccessCodes: async (q) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listAccessCodes']>> }>(
-          `/api/v1/admin/users-access/access-codes${buildQueryString(q)}`
-        )
-      ).items ?? [],
-    createAccessCodes: async (req) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['createAccessCodes']>> }>(
-          '/api/v1/admin/users-access/access-codes',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).items ?? [],
-    updateAccessCode: async (id, req) =>
-      (
-        await apiRequest<{ accessCode: Awaited<ReturnType<HostAdminApi['updateAccessCode']>> }>(
-          `/api/v1/admin/users-access/access-codes/${encodeURIComponent(id)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).accessCode,
-    listAccessCodeSessions: async () =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listAccessCodeSessions']>> }>(
-          '/api/v1/admin/users-access/guest-sessions'
-        )
-      ).items ?? [],
-    revokeAccessCodeSession: async (sessionId) => {
-      await apiRequest(`/api/v1/admin/users-access/guest-sessions/${encodeURIComponent(sessionId)}`, {
-        method: 'DELETE'
-      });
-    },
-
-    // Workspace 2: Managed AI Hub
-    listManagedAiConfigs: async () =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listManagedAiConfigs']>> }>(
-          '/api/v1/admin/managed-ai/configs'
-        )
-      ).items ?? [],
-    upsertManagedAiConfig: async (req) =>
-      (
-        await apiRequest<{ config: Awaited<ReturnType<HostAdminApi['upsertManagedAiConfig']>> }>(
-          '/api/v1/admin/managed-ai/configs',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).config,
-    deleteManagedAiConfig: async (id) => {
-      await apiRequest(`/api/v1/admin/managed-ai/configs/${id}`, { method: 'DELETE' });
-    },
-    getAiPolicy: async () =>
-      (
-        await apiRequest<{ policy: Awaited<ReturnType<HostAdminApi['getAiPolicy']>> }>(
-          '/api/v1/admin/managed-ai/policy'
-        )
-      ).policy,
-    updateAiPolicy: async (req) =>
-      (
-        await apiRequest<{ policy: Awaited<ReturnType<HostAdminApi['updateAiPolicy']>> }>(
-          '/api/v1/admin/managed-ai/policy',
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).policy,
-    probeManagedAi: (req) =>
-      apiRequest('/api/v1/admin/managed-ai/test', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      }),
-    getManagedAiStats: async () =>
-      (
-        await apiRequest<{ stats: Awaited<ReturnType<HostAdminApi['getManagedAiStats']>> }>(
-          '/api/v1/admin/managed-ai/stats'
-        )
-      ).stats,
-    listManagedAiUsage: async (q) => {
-      const res = await apiRequest<{
-        items: Awaited<ReturnType<HostAdminApi['listManagedAiUsage']>>['items'];
-        total: number;
-      }>(`/api/v1/admin/managed-ai/usage${buildQueryString(q)}`);
-      return { items: res.items ?? [], total: res.total ?? 0 };
-    },
-
-    // Workspace 3: Strategy & Cohort Optimization
-    getCohortAnalytics: (q) =>
-      apiRequest('/api/v1/admin/strategy-cohort/analytics', {
-        method: 'POST',
-        body: JSON.stringify(q ?? {})
-      }),
-    listCohortOptimizations: async (q) => {
-      const res = await apiRequest<{
-        items: Awaited<ReturnType<HostAdminApi['listCohortOptimizations']>>['items'];
-        total: number;
-      }>(`/api/v1/admin/strategy-cohort/optimizations${buildQueryString(q)}`);
-      return { items: res.items ?? [], total: res.total ?? 0 };
-    },
-    createManualStrategy: async (req) => {
-      const res = await apiRequest<{
-        run: OptimizationRunRecord;
-        appliedResult?: Awaited<ReturnType<HostAdminApi['createManualStrategy']>>['deployment'];
-      }>('/api/v1/admin/strategy-cohort/manual', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return { run: res.run, deployment: res.appliedResult ?? null };
-    },
-    runCohortOptimization: async (req) => {
-      const res = await apiRequest<{
-        run: OptimizationRunRecord;
-        appliedResult?: Awaited<ReturnType<HostAdminApi['runCohortOptimization']>>['deployment'];
-      }>('/api/v1/admin/strategy-cohort/optimize', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return { run: res.run, deployment: res.appliedResult ?? null };
-    },
-    applyCohortProposal: async (runId, req) => {
-      const res = await apiRequest<{
-        appliedResult: Awaited<ReturnType<HostAdminApi['applyCohortProposal']>>;
-      }>(`/api/v1/admin/strategy-cohort/optimizations/${runId}/apply`, {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return res.appliedResult;
-    },
-    rollbackCohortProposal: async (runId) => {
-      const res = await apiRequest<{
-        restoredVersion?: number;
-        globalStrategy?: { version: number };
-      }>(`/api/v1/admin/strategy-cohort/optimizations/${runId}/rollback`, {
-        method: 'POST'
-      });
-      return {
-        ok: true,
-        restoredVersion: res.restoredVersion ?? res.globalStrategy?.version ?? 1
-      };
-    },
-
-    // Workspace 4: Announcements & Audit Logs
-    listAnnouncements: async (q) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listAnnouncements']>> }>(
-          `/api/v1/admin/announcements-audit/announcements${buildQueryString(q)}`
-        )
-      ).items ?? [],
-    createAnnouncement: async (req) =>
-      (
-        await apiRequest<{ announcement: Awaited<ReturnType<HostAdminApi['createAnnouncement']>> }>(
-          '/api/v1/admin/announcements-audit/announcements',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).announcement,
-    updateAnnouncement: async (id, req) =>
-      (
-        await apiRequest<{ announcement: Awaited<ReturnType<HostAdminApi['updateAnnouncement']>> }>(
-          `/api/v1/admin/announcements-audit/announcements/${encodeURIComponent(id)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).announcement,
-    deleteAnnouncement: async (id) => {
-      await apiRequest(`/api/v1/admin/announcements-audit/announcements/${encodeURIComponent(id)}`, {
-        method: 'DELETE'
-      });
-    },
-    listAuditLogs: async (q) => {
-      const res = await apiRequest<{
-        items: Awaited<ReturnType<HostAdminApi['listAuditLogs']>>['items'];
-        total: number;
-      }>(`/api/v1/admin/announcements-audit/audit-logs${buildQueryString(q)}`);
-      return { items: res.items ?? [], total: res.total ?? 0 };
-    },
-
-    // Workspace 5: System & Data Governance
-    getHealth: () => apiRequest('/api/v1/system/health'),
-    getReady: () => apiRequest('/api/v1/system/ready'),
-    getReconciliation: async () =>
-      (
-        await apiRequest<{
-          reconciliation: Awaited<ReturnType<HostAdminApi['getReconciliation']>>;
-        }>('/api/v1/admin/system-data/reconciliation')
-      ).reconciliation,
-    exportSanitizedBackup: () => apiRequest('/api/v1/admin/system-data/backup'),
-    restoreSanitizedBackup: async (req) => {
-      const res = await apiRequest<{ summary?: string; restored?: Record<string, unknown> }>(
-        '/api/v1/admin/system-data/restore',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return {
-        ok: true,
-        dryRun: Boolean(req.dryRun),
-        summary: res.summary ?? JSON.stringify(res.restored ?? {})
-      };
-    },
-    importLegacyV1: async (req) => {
-      const res = await apiRequest<{ summary?: string }>(
-        '/api/v1/admin/system-data/import-legacy-v1',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return {
-        ok: true,
-        dryRun: Boolean(req.dryRun),
-        summary: res.summary ?? JSON.stringify(res)
-      };
-    }
-  };
+  const adminApi = createHostAdminApi(apiRequest);
 
   const apiClient: HostApiClient = {
     isOnline: () => Boolean(cachedServerUrl),
@@ -1511,35 +1529,10 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async getAuthState(): Promise<HostAuthState> {
       await ensureReady();
-      if (!cachedServerUrl) {
-        return {
-          connected: false,
-          serverUrl: null,
-          policy: null,
-          user: null,
-          accessSession: null,
-          announcements: []
-        };
-      }
-      const [meRes, annRes] = await Promise.all([
-        apiRequest<{
-          user?: HostAuthState['user'];
-          accessPass?: HostAuthState['accessSession'];
-          policy?: HostAuthState['policy'];
-        }>('/api/v1/auth/me').catch(() => ({ user: null, accessPass: null, policy: null })),
-        apiRequest<{ items?: HostAuthState['announcements'] }>('/api/v1/system/announcements').catch(
-          () => ({ items: [] })
-        )
-      ]);
-      authenticated = Boolean(meRes.user);
-      return {
-        connected: true,
-        serverUrl: cachedServerUrl,
-        policy: meRes.policy ?? null,
-        user: meRes.user ?? null,
-        accessSession: meRes.accessPass ?? null,
-        announcements: annRes.items ?? []
-      };
+      const state = await fetchAuthStateFromServer(cachedServerUrl, apiRequest);
+      authenticated = Boolean(state.user);
+      if (!authenticated) remoteOptimizationIds.clear();
+      return state;
     },
 
     async verifyInviteCode(code: string) {
@@ -1596,8 +1589,14 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         body: JSON.stringify(req)
       });
       if (res.passToken) {
+        cachedBearerToken = null;
         cachedAccessPassToken = res.passToken;
-        await vault.set(VAULT_KEYS.accessPassToken, res.passToken);
+        authenticated = false;
+        clearAutoSyncTimer();
+        await Promise.all([
+          vault.remove(VAULT_KEYS.bearerToken),
+          vault.set(VAULT_KEYS.accessPassToken, res.passToken)
+        ]);
       }
       return apiClient.getAuthState();
     },
@@ -1659,10 +1658,12 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         requestBody: req,
         chart,
         followUpQuestion: req.followUpQuestion,
-        allowLocalFallback: req.allowLocalFallback ?? true,
+        allowLocalFallback: req.allowLocalFallback === true,
         storage,
+        onlineTurnStore: repo,
         resolveOfflineAiConfig: resolveActiveOfflineAiConfig,
         fetchFn: streamFetch,
+        useTransportStream: !options.fetchImpl && options.nativeHttp !== false,
         aiTransport,
         onEvent,
         signal
@@ -1681,10 +1682,12 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         requestBody: req,
         chart,
         followUpQuestion: req.question,
-        allowLocalFallback: req.allowLocalFallback ?? true,
+        allowLocalFallback: req.allowLocalFallback === true,
         storage,
+        onlineTurnStore: repo,
         resolveOfflineAiConfig: resolveActiveOfflineAiConfig,
         fetchFn: streamFetch,
+        useTransportStream: !options.fetchImpl && options.nativeHttp !== false,
         aiTransport,
         onEvent,
         signal
@@ -1693,11 +1696,15 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async testAiConnection(config) {
       await ensureReady();
-      if (cachedServerUrl) {
-        return apiRequest('/api/v1/ai/test', {
-          method: 'POST',
-          body: JSON.stringify(config)
-        });
+      if (cachedServerUrl && (cachedBearerToken || cachedAccessPassToken)) {
+        try {
+          return await apiRequest('/api/v1/ai/test', {
+            method: 'POST',
+            body: JSON.stringify(config)
+          });
+        } catch (err) {
+          if (!isAuthRequiredError(err)) throw err;
+        }
       }
       const list = await repo.listAiConfigs({ includeDeleted: false });
       const stored = config.id ? list.find((c) => aiIdByName.get(c.name) === config.id) : undefined;
@@ -1705,7 +1712,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const probeTarget = {
         provider: config.provider ?? stored?.provider ?? 'local-rule',
         baseUrl: config.baseUrl ?? stored?.baseUrl ?? '',
-        apiKey: config.apiKey ?? vaultKey ?? stored?.apiKey ?? '',
+        apiKey: resolveUpdatedApiKey(config.apiKey, vaultKey ?? undefined),
         model: config.model ?? stored?.model ?? ''
       };
       return probeAiEndpoint(probeTarget, { transport: aiTransport });
@@ -1713,11 +1720,15 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async fetchAiModels(config) {
       await ensureReady();
-      if (cachedServerUrl) {
-        return apiRequest('/api/v1/ai/models', {
-          method: 'POST',
-          body: JSON.stringify(config)
-        });
+      if (cachedServerUrl && (cachedBearerToken || cachedAccessPassToken)) {
+        try {
+          return await apiRequest('/api/v1/ai/models', {
+            method: 'POST',
+            body: JSON.stringify(config)
+          });
+        } catch (err) {
+          if (!isAuthRequiredError(err)) throw err;
+        }
       }
       const list = await repo.listAiConfigs({ includeDeleted: false });
       const stored = config.id ? list.find((c) => aiIdByName.get(c.name) === config.id) : undefined;
@@ -1726,10 +1737,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         {
           provider: config.provider ?? stored?.provider ?? 'local-rule',
           baseUrl: config.baseUrl ?? stored?.baseUrl ?? '',
-          apiKey:
-            config.apiKey && !config.apiKey.includes('****')
-              ? config.apiKey
-              : (vaultKey ?? stored?.apiKey ?? '')
+          apiKey: resolveUpdatedApiKey(config.apiKey, vaultKey ?? undefined)
         },
         { transport: aiTransport }
       );
@@ -1737,6 +1745,52 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     admin: adminApi
   };
+
+  const runServerSyncTask = createSingleFlight(
+    async (decisions: SyncConflictResolutionItem[]): Promise<SyncPushPullResponse> => {
+      await ensureReady();
+      if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
+      clearAutoSyncTimer();
+      autoSyncInFlight = true;
+      runtimeSyncState = 'syncing';
+      runtimeSyncError = null;
+      try {
+        const engine = new ServerSyncEngine({
+          repository: syncRepository,
+          serverUrl: cachedServerUrl,
+          getAuthToken: () => cachedBearerToken ?? '',
+          fetch: mobileFetch,
+          includeAiKeys: true
+        });
+        const result = await engine.sync({ conflictDecisions: decisions });
+        await migrateAiKeysFromDatabase();
+        runtimeSyncState = result.report.conflictCount > 0 ? 'conflict' : 'synced';
+        return {
+          ok: true,
+          protocolVersion: result.protocolVersion,
+          nextCursor: result.cursor,
+          serverTime: result.serverTime,
+          changes: {
+            readings: [],
+            verifications: [],
+            interpretations: [],
+            strategies: [],
+            aiConfigs: []
+          },
+          tombstones: [],
+          report: result.report,
+          strategyDeployment: result.strategyDeployment
+        };
+      } catch (err) {
+        runtimeSyncState = 'error';
+        runtimeSyncError = err instanceof Error ? err.message : String(err);
+        throw err;
+      } finally {
+        autoSyncInFlight = false;
+      }
+    },
+    { shouldQueue: (decisions) => decisions.length > 0 }
+  );
 
   const syncBridge: HostSyncBridge = {
     async getStatus(): Promise<HostSyncStatus> {
@@ -1784,17 +1838,32 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           vault.remove(VAULT_KEYS.accessPassToken)
         ]);
         const state = await repo.getSyncState();
-        if (state.targetConfig?.provider === 'server') {
-          await repo.updateSyncState({ targetConfig: null });
-        }
+        await repo.updateSyncState({
+          ...(state.targetConfig?.provider === 'server' ? { targetConfig: null } : {}),
+          cursor: 0
+        });
         return syncBridge.getStatus();
       }
 
       const normalized = assertSafeSyncUrl(url);
+      const changed = normalized !== cachedServerUrl;
+      if (changed) {
+        cachedBearerToken = null;
+        cachedAccessPassToken = null;
+        authenticated = false;
+        clearAutoSyncTimer();
+        runtimeSyncState = null;
+        runtimeSyncError = null;
+        await Promise.all([
+          vault.remove(VAULT_KEYS.bearerToken),
+          vault.remove(VAULT_KEYS.accessPassToken)
+        ]);
+      }
       cachedServerUrl = normalized;
       await vault.set(VAULT_KEYS.serverUrl, normalized);
       await repo.updateSyncState({
-        targetConfig: { provider: 'server', serverUrl: normalized, includeAiKeys: true }
+        targetConfig: { provider: 'server', serverUrl: normalized, includeAiKeys: true },
+        ...(changed ? { cursor: 0 } : {})
       });
       return syncBridge.getStatus();
     },
@@ -1803,7 +1872,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       await ensureReady();
       if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
       const engine = new ServerSyncEngine({
-        repository: repo,
+        repository: syncRepository,
         serverUrl: cachedServerUrl,
         getAuthToken: () => cachedBearerToken ?? '',
         fetch: mobileFetch,
@@ -1815,46 +1884,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     async runServerSync(
       decisions: SyncConflictResolutionItem[] = []
     ): Promise<SyncPushPullResponse> {
-      await ensureReady();
-      if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
-      clearAutoSyncTimer();
-      autoSyncInFlight = true;
-      runtimeSyncState = 'syncing';
-      runtimeSyncError = null;
-      try {
-        const engine = new ServerSyncEngine({
-          repository: repo,
-          serverUrl: cachedServerUrl,
-          getAuthToken: () => cachedBearerToken ?? '',
-          fetch: mobileFetch,
-          includeAiKeys: true
-        });
-        const result = await engine.sync({ conflictDecisions: decisions });
-        await syncAiVaultKeys();
-        runtimeSyncState = result.report.conflictCount > 0 ? 'conflict' : 'synced';
-        return {
-          ok: true,
-          protocolVersion: result.protocolVersion,
-          nextCursor: result.cursor,
-          serverTime: result.serverTime,
-          changes: {
-            readings: [],
-            verifications: [],
-            interpretations: [],
-            strategies: [],
-            aiConfigs: []
-          },
-          tombstones: [],
-          report: result.report,
-          strategyDeployment: result.strategyDeployment
-        };
-      } catch (err) {
-        runtimeSyncState = 'error';
-        runtimeSyncError = err instanceof Error ? err.message : String(err);
-        throw err;
-      } finally {
-        autoSyncInFlight = false;
-      }
+      return runServerSyncTask.run(decisions);
     },
 
     async saveCloudTarget(
@@ -1868,21 +1898,34 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           vault.remove(VAULT_KEYS.cloudPassphrase)
         ]);
         const state = await repo.getSyncState();
-        if (state.targetConfig && state.targetConfig.provider !== 'server') {
-          await repo.updateSyncState({ targetConfig: null });
-        }
+        await repo.updateSyncState({
+          ...(state.targetConfig && state.targetConfig.provider !== 'server'
+            ? { targetConfig: null }
+            : {}),
+          cloudWatermarks: {}
+        });
         return syncBridge.getStatus();
       }
 
       const validated = CloudSyncTargetConfigSchema.parse(target);
       const { sanitized, credential } = sanitizeCloudTargetForState(validated);
+      const state = await repo.getSyncState();
+      const previousTarget = state.targetConfig;
+      const targetChanged =
+        !previousTarget ||
+        previousTarget.provider === 'server' ||
+        JSON.stringify({ ...previousTarget, hasCredential: undefined }) !==
+          JSON.stringify({ ...sanitized, hasCredential: undefined });
       if (credential) {
         await vault.set(VAULT_KEYS.cloudCredential, credential);
       }
       if (passphrase?.trim()) {
         await vault.set(VAULT_KEYS.cloudPassphrase, passphrase.trim());
       }
-      await repo.updateSyncState({ targetConfig: sanitized });
+      await repo.updateSyncState({
+        targetConfig: sanitized,
+        ...(targetChanged ? { cloudWatermarks: {} } : {})
+      });
       return syncBridge.getStatus();
     },
 
@@ -1915,13 +1958,13 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
             });
 
       const engine = new CloudSyncEngine({
-        repository: repo,
+        repository: syncRepository,
         store,
         passphrase: effectivePassphrase,
         deviceLabel: 'mobile'
       });
       const result = await engine.sync();
-      await syncAiVaultKeys();
+      await migrateAiKeysFromDatabase();
 
       return {
         ok: true,
@@ -1932,25 +1975,26 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async exportArchive(opts = {}): Promise<YijingArchivePlainV2 | YijingArchiveEncryptedV2> {
       await ensureReady();
-      return exportYijingArchive(repo, {
+      return exportYijingArchive(syncRepository, {
         scope: opts.scope ?? 'full',
         includeAiKeys: Boolean(opts.includeAiKeys),
         passphrase: opts.passphrase,
+        chartIds: opts.chartIds,
         appVersion
       });
     },
 
     async importArchive(raw: unknown, passphrase?: string): Promise<ArchiveImportSummary> {
       await ensureReady();
-      const { archive } = await importYijingArchive(repo, raw, { passphrase });
-      await syncAiVaultKeys();
+      const result = await importYijingArchive(syncRepository, raw, { passphrase });
+      await migrateAiKeysFromDatabase();
       await ensureBaselineSeeds();
       return {
-        readings: archive.data.readings.length,
-        verifications: archive.data.verifications.length,
-        interpretations: archive.data.interpretations.length,
-        strategies: archive.data.strategies.length,
-        aiConfigs: archive.data.aiConfigs.filter((c) => !c.deletedAt).length
+        readings: result.archive.data.readings.length,
+        verifications: result.archive.data.verifications.length,
+        interpretations: result.mergeResult.report.byEntity.interpretations.accepted,
+        strategies: result.archive.data.strategies.length,
+        aiConfigs: result.archive.data.aiConfigs.filter((c) => !c.deletedAt).length
       };
     }
   };
@@ -1959,11 +2003,19 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     platform: 'mobile',
     appVersion,
     storageBackend: repoSelection.backend,
-    repository: repo,
+    repository: syncRepository,
     vault,
     storage,
     apiClient,
     syncBridge,
+    exportFile: async (filename, content, mimeType) => {
+      await exportMobileTextFile(filename, content, mimeType, options.fileBridge);
+      return true;
+    },
+    importFile: async () => {
+      const file = await importMobileArchiveFile(undefined, options.fileBridge);
+      return file ? { filename: file.filename, content: file.content } : null;
+    },
     async exportArchiveToDevice(opts = {}) {
       const archive = await syncBridge.exportArchive(opts);
       const filename = `yijing-backup-${new Date().toISOString().slice(0, 10)}.yijing`;

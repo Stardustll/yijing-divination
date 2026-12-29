@@ -1,21 +1,38 @@
 /**
  * Password hashing (`scrypt`), constant-time verification, session/access-pass tokens, cookies, and device labels.
  */
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
 
 const SCRYPT_KEYLEN = 64;
+const scryptAsync = promisify(scrypt);
 export const SESSION_COOKIE_NAME = 'yijing_session';
 export const ACCESS_PASS_COOKIE_NAME = 'yijing_access_pass';
 export const DUMMY_PASSWORD_HASH = `scrypt$${'00'.repeat(16)}$${'00'.repeat(SCRYPT_KEYLEN)}`;
 
 /**
- * Hash a plaintext password with a random 16-byte salt via Node's native `scryptSync`.
- * Format matches v1.4.3 (`scrypt$<saltHex>$<derivedHex>`).
+ * Hash a plaintext password with a random 16-byte salt via Node's async `scrypt` (libuv thread pool,
+ * does not block the main event loop). Format matches v1.4.3 (`scrypt$<saltHex>$<derivedHex>`).
+ *
+ * @param password Plaintext password.
+ * @returns Promise resolving to serialized password hash.
+ */
+export async function hashPassword(password: string): Promise<string> {
+  const raw = String(password || '');
+  if (!raw) throw new Error('密码不能为空');
+  const saltHex = randomBytes(16).toString('hex');
+  const derived = (await scryptAsync(raw, saltHex, SCRYPT_KEYLEN)) as Buffer;
+  return `scrypt$${saltHex}$${derived.toString('hex')}`;
+}
+
+/**
+ * Startup-only synchronous hash for seeding the initial admin before the event loop serves requests.
+ * Runtime request paths must use {@link hashPassword}.
  *
  * @param password Plaintext password.
  * @returns Serialized password hash.
  */
-export function hashPassword(password: string): string {
+export function hashPasswordSync(password: string): string {
   const raw = String(password || '');
   if (!raw) throw new Error('密码不能为空');
   const saltHex = randomBytes(16).toString('hex');
@@ -24,13 +41,13 @@ export function hashPassword(password: string): string {
 }
 
 /**
- * Verify a plaintext password against a stored `scrypt$salt$derived` hash in constant time.
+ * Verify a plaintext password against a stored `scrypt$salt$derived` hash in constant time using async `scrypt`.
  *
  * @param password Candidate plaintext password.
  * @param storedHash Stored scrypt hash string.
- * @returns True if password matches.
+ * @returns Promise resolving to true if password matches.
  */
-export function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
+export async function verifyPassword(password: string, storedHash: string | null | undefined): Promise<boolean> {
   if (!password || typeof storedHash !== 'string') return false;
   const parts = storedHash.split('$');
   if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
@@ -38,7 +55,7 @@ export function verifyPassword(password: string, storedHash: string | null | und
   if (!saltHex || !derivedHex || derivedHex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(derivedHex)) return false;
   const expected = Buffer.from(derivedHex, 'hex');
   if (expected.length === 0) return false;
-  const actual = scryptSync(String(password), saltHex, expected.length);
+  const actual = (await scryptAsync(String(password), saltHex, expected.length)) as Buffer;
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 

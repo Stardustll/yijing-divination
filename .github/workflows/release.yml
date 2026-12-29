@@ -43,76 +43,13 @@ jobs:
         with:
           node-version: '22.22.2'
 
-      - name: Validate package.json, Tauri config, Cargo.toml, and git tag consistency
+      - name: Verify release version consistency & git tag (skip dist)
         id: meta
         shell: bash
         env:
           GITHUB_REF_TYPE: ${{ github.ref_type }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: |
-          node --input-type=module - <<'EOF'
-          import { appendFileSync, readFileSync } from 'node:fs';
-
-          const rootPkg = JSON.parse(readFileSync('package.json', 'utf8'));
-          const version = String(rootPkg.version || '').trim();
-          if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
-            throw new Error(`Invalid package.json version: ${version}`);
-          }
-
-          const tag = `v${version}`;
-          if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== tag) {
-            throw new Error(`Git tag ${process.env.GITHUB_REF_NAME} does not match package.json version ${version}`);
-          }
-
-          const tauriConf = JSON.parse(readFileSync('apps/desktop/src-tauri/tauri.conf.json', 'utf8'));
-          if (tauriConf.version !== version) {
-            throw new Error(`tauri.conf.json version (${tauriConf.version}) != package.json (${version})`);
-          }
-
-          const cargoToml = readFileSync('apps/desktop/src-tauri/Cargo.toml', 'utf8');
-          const cargoMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
-          if (!cargoMatch || cargoMatch[1] !== version) {
-            throw new Error(`Cargo.toml version (${cargoMatch?.[1]}) != package.json (${version})`);
-          }
-
-          const workspaces = [
-            'packages/core/package.json',
-            'packages/contracts/package.json',
-            'packages/ui/package.json',
-            'packages/ai/package.json',
-            'packages/sync/package.json',
-            'packages/app-features/package.json',
-            'apps/server/package.json',
-            'apps/web/package.json',
-            'apps/desktop/package.json',
-            'apps/mobile/package.json'
-          ];
-          for (const ws of workspaces) {
-            const wsPkg = JSON.parse(readFileSync(ws, 'utf8'));
-            if (wsPkg.version !== version) {
-              throw new Error(`${ws} version (${wsPkg.version}) != root package.json (${version})`);
-            }
-          }
-
-          const versionMatch = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
-          if (!versionMatch) {
-            throw new Error(`Invalid package.json version for Android versionCode: ${version}`);
-          }
-          const [major, minor, patch] = [Number(versionMatch[1]), Number(versionMatch[2]), Number(versionMatch[3])];
-          if (major > 255 || minor >= 100 || patch >= 100 || (major === 0 && minor === 0 && patch === 0)) {
-            throw new Error(`Release version out of Android versionCode range: ${version}`);
-          }
-          const versionCode = major * 10000 + minor * 100 + patch;
-
-          const commit = process.env.GITHUB_SHA || '';
-          const buildTime = new Date().toISOString();
-          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
-          appendFileSync(process.env.GITHUB_OUTPUT, `version_code=${versionCode}\n`);
-          appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\n`);
-          appendFileSync(process.env.GITHUB_OUTPUT, `commit=${commit}\n`);
-          appendFileSync(process.env.GITHUB_OUTPUT, `build_time=${buildTime}\n`);
-          console.log('Verified release metadata:', { version, versionCode, tag, commit, buildTime });
-          EOF
+        run: node scripts/verify-release.mjs --skip-dist --github-output
 
   ci:
     needs: verify
@@ -153,22 +90,23 @@ jobs:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22.22.2'
-
       - name: Enable pnpm 11 via Corepack
         shell: bash
         run: |
           corepack enable
           corepack prepare pnpm@11.24.0 --activate
 
-      - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.22.2'
+          cache: 'pnpm'
 
-      - name: Build shared workspace packages & desktop webview bundle
-        run: pnpm --filter @yijing/desktop... build
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile --filter @yijing/desktop...
+
+      - name: Build shared workspace packages only (tauri build runs the desktop vite build)
+        run: pnpm --filter @yijing/desktop^... build
 
       - name: Install Linux Tauri 2 system dependencies
         if: runner.os == 'Linux'
@@ -189,8 +127,10 @@ jobs:
       - name: Setup Rust stable toolchain
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --target "${{ matrix.rust_target }}"
-          rustup default stable
+          if ! command -v rustc >/dev/null 2>&1; then
+            rustup toolchain install stable --profile minimal --target "${{ matrix.rust_target }}"
+            rustup default stable
+          fi
           rustup target add "${{ matrix.rust_target }}"
 
       - name: Cache Cargo dependencies
@@ -208,12 +148,9 @@ jobs:
           BUNDLES: ${{ matrix.bundles }}
         run: |
           set -euo pipefail
-          CI_CONFIG_PATH="${RUNNER_TEMP}/tauri-ci-override.json"
-          printf '%s\n' '{"build":{"beforeBuildCommand":null}}' > "$CI_CONFIG_PATH"
           pnpm --filter @yijing/desktop exec tauri build \
             --target "$RUST_TARGET" \
             --bundles "$BUNDLES" \
-            --config "$CI_CONFIG_PATH" \
             -- --locked
 
       - name: Package macOS compressed DMG
@@ -322,19 +259,20 @@ jobs:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22.22.2'
-
       - name: Enable pnpm 11 via Corepack
         shell: bash
         run: |
           corepack enable
           corepack prepare pnpm@11.24.0 --activate
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.22.2'
+          cache: 'pnpm'
+
       - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --filter @yijing/web...
 
       - name: Build Web SPA/PWA bundle
         run: pnpm --filter @yijing/web... build
@@ -368,16 +306,17 @@ jobs:
           ref: ${{ needs.verify.outputs.commit }}
           persist-credentials: false
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22.22.2'
-
       - name: Enable pnpm 11 via Corepack
         shell: bash
         run: |
           corepack enable
           corepack prepare pnpm@11.24.0 --activate
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.22.2'
+          cache: 'pnpm'
 
       - name: Setup JDK 21
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -389,7 +328,7 @@ jobs:
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --filter @yijing/mobile...
 
       - name: Build mobile web bundle & prepare Capacitor 7 Android project
         run: |

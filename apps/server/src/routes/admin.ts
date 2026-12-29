@@ -25,7 +25,6 @@ import {
   AdminCreateAnnouncementRequestSchema,
   AdminCreateInvitationsRequestSchema,
   AdminCreateUserRequestSchema,
-  AdminLegacyV1ImportRequestSchema,
   AdminListAccessCodesQuerySchema,
   AdminListAnnouncementsQuerySchema,
   AdminListAuditLogsQuerySchema,
@@ -53,10 +52,13 @@ import {
   assertAllowedAiUpstreamUrl,
   assertAllowedManagedAiUpstreamUrl,
   createAdminGuardMiddleware,
+  resolveAiTransport,
+  withNonEmptyProbeResult,
   writeRequestAudit,
   type AppEnv,
   type AppRuntimeDeps
 } from '../middleware/context.js';
+import { hashPassword } from '../security/auth-crypto.js';
 import { HttpStatusError } from '../security/ssrf.js';
 import { hasVaultKey } from '../security/vault.js';
 
@@ -67,7 +69,24 @@ import { hasVaultKey } from '../security/vault.js';
  * @returns Configured `OpenAPIHono` router.
  */
 export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
-  const app = new OpenAPIHono<AppEnv>();
+  const app = new OpenAPIHono<AppEnv>({
+    defaultHook: (result, c) => {
+      if (!result.success) {
+        const firstIssue = result.error.issues[0];
+        const msg = firstIssue ? `${firstIssue.path.join('.') || 'body'}: ${firstIssue.message}` : '请求参数校验失败';
+        return c.json(
+          {
+            error: msg,
+            code: 'VALIDATION_ERROR',
+            requestId: c.get('requestId'),
+            details: result.error.issues
+          },
+          400
+        );
+      }
+      return undefined;
+    }
+  });
   app.use('*', createAdminGuardMiddleware());
 
   /* ==========================================================================
@@ -98,9 +117,10 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       request: { body: { content: { 'application/json': { schema: AdminCreateUserRequestSchema } } } },
       responses: { 200: { description: 'Created user', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } } }
     }),
-    (c) => {
+    async (c) => {
       const body = c.req.valid('json');
-      const user = deps.db.admin.adminCreateUser(body);
+      const passwordHash = await hashPassword(body.password);
+      const user = deps.db.admin.adminCreateUser(body, passwordHash);
       writeRequestAudit(c, deps.db, {
         action: 'admin.user_create',
         targetType: 'user',
@@ -123,10 +143,11 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       },
       responses: { 200: { description: 'Updated user', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } } }
     }),
-    (c) => {
+    async (c) => {
       const { id } = c.req.valid('param');
       const body = c.req.valid('json');
-      const user = deps.db.admin.adminUpdateUser(id, body, c.get('authUser')!.id);
+      const resetPasswordHash = body.resetPassword ? await hashPassword(body.resetPassword) : undefined;
+      const user = deps.db.admin.adminUpdateUser(id, body, c.get('authUser')!.id, resetPasswordHash);
       if (body.resetPassword || body.status === 'active' || body.unlockLogin) {
         deps.loginLock.clear([user.id, user.username, user.email]);
       }
@@ -583,7 +604,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       if (stored.provider !== 'local-rule' && stored.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(stored.baseUrl, true);
       }
-      const result = await testAiConnection(stored, { transport: deps.aiTransport });
+      const result = withNonEmptyProbeResult(await testAiConnection(stored, { transport: resolveAiTransport(c, deps, true), signal: c.req.raw.signal }));
       const config = deps.db.ai.recordGlobalAiTestResult(id, result);
       writeRequestAudit(c, deps.db, {
         action: 'admin.ai_config_test',
@@ -609,18 +630,26 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const body = c.req.valid('json');
       const stored = body.id ? deps.db.ai.getGlobalAiConfigById(body.id, true) : null;
       const incomingKey = String(body.apiKey || '').trim();
-      const useStoredKey = (!incomingKey || incomingKey.includes('****')) && Boolean(stored);
+      const maskedIncoming = !incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey);
+      const nextProvider = String(body.provider || stored?.provider || '');
+      const nextBaseUrl = String(body.baseUrl || stored?.baseUrl || '');
+      const sameEndpoint = Boolean(stored)
+        && nextProvider === String(stored!.provider || '')
+        && nextBaseUrl === String(stored!.baseUrl || '');
+      if (stored && maskedIncoming && !sameEndpoint) {
+        throw new HttpStatusError(400, '修改 Base URL 或服务商后必须重新填写 API Key');
+      }
       const draft = stored || body.provider || body.baseUrl
         ? {
             ...(stored || {}),
             ...body,
-            apiKey: useStoredKey ? stored!.apiKey : incomingKey
+            apiKey: maskedIncoming ? (sameEndpoint ? stored!.apiKey : '') : incomingKey
           }
         : null;
       if (draft && draft.provider !== 'local-rule' && draft.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(draft.baseUrl, true);
       }
-      const result = await testAiConnection(draft, { transport: deps.aiTransport });
+      const result = withNonEmptyProbeResult(await testAiConnection(draft, { transport: resolveAiTransport(c, deps, true), signal: c.req.raw.signal }));
       return c.json(result);
     }
   );
@@ -638,14 +667,22 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const body = c.req.valid('json');
       const stored = body.id ? deps.db.ai.getGlobalAiConfigById(body.id, true) : null;
       const incomingKey = String(body.apiKey || '').trim();
-      const useStoredKey = (!incomingKey || incomingKey.includes('****')) && Boolean(stored);
+      const maskedIncoming = !incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey);
+      const nextProvider = String(body.provider || stored?.provider || '');
+      const nextBaseUrl = String(body.baseUrl || stored?.baseUrl || '');
+      const sameEndpoint = Boolean(stored)
+        && nextProvider === String(stored!.provider || '')
+        && nextBaseUrl === String(stored!.baseUrl || '');
+      if (stored && maskedIncoming && !sameEndpoint) {
+        throw new HttpStatusError(400, '修改 Base URL 或服务商后必须重新填写 API Key');
+      }
       const draft = stored || body.provider || body.baseUrl
-        ? { ...(stored || {}), ...body, apiKey: useStoredKey ? stored!.apiKey : incomingKey }
+        ? { ...(stored || {}), ...body, apiKey: maskedIncoming ? (sameEndpoint ? stored!.apiKey : '') : incomingKey }
         : null;
       if (draft && draft.provider !== 'local-rule' && draft.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(draft.baseUrl, true);
       }
-      return c.json(await fetchProviderModels(draft, { transport: deps.aiTransport }));
+      return c.json(await fetchProviderModels(draft, { transport: resolveAiTransport(c, deps, true), signal: c.req.raw.signal }));
     }
   );
 
@@ -798,20 +835,24 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       tags: ['Admin: Strategy & Cohort'],
       summary: 'Run cohort strategy optimization across selected users/charts',
       request: { body: { content: { 'application/json': { schema: AdminStrategyOptimizeRequestSchema } } } },
-      responses: { 200: { description: 'Cohort optimization result', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } } }
+      responses: {
+        200: { description: 'Cohort optimization result', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } },
+        400: { description: 'No eligible verified samples (NO_ELIGIBLE_SAMPLES)', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
+      }
     }),
     async (c) => {
       const body = c.req.valid('json');
       const globalStrat = deps.db.strategies.getGlobalDefaultStrategy();
       const cohort = deps.db.strategies.getCohortAnalytics({ userIds: body.userIds, chartIds: body.chartIds });
       if (cohort.recentVerifiedCases.length === 0) {
-        return c.json({ ok: false, needsFeedback: true, message: '所选样本范围内尚无已验卦或反馈记录。', run: null });
+        throw new HttpStatusError(400, '所选样本范围内尚无已验卦或反馈记录。', 'NO_ELIGIBLE_SAMPLES');
       }
       const aiConfig = body.preferAi ? deps.db.ai.resolveActiveRuntimeConfig(c.get('authUser')!.id, 'admin', body.aiConfigId) : null;
       if (aiConfig && aiConfig.provider !== 'local-rule' && aiConfig.baseUrl) {
         await assertAllowedAiUpstreamUrl(c, deps, aiConfig.baseUrl, true);
       }
-      const { finalProposal, analyzerMode, aiFallbackReason } = await buildDualEngineProposal(
+      const optimizeStartMs = Date.now();
+      const proposalResult = await buildDualEngineProposal(
         aiConfig,
         { version: globalStrat.version, config: globalStrat.config },
         cohort,
@@ -824,9 +865,30 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
             sampleCount: cohort.recentVerifiedCases.length,
             baseStrategyVersion: globalStrat.version
           },
-          transport: deps.aiTransport
+          transport: resolveAiTransport(c, deps, Boolean(aiConfig?.isManaged)),
+          signal: c.req.raw.signal
         }
       );
+      const { finalProposal, analyzerMode, aiFallbackReason } = proposalResult;
+      const proposalUsage = (proposalResult as { usage?: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null } | null }).usage;
+      const safeFallbackReason = aiFallbackReason ? sanitizeSecretText(aiFallbackReason).slice(0, 500) : aiFallbackReason;
+      if (aiConfig && aiConfig.provider !== 'local-rule') {
+        deps.db.ai.recordAiUsageLog({
+          userId: c.get('authUser')!.id,
+          configId: aiConfig.id,
+          configName: aiConfig.name,
+          isManaged: Boolean(aiConfig.isManaged),
+          action: 'optimize',
+          provider: aiConfig.provider,
+          model: aiConfig.model,
+          status: analyzerMode === 'ai' ? 'ok' : (c.req.raw.signal.aborted ? 'aborted' : 'error'),
+          latencyMs: Date.now() - optimizeStartMs,
+          promptTokens: proposalUsage?.promptTokens ?? null,
+          completionTokens: proposalUsage?.completionTokens ?? null,
+          totalTokens: proposalUsage?.totalTokens ?? null,
+          errorMessage: safeFallbackReason || ''
+        });
+      }
       const run = deps.db.strategies.createOptimizationRun({
         ownerId: c.get('authUser')!.id,
         triggerType: 'admin_cohort',
@@ -836,7 +898,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         selectedUserIds: body.userIds || [],
         selectedChartIds: body.chartIds || [],
         sampleCount: cohort.recentVerifiedCases.length,
-        metrics: { changeSummary: finalProposal.changeSummary, warnings: finalProposal.warnings, aiFallbackReason },
+        metrics: { changeSummary: finalProposal.changeSummary, warnings: finalProposal.warnings, aiFallbackReason: safeFallbackReason },
         diagnosisMarkdown: finalProposal.diagnosisMarkdown,
         proposedConfig: finalProposal.proposedConfig,
         diff: finalProposal.diff,
@@ -1043,7 +1105,6 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         serverTime: new Date().toISOString(),
         db: { ok: true, encryptedVault: vaultActive },
         vault: { active: vaultActive, source: deps.db.client.keyringStatus.source },
-        v1Migration: deps.db.client.v1Migration,
         activeStrategyVersion: deps.db.strategies.getGlobalDefaultStrategy().version
       });
     }
@@ -1117,23 +1178,6 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const body = c.req.valid('json');
       const res = deps.db.admin.restoreSanitizedBackup(body);
       writeRequestAudit(c, deps.db, { action: 'admin.backup_restore', targetType: 'backup', detail: { mode: body.mode, dryRun: body.dryRun, restored: res.restored } });
-      return c.json({ ok: true, ...res });
-    }
-  );
-
-  app.openapi(
-    createRoute({
-      method: 'post',
-      path: '/system-data/import-legacy-v1',
-      tags: ['Admin: System & Data'],
-      summary: 'Import a legacy v1.4.3 SQLite DB or JSON backup with explicit `IMPORT_LEGACY_V1_CONFIRMED` confirmation',
-      request: { body: { content: { 'application/json': { schema: AdminLegacyV1ImportRequestSchema } } } },
-      responses: { 200: { description: 'Legacy v1 import summary', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } } }
-    }),
-    (c) => {
-      const body = c.req.valid('json');
-      const res = deps.db.admin.importLegacyV1(body);
-      writeRequestAudit(c, deps.db, { action: 'admin.legacy_v1_import', targetType: 'backup', detail: { sourceType: body.sourceType, dryRun: body.dryRun, result: res } });
       return c.json({ ok: true, ...res });
     }
   );

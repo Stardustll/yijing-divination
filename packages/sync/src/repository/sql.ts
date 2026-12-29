@@ -35,7 +35,7 @@ export interface SqlExecuteResult {
 export interface SqlExecutor {
   query<T = Record<string, unknown>>(sql: string, params?: readonly SqlParam[]): Promise<T[]> | T[];
   execute(sql: string, params?: readonly SqlParam[]): Promise<SqlExecuteResult | void> | SqlExecuteResult | void;
-  transaction?<T>(fn: () => Promise<T>): Promise<T>;
+  transaction?<T>(fn: (tx?: SqlExecutor) => Promise<T>): Promise<T>;
 }
 
 export interface SqlRepositoryOptions {
@@ -64,10 +64,14 @@ export const SQL_SCHEMA_DDL: readonly string[] = [
     bian_name TEXT NOT NULL,
     rule_summary TEXT NOT NULL,
     strategy_version INTEGER,
+    starred INTEGER NOT NULL DEFAULT 0,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    remind_at TEXT,
     chart_json TEXT NOT NULL,
     PRIMARY KEY (owner_id, chart_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_sync_readings_updated ON sync_readings (owner_id, updated_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_sync_readings_created ON sync_readings (owner_id, created_at DESC, chart_id ASC)`,
   `CREATE TABLE IF NOT EXISTS sync_verifications (
     owner_id TEXT NOT NULL,
     chart_id TEXT NOT NULL,
@@ -83,6 +87,7 @@ export const SQL_SCHEMA_DDL: readonly string[] = [
     sync_seq INTEGER,
     PRIMARY KEY (owner_id, chart_id)
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sync_verifications_updated ON sync_verifications (owner_id, updated_at DESC)`,
   `CREATE TABLE IF NOT EXISTS sync_interpretations (
     owner_id TEXT NOT NULL,
     client_uid TEXT NOT NULL,
@@ -147,6 +152,8 @@ export const SQL_SCHEMA_DDL: readonly string[] = [
     last_synced_at TEXT,
     target_config_json TEXT,
     cloud_watermarks_json TEXT NOT NULL DEFAULT '{}',
+    cloud_target_key TEXT,
+    cursor_server_url TEXT,
     applied_deployment_revision INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
   )`,
@@ -176,8 +183,24 @@ interface ReadingRow {
   bian_name: string;
   rule_summary: string;
   strategy_version: number | null;
+  starred: number;
+  tags_json: string;
+  remind_at: string | null;
   chart_json: string;
 }
+
+/**
+ * Column subset read when a `search` filter is active, so non-page rows never JSON.parse `chart_json`.
+ */
+type ReadingSearchRow = Pick<
+  ReadingRow,
+  'chart_id' | 'question' | 'ben_name' | 'bian_name' | 'category_name' | 'rule_summary'
+>;
+
+/**
+ * Maximum number of bound variables per `IN (...)` batch, staying below legacy SQLite's 999 limit.
+ */
+const READING_PAGE_FETCH_CHUNK = 500;
 
 interface VerificationRow {
   chart_id: string;
@@ -251,6 +274,8 @@ interface SyncStateRow {
   last_synced_at: string | null;
   target_config_json: string | null;
   cloud_watermarks_json: string;
+  cloud_target_key: string | null;
+  cursor_server_url: string | null;
   applied_deployment_revision: number;
 }
 
@@ -266,9 +291,10 @@ interface DirtyRow {
  */
 export class SqlLocalRepository implements LocalRepository {
   readonly ownerId: string;
-  private readonly executor: SqlExecutor;
+  private executor: SqlExecutor;
   private readonly initialDeviceId?: string;
-  private txDepth = 0;
+  private inTransaction = false;
+  private txChain: Promise<unknown> = Promise.resolve();
 
   constructor(executor: SqlExecutor, options: SqlRepositoryOptions = {}) {
     this.executor = executor;
@@ -283,16 +309,35 @@ export class SqlLocalRepository implements LocalRepository {
     for (const ddl of SQL_SCHEMA_DDL) {
       await this.executor.execute(ddl);
     }
+    const columns = await this.executor.query<{ name: string }>('PRAGMA table_info(sync_state)');
+    const columnNames = new Set(columns.map((col) => col.name));
+    if (!columnNames.has('cloud_target_key')) {
+      await this.executor.execute('ALTER TABLE sync_state ADD COLUMN cloud_target_key TEXT');
+    }
+    if (!columnNames.has('cursor_server_url')) {
+      await this.executor.execute('ALTER TABLE sync_state ADD COLUMN cursor_server_url TEXT');
+    }
+    const readingColumns = await this.executor.query<{ name: string }>('PRAGMA table_info(sync_readings)');
+    const readingColumnNames = new Set(readingColumns.map((col) => col.name));
+    if (!readingColumnNames.has('starred')) {
+      await this.executor.execute('ALTER TABLE sync_readings ADD COLUMN starred INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!readingColumnNames.has('tags_json')) {
+      await this.executor.execute("ALTER TABLE sync_readings ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!readingColumnNames.has('remind_at')) {
+      await this.executor.execute('ALTER TABLE sync_readings ADD COLUMN remind_at TEXT');
+    }
     const existing = await this.executor.query<SyncStateRow>(
-      'SELECT cursor, device_id, last_synced_at, target_config_json, cloud_watermarks_json, applied_deployment_revision FROM sync_state WHERE owner_id = ?',
+      'SELECT cursor, device_id, last_synced_at, target_config_json, cloud_watermarks_json, cloud_target_key, cursor_server_url, applied_deployment_revision FROM sync_state WHERE owner_id = ?',
       [this.ownerId]
     );
     if (existing.length === 0) {
       const def = createDefaultSyncState(this.initialDeviceId);
       await this.executor.execute(
-        `INSERT INTO sync_state (owner_id, cursor, device_id, last_synced_at, target_config_json, cloud_watermarks_json, applied_deployment_revision, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [this.ownerId, def.cursor, def.deviceId, def.lastSyncedAt, null, '{}', 0, new Date().toISOString()]
+        `INSERT INTO sync_state (owner_id, cursor, device_id, last_synced_at, target_config_json, cloud_watermarks_json, cloud_target_key, cursor_server_url, applied_deployment_revision, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [this.ownerId, def.cursor, def.deviceId, def.lastSyncedAt, null, '{}', null, null, 0, new Date().toISOString()]
       );
     }
   }
@@ -303,7 +348,8 @@ export class SqlLocalRepository implements LocalRepository {
 
   async clearAll(): Promise<void> {
     const state = await this.getSyncState();
-    await this.transaction(async () => {
+    await this.transaction(async (txRepo) => {
+      const repo = txRepo as SqlLocalRepository;
       for (const table of [
         'sync_readings',
         'sync_verifications',
@@ -313,14 +359,14 @@ export class SqlLocalRepository implements LocalRepository {
         'sync_tombstones',
         'sync_dirty_changes'
       ]) {
-        await this.executor.execute(`DELETE FROM ${table} WHERE owner_id = ?`, [this.ownerId]);
+        await repo.executor.execute(`DELETE FROM ${table} WHERE owner_id = ?`, [repo.ownerId]);
       }
-      await this.executor.execute(
+      await repo.executor.execute(
         `UPDATE sync_state
          SET cursor = 0, last_synced_at = NULL, target_config_json = NULL, cloud_watermarks_json = '{}',
-             applied_deployment_revision = 0, updated_at = ?
+             cloud_target_key = NULL, cursor_server_url = NULL, applied_deployment_revision = 0, updated_at = ?
          WHERE owner_id = ?`,
-        [new Date().toISOString(), this.ownerId]
+        [new Date().toISOString(), repo.ownerId]
       );
     });
     if (!state.deviceId) await this.initSchema();
@@ -343,6 +389,9 @@ export class SqlLocalRepository implements LocalRepository {
       bianName: row.bian_name,
       ruleSummary: row.rule_summary,
       ...(row.strategy_version !== null ? { strategyVersion: row.strategy_version } : {}),
+      ...(row.starred ? { starred: true } : { starred: false }),
+      tags: row.tags_json && row.tags_json !== '[]' ? (JSON.parse(row.tags_json) as string[]) : [],
+      remindAt: row.remind_at ?? null,
       chart: JSON.parse(row.chart_json) as Record<string, unknown>
     };
   }
@@ -413,35 +462,103 @@ export class SqlLocalRepository implements LocalRepository {
     };
   }
 
+  /**
+   * List local readings with SQL-pushed filtering and pagination.
+   * Rows outside the requested page are never materialized, so their `chart_json` is never parsed;
+   * ordering is `createdAt DESC, chartId ASC` so offset paging stays stable across pages.
+   * A `search` keyword is matched against lightweight text columns first and only the matching
+   * page is fetched in full, keeping the exact JS `includes` semantics of the other drivers.
+   *
+   * @param options Include-deleted / mode / category / search filters and optional limit + offset.
+   * @returns Matching reading payloads ordered by `createdAt DESC, chartId ASC`.
+   */
   async listReadings(options: ListReadingsOptions = {}): Promise<SyncReadingPayload[]> {
-    const clauses = ['owner_id = ?'];
+    const clauses = ['r.owner_id = ?'];
     const params: SqlParam[] = [this.ownerId];
-    if (!options.includeDeleted) clauses.push('deleted_at IS NULL');
+    if (!options.includeDeleted) clauses.push('r.deleted_at IS NULL');
     if (options.mode) {
-      clauses.push('mode = ?');
+      clauses.push('r.mode = ?');
       params.push(options.mode);
     }
     if (options.categoryId) {
-      clauses.push('category_id = ?');
+      clauses.push('r.category_id = ?');
       params.push(options.categoryId);
     }
-    const rows = await this.executor.query<ReadingRow>(
-      `SELECT * FROM sync_readings WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC`,
+    if (options.starred !== undefined) {
+      clauses.push('r.starred = ?');
+      params.push(options.starred ? 1 : 0);
+    }
+    if (options.from) {
+      clauses.push('substr(r.created_at, 1, 10) >= ?');
+      params.push(options.from);
+    }
+    if (options.to) {
+      clauses.push('substr(r.created_at, 1, 10) <= ?');
+      params.push(options.to);
+    }
+    let joinSql = '';
+    if (options.dueRemindOnly) {
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      joinSql = 'LEFT JOIN sync_verifications v ON v.owner_id = r.owner_id AND v.chart_id = r.chart_id AND v.deleted_at IS NULL';
+      clauses.push("r.remind_at IS NOT NULL AND r.remind_at <= ? AND (v.outcome IS NULL OR v.outcome = 'pending')");
+      params.push(today);
+    }
+    const where = clauses.join(' AND ');
+    const orderBy = 'ORDER BY r.created_at DESC, r.chart_id ASC';
+    const kw = options.search?.trim().toLowerCase() ?? '';
+    const tagFilter = options.tag?.trim() ?? '';
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const limit = options.limit === undefined ? undefined : Math.max(0, Math.floor(options.limit));
+
+    if (!kw && !tagFilter) {
+      const paged = limit !== undefined || offset > 0;
+      const pageParams: SqlParam[] = [...params];
+      if (paged) pageParams.push(limit ?? -1, offset);
+      const rows = await this.executor.query<ReadingRow>(
+        `SELECT r.* FROM sync_readings r ${joinSql} WHERE ${where} ${orderBy}${paged ? ' LIMIT ? OFFSET ?' : ''}`,
+        pageParams
+      );
+      return rows.map((row) => this.mapReading(row));
+    }
+
+    // Search/tag filtering runs on lightweight columns first so non-page rows never JSON.parse chart_json.
+    const candidates = await this.executor.query<ReadingSearchRow & { tags_json: string }>(
+      `SELECT r.chart_id, r.question, r.ben_name, r.bian_name, r.category_name, r.rule_summary, r.tags_json
+       FROM sync_readings r ${joinSql} WHERE ${where} ${orderBy}`,
       params
     );
-    const kw = options.search?.trim().toLowerCase() ?? '';
-    let mapped = rows.map((row) => this.mapReading(row));
-    if (kw) {
-      mapped = mapped.filter((r) => {
-        const hay = `${r.chartId} ${r.question} ${r.benName} ${r.bianName} ${r.categoryName} ${r.ruleSummary}`.toLowerCase();
-        return hay.includes(kw);
-      });
+    const matchedIds: string[] = [];
+    for (const row of candidates) {
+      if (tagFilter) {
+        const tags = row.tags_json && row.tags_json !== '[]' ? (JSON.parse(row.tags_json) as string[]) : [];
+        if (!tags.includes(tagFilter)) continue;
+      }
+      if (kw) {
+        const hay = `${row.chart_id} ${row.question} ${row.ben_name} ${row.bian_name} ${row.category_name} ${row.rule_summary}`.toLowerCase();
+        if (!hay.includes(kw)) continue;
+      }
+      matchedIds.push(row.chart_id);
     }
-    const offset = options.offset ?? 0;
-    if (offset > 0 || options.limit !== undefined) {
-      mapped = mapped.slice(offset, options.limit !== undefined ? offset + options.limit : undefined);
+    const pageIds = matchedIds.slice(offset, limit === undefined ? undefined : offset + limit);
+    if (pageIds.length === 0) return [];
+
+    const rowsById = new Map<string, ReadingRow>();
+    for (let i = 0; i < pageIds.length; i += READING_PAGE_FETCH_CHUNK) {
+      const chunk = pageIds.slice(i, i + READING_PAGE_FETCH_CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = await this.executor.query<ReadingRow>(
+        `SELECT * FROM sync_readings WHERE owner_id = ? AND chart_id IN (${placeholders})`,
+        [this.ownerId, ...chunk]
+      );
+      for (const row of rows) rowsById.set(row.chart_id, row);
     }
-    return mapped;
+    const matched: SyncReadingPayload[] = [];
+    for (const chartId of pageIds) {
+      const row = rowsById.get(chartId);
+      if (row) matched.push(this.mapReading(row));
+    }
+    return matched;
   }
 
   async getReading(chartId: string): Promise<SyncReadingPayload | null> {
@@ -457,8 +574,8 @@ export class SqlLocalRepository implements LocalRepository {
       `INSERT INTO sync_readings (
         owner_id, chart_id, created_at, updated_at, deleted_at, cleared, sync_seq,
         mode, method, question, category_id, category_name, ben_name, bian_name,
-        rule_summary, strategy_version, chart_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        rule_summary, strategy_version, starred, tags_json, remind_at, chart_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(owner_id, chart_id) DO UPDATE SET
         created_at = excluded.created_at,
         updated_at = excluded.updated_at,
@@ -474,6 +591,9 @@ export class SqlLocalRepository implements LocalRepository {
         bian_name = excluded.bian_name,
         rule_summary = excluded.rule_summary,
         strategy_version = excluded.strategy_version,
+        starred = excluded.starred,
+        tags_json = excluded.tags_json,
+        remind_at = excluded.remind_at,
         chart_json = excluded.chart_json`,
       [
         this.ownerId,
@@ -492,6 +612,9 @@ export class SqlLocalRepository implements LocalRepository {
         reading.bianName,
         reading.ruleSummary,
         reading.strategyVersion ?? null,
+        reading.starred ? 1 : 0,
+        JSON.stringify(reading.tags ?? []),
+        reading.remindAt ?? null,
         JSON.stringify(reading.chart)
       ]
     );
@@ -532,37 +655,39 @@ export class SqlLocalRepository implements LocalRepository {
     const markDirty = options.markDirty !== false;
 
     if (options.cleared) {
-      await this.transaction(async () => {
-        await this.executor.execute(
+      await this.transaction(async (txRepo) => {
+        const repo = txRepo as SqlLocalRepository;
+        await repo.executor.execute(
           "DELETE FROM sync_dirty_changes WHERE owner_id = ? AND entity = 'interpretations' AND entity_key IN (SELECT client_uid FROM sync_interpretations WHERE owner_id = ? AND chart_id = ?)",
-          [this.ownerId, this.ownerId, chartId]
+          [repo.ownerId, repo.ownerId, chartId]
         );
-        await this.executor.execute(
+        await repo.executor.execute(
           "DELETE FROM sync_dirty_changes WHERE owner_id = ? AND ((entity = 'readings' AND entity_key = ?) OR (entity = 'verifications' AND entity_key = ?))",
-          [this.ownerId, chartId, chartId]
+          [repo.ownerId, chartId, chartId]
         );
-        await this.executor.execute('DELETE FROM sync_readings WHERE owner_id = ? AND chart_id = ?', [this.ownerId, chartId]);
-        await this.executor.execute('DELETE FROM sync_verifications WHERE owner_id = ? AND chart_id = ?', [this.ownerId, chartId]);
-        await this.executor.execute('DELETE FROM sync_interpretations WHERE owner_id = ? AND chart_id = ?', [this.ownerId, chartId]);
-        await this.upsertTombstone({ entity: 'readings', key: chartId, deletedAt, cleared: true }, { markDirty });
+        await repo.executor.execute('DELETE FROM sync_readings WHERE owner_id = ? AND chart_id = ?', [repo.ownerId, chartId]);
+        await repo.executor.execute('DELETE FROM sync_verifications WHERE owner_id = ? AND chart_id = ?', [repo.ownerId, chartId]);
+        await repo.executor.execute('DELETE FROM sync_interpretations WHERE owner_id = ? AND chart_id = ?', [repo.ownerId, chartId]);
+        await repo.upsertTombstone({ entity: 'readings', key: chartId, deletedAt, cleared: true }, { markDirty });
       });
       return Boolean(existing);
     }
 
     if (!existing) return false;
-    await this.transaction(async () => {
-      await this.executor.execute(
+    await this.transaction(async (txRepo) => {
+      const repo = txRepo as SqlLocalRepository;
+      await repo.executor.execute(
         'UPDATE sync_readings SET deleted_at = ?, updated_at = ? WHERE owner_id = ? AND chart_id = ?',
-        [deletedAt, deletedAt, this.ownerId, chartId]
+        [deletedAt, deletedAt, repo.ownerId, chartId]
       );
-      await this.upsertTombstone({ entity: 'readings', key: chartId, deletedAt }, { markDirty });
-      const verification = await this.getVerification(chartId);
+      await repo.upsertTombstone({ entity: 'readings', key: chartId, deletedAt }, { markDirty });
+      const verification = await repo.getVerification(chartId);
       if (verification && !verification.deletedAt) {
-        await this.executor.execute(
+        await repo.executor.execute(
           'UPDATE sync_verifications SET deleted_at = ?, updated_at = ? WHERE owner_id = ? AND chart_id = ?',
-          [deletedAt, deletedAt, this.ownerId, chartId]
+          [deletedAt, deletedAt, repo.ownerId, chartId]
         );
-        await this.upsertTombstone({ entity: 'verifications', key: chartId, deletedAt }, { markDirty });
+        await repo.upsertTombstone({ entity: 'verifications', key: chartId, deletedAt }, { markDirty });
       }
     });
     return true;
@@ -893,27 +1018,7 @@ export class SqlLocalRepository implements LocalRepository {
     return true;
   }
 
-  async listTombstones(): Promise<SyncTombstone[]> {
-    const rows = await this.executor.query<TombstoneRow>(
-      'SELECT entity, entity_key, deleted_at, sync_seq, cleared FROM sync_tombstones WHERE owner_id = ? ORDER BY deleted_at ASC',
-      [this.ownerId]
-    );
-    return rows.map((row) => ({
-      entity: row.entity,
-      key: row.entity_key,
-      deletedAt: row.deleted_at,
-      ...(row.sync_seq !== null ? { syncSeq: row.sync_seq } : {}),
-      ...(row.cleared ? { cleared: true } : {})
-    }));
-  }
-
-  async getTombstone(entity: SyncEntityType, key: string): Promise<SyncTombstone | null> {
-    const rows = await this.executor.query<TombstoneRow>(
-      'SELECT entity, entity_key, deleted_at, sync_seq, cleared FROM sync_tombstones WHERE owner_id = ? AND entity = ? AND entity_key = ?',
-      [this.ownerId, entity, key]
-    );
-    const row = rows[0];
-    if (!row) return null;
+  private mapTombstone(row: TombstoneRow): SyncTombstone {
     return {
       entity: row.entity,
       key: row.entity_key,
@@ -923,6 +1028,46 @@ export class SqlLocalRepository implements LocalRepository {
     };
   }
 
+  /**
+   * Load rows of one owner table for a set of keys using chunked `IN (...)` queries.
+   *
+   * @param table Hard-coded table name owned by this repository.
+   * @param keyColumn Key column to match against `keys`.
+   * @param keys Keys to load (duplicates allowed).
+   * @returns Matching rows in unspecified order.
+   */
+  private async queryRowsByKeys<T>(table: string, keyColumn: string, keys: readonly string[]): Promise<T[]> {
+    const unique = [...new Set(keys)];
+    const rows: T[] = [];
+    for (let i = 0; i < unique.length; i += READING_PAGE_FETCH_CHUNK) {
+      const chunk = unique.slice(i, i + READING_PAGE_FETCH_CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const chunkRows = await this.executor.query<T>(
+        `SELECT * FROM ${table} WHERE owner_id = ? AND ${keyColumn} IN (${placeholders})`,
+        [this.ownerId, ...chunk]
+      );
+      rows.push(...chunkRows);
+    }
+    return rows;
+  }
+
+  async listTombstones(): Promise<SyncTombstone[]> {
+    const rows = await this.executor.query<TombstoneRow>(
+      'SELECT entity, entity_key, deleted_at, sync_seq, cleared FROM sync_tombstones WHERE owner_id = ? ORDER BY deleted_at ASC',
+      [this.ownerId]
+    );
+    return rows.map((row) => this.mapTombstone(row));
+  }
+
+  async getTombstone(entity: SyncEntityType, key: string): Promise<SyncTombstone | null> {
+    const rows = await this.executor.query<TombstoneRow>(
+      'SELECT entity, entity_key, deleted_at, sync_seq, cleared FROM sync_tombstones WHERE owner_id = ? AND entity = ? AND entity_key = ?',
+      [this.ownerId, entity, key]
+    );
+    const row = rows[0];
+    return row ? this.mapTombstone(row) : null;
+  }
+
   async upsertTombstone(tombstone: SyncTombstone, options: WriteEntityOptions = {}): Promise<SyncTombstone> {
     await this.executor.execute(
       `INSERT INTO sync_tombstones (owner_id, entity, entity_key, deleted_at, sync_seq, cleared)
@@ -930,7 +1075,7 @@ export class SqlLocalRepository implements LocalRepository {
        ON CONFLICT(owner_id, entity, entity_key) DO UPDATE SET
          deleted_at = excluded.deleted_at,
          sync_seq = excluded.sync_seq,
-         cleared = excluded.cleared`,
+         cleared = MAX(sync_tombstones.cleared, excluded.cleared)`,
       [
         this.ownerId,
         tombstone.entity,
@@ -948,12 +1093,12 @@ export class SqlLocalRepository implements LocalRepository {
         deleted: true
       });
     }
-    return structuredClone(tombstone);
+    return (await this.getTombstone(tombstone.entity, tombstone.key)) ?? structuredClone(tombstone);
   }
 
   async getSyncState(): Promise<LocalSyncState> {
     const rows = await this.executor.query<SyncStateRow>(
-      'SELECT cursor, device_id, last_synced_at, target_config_json, cloud_watermarks_json, applied_deployment_revision FROM sync_state WHERE owner_id = ?',
+      'SELECT cursor, device_id, last_synced_at, target_config_json, cloud_watermarks_json, cloud_target_key, cursor_server_url, applied_deployment_revision FROM sync_state WHERE owner_id = ?',
       [this.ownerId]
     );
     const row = rows[0];
@@ -967,34 +1112,56 @@ export class SqlLocalRepository implements LocalRepository {
       lastSyncedAt: row.last_synced_at,
       targetConfig: row.target_config_json ? (JSON.parse(row.target_config_json) as LocalSyncTargetConfig) : null,
       cloudWatermarks: JSON.parse(row.cloud_watermarks_json || '{}') as Record<string, number>,
+      cloudTargetKey: row.cloud_target_key ?? null,
+      cursorServerUrl: row.cursor_server_url ?? null,
       appliedDeploymentRevision: row.applied_deployment_revision
     };
   }
 
   async updateSyncState(patch: Partial<LocalSyncState>): Promise<LocalSyncState> {
-    const cur = await this.getSyncState();
-    const next: LocalSyncState = {
-      ...cur,
-      ...patch,
-      cloudWatermarks: patch.cloudWatermarks ? { ...patch.cloudWatermarks } : { ...cur.cloudWatermarks }
-    };
-    await this.executor.execute(
-      `UPDATE sync_state
-       SET cursor = ?, device_id = ?, last_synced_at = ?, target_config_json = ?,
-           cloud_watermarks_json = ?, applied_deployment_revision = ?, updated_at = ?
-       WHERE owner_id = ?`,
-      [
-        next.cursor,
-        next.deviceId,
-        next.lastSyncedAt,
-        next.targetConfig ? JSON.stringify(next.targetConfig) : null,
-        JSON.stringify(next.cloudWatermarks),
-        next.appliedDeploymentRevision,
-        new Date().toISOString(),
-        this.ownerId
-      ]
-    );
-    return next;
+    const sets: string[] = [];
+    const params: SqlParam[] = [];
+    if (patch.cursor !== undefined) {
+      sets.push('cursor = ?');
+      params.push(patch.cursor);
+    }
+    if (patch.deviceId !== undefined) {
+      sets.push('device_id = ?');
+      params.push(patch.deviceId);
+    }
+    if (patch.lastSyncedAt !== undefined) {
+      sets.push('last_synced_at = ?');
+      params.push(patch.lastSyncedAt);
+    }
+    if (patch.targetConfig !== undefined) {
+      sets.push('target_config_json = ?');
+      params.push(patch.targetConfig ? JSON.stringify(patch.targetConfig) : null);
+    }
+    if (patch.cloudWatermarks !== undefined) {
+      sets.push('cloud_watermarks_json = ?');
+      params.push(JSON.stringify(patch.cloudWatermarks));
+    }
+    if (patch.cloudTargetKey !== undefined) {
+      sets.push('cloud_target_key = ?');
+      params.push(patch.cloudTargetKey);
+    }
+    if (patch.cursorServerUrl !== undefined) {
+      sets.push('cursor_server_url = ?');
+      params.push(patch.cursorServerUrl);
+    }
+    if (patch.appliedDeploymentRevision !== undefined) {
+      sets.push('applied_deployment_revision = ?');
+      params.push(patch.appliedDeploymentRevision);
+    }
+    if (sets.length > 0) {
+      sets.push('updated_at = ?');
+      params.push(new Date().toISOString(), this.ownerId);
+      await this.executor.execute(
+        `UPDATE sync_state SET ${sets.join(', ')} WHERE owner_id = ?`,
+        params
+      );
+    }
+    return this.getSyncState();
   }
 
   async listDirtyChanges(): Promise<DirtyChangeEntry[]> {
@@ -1021,15 +1188,44 @@ export class SqlLocalRepository implements LocalRepository {
     );
   }
 
-  async clearDirtyChanges(entries?: ReadonlyArray<{ entity: SyncEntityType; key: string }>): Promise<void> {
+  /**
+   * Clear dirty-queue rows. With optimistic expectations, the matching entries are removed in one
+   * OR-grouped DELETE per chunk instead of one statement per entry.
+   *
+   * @param entries Optional optimistic expectations; omit to clear the whole queue.
+   */
+  async clearDirtyChanges(
+    entries?: ReadonlyArray<{
+      entity: SyncEntityType;
+      key: string;
+      expectedUpdatedAt?: string;
+      expectedDeleted?: boolean;
+    }>
+  ): Promise<void> {
     if (!entries) {
       await this.executor.execute('DELETE FROM sync_dirty_changes WHERE owner_id = ?', [this.ownerId]);
       return;
     }
-    for (const item of entries) {
+    const CHUNK = 100;
+    for (let i = 0; i < entries.length; i += CHUNK) {
+      const groups: string[] = [];
+      const params: SqlParam[] = [this.ownerId];
+      for (const item of entries.slice(i, i + CHUNK)) {
+        const parts = ['entity = ?', 'entity_key = ?'];
+        params.push(item.entity, item.key);
+        if (item.expectedUpdatedAt !== undefined) {
+          parts.push('updated_at = ?');
+          params.push(item.expectedUpdatedAt);
+        }
+        if (item.expectedDeleted !== undefined) {
+          parts.push('deleted = ?');
+          params.push(item.expectedDeleted ? 1 : 0);
+        }
+        groups.push(`(${parts.join(' AND ')})`);
+      }
       await this.executor.execute(
-        'DELETE FROM sync_dirty_changes WHERE owner_id = ? AND entity = ? AND entity_key = ?',
-        [this.ownerId, item.entity, item.key]
+        `DELETE FROM sync_dirty_changes WHERE owner_id = ? AND (${groups.join(' OR ')})`,
+        params
       );
     }
   }
@@ -1057,9 +1253,55 @@ export class SqlLocalRepository implements LocalRepository {
     };
   }
 
+  /**
+   * Export only the queued dirty entities plus tombstones for deleted entries, in dirty-queue order.
+   * Each entity table is read with one chunked `IN (...)` query instead of one point query per entry,
+   * so push preparation cost stays flat as the dirty queue grows.
+   *
+   * @param options Whether raw AI API keys are included.
+   * @returns LocalSnapshot containing dirty changes and their tombstones.
+   */
   async exportDirtyChanges(options: { includeAiKeys?: boolean } = {}): Promise<LocalSnapshot> {
     const includeAiKeys = options.includeAiKeys ?? false;
     const dirtyEntries = await this.listDirtyChanges();
+    const keysFor = (entity: SyncEntityType): string[] =>
+      dirtyEntries.filter((entry) => entry.entity === entity).map((entry) => entry.key);
+
+    const [readingRows, verificationRows, interpretationRows, strategyRows, aiConfigRows] = await Promise.all([
+      this.queryRowsByKeys<ReadingRow>('sync_readings', 'chart_id', keysFor('readings')),
+      this.queryRowsByKeys<VerificationRow>('sync_verifications', 'chart_id', keysFor('verifications')),
+      this.queryRowsByKeys<InterpretationRow>('sync_interpretations', 'client_uid', keysFor('interpretations')),
+      this.queryRowsByKeys<StrategyRow>('sync_strategies', 'version', keysFor('strategies')),
+      this.queryRowsByKeys<AiConfigRow>('sync_ai_configs', 'name', keysFor('aiConfigs'))
+    ]);
+    const readingByKey = new Map(readingRows.map((row) => [row.chart_id, this.mapReading(row)]));
+    const verificationByKey = new Map(verificationRows.map((row) => [row.chart_id, this.mapVerification(row)]));
+    const interpretationByKey = new Map(interpretationRows.map((row) => [row.client_uid, this.mapInterpretation(row)]));
+    const strategyByKey = new Map(strategyRows.map((row) => [String(row.version), this.mapStrategy(row)]));
+    const aiConfigByKey = new Map(aiConfigRows.map((row) => [row.name, this.mapAiConfig(row)]));
+
+    // Tombstones are only exported for dirty entries that are themselves deletions.
+    const tombstoneByKey = new Map<string, SyncTombstone>();
+    const deletedKeysByEntity = new Map<SyncEntityType, string[]>();
+    for (const entry of dirtyEntries) {
+      if (!entry.deleted) continue;
+      const keys = deletedKeysByEntity.get(entry.entity) ?? [];
+      keys.push(entry.key);
+      deletedKeysByEntity.set(entry.entity, keys);
+    }
+    const tombstoneRowGroups = await Promise.all(
+      [...deletedKeysByEntity].map(async ([entity, keys]) => ({
+        entity,
+        rows: await this.queryRowsByKeys<TombstoneRow>('sync_tombstones', 'entity_key', keys)
+      }))
+    );
+    for (const { entity, rows } of tombstoneRowGroups) {
+      for (const row of rows) {
+        if (row.entity !== entity) continue;
+        tombstoneByKey.set(`${row.entity}:${row.entity_key}`, this.mapTombstone(row));
+      }
+    }
+
     const readings: SyncReadingPayload[] = [];
     const verifications: SyncVerificationPayload[] = [];
     const interpretations: SyncInterpretationPayload[] = [];
@@ -1069,23 +1311,23 @@ export class SqlLocalRepository implements LocalRepository {
 
     for (const entry of dirtyEntries) {
       if (entry.deleted) {
-        const tomb = await this.getTombstone(entry.entity, entry.key);
+        const tomb = tombstoneByKey.get(`${entry.entity}:${entry.key}`);
         if (tomb) tombstones.push(tomb);
       }
       if (entry.entity === 'readings') {
-        const rec = await this.getReading(entry.key);
+        const rec = readingByKey.get(entry.key);
         if (rec) readings.push(rec);
       } else if (entry.entity === 'verifications') {
-        const rec = await this.getVerification(entry.key);
+        const rec = verificationByKey.get(entry.key);
         if (rec) verifications.push(rec);
       } else if (entry.entity === 'interpretations') {
-        const rec = await this.getInterpretation(entry.key);
+        const rec = interpretationByKey.get(entry.key);
         if (rec) interpretations.push(rec);
       } else if (entry.entity === 'strategies') {
-        const rec = await this.getStrategy(Number(entry.key));
+        const rec = strategyByKey.get(entry.key);
         if (rec) strategies.push(rec);
       } else if (entry.entity === 'aiConfigs') {
-        const rec = await this.getAiConfig(entry.key);
+        const rec = aiConfigByKey.get(entry.key);
         if (rec) aiConfigs.push(...sanitizeAiConfigsForExport([rec], includeAiKeys));
       }
     }
@@ -1096,22 +1338,34 @@ export class SqlLocalRepository implements LocalRepository {
     };
   }
 
-  async transaction<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.executor.transaction) {
-      return this.executor.transaction(fn);
+  async transaction<T>(fn: (txRepo: LocalRepository) => Promise<T>): Promise<T> {
+    if (this.inTransaction) {
+      return fn(this);
     }
-    const isOuter = this.txDepth === 0;
-    this.txDepth += 1;
-    if (isOuter) await this.executor.execute('BEGIN');
-    try {
-      const result = await fn();
-      if (isOuter) await this.executor.execute('COMMIT');
-      return result;
-    } catch (err) {
-      if (isOuter) await this.executor.execute('ROLLBACK');
-      throw err;
-    } finally {
-      this.txDepth -= 1;
-    }
+    const run = async (): Promise<T> => {
+      const txRepo = Object.create(this) as SqlLocalRepository;
+      txRepo.inTransaction = true;
+      if (this.executor.transaction) {
+        return this.executor.transaction((tx) => {
+          txRepo.executor = tx ?? this.executor;
+          return fn(txRepo);
+        });
+      }
+      await this.executor.execute('BEGIN IMMEDIATE');
+      try {
+        const result = await fn(txRepo);
+        await this.executor.execute('COMMIT');
+        return result;
+      } catch (err) {
+        await this.executor.execute('ROLLBACK');
+        throw err;
+      }
+    };
+    const next = this.txChain.then(run, run);
+    this.txChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
   }
 }

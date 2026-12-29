@@ -22,6 +22,16 @@ const STEMS = GANZHI_RULES.heavenlyStems.map((item) => item.name);
 const BRANCHES = GANZHI_RULES.earthlyBranches.map((item) => item.name);
 const BRANCH_MAP = new Map<string, BranchMeta>(GANZHI_RULES.earthlyBranches.map((item) => [item.name, item]));
 const CYCLE_MAP = new Map<string, SexagenaryCycleItem>(GANZHI_RULES.sexagenaryCycle.map((item) => [item.ganzhi, item]));
+
+/**
+ * 十二地支合法字符集合（由 ganzhi-rules.json 单一数据源派生）。
+ */
+export const EARTHLY_BRANCH_SET: ReadonlySet<string> = new Set(BRANCH_MAP.keys());
+
+/**
+ * 六十甲子合法干支集合（单一事实源：由 ganzhi-rules.json 派生，供 core 历法与 contracts 校验共用）。
+ */
+export const SEXAGENARY_CYCLE_SET: ReadonlySet<string> = new Set(CYCLE_MAP.keys());
 const SOLAR_TERMS_META = GANZHI_RULES.solarTerms;
 const LUNAR_MONTH_NAMES = ['正', '二', '三', '四', '五', '六', '七', '八', '九', '十', '冬', '腊'];
 const LUNAR_DAY_NAMES = [
@@ -583,11 +593,13 @@ function validateCivilDateTimeParts(
  *
  * @param datetime 输入时间
  * @param defaultOffsetMinutes 无时区信息时的默认时区偏移分钟
+ * @param explicitOffsetMinutes 调用方显式指定的时区偏移分钟（仅用于 `Z` 结尾瞬时字符串的民用时钟展开）
  * @returns 解析结果
  */
 function parseInputDatetime(
   datetime: string | Date | undefined,
-  defaultOffsetMinutes = 480
+  defaultOffsetMinutes = 480,
+  explicitOffsetMinutes?: number
 ): { utcMs: number; offsetMinutes: number } {
   if (!datetime) {
     return { utcMs: Date.now(), offsetMinutes: defaultOffsetMinutes };
@@ -613,7 +625,10 @@ function parseInputDatetime(
     if (Number.isNaN(utcMs)) throw new Error(`无效时间格式: ${datetime}`);
     const tzToken = tzMatch[1];
     let offsetMinutes = 0;
-    if (tzToken !== 'Z' && tzToken !== 'z') {
+    if (tzToken === 'Z' || tzToken === 'z') {
+      // `Z` 仅确定绝对瞬时；调用方显式指定 utcOffsetMinutes 时按其民用时区排盘，未指定保持 UTC 原契约。
+      offsetMinutes = explicitOffsetMinutes ?? 0;
+    } else {
       const sign = tzToken[0] === '-' ? -1 : 1;
       const clean = tzToken.slice(1).replace(':', '');
       offsetMinutes = sign * (Number(clean.slice(0, 2)) * 60 + Number(clean.slice(2, 4)));
@@ -641,6 +656,21 @@ function parseInputDatetime(
 }
 
 /**
+ * 解析古例干支覆盖值为六十甲子合法条目；非两字或不在六十甲子中直接抛错，绝不静默跳过。
+ *
+ * @param label 柱位名称（年/月/日/时）
+ * @param value 覆盖干支字符串
+ * @returns 六十甲子条目
+ */
+function resolveGanzhiOverride(label: string, value: string): SexagenaryCycleItem {
+  const entry = CYCLE_MAP.get(value);
+  if (!entry || value.length !== 2) {
+    throw new Error(`无效的${label}干支（须为六十甲子合法组合）: ${value}`);
+  }
+  return entry;
+}
+
+/**
  * 构建完整排盘历法与四柱干支信息（含 24 节气交节、真太阳时校正、早晚子时口径、
  * 农历、六甲旬空、月破、四季五行旺衰，以及古例干支覆盖）。
  *
@@ -652,7 +682,10 @@ export function buildCalendarInfo(options: CalendarOptions = {}): CalendarInfo {
   if (!Number.isFinite(defaultOffset) || defaultOffset < -720 || defaultOffset > 840) {
     throw new Error(`无效时区偏移（分钟，应在 -720 至 840 之间）: ${String(options.utcOffsetMinutes)}`);
   }
-  const { utcMs, offsetMinutes } = parseInputDatetime(options.datetime, defaultOffset);
+  const explicitOffset = options.utcOffsetMinutes !== undefined && options.utcOffsetMinutes !== null
+    ? defaultOffset
+    : undefined;
+  const { utcMs, offsetMinutes } = parseInputDatetime(options.datetime, defaultOffset, explicitOffset);
   const standardLongitude = (offsetMinutes / 60) * 15;
   let longitude: number;
   if (options.longitude !== undefined && options.longitude !== null) {
@@ -763,40 +796,41 @@ export function buildCalendarInfo(options: CalendarOptions = {}): CalendarInfo {
   let isOverride = false;
 
   if (options.ganzhiOverride) {
-    isOverride = true;
     const ov = options.ganzhiOverride;
-    if (ov.yearGanZhi && ov.yearGanZhi.length === 2) {
-      const ys = ov.yearGanZhi[0];
-      const yb = ov.yearGanZhi[1] as EarthlyBranch;
-      if (!(STEMS as readonly string[]).includes(ys!)) throw new Error(`无效的年干: ${ov.yearGanZhi}`);
-      const yMeta = BRANCH_MAP.get(yb);
-      if (!yMeta) throw new Error(`无效的年建地支: ${ov.yearGanZhi}`);
+    if (!ov.yearGanZhi && !ov.monthBranch && !ov.monthGanZhi && !ov.dayGanZhi && !ov.hourGanZhi) {
+      throw new Error('干支覆盖至少需提供年、月、日、时其中一项');
+    }
+    isOverride = true;
+    if (ov.yearGanZhi) {
+      const yCycle = resolveGanzhiOverride('年', ov.yearGanZhi);
       pillars.year = {
-        ganzhi: ov.yearGanZhi,
-        stem: ys!,
-        branch: yb,
-        element: yMeta.element,
-        branchNumber: BRANCHES.indexOf(yb) + 1
+        ganzhi: yCycle.ganzhi,
+        stem: yCycle.stem,
+        branch: yCycle.branch,
+        element: BRANCH_MAP.get(yCycle.branch)!.element,
+        branchNumber: BRANCHES.indexOf(yCycle.branch) + 1
       };
     }
-    if (ov.monthGanZhi && ov.monthGanZhi.length === 2 && !(STEMS as readonly string[]).includes(ov.monthGanZhi[0]!)) {
-      throw new Error(`无效的月干: ${ov.monthGanZhi}`);
+    if (ov.monthBranch && !BRANCH_MAP.has(ov.monthBranch)) {
+      throw new Error(`无效的月建地支: ${ov.monthBranch}`);
     }
-    const ovMonthBranch = ov.monthBranch || (ov.monthGanZhi && ov.monthGanZhi.length === 2 ? ov.monthGanZhi[1] : null);
+    const monthCycle = ov.monthGanZhi ? resolveGanzhiOverride('月', ov.monthGanZhi) : null;
+    if (monthCycle && ov.monthBranch && monthCycle.branch !== ov.monthBranch) {
+      throw new Error(`月建 ${ov.monthBranch} 与月干支 ${ov.monthGanZhi} 的地支不一致`);
+    }
+    const ovMonthBranch = (monthCycle?.branch ?? ov.monthBranch) as EarthlyBranch | undefined;
     if (ovMonthBranch) {
-      const mMeta = BRANCH_MAP.get(ovMonthBranch);
-      if (!mMeta) throw new Error(`无效的月建地支: ${ovMonthBranch}`);
+      const mMeta = BRANCH_MAP.get(ovMonthBranch)!;
       pillars.month = {
-        ganzhi: ov.monthGanZhi || `${ovMonthBranch}月`,
-        stem: ov.monthGanZhi && ov.monthGanZhi.length === 2 ? ov.monthGanZhi[0]! : '',
-        branch: ovMonthBranch as EarthlyBranch,
+        ganzhi: monthCycle ? monthCycle.ganzhi : `${ovMonthBranch}月`,
+        stem: monthCycle ? monthCycle.stem : '',
+        branch: ovMonthBranch,
         element: mMeta.element,
         monthOrder: mMeta.monthOrder
       };
     }
     if (ov.dayGanZhi) {
-      const dCycle = CYCLE_MAP.get(ov.dayGanZhi);
-      if (!dCycle) throw new Error(`无效的日干支: ${ov.dayGanZhi}`);
+      const dCycle = resolveGanzhiOverride('日', ov.dayGanZhi);
       pillars.day = {
         ganzhi: dCycle.ganzhi,
         stem: dCycle.stem,
@@ -809,18 +843,14 @@ export function buildCalendarInfo(options: CalendarOptions = {}): CalendarInfo {
       xun = dCycle.xun;
       xunkong = [...dCycle.xunkong];
     }
-    if (ov.hourGanZhi && ov.hourGanZhi.length === 2) {
-      const hs = ov.hourGanZhi[0];
-      const hb = ov.hourGanZhi[1] as EarthlyBranch;
-      if (!(STEMS as readonly string[]).includes(hs!)) throw new Error(`无效的时干: ${ov.hourGanZhi}`);
-      const hMeta = BRANCH_MAP.get(hb);
-      if (!hMeta) throw new Error(`无效的时辰地支: ${ov.hourGanZhi}`);
+    if (ov.hourGanZhi) {
+      const hCycle = resolveGanzhiOverride('时', ov.hourGanZhi);
       pillars.hour = {
-        ganzhi: ov.hourGanZhi,
-        stem: hs!,
-        branch: hb,
-        element: hMeta.element,
-        branchNumber: BRANCHES.indexOf(hb) + 1
+        ganzhi: hCycle.ganzhi,
+        stem: hCycle.stem,
+        branch: hCycle.branch,
+        element: BRANCH_MAP.get(hCycle.branch)!.element,
+        branchNumber: BRANCHES.indexOf(hCycle.branch) + 1
       };
     }
   }

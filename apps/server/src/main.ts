@@ -17,14 +17,29 @@ const httpServer = serve(
   },
   (info) => {
     console.log(
-      `[yijing-server v2] listening on http://${info.address}:${info.port} (mode=${instance.runtimeMode}, v1Migrated=${instance.db.client.v1Migration.migrated})`
+      `[yijing-server v2] listening on http://${info.address}:${info.port} (mode=${instance.runtimeMode})`
     );
   }
 );
 
+let shuttingDown = false;
 const shutdown = (signal: string) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`[yijing-server v2] received ${signal}, shutting down...`);
+  if ('closeIdleConnections' in httpServer && typeof httpServer.closeIdleConnections === 'function') {
+    httpServer.closeIdleConnections();
+  }
+  const forceTimer = setTimeout(() => {
+    if ('closeAllConnections' in httpServer && typeof httpServer.closeAllConnections === 'function') {
+      httpServer.closeAllConnections();
+    }
+    instance.close();
+    process.exit(0);
+  }, 7500);
+  forceTimer.unref();
   httpServer.close(() => {
+    clearTimeout(forceTimer);
     instance.close();
     process.exit(0);
   });

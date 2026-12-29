@@ -2,6 +2,7 @@ import { LINE_META } from './casting';
 import ganzhiRulesData from './data/ganzhi-rules.json';
 import hexagramsData from './data/hexagrams.json';
 import trigramsData from './data/trigrams.json';
+import { MEIHUA_FORBIDDEN_TERM_RE } from './strategy';
 import type {
   CalendarInfo,
   EvidenceItem,
@@ -103,7 +104,7 @@ const RELATION_VALENCE: Record<TiYongRelationName, number> = {
 };
 
 /**
- * 梅花易数独立排盘与解卦引擎（严格遵循《梅花易数》体系，绝不混入六亲/六神/世应/纳甲）。
+ * 梅花易数独立排盘与解卦引擎（严格遵循《梅花易数》先天体用、互变、四季卦气与万物类象体系）。
  * 完整支持：体用确立、乾坤无互互其变卦、本互变三段生克、四季月令卦气旺衰、万物类象与先天数应期。
  *
  * @param lineValues 长度为 6 的自下而上爻值数组（6/7/8/9）
@@ -120,7 +121,8 @@ export function analyzeMeihua(
   const aiStyle = options.strategyConfig?.aiReadingStyle;
   const directness = aiStyle?.directness || 'balanced';
   const appliedGuidelines = (aiStyle?.customGuidelines || [])
-    .filter((g) => g && g.rule && (!g.scope || g.scope === 'all' || g.scope === 'meihua'));
+    .filter((g) => g?.rule && (!g.scope || g.scope === 'all' || g.scope === 'meihua')
+      && !MEIHUA_FORBIDDEN_TERM_RE.test(g.rule));
   const benBinary = lineValues.map((v) => LINE_META[v].bit).join('');
   const bianBinary = lineValues.map((v) => LINE_META[v].changedBit).join('');
   const movingPositions: number[] = [];
@@ -199,7 +201,7 @@ export function analyzeMeihua(
   let seasonalModifierNote: string;
   if (tiIsProsperous && bianRel.relation === '用克体') {
     seasonalModifierNote = bianYongIsProsperous
-      ? `体卦${tiTrigram.name}（${tiTrigram.element}·${tiStrength}）与变用${bianYongTrigram.name}（${bianYongTrigram.element}·${bianYongStrength}）均处旺相，体旺尚能抗衡，然用神亦旺，须防势均力敌之正面交锋。`
+      ? `体卦${tiTrigram.name}（${tiTrigram.element}）当${calendarInfo.monthBranch}月处「${tiStrength}」位得令有力，变用${bianYongTrigram.name}（${bianYongTrigram.element}）亦处「${bianYongStrength}」位当令不弱，体用俱旺、势均力敌，虽变用克体亦难轻取，须防正面交锋之拉锯。`
       : `体卦${tiTrigram.name}（${tiTrigram.element}）当${calendarInfo.monthBranch}月处「${tiStrength}」位得令有力，而变用${bianYongTrigram.name}（${bianYongTrigram.element}）处「${bianYongStrength}」失令偏弱，正合“体旺用衰，虽克无妨”。`;
   } else if (!tiIsProsperous && (bianRel.relation === '用克体' || bianRel.relation === '体生用')) {
     seasonalModifierNote = bianYongIsProsperous && bianRel.relation === '用克体'
@@ -392,7 +394,7 @@ export function analyzeMeihua(
   const summary = `本卦《${benHex.fullName}》${bianHex ? `变《${bianHex.fullName}》` : '（静卦）'}，以${tiTrigram.name}（${tiTrigram.element}）为体、${benYongTrigram.name}（${benYongTrigram.element}）为用。起始「${benRel.relation}（${benRel.level}）」，中段互卦《${huHex.fullName}》见「${huLowerRel.relation}/${huUpperRel.relation}」，归宿变卦「${bianRel.relation}（${bianRel.level}）」。${seasonalModifierNote}`;
 
   return {
-    ruleIsolationNote: '严格遵循《梅花易数》先天体用体系（本/互/变 + 四季卦气 + 万物类象），绝不混入京房六爻之六亲、六神、世应或纳甲地支。',
+    ruleIsolationNote: '遵循《梅花易数》先天体用体系（本/互/变 + 四季卦气 + 万物类象）。',
     movingLine: primaryMovingLine,
     movingPositions,
     tiPosition,

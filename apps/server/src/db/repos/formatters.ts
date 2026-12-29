@@ -3,7 +3,8 @@
  */
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { maskApiKey } from '@yijing/ai';
+import { maskApiKey, sanitizeSecretText } from '@yijing/ai';
+import { DEFAULT_MAX_CONCURRENT_PER_USER } from '@yijing/contracts';
 import type {
   AccessCodeRecord,
   AiConfigRecord,
@@ -35,6 +36,7 @@ const POSITIVE_ONLY_TAGS = new Set([
   '时位精准'
 ]);
 
+const MAX_METRICS_STRING_LENGTH = 500;
 const VALID_ROLES = new Set(['user', 'admin']);
 const VALID_STATUSES = new Set(['active', 'pending', 'rejected', 'disabled']);
 const VALID_REG_MODES = new Set(['open', 'approval', 'invite_only', 'invite_or_approval', 'closed']);
@@ -126,7 +128,8 @@ export function getDefaultAiPolicy(): AiPolicy {
   return {
     enabled: true,
     allowUserCustomAi: true,
-    dailyLimitPerUser: 0
+    dailyLimitPerUser: 0,
+    maxConcurrentPerUser: DEFAULT_MAX_CONCURRENT_PER_USER
   };
 }
 
@@ -319,11 +322,45 @@ export function formatInterpretationRow(row: Record<string, unknown> | undefined
     providerName: String(row.provider_name || ''),
     model: String(row.model || ''),
     strategyVersionId: row.strategy_version_id === null || row.strategy_version_id === undefined ? null : Number(row.strategy_version_id),
+    ...(row.strategy_version !== null && row.strategy_version !== undefined
+      ? { strategyVersion: Number(row.strategy_version) }
+      : {}),
     promptSnapshot: row.prompt_snapshot ? String(row.prompt_snapshot) : null,
     usage: row.usage_json ? JSON.parse(String(row.usage_json)) : null,
     createdAt: String(row.created_at),
     syncSeq: Number(row.sync_seq || 0)
   };
+}
+
+/**
+ * Recursively sanitize metric values by removing secret patterns and bounding string lengths.
+ *
+ * @param value Raw metric value.
+ * @param depth Current nesting depth (bounded to prevent pathological payloads).
+ * @returns Sanitized value safe for persistence and API responses.
+ */
+function sanitizeMetricsValue(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return sanitizeSecretText(value).slice(0, MAX_METRICS_STRING_LENGTH);
+  if (depth >= 8) return null;
+  if (Array.isArray(value)) return value.map((item) => sanitizeMetricsValue(item, depth + 1));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = sanitizeMetricsValue(item, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Sanitize an optimization run metrics payload for persistence and API responses.
+ *
+ * @param metrics Raw metrics object.
+ * @returns Sanitized metrics object.
+ */
+export function sanitizeMetricsPayload(metrics: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  return sanitizeMetricsValue(metrics || {}, 0) as Record<string, unknown>;
 }
 
 /**
@@ -344,7 +381,7 @@ export function formatOptimizationRow(row: Record<string, unknown> | undefined):
     selectedUserIds: row.selected_user_ids_json ? JSON.parse(String(row.selected_user_ids_json)) : [],
     selectedChartIds: row.selected_chart_ids_json ? JSON.parse(String(row.selected_chart_ids_json)) : [],
     sampleCount: Number(row.sample_count || 0),
-    metrics: JSON.parse(String(row.metrics_json || '{}')),
+    metrics: sanitizeMetricsPayload(JSON.parse(String(row.metrics_json || '{}')) as Record<string, unknown>),
     diagnosisMarkdown: String(row.diagnosis_markdown || ''),
     proposedConfig: JSON.parse(String(row.proposed_config_json || '{}')),
     diff: JSON.parse(String(row.diff_json || '[]')),
@@ -712,20 +749,30 @@ export function aggregateVerificationRows(
 
 /**
  * Enrich verified case summaries with compact chart diagnosis and latest AI excerpt for optimizer grounding.
+ * All lookups are strictly scoped by `(owner_id, chart_id)` to prevent cross-tenant leaks.
  *
  * @param sqlite Open SQLite connection.
  * @param cases Mutable case summaries array.
+ * @param scopeOwnerId Owner scope used when case items omit their own `ownerId` (personal analytics).
  * @returns Enriched cases array.
  */
-export function enrichVerifiedCasesWithSnapshots(sqlite: DatabaseSync, cases: AggregatedVerifiedCase[]): AggregatedVerifiedCase[] {
+export function enrichVerifiedCasesWithSnapshots(
+  sqlite: DatabaseSync,
+  cases: AggregatedVerifiedCase[],
+  scopeOwnerId?: string
+): AggregatedVerifiedCase[] {
   if (cases.length === 0) return cases;
   const chartIds = [...new Set(cases.map((c) => c.chartId).filter(Boolean))];
-  if (chartIds.length === 0) return cases;
-  const placeholders = chartIds.map(() => '?').join(',');
+  const ownerIds = [...new Set(cases.map((c) => c.ownerId || scopeOwnerId).filter((value): value is string => Boolean(value)))];
+  if (chartIds.length === 0 || ownerIds.length === 0) return cases;
+  const chartPlaceholders = chartIds.map(() => '?').join(',');
+  const ownerPlaceholders = ownerIds.map(() => '?').join(',');
 
   const chartRows = sqlite
-    .prepare(`SELECT owner_id, chart_id, chart_json FROM readings WHERE chart_id IN (${placeholders}) AND deleted_at IS NULL`)
-    .all(...chartIds) as Array<{ owner_id: string; chart_id: string; chart_json: string }>;
+    .prepare(
+      `SELECT owner_id, chart_id, chart_json FROM readings WHERE deleted_at IS NULL AND owner_id IN (${ownerPlaceholders}) AND chart_id IN (${chartPlaceholders})`
+    )
+    .all(...ownerIds, ...chartIds) as Array<{ owner_id: string; chart_id: string; chart_json: string }>;
 
   const diagMap = new Map<string, string>();
   for (const r of chartRows) {
@@ -736,10 +783,7 @@ export function enrichVerifiedCasesWithSnapshots(sqlite: DatabaseSync, cases: Ag
       if (diag) {
         const ev = (diag.evidenceChain || []).slice(0, 2).map((e) => e.title).filter(Boolean).join('；');
         const summary = `${diag.trend ? `[${diag.trend}] ` : ''}${diag.summary || ''}${ev ? `（要点：${ev}）` : ''}`.slice(0, 220);
-        if (summary) {
-          diagMap.set(`${r.owner_id}:${r.chart_id}`, summary);
-          if (!diagMap.has(r.chart_id)) diagMap.set(r.chart_id, summary);
-        }
+        if (summary) diagMap.set(`${r.owner_id}:${r.chart_id}`, summary);
       }
     } catch {
       // Ignore malformed legacy chart_json.
@@ -747,22 +791,28 @@ export function enrichVerifiedCasesWithSnapshots(sqlite: DatabaseSync, cases: Ag
   }
 
   const aiRows = sqlite
-    .prepare(`SELECT owner_id, chart_id, content FROM ai_interpretations WHERE chart_id IN (${placeholders}) AND role = 'assistant' ORDER BY created_at DESC, id DESC`)
-    .all(...chartIds) as Array<{ owner_id: string; chart_id: string; content: string }>;
+    .prepare(`
+      SELECT owner_id, chart_id, content FROM (
+        SELECT owner_id, chart_id, content,
+               ROW_NUMBER() OVER (PARTITION BY owner_id, chart_id ORDER BY created_at DESC, id DESC) AS rn
+        FROM ai_interpretations
+        WHERE role = 'assistant' AND owner_id IN (${ownerPlaceholders}) AND chart_id IN (${chartPlaceholders})
+      ) WHERE rn = 1
+    `)
+    .all(...ownerIds, ...chartIds) as Array<{ owner_id: string; chart_id: string; content: string }>;
 
   const aiMap = new Map<string, string>();
   for (const r of aiRows) {
     const clean = String(r.content || '').replace(/\s+/g, ' ').trim().slice(0, 240);
     if (!clean) continue;
-    const key = `${r.owner_id}:${r.chart_id}`;
-    if (!aiMap.has(key)) aiMap.set(key, clean);
-    if (!aiMap.has(r.chart_id)) aiMap.set(r.chart_id, clean);
+    aiMap.set(`${r.owner_id}:${r.chart_id}`, clean);
   }
 
   for (const item of cases) {
-    const key = `${item.ownerId || DEFAULT_OWNER}:${item.chartId}`;
-    item.diagnosisSummary = diagMap.get(key) || diagMap.get(item.chartId) || '';
-    item.lastAiReadingExcerpt = aiMap.get(key) || aiMap.get(item.chartId) || '';
+    const owner = item.ownerId || scopeOwnerId;
+    const key = owner ? `${owner}:${item.chartId}` : '';
+    item.diagnosisSummary = key ? (diagMap.get(key) || '') : '';
+    item.lastAiReadingExcerpt = key ? (aiMap.get(key) || '') : '';
   }
   return cases;
 }

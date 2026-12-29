@@ -55,25 +55,27 @@ impl VaultStore {
 
     pub fn get(&self, key: &str) -> Result<Option<String>, String> {
         let clean = validate_vault_key(key)?;
+        // Prefer encrypted fallback when present so a newer fallback write is never shadowed
+        // by a stale OS keyring entry that could not be updated or deleted while locked.
+        {
+            let _guard = self
+                .fallback_lock
+                .lock()
+                .map_err(|_| "密钥库互斥锁已损坏".to_string())?;
+            let map = self.read_fallback_map()?;
+            if let Some(secret) = map.get(clean) {
+                return Ok(Some(secret.clone()));
+            }
+        }
         if self.use_os_keyring {
             if let Ok(entry) = Entry::new(&self.service_name, clean) {
                 match entry.get_password() {
                     Ok(secret) => return Ok(Some(secret)),
-                    Err(KeyringError::NoEntry) => {
-                        // Fall through to encrypted local fallback in case written while headless.
-                    }
-                    Err(_) => {
-                        // Headless or locked OS keyring -> read encrypted local fallback.
-                    }
+                    Err(KeyringError::NoEntry) | Err(_) => {}
                 }
             }
         }
-        let _guard = self
-            .fallback_lock
-            .lock()
-            .map_err(|_| "密钥库互斥锁已损坏".to_string())?;
-        let map = self.read_fallback_map()?;
-        Ok(map.get(clean).cloned())
+        Ok(None)
     }
 
     pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
@@ -88,6 +90,8 @@ impl VaultStore {
                     let _ = self.remove_from_fallback_locked(clean);
                     return Ok(());
                 }
+                // Best-effort clear of any stale OS keyring value before persisting to fallback.
+                let _ = entry.delete_credential();
             }
         }
         let _guard = self
@@ -212,27 +216,55 @@ impl VaultStore {
 }
 
 fn write_private_file(path: &Path, content: &[u8], error_label: &str) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("{error_label}: 缺少父目录"))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("vault");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> Result<(), String> {
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&tmp_path)
+                .map_err(|e| format!("{error_label}: {e}"))?
+        };
+        #[cfg(not(unix))]
         let mut file = fs::OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
+            .open(&tmp_path)
             .map_err(|e| format!("{error_label}: {e}"))?;
+
         file.write_all(content)
             .map_err(|e| format!("{error_label}: {e}"))?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        file.sync_all()
+            .map_err(|e| format!("{error_label}: {e}"))?;
+        drop(file);
+
+        #[cfg(unix)]
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("设置私钥文件权限失败: {e}"))?;
-        Ok(())
+
+        fs::rename(&tmp_path, path).map_err(|e| format!("{error_label}: {e}"))
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
     }
-    #[cfg(not(unix))]
-    {
-        fs::write(path, content).map_err(|e| format!("{error_label}: {e}"))
-    }
+    write_res
 }
 
 fn validate_vault_key(raw: &str) -> Result<&str, String> {
@@ -330,5 +362,51 @@ mod tests {
         assert!(validate_vault_key("").is_err());
         assert!(validate_vault_key("bad key with spaces").is_err());
         assert!(validate_vault_key("ai:key:deepseek-main").is_ok());
+    }
+
+    #[test]
+    fn atomic_private_write_replaces_target_without_leaving_temp_files() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("yijing-vault-atomic-{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let target = dir.join("vault.enc.json");
+
+        write_private_file(&target, b"first", "atomic test").expect("first write");
+        write_private_file(&target, b"second-version", "atomic test").expect("second write");
+
+        assert_eq!(fs::read_to_string(&target).expect("read"), "second-version");
+        let entries: Vec<String> = fs::read_dir(&dir)
+            .expect("read dir")
+            .filter_map(|e| e.ok().and_then(|d| d.file_name().into_string().ok()))
+            .collect();
+        assert_eq!(entries, vec!["vault.enc.json"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fallback_entry_takes_precedence_over_stale_keyring_read_path() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("yijing-vault-precedence-{nanos}"));
+        let fallback_writer = VaultStore::new_fallback_only(&dir);
+        fallback_writer
+            .set("ai:key:fallback-wins", "newer-fallback-secret")
+            .expect("fallback set");
+
+        // Even with OS keyring enabled, `get` checks fallback first and never shadows it.
+        let combined = VaultStore::new(&dir);
+        assert_eq!(
+            combined
+                .get("ai:key:fallback-wins")
+                .expect("combined get")
+                .as_deref(),
+            Some("newer-fallback-secret")
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,6 @@
 export * from './calendar';
 export * from './casting';
+export { randomInt } from './crypto';
 export * from './divine';
 export * from './liuyao';
 export * from './meihua';

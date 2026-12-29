@@ -6,6 +6,49 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **静态规范简体笔画表起卦**：梅花字占的汉字笔画改由内置静态规范简体笔画表提供（四端完全一致，不再依赖运行时 ICU 排序规则），`梅花` 字占为火山旅上爻动；表外生僻字/扩展区汉字显式报错，不再猜测笔画。
+- **托管 AI 并发槽位独立生效**：`AiPolicy.maxConcurrentPerUser`（默认 `3`，范围 1–100）不再嵌套在日配额条件内，超限返回 `429` + `code: 'MANAGED_AI_CONCURRENCY_EXCEEDED'` 与 `Retry-After`；`YIJING_AI_*` 环境变量兜底渠道同样纳入并发与配额。
+- **在线解卦/追问先落库再展示**：服务端 `done` 事件返回已落库的解读记录（含追问 `user` 轮的 `userInterpretationRecord`、服务端 `clientUid` 与归属策略版本 `strategyVersion`），Web/Desktop/Mobile 宿主在转发 `done` 前写入 `user` + `assistant` 两轮（不产生脏记录、不修改卦录更新时间），前端优先以返回记录立即渲染。
+- **旧版 v1.4.3 跨实例导入**：支持在请求顶层提供源实例主密钥 `sourceMasterKey`（兼容 `payload.sourceMasterKey`），跨实例加密库可导入并用目标主密钥重新加密；JSON 导入补齐策略、验卦、解读与卦录关联，并统一归属 `targetOwnerId`。
+- **AI 协议能力补齐**：Anthropic 的 `reasoningEffort` 映射为 `thinking` 预算（`max_tokens > budget_tokens`，遇 400 自动降级重试）；Anthropic/Gemini 将 `system` 消息合并到顶层 `system` / `systemInstruction` 并合并相邻同角色消息、首条归一为 `user`。
+- **管理端操作增强**：托管 AI 的 `selected_users` 支持目标用户搜索/分页多选；用户与准入治理在搜索/筛选变化时清空跨页选择，批量操作前确认并只作用于可见目标；群组优化候选人改为服务端搜索与分页。
+- **端侧凭据加固**：Android 生成可注册的原生 Keystore 安全存储插件（`AES-256-GCM`）并迁移旧明文偏好键；移动端 SQLite 默认启用 SQLCipher 加密（口令存入安全存储），个人 AI Key 仅存安全存储、不再写入数据库列；桌面端 Keyring 键改为完整渠道名摘要（旧截断键自动迁移，同前缀冲突渠道需重新填写 Key）。
+
+### 变更
+
+- **托管 AI 用量口径**：每日每用户配额按调用次数计，**失败与客户端中止的调用同样计入当日用量**；用量状态新增 `aborted`，中止/失败调用的 token 数为估算值。
+- **全站备份恢复语义**：恢复范围补齐用户、邀请码与核销记录、访问码与使用记录、托管 AI 渠道，返回计数新增 `users / invitations / accessCodes / managedAiConfigs`；脱敏备份不含密码哈希与密钥——已有账号保留原密码，新建账号写入不可登录的哨兵密码须管理员重置，托管渠道仅恢复元数据且新渠道 Key 为空（端点与服务商均未变时保留原 Key）；归属用户不存在的业务记录返回 `400` `ORPHAN_OWNER` 并整体回滚；`merge` 改为 UPSERT，不删除备份之后新增的验卦/解读并保留策略关联，`replace` 额外清理非访客公告、卦录与清空回执。
+- **同步不变量**：`both` 冲突的副本 ID 与策略版本由服务端单一权威分配（副本 ID 稳定 ≤64 字符，响应带 `duplicatedKeys`）；LWW 统一为 `updatedAt` → 删除墓碑优先 → `contentHash` 字典序，响应带 accepted/unchanged/rejected 明细；同步游标绑定服务器地址、云端水位按 WebDAV/S3 目标身份隔离，换服或换云目标后从零重新拉取；E2EE 同步空间 manifest 新增固定 `keyCheck` 校验器，口令不匹配立即停止同步且不写入任何对象；AI 对话仅按 `clientUid` 幂等去重；墓碑只升不降、清空回执粘性保留；内容哈希剥离明文 `apiKey` 与设备私有 `isActive` 并保留 `hasApiKey`。
+- **在线流回退语义**：`allowLocalFallback` 默认关闭，AI 面板新增「外部模型失败时回退本地规则解读（默认关闭）」开关；回退结果有明确提示，流中途失败不再把整篇本地规则文本拼到半截外部输出后；无服务端凭据时不再向服务端发起 AI 请求，`401`/`ACCESS_REQUIRED` 才按开关回退，`403` 与 `5xx` 不回退。
+- **在线优化提案数据源**：Web/Desktop 在线且已登录时统一读取远端真实提案并使用远端 ID 执行采纳/驳回，未登录或 `401` 回退本地路径；Mobile 提案保持全程本地应用，不再把本地提案 ID 发往远端。
+- **三派术语隔离**：梅花与古筮的排盘输出、提示词、本地规则解读与界面文案对 10 个六爻禁用词 0 命中；策略写入端对 `scope: 'meihua'` 准则与 `structureEmphasis` 中含禁用词的条目拒收并给出提示，消费端过滤存量污染条目，六爻合法术语（用神、月破等）保持可用；优化器统计按流派分流，六爻专属要点不再写入全局 `structureEmphasis` 而改为 `scope: 'liuyao'` 准则。
+- **干支覆盖校验**：年/月/日/时干支覆盖只接受六十甲子合法组合（拒绝 `甲丑`、`乙午` 等伪干支），并要求 `monthBranch` 与 `monthGanZhi` 月支一致。
+- **起卦与界面**：仪轨显式爻值优先采用（记为手动录爻）、默认随机源改为 CSPRNG、大衍分二与核心引擎一致；切换流派/起卦方式会清空未成之爻并重挂载仪轨，梅花手动不再出现不可用的仪轨标签；工作台切换卦例会中止在途流并丢弃旧卦的迟到事件。
+- **群组优化与回滚**：空样本改为返回 `400` + `code: 'NO_ELIGIBLE_SAMPLES'`（不再返回 `200` 空结果）；回滚响应返回实际恢复的 `restoredVersion` 与逐目标 `restoredVersions`，界面提示使用实际版本号。
+- **时区**：显式 `utcOffsetMinutes` 与 `datetime-local` 输入按所选本地时刻排盘（跨夏令时正确），不再把本地时间转成 UTC 后丢偏移。
+- **工程与发布门禁**：新增零依赖 `scripts/verify-release.mjs`，把版本清单全部位置（11 个 `package.json`、Tauri/Cargo 元数据、服务端健康探针与 OpenAPI、Service Worker 缓存名、四端宿主默认 `appVersion`、`CHANGELOG.md`/`README.md`）与各包 `dist` 出口产物纳入 CI 与 Release 强制校验；`pnpm lint` 改由 Biome 执行真实静态检查并接入 CI；新增 `.gitattributes` 固定 `*.sh` 等文本为 LF 换行。
+
+### 修复
+
+- 跨用户诊断摘要与 AI 解读快照按 `(owner_id, chart_id)` 复合键隔离；`relatedCases` 仅取同流派案例，不再跨流派泄漏摘要。
+- AI 空回复、HTTP 200 包装的错误体与 HTML 响应不再被当作成功解读；错误消息、策略 `metrics` 与 `aiFallbackReason` 统一脱敏并限长；Gemini 密钥改走 `x-goog-api-key` 请求头，桌面 Rust 代理错误不再携带 URL 查询密钥。
+- SSE 解析支持多行 `data:`、单独 `\r` 与单换行帧，`[DONE]` 立即结束并取消上游连接，坏帧/截断帧报可诊断脱敏错误；上游响应体、错误体与 SSE 流均设字节上限。
+- 浏览器端 IndexedDB 写入改为单事务原子提交（失败整批回滚）；旧清空回执不再误删离线产生的新编辑；服务端重建活卦时清除对应清空回执；超大 Base64 归档不再触发校验栈溢出。
+- 更换服务器地址或云同步目标会重置同步游标/云端水位，避免漏拉；兑换访问码后清除旧的 Bearer 会话；移动端安全存储读取失败不再被吞掉伪装为未登录。
+- 桌面端 AI Key 与渠道名截断键冲突时保留最新渠道密钥，其余渠道如实显示未配置。
+- **AI 服务商预设统一**：前端设置页/托管表单与 `@yijing/ai` 运行时改为共用 `@yijing/contracts` 单一预设源，消除两表漂移——各服务商默认模型与上下文窗口统一为现行主流值（DeepSeek `deepseek-flash`/1M、OpenAI `gpt-5`/1M、Google Gemini `gemini-2.5-pro`/1M、Anthropic `claude-sonnet-4-5`/1M 且 Base URL 去 `/v1` 由适配器归一、通义千问 `qwen3-max`/1M，智谱 GLM `glm-4.5`/131072、Kimi `kimi-k2`/262144、Ollama `qwen3:14b`/65536，`custom`/`local-rule` 默认值同步一致）；表单初始值与占位符改为从该预设源派生，不改服务商直接保存不再写回旧模型 `deepseek-reasoner`/旧窗口；本地规则引擎默认模型名统一为 `classical-rule-engine`（与 Web/Desktop/Mobile 宿主及服务端一致）。
+- 管理端概览的可用访问码数改为全量准确统计（不再受访问码列表默认 100 条上限影响而漏计）。
+
+### 安全
+
+- 服务端全局请求体上限 2 MB（覆盖 `Content-Length` 与 chunked，超限 `413` + `code: 'PAYLOAD_TOO_LARGE'`），管理员全站恢复与旧版导入路由单独放宽至 32 MB。
+- 匿名访问收紧：`cloud-server` 模式下未登录/无访问码访问个人业务路由（卦录、策略、AI）一律 `401`；其他模式仅本机回环可免登录；客户端无凭据时不再向服务端发送 AI 请求。
+- 修改 AI 配置的 Base URL 或服务商但未填新明文 Key 时不再复用旧密文（管理端同样要求重填）；拒绝以 `enc:v1:` 开头的用户输入伪密文。
+- 上游 AI 响应体/错误体/SSE 流设置字节上限（默认 32 MiB / SSE 单行 1 MiB / 流累计 32 MiB），超限立即取消连接并抛出脱敏错误。
+- 改密需验证当前密码且与原密码不同（`400` `PASSWORD_UNCHANGED`），并走认证端点限流；密码派生改为异步 `scrypt`，不阻塞事件循环。
+
 ---
 
 ## [2.1.1] - 2026-12-26

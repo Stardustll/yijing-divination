@@ -28,10 +28,48 @@ import {
  */
 export const SYNC_PROTOCOL_VERSION = 3 as const;
 
-const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+// Single-layer quantifier (no nested repetition) so multi-megabyte strings cannot exhaust the RegExp stack.
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const CONTENT_HASH_HEX_RE = /^[a-f0-9]{16,128}$/i;
 const S3_BUCKET_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+
+/**
+ * Per-entity caps for Sync v3 change sets (`SyncPushPullRequest/ResponseSchema`).
+ */
+export const SYNC_CHANGE_SET_LIMITS = {
+  readings: 10000,
+  verifications: 10000,
+  interpretations: 50000,
+  strategies: 5000,
+  aiConfigs: 1000
+} as const;
+
+/**
+ * Maximum combined entity key count allowed in one bounded Sync change set.
+ */
+export const SYNC_CHANGE_SET_TOTAL_LIMIT =
+  SYNC_CHANGE_SET_LIMITS.readings
+  + SYNC_CHANGE_SET_LIMITS.verifications
+  + SYNC_CHANGE_SET_LIMITS.interpretations
+  + SYNC_CHANGE_SET_LIMITS.strategies
+  + SYNC_CHANGE_SET_LIMITS.aiConfigs;
+
+/**
+ * Preflight key/conflict caps covering the full combined entity total plus margin for tombstones/cleared receipts.
+ */
+export const SYNC_PREFLIGHT_KEY_LIMIT = 100000;
+
+/**
+ * Wider per-entity caps for full-account `.yijing` v2 portable archives (network sync keeps tighter bounds).
+ */
+export const YIJING_ARCHIVE_ENTITY_LIMITS = {
+  readings: 50000,
+  verifications: 50000,
+  interpretations: 200000,
+  strategies: 20000,
+  aiConfigs: 5000
+} as const;
 
 /**
  * Validate standard Base64 syntax and return its exact decoded byte length, or null if invalid.
@@ -47,7 +85,8 @@ export function decodeBase64ByteLength(value: string): number | null {
   return (value.length / 4) * 3 - padding;
 }
 
-const Base64SaltSchema = z.string().refine(
+// Length bounds are applied before `.refine` so oversized strings short-circuit without running Base64 checks.
+const Base64SaltSchema = z.string().min(24).max(88).refine(
   (v) => {
     const len = decodeBase64ByteLength(v);
     return len !== null && len >= 16 && len <= 64;
@@ -55,12 +94,12 @@ const Base64SaltSchema = z.string().refine(
   { message: 'salt 必须为 16~64 字节的合法 Base64 编码' }
 );
 
-const Base64AesGcmIvSchema = z.string().refine(
+const Base64AesGcmIvSchema = z.string().length(16).refine(
   (v) => decodeBase64ByteLength(v) === 12,
   { message: 'AES-GCM iv 必须为精确 12 字节（96 位）的合法 Base64 编码' }
 );
 
-const Base64CiphertextSchema = z.string().refine(
+const Base64CiphertextSchema = z.string().min(24).max(64 * 1024 * 1024).refine(
   (v) => {
     const len = decodeBase64ByteLength(v);
     return len !== null && len >= 17;
@@ -104,9 +143,21 @@ export const SyncPreflightRequestSchema = z.object({
   protocolVersion: z.literal(SYNC_PROTOCOL_VERSION).default(SYNC_PROTOCOL_VERSION),
   deviceId: z.string().trim().min(1).max(128),
   cursor: z.number().int().nonnegative(),
-  localKeys: z.array(SyncEntityKeySummarySchema)
+  localKeys: z.array(SyncEntityKeySummarySchema).max(SYNC_PREFLIGHT_KEY_LIMIT)
 });
 export type SyncPreflightRequest = z.infer<typeof SyncPreflightRequestSchema>;
+
+/**
+ * Human-readable non-secret preview fields attached to preflight conflicts (max 12 keys, 300 chars each).
+ */
+export const SyncConflictPreviewSchema = z.record(
+  z.string().min(1).max(40),
+  z.string().max(300)
+).refine(
+  (obj) => Object.keys(obj).length <= 12,
+  { message: '冲突预览字段数量超出上限（12）' }
+);
+export type SyncConflictPreview = z.infer<typeof SyncConflictPreviewSchema>;
 
 /**
  * Single conflicting entity pair surfaced by sync preflight.
@@ -115,7 +166,9 @@ export const SyncPreflightConflictSchema = z.object({
   entity: SyncEntityTypeSchema,
   key: z.string().min(1).max(128),
   local: SyncEntityKeySummarySchema,
-  cloud: SyncEntityKeySummarySchema
+  cloud: SyncEntityKeySummarySchema,
+  localPreview: SyncConflictPreviewSchema.optional(),
+  cloudPreview: SyncConflictPreviewSchema.optional()
 });
 export type SyncPreflightConflict = z.infer<typeof SyncPreflightConflictSchema>;
 
@@ -129,8 +182,8 @@ export const SyncPreflightResponseSchema = z.object({
   serverTime: IsoDateTimeSchema,
   toPushCount: z.number().int().nonnegative(),
   toPullCount: z.number().int().nonnegative(),
-  conflicts: z.array(SyncPreflightConflictSchema),
-  cloudKeys: z.array(SyncEntityKeySummarySchema)
+  conflicts: z.array(SyncPreflightConflictSchema).max(SYNC_PREFLIGHT_KEY_LIMIT),
+  cloudKeys: z.array(SyncEntityKeySummarySchema).max(SYNC_PREFLIGHT_KEY_LIMIT)
 });
 export type SyncPreflightResponse = z.infer<typeof SyncPreflightResponseSchema>;
 
@@ -181,6 +234,9 @@ export const SyncReadingPayloadSchema = z.object({
   bianName: z.string().max(64),
   ruleSummary: z.string().max(4000),
   strategyVersion: z.number().int().positive().nullable().optional(),
+  starred: z.boolean().optional(),
+  tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
+  remindAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   chart: z.record(z.unknown())
 });
 export type SyncReadingPayload = z.infer<typeof SyncReadingPayloadSchema>;
@@ -210,11 +266,11 @@ export const SyncInterpretationPayloadSchema = z.object({
   clientUid: z.string().min(1).max(128),
   chartId: z.string().min(1).max(64),
   role: AiInterpretationRoleSchema,
-  content: z.string(),
+  content: z.string().max(1000000),
   providerName: z.string().max(120),
   model: z.string().max(160),
   strategyVersion: z.number().int().positive().nullable().optional(),
-  promptSnapshot: z.string().nullable().default(null),
+  promptSnapshot: z.string().max(1000000).nullable().default(null),
   usage: AiUsageTokensSchema.nullable().default(null),
   createdAt: IsoDateTimeSchema,
   syncSeq: z.number().int().nonnegative().optional()
@@ -231,7 +287,7 @@ export const SyncStrategyPayloadSchema = z.object({
   config: StrategyConfigSchema,
   changeSummary: z.string().max(500),
   rationale: z.string().max(4000),
-  evidenceChartIds: z.array(z.string().min(1).max(64)),
+  evidenceChartIds: z.array(z.string().min(1).max(64)).max(5000),
   createdBy: z.string().min(1).max(128),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
@@ -245,7 +301,10 @@ export type SyncStrategyPayload = z.infer<typeof SyncStrategyPayloadSchema>;
 export const SyncAiConfigPayloadSchema = z.object({
   name: z.string().min(1).max(120),
   provider: AiProviderSchema,
-  baseUrl: z.string().max(512),
+  baseUrl: z.string().max(512).refine(
+    (url) => url === '' || isSafeEndpointUrl(url),
+    { message: 'AI 服务 Base URL 必须为合法且不含凭据或元数据地址的 HTTP/HTTPS URL' }
+  ),
   apiKey: z.string().max(512).optional(),
   hasApiKey: z.boolean(),
   model: z.string().max(160),
@@ -263,11 +322,11 @@ export type SyncAiConfigPayload = z.infer<typeof SyncAiConfigPayloadSchema>;
  * Grouped entity delta collection used by Sync v3, E2EE cloud deltas, and `.yijing` v2 archives.
  */
 export const SyncChangeSetSchema = z.object({
-  readings: z.array(SyncReadingPayloadSchema).default([]),
-  verifications: z.array(SyncVerificationPayloadSchema).default([]),
-  interpretations: z.array(SyncInterpretationPayloadSchema).default([]),
-  strategies: z.array(SyncStrategyPayloadSchema).default([]),
-  aiConfigs: z.array(SyncAiConfigPayloadSchema).default([])
+  readings: z.array(SyncReadingPayloadSchema).max(SYNC_CHANGE_SET_LIMITS.readings).default([]),
+  verifications: z.array(SyncVerificationPayloadSchema).max(SYNC_CHANGE_SET_LIMITS.verifications).default([]),
+  interpretations: z.array(SyncInterpretationPayloadSchema).max(SYNC_CHANGE_SET_LIMITS.interpretations).default([]),
+  strategies: z.array(SyncStrategyPayloadSchema).max(SYNC_CHANGE_SET_LIMITS.strategies).default([]),
+  aiConfigs: z.array(SyncAiConfigPayloadSchema).max(SYNC_CHANGE_SET_LIMITS.aiConfigs).default([])
 });
 export type SyncChangeSet = z.infer<typeof SyncChangeSetSchema>;
 
@@ -279,11 +338,30 @@ export const SyncPushPullRequestSchema = z.object({
   cursor: z.number().int().nonnegative(),
   deviceId: z.string().trim().min(1).max(128),
   changes: SyncChangeSetSchema,
-  tombstones: z.array(SyncTombstoneSchema).default([]),
-  conflictDecisions: z.array(SyncConflictResolutionItemSchema).default([]),
+  tombstones: z.array(SyncTombstoneSchema).max(20000).default([]),
+  conflictDecisions: z.array(SyncConflictResolutionItemSchema).max(10000).default([]),
   includeAiKeys: z.boolean().default(false)
 });
 export type SyncPushPullRequest = z.infer<typeof SyncPushPullRequestSchema>;
+
+/**
+ * Reference to a single entity key inside a Sync v3 report.
+ */
+export const SyncEntityKeyRefSchema = z.object({
+  entity: SyncEntityTypeSchema,
+  key: z.string().min(1).max(128)
+});
+export type SyncEntityKeyRef = z.infer<typeof SyncEntityKeyRefSchema>;
+
+/**
+ * Mapping between an original conflict key and the authoritative copy key assigned by the server.
+ */
+export const SyncDuplicatedKeySchema = z.object({
+  entity: SyncEntityTypeSchema,
+  originalKey: z.string().min(1).max(128),
+  copyKey: z.string().min(1).max(128)
+});
+export type SyncDuplicatedKey = z.infer<typeof SyncDuplicatedKeySchema>;
 
 /**
  * Per-entity merge counters in a Sync v3 receipt report.
@@ -313,7 +391,10 @@ export const SyncReportSchema = z.object({
     interpretations: SyncEntityReportSchema,
     strategies: SyncEntityReportSchema,
     aiConfigs: SyncEntityReportSchema
-  })
+  }),
+  acceptedKeys: z.array(SyncEntityKeyRefSchema).optional(),
+  unchangedKeys: z.array(SyncEntityKeyRefSchema).optional(),
+  serverWonKeys: z.array(SyncEntityKeyRefSchema).optional()
 });
 export type SyncReport = z.infer<typeof SyncReportSchema>;
 
@@ -326,8 +407,9 @@ export const SyncPushPullResponseSchema = z.object({
   nextCursor: z.number().int().nonnegative(),
   serverTime: IsoDateTimeSchema,
   changes: SyncChangeSetSchema,
-  tombstones: z.array(SyncTombstoneSchema).default([]),
+  tombstones: z.array(SyncTombstoneSchema).max(20000).default([]),
   report: SyncReportSchema,
+  duplicatedKeys: z.array(SyncDuplicatedKeySchema).optional(),
   strategyDeployment: StrategyDeploymentRecordSchema.nullable()
 });
 export type SyncPushPullResponse = z.infer<typeof SyncPushPullResponseSchema>;
@@ -360,10 +442,10 @@ export type WebDavTargetConfig = z.infer<typeof WebDavTargetConfigSchema>;
 export const S3TargetConfigSchema = z.object({
   provider: z.literal('s3'),
   endpointUrl: SafeSyncEndpointUrlSchema,
-  region: z.string().trim().min(1).max(64).default('auto'),
+  region: z.string().trim().min(1).max(64).regex(/^[a-z0-9-]+$/i, 'S3 region 仅允许字母、数字和短横线').default('auto'),
   bucket: z.string().trim().regex(S3_BUCKET_RE, 'S3 bucket 名称须为 3~63 位小写字母、数字、点或短横线'),
   prefix: z.string().trim().max(256).default('yijing-sync/'),
-  accessKeyId: z.string().trim().min(1).max(128),
+  accessKeyId: z.string().trim().min(1).max(128).regex(/^[^\s/,]+$/, 'S3 accessKeyId 不能包含空白、斜杠或逗号'),
   secretAccessKey: z.string().min(1).max(256).optional(),
   hasCredential: z.boolean().optional(),
   forcePathStyle: z.boolean().default(true)
@@ -460,6 +542,7 @@ export const CloudSyncManifestSchema = z.object({
   kdf: KdfParamsSchema,
   latestSnapshot: CloudSnapshotRefSchema.nullable(),
   devices: z.record(z.string().min(1).max(128), CloudSyncDeviceStateSchema),
+  keyCheck: EncryptedBlobEnvelopeSchema.optional(),
   updatedAt: IsoDateTimeSchema
 }).strict();
 export type CloudSyncManifest = z.infer<typeof CloudSyncManifestSchema>;
@@ -474,7 +557,7 @@ export const CloudDeltaPayloadSchema = z.object({
   toSeq: z.number().int().nonnegative(),
   createdAt: IsoDateTimeSchema,
   changes: SyncChangeSetSchema,
-  tombstones: z.array(SyncTombstoneSchema).default([])
+  tombstones: z.array(SyncTombstoneSchema).max(20000).default([])
 }).refine((val) => val.toSeq >= val.fromSeq, {
   path: ['toSeq'],
   message: '增量包结束序号 toSeq 不能小于起始序号 fromSeq'
@@ -482,7 +565,7 @@ export const CloudDeltaPayloadSchema = z.object({
 export type CloudDeltaPayload = z.infer<typeof CloudDeltaPayloadSchema>;
 
 /* ============================================================================
- * 3. Portable Archive `.yijing` v2 & Legacy v1 Backup Compatibility
+ * 3. Portable Archive `.yijing` v2
  * ============================================================================ */
 
 /**
@@ -492,9 +575,16 @@ export const ArchiveScopeSchema = z.enum(['full', 'readings', 'strategies', 'acc
 export type ArchiveScope = z.infer<typeof ArchiveScopeSchema>;
 
 /**
- * Plaintext dataset stored inside a `.yijing` v2 archive.
+ * Plaintext dataset stored inside a `.yijing` v2 archive. Uses wider limits than network
+ * Sync change sets so large accounts can export/import full history while staying bounded.
  */
-export const YijingArchivePayloadSchema = SyncChangeSetSchema;
+export const YijingArchivePayloadSchema = z.object({
+  readings: z.array(SyncReadingPayloadSchema).max(YIJING_ARCHIVE_ENTITY_LIMITS.readings).default([]),
+  verifications: z.array(SyncVerificationPayloadSchema).max(YIJING_ARCHIVE_ENTITY_LIMITS.verifications).default([]),
+  interpretations: z.array(SyncInterpretationPayloadSchema).max(YIJING_ARCHIVE_ENTITY_LIMITS.interpretations).default([]),
+  strategies: z.array(SyncStrategyPayloadSchema).max(YIJING_ARCHIVE_ENTITY_LIMITS.strategies).default([]),
+  aiConfigs: z.array(SyncAiConfigPayloadSchema).max(YIJING_ARCHIVE_ENTITY_LIMITS.aiConfigs).default([])
+});
 export type YijingArchivePayload = z.infer<typeof YijingArchivePayloadSchema>;
 
 /**
@@ -531,70 +621,27 @@ export const YijingArchiveEncryptedV2Schema = z.object({
 export type YijingArchiveEncryptedV2 = z.infer<typeof YijingArchiveEncryptedV2Schema>;
 
 /**
- * Legacy v1.4.3 WebCrypto encrypted backup envelope produced by web/backup-crypto.js.
+ * Discriminated union for all `.yijing` v2 portable archives (plain or encrypted).
  */
-export const LegacyBackupEncryptedV1Schema = z.object({
-  format: z.literal('yijing-backup-encrypted'),
-  version: z.literal(1),
-  kdf: Pbkdf2KdfParamsSchema,
-  cipher: z.object({
-    name: z.literal('AES-GCM'),
-    iv: Base64AesGcmIvSchema
-  }).strict(),
-  data: Base64CiphertextSchema
-}).strict();
-export type LegacyBackupEncryptedV1 = z.infer<typeof LegacyBackupEncryptedV1Schema>;
-
-/**
- * Legacy v1.4.3 plaintext account export bundle produced by exportAccountBundle().
- * Explicitly requires `format` to be undefined so malformed v2 archives never fall through.
- */
-export const LegacyBackupPlainV1Schema = z.object({
-  format: z.undefined(),
-  version: z.literal('1.0.0'),
-  exportedAt: IsoDateTimeSchema,
-  ownerId: z.string().min(1).max(128).optional(),
-  user: z.record(z.unknown()).nullable().optional(),
-  readings: z.array(z.record(z.unknown())).default([]),
-  verifications: z.array(z.record(z.unknown())).default([]),
-  interpretations: z.array(z.record(z.unknown())).default([]),
-  strategies: z.array(z.record(z.unknown())).default([]),
-  aiConfigs: z.array(z.record(z.unknown())).default([])
-});
-export type LegacyBackupPlainV1 = z.infer<typeof LegacyBackupPlainV1Schema>;
-
-/**
- * Discriminated union for all `.yijing` v2 archives plus legacy v1.4.3 encrypted/plain backups.
- */
-export const YijingArchiveEnvelopeSchema = z.union([
-  z.discriminatedUnion('format', [
-    YijingArchivePlainV2Schema,
-    YijingArchiveEncryptedV2Schema,
-    LegacyBackupEncryptedV1Schema
-  ]),
-  LegacyBackupPlainV1Schema
+export const YijingArchiveEnvelopeSchema = z.discriminatedUnion('format', [
+  YijingArchivePlainV2Schema,
+  YijingArchiveEncryptedV2Schema
 ]);
 export type YijingArchiveEnvelope = z.infer<typeof YijingArchiveEnvelopeSchema>;
 
 export type ArchiveEnvelopeKind =
   | 'v2-plain'
   | 'v2-encrypted'
-  | 'legacy-v1-encrypted'
-  | 'legacy-v1-plain'
   | 'unknown';
 
 /**
- * Classify a parsed JSON archive object into v2 plain/encrypted or legacy v1 backup variants.
+ * Classify a parsed JSON archive object into v2 plain or encrypted `.yijing` variants.
  *
- * @param input Unknown parsed JSON value from a `.yijing` or `.json` backup file.
+ * @param input Unknown parsed JSON value from a `.yijing` archive file.
  * @returns Detected archive envelope kind, or `'unknown'` if unrecognized or invalid.
  */
 export function detectArchiveEnvelopeKind(input: unknown): ArchiveEnvelopeKind {
   const parsed = YijingArchiveEnvelopeSchema.safeParse(input);
   if (!parsed.success) return 'unknown';
-  const env = parsed.data;
-  if (env.format === 'yijing-archive') return 'v2-plain';
-  if (env.format === 'yijing-archive-encrypted') return 'v2-encrypted';
-  if (env.format === 'yijing-backup-encrypted') return 'legacy-v1-encrypted';
-  return 'legacy-v1-plain';
+  return parsed.data.format === 'yijing-archive' ? 'v2-plain' : 'v2-encrypted';
 }

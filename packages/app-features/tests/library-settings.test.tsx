@@ -8,7 +8,7 @@ import { createMemoryHost } from '../src/host/memoryHost';
 
 describe('LibraryView & SettingsStrategyView', () => {
   it('renders all 64 hexagrams, filters by palace/search, and opens detail drawer with static Najia', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <ThemeProvider>
         <LibraryView />
@@ -32,7 +32,7 @@ describe('LibraryView & SettingsStrategyView', () => {
   });
 
   it('switches all 4 themes, supports sync config + conflict modal, and contains ZERO CLI or Skill installer UI', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost();
     const initialAuth = await host.apiClient.getAuthState();
 
@@ -80,5 +80,46 @@ describe('LibraryView & SettingsStrategyView', () => {
       expect.stringContaining('github.com')
     );
     expect(aboutText).not.toMatch(/detect-harnesses|install-skill|Agent Skill|安装 Skill|CLI 工具/);
+  });
+
+  it('preserves unsaved strategy draft on Diff compare and hydrates saved cloudTarget in SyncTab', async () => {
+    const user = userEvent.setup({ delay: null });
+    const host = createMemoryHost();
+    await host.storage.saveStrategy({
+      name: '历史版本 v2',
+      patch: { liuyaoWeights: { monthWeight: 1.3 } },
+      recordProposal: false
+    });
+    await host.syncBridge.saveCloudTarget({
+      provider: 'webdav',
+      endpointUrl: 'https://dav.example.org',
+      basePath: '/custom-yijing',
+      username: 'alice'
+    });
+    const initialAuth = await host.apiClient.getAuthState();
+
+    render(
+      <ThemeProvider defaultTheme="xuanzhi">
+        <ToastProvider>
+          <SettingsStrategyView host={host} authState={initialAuth} onAuthChange={() => {}} />
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    const nameInput = await screen.findByLabelText('新版本名称');
+    await user.clear(nameInput);
+    await user.type(nameInput, '未保存草稿名称');
+
+    const diffButtons = screen.getAllByRole('button', { name: '对比 Diff' });
+    expect(diffButtons.length).toBeGreaterThan(0);
+    await user.click(diffButtons[0]!);
+    expect(screen.getByLabelText('新版本名称')).toHaveValue('未保存草稿名称');
+
+    await user.click(screen.getByRole('tab', { name: '多通道同步' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('云同步端点 URL')).toHaveValue('https://dav.example.org');
+      expect(screen.getByLabelText('WebDAV 用户名')).toHaveValue('alice');
+      expect(screen.getByLabelText('远端目录')).toHaveValue('/custom-yijing');
+    });
   });
 });

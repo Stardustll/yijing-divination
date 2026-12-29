@@ -21,7 +21,7 @@ import {
   useToast
 } from '@yijing/ui';
 import { Megaphone, Plus, Search, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HostAdminApi } from '../host/types';
 import { ANNOUNCEMENT_LEVEL_TONE } from '../lib/labels';
 
@@ -48,19 +48,32 @@ export function AnnouncementsAuditWorkspace({ adminApi }: AnnouncementsAuditWork
 
   const [requestIdFilter, setRequestIdFilter] = useState('');
   const [actionFilter, setActionFilter] = useState('');
+  const [debouncedRequestId, setDebouncedRequestId] = useState('');
+  const [debouncedAction, setDebouncedAction] = useState('');
+  const reqIdRef = useRef(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedRequestId(requestIdFilter.trim());
+      setDebouncedAction(actionFilter.trim());
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [requestIdFilter, actionFilter]);
 
   const load = useCallback(async () => {
+    const seq = ++reqIdRef.current;
     const [anns, logs] = await Promise.all([
       adminApi.listAnnouncements({ status: 'all' }),
       adminApi.listAuditLogs({
-        requestId: requestIdFilter.trim() || undefined,
-        action: actionFilter.trim() || undefined,
+        requestId: debouncedRequestId || undefined,
+        action: debouncedAction || undefined,
         limit: 50
       })
     ]);
+    if (seq !== reqIdRef.current) return;
     setAnnouncements(anns);
     setAuditLogs(logs.items);
-  }, [actionFilter, adminApi, requestIdFilter]);
+  }, [adminApi, debouncedAction, debouncedRequestId]);
 
   useEffect(() => {
     void load();

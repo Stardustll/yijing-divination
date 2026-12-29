@@ -1,6 +1,7 @@
 import { LINE_META } from './casting';
 import hexagramsData from './data/hexagrams.json';
 import trigramsData from './data/trigrams.json';
+import { MEIHUA_FORBIDDEN_TERM_RE } from './strategy';
 import type {
   ClassicalCitation,
   EvidenceItem,
@@ -27,6 +28,37 @@ const DEFAULT_ZHOUYI_STRATEGY: ZhouyiStrategyConfig = {
 };
 
 /**
+ * Compute per-line positional analysis (当位/得中/正应/承乘) for any 6-line hexagram.
+ *
+ * @param hex Target hexagram data.
+ * @returns Six positional analysis entries ordered from line 1 (初爻) to line 6 (上爻).
+ */
+function computePositionAnalysis(hex: HexagramData): ZhouyiPositionAnalysis[] {
+  return [...hex.binary].map((bit, idx) => {
+    const pos = idx + 1;
+    const isYang = bit === '1';
+    const dangwei = (pos % 2 === 1) === isYang;
+    const dezhong = pos === 2 || pos === 5;
+    const partnerPos = pos <= 3 ? pos + 3 : pos - 3;
+    const zhengying = hex.binary[partnerPos - 1] !== bit;
+    let chengCheng = '比和';
+    if (!isYang && idx > 0 && hex.binary[idx - 1] === '1') chengCheng = '柔乘刚';
+    else if (!isYang && idx < 5 && hex.binary[idx + 1] === '1') chengCheng = '阴承阳';
+    else if (isYang && idx < 5 && hex.binary[idx + 1] === '0') chengCheng = '阳临阴';
+    return {
+      position: pos,
+      label: hex.lines[idx].label,
+      yinYang: isYang ? '阳' : '阴',
+      dangwei,
+      dezhong,
+      zhengying,
+      partnerPosition: partnerPos,
+      chengCheng
+    };
+  });
+}
+
+/**
  * 依据南宋朱熹《易学启蒙·考变占第四》0~6 爻变占七法，精准路由主占与辅占经传原文并结合策略配置生成古典解卦。
  *
  * @param lineValues 长度为 6 的自下而上爻值数组（6/7/8/9）
@@ -40,7 +72,8 @@ export function analyzeZhouyi(
   const zs: ZhouyiStrategyConfig = { ...DEFAULT_ZHOUYI_STRATEGY, ...(strategyConfig?.zhouyiStrategy || {}) };
   const aiStyle = strategyConfig?.aiReadingStyle;
   const appliedGuidelines = (aiStyle?.customGuidelines || [])
-    .filter((g) => g && g.rule && (!g.scope || g.scope === 'all' || g.scope === 'zhouyi'));
+    .filter((g) => g?.rule && (!g.scope || g.scope === 'all' || g.scope === 'zhouyi')
+      && !MEIHUA_FORBIDDEN_TERM_RE.test(g.rule));
   const benBinary = lineValues.map((v) => LINE_META[v].bit).join('');
   const bianBinary = lineValues.map((v) => LINE_META[v].changedBit).join('');
   const movingPositions: number[] = [];
@@ -183,33 +216,15 @@ export function analyzeZhouyi(
   const upperTri = TRIGRAM_BY_NAME.get(benHex.upperTrigram)!;
   const mainItem = primaryTexts[0];
 
-  const positionAnalysis: ZhouyiPositionAnalysis[] = [...benHex.binary].map((bit, idx) => {
-    const pos = idx + 1;
-    const isYang = bit === '1';
-    const dangwei = (pos % 2 === 1) === isYang;
-    const dezhong = pos === 2 || pos === 5;
-    const partnerPos = pos <= 3 ? pos + 3 : pos - 3;
-    const zhengying = benHex.binary[partnerPos - 1] !== bit;
-    let chengCheng = '比和';
-    if (!isYang && idx > 0 && benHex.binary[idx - 1] === '1') chengCheng = '柔乘刚';
-    else if (!isYang && idx < 5 && benHex.binary[idx + 1] === '1') chengCheng = '阴承阳';
-    else if (isYang && idx < 5 && benHex.binary[idx + 1] === '0') chengCheng = '阳临阴';
-    return {
-      position: pos,
-      label: benHex.lines[idx].label,
-      yinYang: isYang ? '阳' : '阴',
-      dangwei,
-      dezhong,
-      zhengying,
-      partnerPosition: partnerPos,
-      chengCheng
-    };
-  });
+  const positionAnalysis = computePositionAnalysis(benHex);
+  const bianPositionAnalysis = bianHex ? computePositionAnalysis(bianHex) : undefined;
+  const usesBianPositions = Boolean(bianPositionAnalysis && (movingCount === 4 || movingCount === 5));
+  const focusPositionAnalysis = usesBianPositions ? bianPositionAnalysis! : positionAnalysis;
 
   const uniqueFocus = [...new Set(focusPositions)];
   const posSummaryLines = uniqueFocus.slice(0, 3).map((pos) => {
-    const pInfo = positionAnalysis[pos - 1];
-    return `${pInfo.label}（${pInfo.yinYang}爻，${pInfo.dangwei ? '当位' : '不当位'}${pInfo.dezhong ? '·得中' : ''}，与第${pInfo.partnerPosition}爻${pInfo.zhengying ? '正应' : '敌应'}，${pInfo.chengCheng}）`;
+    const pInfo = focusPositionAnalysis[pos - 1];
+    return `${usesBianPositions ? '之卦' : ''}${pInfo.label}（${pInfo.yinYang}爻，${pInfo.dangwei ? '当位' : '不当位'}${pInfo.dezhong ? '·得中' : ''}，与第${pInfo.partnerPosition}爻${pInfo.zhengying ? '正应' : '敌应'}，${pInfo.chengCheng}）`;
   });
 
   const evidenceChain: EvidenceItem[] = [
@@ -221,7 +236,7 @@ export function analyzeZhouyi(
       highlightLines: focusPositions
     },
     {
-      title: '主占爻位格局（当位/得中/正应/承乘）',
+      title: usesBianPositions ? '主占之卦爻位格局（当位/得中/正应/承乘）' : '主占爻位格局（当位/得中/正应/承乘）',
       detail: `${posSummaryLines.join('；')}。`,
       source: '《周易·彖传》《周易本义》',
       impact: 'neutral',
@@ -288,6 +303,7 @@ export function analyzeZhouyi(
     primaryTexts,
     secondaryTexts,
     positionAnalysis,
+    ...(bianPositionAnalysis ? { bianPositionAnalysis } : {}),
     guaRelations: {
       ben: { number: benHex.number, fullName: benHex.fullName, unicode: benHex.unicode, guaci: benHex.guaci, daxiang: benHex.daxiang },
       bian: bianHex ? { number: bianHex.number, fullName: bianHex.fullName, unicode: bianHex.unicode, guaci: bianHex.guaci, daxiang: bianHex.daxiang } : null,

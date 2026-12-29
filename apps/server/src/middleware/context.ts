@@ -2,6 +2,7 @@
  * Shared Hono application environment types, route context helpers, and security/CORS/auth middleware.
  */
 import { randomUUID } from 'node:crypto';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { HttpTransport } from '@yijing/ai';
 import type { AccessCodeSessionRecord, SystemRuntimeMode, UserRecord } from '@yijing/contracts';
@@ -22,6 +23,8 @@ export interface AppRuntimeDeps {
   loginLock: AccountLockGuard;
   inFlightManagedCalls: Map<string, number>;
   aiTransport?: HttpTransport;
+  privateAllowedAiTransport: HttpTransport;
+  publicOnlyAiTransport: HttpTransport;
 }
 
 export interface RequestVariables {
@@ -67,11 +70,33 @@ function normalizeClientIp(raw: string): string {
 }
 
 /**
+ * Determine whether a normalized client IP belongs to a loopback address.
+ *
+ * @param ip Normalized client IP.
+ * @returns True for IPv4 127.0.0.0/8 and IPv6 ::1 loopback addresses.
+ */
+function isLoopbackClientIp(ip: string): boolean {
+  return ip === '::1' || ip === 'localhost' || ip.startsWith('127.');
+}
+
+/**
+ * Read the direct socket peer IP for Node.js requests, returning empty string when no socket exists (app.request tests).
+ *
+ * @param c Hono request context.
+ * @returns Socket remote address or empty string.
+ */
+function resolveSocketIp(c: Context<AppEnv>): string {
+  const env = c.env as { incoming?: { socket?: { remoteAddress?: string | null } } } | undefined;
+  if (!env?.incoming?.socket) return '';
+  return String(getConnInfo(c).remote.address || '');
+}
+
+/**
  * Determine whether an Origin header is the same host as the request `Host` header,
  * tolerating case differences and default-port omission while preserving
  * `https://localhost` + `Host: localhost` mobile/desktop same-origin behavior.
  */
-function isSameHostOrigin(origin: string, reqHost: string): boolean {
+function isSameHostOrigin(origin: string, reqHost: string, isSecure = false): boolean {
   const trimmedOrigin = origin.trim();
   const trimmedHost = reqHost.trim().toLowerCase();
   if (!trimmedOrigin || !trimmedHost) return false;
@@ -83,6 +108,9 @@ function isSameHostOrigin(origin: string, reqHost: string): boolean {
   }
   if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return false;
   if (parsedOrigin.username || parsedOrigin.password) return false;
+  const originHostname = parsedOrigin.hostname.toLowerCase();
+  const isLoopbackHost = originHostname === 'localhost' || originHostname === '127.0.0.1' || originHostname === '[::1]';
+  if (isSecure && parsedOrigin.protocol !== 'https:' && !isLoopbackHost) return false;
   const defaultPort = parsedOrigin.protocol === 'https:' ? ':443' : ':80';
   const canonicalOrigin = parsedOrigin.origin.toLowerCase();
   const lowerOrigin = trimmedOrigin.toLowerCase();
@@ -94,6 +122,8 @@ function isSameHostOrigin(origin: string, reqHost: string): boolean {
     : trimmedHost;
   return strippedHost === originHost;
 }
+
+const PERSONAL_ROUTE_PREFIXES = ['/api/v1/readings', '/api/v1/strategies', '/api/v1/ai'];
 
 const GATE_EXEMPT_PREFIXES = [
   '/openapi.json',
@@ -184,6 +214,102 @@ export async function assertAllowedManagedAiUpstreamUrl(
 }
 
 /**
+ * Resolve the effective `HttpTransport` for an AI upstream call.
+ * Uses an explicitly injected test transport when present; otherwise selects a pre-built
+ * connection-level SSRF-safe Node transport matching the caller's `allowPrivate` policy.
+ *
+ * @param c Hono request context.
+ * @param deps Shared server runtime dependencies.
+ * @param isManaged Whether the target channel is an admin-managed gateway.
+ * @returns Effective `HttpTransport` for the upstream request.
+ */
+export function resolveAiTransport(
+  c: Context<AppEnv>,
+  deps: AppRuntimeDeps,
+  isManaged: boolean
+): HttpTransport {
+  if (deps.aiTransport) return deps.aiTransport;
+  const authUser = c.get('authUser');
+  const allowPrivate = isManaged
+    || deps.runtimeMode !== 'cloud-server'
+    || authUser?.role === 'admin'
+    || process.env.YIJING_ALLOW_PRIVATE_AI_URLS === '1';
+  return allowPrivate ? deps.privateAllowedAiTransport : deps.publicOnlyAiTransport;
+}
+
+/**
+ * Enforce managed-AI concurrency and daily quota for non-admin callers, reserving an in-flight slot
+ * that the caller must release in a `finally` block.
+ *
+ * @param c Hono request context.
+ * @param deps Shared server runtime dependencies.
+ * @param ownerId Caller owner/user id.
+ * @param role Caller role (`admin` bypasses quota/concurrency limits).
+ * @returns Either `{ ok: true, release }` or `{ ok: false, response }` (HTTP 429).
+ */
+export function reserveManagedAiSlot(
+  c: Context<AppEnv>,
+  deps: AppRuntimeDeps,
+  ownerId: string,
+  role?: 'user' | 'admin' | null
+):
+  | { ok: true; release: () => void }
+  | { ok: false; error: { error: string; code: string; maxConcurrent?: number; quota?: unknown } } {
+  if (role === 'admin') {
+    return { ok: true, release: () => undefined };
+  }
+  const aiPolicy = deps.db.ai.getAiPolicy();
+  const inFlight = deps.inFlightManagedCalls.get(ownerId) || 0;
+  if (inFlight >= aiPolicy.maxConcurrentPerUser) {
+    c.header('Retry-After', '2');
+    return {
+      ok: false,
+      error: {
+        error: `统一托管 AI 并发请求过多（最多 ${aiPolicy.maxConcurrentPerUser} 个并发），请稍后再试`,
+        code: 'MANAGED_AI_CONCURRENCY_EXCEEDED',
+        maxConcurrent: aiPolicy.maxConcurrentPerUser
+      }
+    };
+  }
+  const quota = deps.db.ai.getManagedAiQuotaStatus(ownerId, role);
+  if (quota.dailyLimit > 0 && quota.usedToday + inFlight >= quota.dailyLimit) {
+    return {
+      ok: false,
+      error: {
+        error: `今日统一托管 AI 额度已用完（${quota.usedToday}/${quota.dailyLimit}），请明日再试`,
+        code: 'MANAGED_AI_QUOTA_EXCEEDED',
+        quota
+      }
+    };
+  }
+  deps.inFlightManagedCalls.set(ownerId, inFlight + 1);
+  let released = false;
+  return {
+    ok: true,
+    release: () => {
+      if (released) return;
+      released = true;
+      const next = (deps.inFlightManagedCalls.get(ownerId) || 0) - 1;
+      if (next > 0) deps.inFlightManagedCalls.set(ownerId, next);
+      else deps.inFlightManagedCalls.delete(ownerId);
+    }
+  };
+}
+
+/**
+ * Downgrade connectivity probe results that claim success without any non-empty reply text.
+ *
+ * @param result Connectivity probe result from `testAiConnection`.
+ * @returns Original result, or a failed copy with a diagnostic error when reply is blank.
+ */
+export function withNonEmptyProbeResult<T extends { ok: boolean; reply?: string; error?: string }>(result: T): T {
+  if (result.ok && !String(result.reply || '').trim()) {
+    return { ...result, ok: false, error: result.error || 'AI 服务返回空回复，无法确认连通性' } as T;
+  }
+  return result;
+}
+
+/**
  * Create request-ID, security headers, CORS, and sliding-window rate-limit middleware.
  *
  * @param deps Shared server runtime dependencies.
@@ -193,12 +319,18 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
   return async (c, next) => {
     const incomingId = String(c.req.header('x-request-id') || '').trim();
     const requestId = /^[a-zA-Z0-9._-]{4,64}$/.test(incomingId) ? incomingId : randomUUID();
-    // Only trust forwarding headers when explicitly behind a trusted reverse proxy.
-    const forwardedIp = deps.trustProxy
-      ? String(c.req.header('x-forwarded-for') || '').split(',')[0]?.trim()
-      : '';
+    // Direct socket peer first; forwarding headers are only trusted behind an explicit reverse proxy (X-Real-IP takes precedence).
+    const socketIp = resolveSocketIp(c);
+    const forwardedParts = deps.trustProxy
+      ? String(c.req.header('x-forwarded-for') || '')
+          .split(',')
+          .map((part) => part.trim())
+          .filter(Boolean)
+      : [];
+    const forwardedIp = forwardedParts.length > 0 ? forwardedParts[forwardedParts.length - 1]! : '';
     const realIp = deps.trustProxy ? String(c.req.header('x-real-ip') || '').trim() : '';
-    const clientIp = normalizeClientIp(forwardedIp || realIp || '127.0.0.1');
+    const proxyIp = deps.trustProxy ? (realIp || forwardedIp) : '';
+    const clientIp = normalizeClientIp(proxyIp || socketIp || '127.0.0.1');
     const userAgent = String(c.req.header('user-agent') || '').slice(0, 240);
     const forwardedProto = deps.trustProxy
       ? String(c.req.header('x-forwarded-proto') || '').split(',')[0]?.trim().toLowerCase()
@@ -217,7 +349,7 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
     if (origin) {
       const isLoopbackOrigin = LOOPBACK_ORIGIN_RE.test(origin);
       const isBuiltinTrusted = BUILTIN_TRUSTED_ORIGINS.has(origin);
-      const isSameHost = isSameHostOrigin(origin, reqHost);
+      const isSameHost = isSameHostOrigin(origin, reqHost, isSecure);
       const isExplicitlyAllowed = deps.corsOrigins.includes(origin);
       const allowed = isLoopbackOrigin
         || isBuiltinTrusted
@@ -253,7 +385,8 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
         || path === '/api/v1/auth/register'
         || path === '/api/v1/auth/access-code/verify'
         || path === '/api/v1/auth/clear-data'
-      )) || (c.req.method === 'DELETE' && path === '/api/v1/auth/account');
+      )) || (c.req.method === 'DELETE' && path === '/api/v1/auth/account')
+        || (c.req.method === 'PUT' && path === '/api/v1/auth/profile');
       const limiter = isAuthSensitive ? deps.authLimiter : deps.apiLimiter;
       if (limiter) {
         const check = limiter.check(`${isAuthSensitive ? 'auth' : 'api'}:${clientIp}`);
@@ -290,6 +423,12 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
  */
 export function createAuthGateMiddleware(deps: AppRuntimeDeps): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
+    const path = c.req.path;
+    // Static assets, SPA shells, OpenAPI, and liveness/readiness probes never read auth context.
+    if (!path.startsWith('/api/') || path === '/api/v1/system/health' || path === '/api/v1/system/ready') {
+      await next();
+      return;
+    }
     const authToken = extractAuthToken(c.req.header('authorization'), c.req.header('cookie'));
     const authUser = authToken ? deps.db.auth.getSessionUser(authToken) : null;
     const authPolicy = deps.db.auth.getAuthPolicy();
@@ -308,7 +447,6 @@ export function createAuthGateMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
     c.set('hasSiteAccess', hasSiteAccess);
     c.set('ownerId', ownerId);
 
-    const path = c.req.path;
     const isExempt = GATE_EXEMPT_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
     if (!hasSiteAccess && path.startsWith('/api/v1/') && !isExempt) {
       return c.json(
@@ -321,6 +459,23 @@ export function createAuthGateMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
         },
         401
       );
+    }
+
+    const isPersonalRoute = PERSONAL_ROUTE_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+    if (isPersonalRoute && !authUser && !accessPass) {
+      const allowLoopbackLocal = deps.runtimeMode !== 'cloud-server' && isLoopbackClientIp(c.get('clientIp'));
+      if (!allowLoopbackLocal) {
+        return c.json(
+          {
+            error: authPolicy.allowAccessCode
+              ? '个人数据与 AI 服务需要登录账号或有效访问码'
+              : '个人数据与 AI 服务需要登录账号',
+            code: 'UNAUTHORIZED',
+            requestId: c.get('requestId')
+          },
+          401
+        );
+      }
     }
 
     await next();

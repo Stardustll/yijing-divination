@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { serve } from '@hono/node-server';
 import { createServerApp, type ServerAppInstance } from '../src/app.js';
 
 const apps: ServerAppInstance[] = [];
@@ -145,10 +146,62 @@ describe('Security middleware: client IP spoofing / trustProxy and rate limiting
     const mkReq = (xff: string) =>
       app.request('/api/v1/system/info', { headers: { 'x-forwarded-for': xff } });
 
-    expect((await mkReq('10.0.0.1, 10.0.0.99')).status).toBe(200);
+    expect((await mkReq('10.0.0.99, 10.0.0.1')).status).toBe(200);
     expect((await mkReq('10.0.0.2')).status).toBe(200);
     expect((await mkReq('10.0.0.3')).status).toBe(200);
     expect((await mkReq('10.0.0.1')).status).toBe(200);
     expect((await mkReq('10.0.0.1')).status).toBe(429);
+  });
+
+  it('prefers X-Real-IP over X-Forwarded-For when trustProxy is enabled', async () => {
+    const { app } = spawnApp({
+      trustProxy: true,
+      rateLimit: { apiMax: 1, apiWindowMs: 60000 }
+    });
+    const mkReq = (realIp: string, xff: string) =>
+      app.request('/api/v1/system/info', { headers: { 'x-real-ip': realIp, 'x-forwarded-for': xff } });
+    expect((await mkReq('1.1.1.1', '2.2.2.2')).status).toBe(200);
+    expect((await mkReq('1.1.1.1', '3.3.3.3')).status).toBe(429);
+    expect((await mkReq('4.4.4.4', '2.2.2.2')).status).toBe(200);
+  });
+
+  it('reads socket peer IP via @hono/node-server conninfo for distinct clients when app.request has a fake Node env', async () => {
+    const inst = spawnApp({
+      trustProxy: false,
+      rateLimit: { apiMax: 2, apiWindowMs: 60000 }
+    });
+    const envFor = (address: string) => ({
+      incoming: { socket: { remoteAddress: address, remotePort: 40000, remoteFamily: 'IPv4' } }
+    });
+    const mkReq = (address: string, spoofedRealIp: string) =>
+      inst.app.request(
+        '/api/v1/system/info',
+        { headers: { 'x-real-ip': spoofedRealIp, 'x-forwarded-for': spoofedRealIp } },
+        envFor(address) as never
+      );
+    expect((await mkReq('10.0.0.11', '1.1.1.1')).status).toBe(200);
+    expect((await mkReq('10.0.0.11', '2.2.2.2')).status).toBe(200);
+    expect((await mkReq('10.0.0.11', '3.3.3.3')).status).toBe(429);
+    expect((await mkReq('10.0.0.12', '1.1.1.1')).status).toBe(200);
+  });
+
+  it('returns the real loopback socket IP on a live @hono/node-server HTTP request and ignores spoofed headers when trustProxy is off', async () => {
+    const inst = spawnApp({
+      trustProxy: false,
+      rateLimit: { apiMax: 1, apiWindowMs: 60000 }
+    });
+    const server = serve({ fetch: inst.app.fetch, hostname: '127.0.0.1', port: 0 });
+    try {
+      if (!server.listening) await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const url = `http://127.0.0.1:${port}/api/v1/system/info`;
+      const first = await fetch(url, { headers: { 'x-real-ip': '8.8.8.8', 'x-forwarded-for': '8.8.8.8' } });
+      expect(first.status).toBe(200);
+      const second = await fetch(url, { headers: { 'x-real-ip': '9.9.9.9', 'x-forwarded-for': '9.9.9.9' } });
+      expect(second.status).toBe(429);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

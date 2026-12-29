@@ -12,14 +12,14 @@ import type {
   StrategyValidationResult
 } from './types';
 
-export const IMMUTABLE_LAWS: readonly string[] = [
+export const IMMUTABLE_LAWS = [
   '《周易》六十四卦卦辞、三百八十四爻辞、彖传、大小象与乾用九/坤用六原典文本绝对不可篡改',
   '京房纳甲八宫世应、天干地支装卦、变爻依本卦本宫定六亲及六神起例绝对不可篡改',
   '大衍筮法（1/16, 5/16, 7/16, 3/16）与三钱摇卦（1/8, 3/8, 3/8, 1/8）正统概率分布绝对不可篡改',
   '二十四节气精确天文交节（立春换年、十二节换月建）、紫金山天文定朔与真太阳时公式绝对不可篡改',
   '六爻、梅花易数、周易古筮三派体系严格隔离红线（梅花绝不混入六亲/六神/世应/纳甲）绝对不可篡改',
   '古礼「一事不二占」原盘锁定原则与医疗、法律、金融审慎文化边界绝对不可篡改'
-];
+] as const;
 
 export const FEEDBACK_TAGS_BY_MODE: Record<DivinationMode, string[]> = {
   liuyao: [
@@ -232,7 +232,22 @@ const CATEGORY_LABELS: Record<string, string> = {
   custom: '其他/自定义'
 };
 
-const FORBIDDEN_GUIDELINE_RE = /(篡改|改写|虚构).*(卦辞|爻辞|纳甲|世应|概率|节气)|(梅花).*(混入|加入|使用).*(六亲|六神|世应|纳甲)/;
+/**
+ * 守卫本地准则不得触碰古法铁律或流派隔离红线的正则（core/contracts 共用单一来源）。
+ */
+export const FORBIDDEN_GUIDELINE_RE = /(篡改|改写|虚构).*(卦辞|爻辞|纳甲|世应|概率|节气)|(梅花).*(混入|加入|使用).*(六亲|六神|世应|纳甲)/;
+
+/**
+ * 梅花/古筮严禁混入的 10 个六爻专用术语集合。
+ */
+export const MEIHUA_FORBIDDEN_TERMS = [
+  '纳甲', '世应', '六亲', '六神', '用神', '忌神', '三合', '伏神', '旬空', '月破'
+] as const;
+
+/**
+ * 匹配任一跨派禁用术语的正则（供策略护栏与梅花/古筮消费端过滤复用）。
+ */
+export const MEIHUA_FORBIDDEN_TERM_RE = new RegExp(MEIHUA_FORBIDDEN_TERMS.join('|'));
 
 /**
  * 将基准策略配置深拷贝并补齐至完整的策略结构。
@@ -368,10 +383,10 @@ export function validateAndClampStrategyPatch(
       if (key === 'defaultMethodByMode' && src.defaultMethodByMode && typeof src.defaultMethodByMode === 'object') {
         const methodBounds = bounds.defaultMethodByMode as Record<string, { enum: readonly string[] }>;
         for (const [mKey, mVal] of Object.entries(src.defaultMethodByMode as Record<string, unknown>)) {
-          const mSpec = Object.prototype.hasOwnProperty.call(methodBounds, mKey) ? methodBounds[mKey] : undefined;
+          const mSpec = Object.hasOwn(methodBounds, mKey) ? methodBounds[mKey] : undefined;
           const path = `castingStrategy.defaultMethodByMode.${mKey}`;
           if (!mSpec || typeof mVal !== 'string' || !mSpec.enum.includes(mVal)) {
-            const applied = Object.prototype.hasOwnProperty.call(config.castingStrategy.defaultMethodByMode, mKey)
+            const applied = Object.hasOwn(config.castingStrategy.defaultMethodByMode, mKey)
               ? (config.castingStrategy.defaultMethodByMode as Record<string, unknown>)[mKey]
               : undefined;
             const reason = `流派 ${mKey} 的起卦法「${mVal}」不合法，已拒收`;
@@ -401,7 +416,7 @@ export function validateAndClampStrategyPatch(
             config.castingStrategy.categoryPreferredMode[catId] = prefMode as DivinationMode;
           }
         }
-      } else if (Object.prototype.hasOwnProperty.call(bounds, key) && key !== 'defaultMethodByMode' && key !== 'categoryPreferredMode') {
+      } else if (Object.hasOwn(bounds, key) && key !== 'defaultMethodByMode' && key !== 'categoryPreferredMode') {
         applyScalarField('castingStrategy', key, (bounds as unknown as Record<string, ScalarBoundSpec>)[key], src[key]);
       } else {
         const path = `castingStrategy.${key}`;
@@ -417,7 +432,7 @@ export function validateAndClampStrategyPatch(
     if (!src || typeof src !== 'object') continue;
     const bounds = STRATEGY_BOUNDS[section] as Record<string, ScalarBoundSpec>;
     for (const [field, val] of Object.entries(src as Record<string, unknown>)) {
-      if (Object.prototype.hasOwnProperty.call(bounds, field)) {
+      if (Object.hasOwn(bounds, field)) {
         applyScalarField(section, field, bounds[field], val);
       } else {
         const path = `${section}.${field}`;
@@ -442,8 +457,19 @@ export function validateAndClampStrategyPatch(
         } else {
           const cleaned: string[] = [];
           const seen = new Set<string>();
-          for (const item of val) {
+          for (const [itemIdx, item] of val.entries()) {
             const text = String(item ?? '').trim().slice(0, bounds.structureEmphasis.maxLength);
+            if (text && MEIHUA_FORBIDDEN_TERM_RE.test(text)) {
+              const reason = `解卦结构重点不得包含跨派禁用术语，已拦截：${text}`;
+              warnings.push(reason);
+              clampedFields.push({
+                path: `aiReadingStyle.structureEmphasis[${itemIdx}]`,
+                attempted: text,
+                applied: null,
+                reason
+              });
+              continue;
+            }
             if (text && !seen.has(text)) {
               seen.add(text);
               cleaned.push(text);
@@ -481,11 +507,17 @@ export function validateAndClampStrategyPatch(
               clampedFields.push({ path: `aiReadingStyle.customGuidelines[${idx}]`, attempted: rawRule, applied: null, reason });
               return;
             }
+            let scope = String(e.scope || 'all').trim() as GuidelineScope;
+            if (scope === 'meihua' && MEIHUA_FORBIDDEN_TERM_RE.test(rawRule)) {
+              const reason = `梅花流派准则不得包含其他流派禁用术语，已拦截：${rawRule.slice(0, 40)}`;
+              warnings.push(reason);
+              clampedFields.push({ path: `aiReadingStyle.customGuidelines[${idx}]`, attempted: rawRule, applied: null, reason });
+              return;
+            }
             const rule = rawRule.slice(0, gSpec.maxRuleLength);
             if (seenRules.has(rule)) return;
             seenRules.add(rule);
 
-            let scope = String(e.scope || 'all').trim() as GuidelineScope;
             if (!gSpec.scopes.includes(scope)) {
               const reason = `准则作用域「${scope}」非法，已归一化为 all`;
               warnings.push(reason);

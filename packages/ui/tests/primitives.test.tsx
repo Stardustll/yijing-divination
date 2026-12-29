@@ -63,7 +63,7 @@ function ToastTriggerProbe() {
 
 describe('UI Primitives', () => {
   it('renders Card, Badge, Input, Textarea, Switch, Tabs, Separator, ScrollArea, and Select cleanly', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     render(
       <Card>
@@ -119,7 +119,7 @@ describe('UI Primitives', () => {
   });
 
   it('opens Dialog, Sheet, Tooltip, and emits Toast notification via useToast', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     render(
       <TooltipProvider>

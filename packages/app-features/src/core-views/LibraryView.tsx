@@ -1,4 +1,5 @@
-import { getHexagramDetail, getMeta, type HexagramDetail } from '@yijing/core';
+import { getHexagramDetail, getMeta, type ChartResult, type HexagramDetail } from '@yijing/core';
+import type { ReadingRecord } from '@yijing/contracts';
 import {
   Badge,
   Button,
@@ -14,15 +15,20 @@ import {
   SheetContent,
   SheetDescription,
   SheetHeader,
-  SheetTitle
+  SheetTitle,
+  type HexagramLineTuple
 } from '@yijing/ui';
-import { BookOpen, SlidersHorizontal, Search } from 'lucide-react';
+import { BookOpen, History, Search, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import type { AppHostAdapter } from '../host/types';
 
 /** LibraryView 64 卦典籍库属性。 */
 export interface LibraryViewProps {
   initialHexagramNumber?: number | null;
   onSelectHexagram?: (num: number | null) => void;
+  host?: AppHostAdapter;
+  onOpenReading?: (chart: ChartResult) => void;
+  onCastFromHexagram?: (lines: HexagramLineTuple, hexFullName: string) => void;
 }
 
 const META = getMeta();
@@ -37,7 +43,10 @@ const PALACES = ['乾', '兑', '离', '震', '巽', '坎', '艮', '坤'] as cons
  */
 export function LibraryView({
   initialHexagramNumber = null,
-  onSelectHexagram
+  onSelectHexagram,
+  host,
+  onOpenReading,
+  onCastFromHexagram
 }: LibraryViewProps) {
   const [groupMode, setGroupMode] = useState<'wenwang' | 'palace'>('wenwang');
   const [palaceFilter, setPalaceFilter] = useState<string>('');
@@ -46,6 +55,7 @@ export function LibraryView({
   const [search, setSearch] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [selectedNumber, setSelectedNumber] = useState<number | null>(initialHexagramNumber);
+  const [matchedReadings, setMatchedReadings] = useState<ReadingRecord[]>([]);
 
   useEffect(() => {
     setSelectedNumber(initialHexagramNumber);
@@ -89,12 +99,36 @@ export function LibraryView({
     return getHexagramDetail(selectedNumber);
   }, [selectedNumber]);
 
+  useEffect(() => {
+    if (!host || !detail) {
+      setMatchedReadings([]);
+      return;
+    }
+    let cancelled = false;
+    void host.storage
+      .listReadings({ search: detail.fullName, limit: 12 })
+      .then((res) => {
+        if (cancelled) return;
+        setMatchedReadings(
+          res.items.filter(
+            (r) => r.benName === detail.fullName || r.bianName === detail.fullName
+          )
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setMatchedReadings([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detail, host]);
+
   const renderCard = (hex: (typeof META.hexagramsSummary)[number]) => (
     <button
       key={hex.number}
       type="button"
       data-hex-number={hex.number}
-      onClick={() => setSelectedNumber(hex.number)}
+      onClick={() => selectHex(hex.number)}
       className="flex w-full min-w-0 flex-col gap-1.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-2.5 text-left transition-colors hover:border-accent-primary-border hover:bg-surface-elevated sm:p-3 cursor-pointer"
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
@@ -325,7 +359,58 @@ export function LibraryView({
                   >
                     综卦：{detail.relations.zong.fullName}
                   </Button>
+                  {onCastFromHexagram && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        const lines = detail.binary
+                          .padEnd(6, '1')
+                          .slice(0, 6)
+                          .split('')
+                          .map((bit) => (bit === '1' ? 7 : 8)) as HexagramLineTuple;
+                        onCastFromHexagram(lines, detail.fullName);
+                      }}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>以此卦进入古例排盘</span>
+                    </Button>
+                  )}
                 </div>
+
+                {host && (
+                  <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3">
+                    <div className="mb-2 flex items-center gap-1.5 font-serif text-xs font-semibold text-ink-primary">
+                      <History className="h-3.5 w-3.5 text-accent-secondary" />
+                      <span>我的此卦记录（{matchedReadings.length}）</span>
+                    </div>
+                    {matchedReadings.length === 0 ? (
+                      <p className="text-[11px] text-ink-muted">暂无以「{detail.fullName}」为本卦或变卦的个人卦录</p>
+                    ) : (
+                      <div className="flex flex-col gap-1.5">
+                        {matchedReadings.map((rec) => (
+                          <button
+                            key={rec.chartId}
+                            type="button"
+                            onClick={async () => {
+                              if (!onOpenReading) return;
+                              const full = await host.storage.getReadingDetail(rec.chartId);
+                              if (full) onOpenReading(full.chart as unknown as ChartResult);
+                            }}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded border border-border-subtle bg-surface-elevated px-2.5 py-1.5 text-left transition-colors hover:border-border-strong cursor-pointer"
+                          >
+                            <span className="truncate font-medium text-ink-primary">
+                              {rec.question || rec.chartId}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+                              {rec.createdAt.slice(0, 10)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* 原典经传 */}
                 <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3.5">

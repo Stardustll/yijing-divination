@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
@@ -255,7 +256,7 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
     expect((await host.storage.listReadings()).total).toBe(0);
   });
 
-  it('round-trips encrypted .yijing v2 archives and imports legacy v1.4.3 backups cleanly', async () => {
+  it('round-trips encrypted .yijing v2 archives cleanly', async () => {
     const srcMock = createMockTauriBackend();
     const srcHost = createDesktopHost({ bridge: srcMock.bridge, deviceId: 'dev-desktop-src' });
 
@@ -291,6 +292,11 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
     expect(encrypted.format).toBe('yijing-archive-encrypted');
     expect(encrypted.encrypted).toBe(true);
     expect(JSON.stringify(encrypted)).not.toContain('sk-archive-secret-554433');
+    // Source SQLite column must never store plaintext API key even during export
+    const srcSqliteAi = srcMock.db
+      .prepare('SELECT api_key FROM sync_ai_configs WHERE name = ?')
+      .get('归档携带密钥通道') as { api_key: string | null };
+    expect(srcSqliteAi.api_key).toBeNull();
 
     const dstMock = createMockTauriBackend();
     const dstHost = createDesktopHost({ bridge: dstMock.bridge, deviceId: 'dev-desktop-dst' });
@@ -307,36 +313,48 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
       .prepare('SELECT api_key FROM sync_ai_configs WHERE name = ?')
       .get('归档携带密钥通道') as { api_key: string | null };
     expect(dstSqliteAi.api_key).toBeNull();
+  });
 
-    // Legacy v1.4.3 plaintext backup import (exportAccountBundle schema: no format, version '1.0.0')
-    const legacyV1 = {
-      version: '1.0.0',
-      exportedAt: '2026-01-01T00:00:00.000Z',
-      readings: [
-        {
-          chart_id: 'YJ-LEGACY-001',
-          created_at: '2026-01-01T00:00:00.000Z',
-          mode: 'liuyao',
-          method: 'coins',
-          question: 'v1.4.3 历史旧卦迁入',
-          category_id: 'career',
-          category_name: '事业求职',
-          ben_name: '乾为天',
-          bian_name: '',
-          rule_summary: '旧版摘要',
-          chart: chart as unknown as Record<string, unknown>
-        }
-      ],
-      verifications: [],
-      interpretations: [],
-      strategies: [],
-      aiConfigs: []
-    };
-    const v1Summary = await dstHost.syncBridge.importArchive(legacyV1);
-    expect(v1Summary.readings).toBe(1);
-    expect((await dstHost.storage.getReadingDetail('YJ-LEGACY-001'))?.reading.question).toBe(
-      'v1.4.3 历史旧卦迁入'
-    );
+  it('preserves existing vault API key when upsertAiConfig receives masked **** placeholder', async () => {
+    const mock = createMockTauriBackend();
+    const host = createDesktopHost({ bridge: mock.bridge, deviceId: 'dev-desktop-mask' });
+    const created = await host.storage.upsertAiConfig({
+      name: '掩码保护渠道',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-real-desktop-secret-9988',
+      model: 'gpt-5',
+      isActive: true
+    });
+    expect(created.hasApiKey).toBe(true);
+    expect(created.apiKey).toContain('****');
+
+    await host.storage.upsertAiConfig({
+      id: created.id,
+      name: '掩码保护渠道',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: created.apiKey,
+      model: 'gpt-5-mini',
+      isActive: true
+    });
+    expect([...mock.vault.values()]).toContain('sk-real-desktop-secret-9988');
+    expect([...mock.vault.values()].some((v) => v.includes('****'))).toBe(false);
+
+    // Renaming tombstones the old config name and removes the old vault key
+    await host.storage.upsertAiConfig({
+      id: created.id,
+      name: '掩码保护渠道-重命名',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: created.apiKey,
+      model: 'gpt-5-mini',
+      isActive: true
+    });
+    const activeNames = (await host.storage.listAiConfigs()).map((c) => c.name);
+    expect(activeNames).toContain('掩码保护渠道-重命名');
+    expect(activeNames).not.toContain('掩码保护渠道');
+    expect([...mock.vault.values()]).toContain('sk-real-desktop-secret-9988');
   });
 
   it('syncs via self-hosted Server Sync v3 with dynamic server binding and vault-stored Bearer token', async () => {
@@ -888,7 +906,7 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
         if (url.pathname === '/api/v1/admin/announcements-audit/audit-logs') {
           return makeJsonResponse(200, { ok: true, items: [], total: 0 });
         }
-        if (url.pathname === '/api/v1/admin/system-data/health') {
+        if (url.pathname === '/api/v1/system/health') {
           return makeJsonResponse(200, { ok: true, status: 'healthy', service: 'yijing-divination' });
         }
         if (url.pathname === '/api/v1/system/ready') {
@@ -937,7 +955,7 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
       'POST /api/v1/admin/strategy-cohort/analytics',
       'GET /api/v1/admin/announcements-audit/announcements',
       'GET /api/v1/admin/announcements-audit/audit-logs',
-      'GET /api/v1/admin/system-data/health',
+      'GET /api/v1/system/health',
       'GET /api/v1/system/ready',
       'GET /api/v1/admin/system-data/reconciliation',
       'GET /api/v1/admin/system-data/backup',
@@ -965,13 +983,11 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
 
     const adminChunkContent = readFileSync(resolve(assetsDir, adminChunk!), 'utf8');
     expect(adminChunkContent).toContain('RESTORE_CONFIRMED');
-    expect(adminChunkContent).toContain('IMPORT_LEGACY_V1_CONFIRMED');
 
     const entryChunk = jsFiles.find((f) => f.startsWith('index-'));
     expect(entryChunk).toBeDefined();
     const entryContent = readFileSync(resolve(assetsDir, entryChunk!), 'utf8');
     expect(entryContent).not.toContain('RESTORE_CONFIRMED');
-    expect(entryContent).not.toContain('IMPORT_LEGACY_V1_CONFIRMED');
     expect(entryContent).not.toMatch(new RegExp(`from\\s*["']\\.\\/${adminChunk!.replace('.', '\\.')}["']`));
 
     const indexHtml = readFileSync(resolve(distDir, 'index.html'), 'utf8');

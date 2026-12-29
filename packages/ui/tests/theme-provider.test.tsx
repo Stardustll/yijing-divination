@@ -59,7 +59,7 @@ function collectTsxFiles(dir: string): string[] {
 
 describe('ThemeProvider & Semantic Design Tokens', () => {
   it('switches cleanly across all 4 built-in themes and persists to injectable storage', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const storage = createMemoryStorage();
 
     render(
@@ -90,7 +90,7 @@ describe('ThemeProvider & Semantic Design Tokens', () => {
   });
 
   it('restores persisted theme from storage and cycles through all themes', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const storage = createMemoryStorage({ 'yijing-theme': 'minimal-dark' });
 
     render(

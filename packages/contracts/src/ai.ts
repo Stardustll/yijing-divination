@@ -133,12 +133,18 @@ export const AiConfigUpsertRequestSchema = z.object({
 export type AiConfigUpsertRequest = z.infer<typeof AiConfigUpsertRequestSchema>;
 
 /**
+ * Default per-user managed AI concurrency cap applied even when `dailyLimitPerUser` is unlimited (0).
+ */
+export const DEFAULT_MAX_CONCURRENT_PER_USER = 3;
+
+/**
  * Site-wide managed AI distribution and quota policy.
  */
 export const AiPolicySchema = z.object({
   enabled: z.boolean(),
   allowUserCustomAi: z.boolean(),
-  dailyLimitPerUser: z.number().int().min(0).max(10000)
+  dailyLimitPerUser: z.number().int().min(0).max(10000),
+  maxConcurrentPerUser: z.number().int().min(1).max(100).default(DEFAULT_MAX_CONCURRENT_PER_USER)
 });
 export type AiPolicy = z.infer<typeof AiPolicySchema>;
 
@@ -180,7 +186,7 @@ export type AiUsageAction = z.infer<typeof AiUsageActionSchema>;
 /**
  * Outcome status for an AI usage log entry.
  */
-export const AiUsageStatusSchema = z.enum(['ok', 'error']);
+export const AiUsageStatusSchema = z.enum(['ok', 'error', 'aborted']);
 export type AiUsageStatus = z.infer<typeof AiUsageStatusSchema>;
 
 /**
@@ -264,6 +270,7 @@ export const AiSseEventSchema = z.discriminatedUnion('type', [
     chartId: z.string().min(1).max(64).nullable(),
     interpretation: z.string(),
     interpretationRecord: AiInterpretationRecordSchema.nullable().optional(),
+    userInterpretationRecord: AiInterpretationRecordSchema.nullable().optional(),
     provider: z.string().max(64),
     model: z.string().max(160),
     latencyMs: z.number().int().nonnegative(),

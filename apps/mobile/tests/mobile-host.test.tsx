@@ -585,11 +585,10 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     sqlB.close();
   });
 
-  it('round-trips .yijing v2 plain/encrypted archives, legacy v1.4.3 backups, and native Filesystem/Share bridge', async () => {
+  it('round-trips .yijing v2 plain/encrypted archives and native Filesystem/Share bridge', async () => {
     const sqlSrc = createNodeSqliteExecutor();
     const sqlPlainDst = createNodeSqliteExecutor();
     const sqlEncDst = createNodeSqliteExecutor();
-    const sqlLegacyDst = createNodeSqliteExecutor();
 
     const writtenFiles = new Map<string, string>();
     const sharedPayloads: Array<{ title?: string; url?: string }> = [];
@@ -670,42 +669,6 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     );
     expect(encImport.readings).toBe(1);
 
-    // 3. Legacy v1.4.3 plaintext backup import
-    const legacyV1 = {
-      version: '1.0.0',
-      exportedAt: new Date().toISOString(),
-      readings: [
-        {
-          chart_id: chart.chartId,
-          created_at: chart.createdAt,
-          updated_at: chart.createdAt,
-          mode: 'liuyao',
-          method: 'coins',
-          question: 'v1.4.3 历史旧档',
-          category_id: 'general',
-          category_name: '综合占问',
-          ben_name: chart.hexagrams.ben.fullName,
-          bian_name: chart.hexagrams.bian?.fullName ?? '',
-          rule_summary: '旧版理法摘要',
-          chart
-        }
-      ],
-      verifications: [],
-      interpretations: [],
-      strategies: [],
-      aiConfigs: []
-    };
-    const legacyDst = createMobileHost({
-      sqlExecutor: sqlLegacyDst,
-      vault: createMobileSecureVault({ useMemoryOnly: true }),
-      nativeHttp: false
-    });
-    const legacyRes = await legacyDst.syncBridge.importArchive(legacyV1);
-    expect(legacyRes.readings).toBe(1);
-    expect((await legacyDst.storage.getReadingDetail(chart.chartId))?.reading.question).toBe(
-      'v1.4.3 历史旧档'
-    );
-
     // Direct fileBridge helper verification (native readFile + browser Blob download fallback + File import)
     const readBack = await importMobileArchiveFile(
       { path: exportedFile.uri!, directory: Directory.Cache },
@@ -747,7 +710,160 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     sqlSrc.close();
     sqlPlainDst.close();
     sqlEncDst.close();
-    sqlLegacyDst.close();
+  });
+
+  it('preserves vault API key on masked **** upsert/test and routes native online SSE via CapacitorHttp transport', async () => {
+    const sqlExecutor = createNodeSqliteExecutor();
+    const vault = createMobileSecureVault({ useMemoryOnly: true });
+    const capturedRequests: Array<{ url: string; headers?: Record<string, string> }> = [];
+    const mockCapacitorHttp = {
+      async request(opts: { url: string; method?: string; headers?: Record<string, string>; data?: unknown }) {
+        capturedRequests.push({ url: opts.url, headers: opts.headers });
+        if (opts.url.includes('/api/v1/auth/login')) {
+          return {
+            url: opts.url,
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            data: { ok: true, token: 'tok-native-sse' }
+          };
+        }
+        if (opts.url.includes('/api/v1/auth/me')) {
+          return {
+            url: opts.url,
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            data: {
+              ok: true,
+              user: {
+                id: 'u-native',
+                username: 'native-user',
+                email: 'native@example.com',
+                displayName: '原生测试',
+                role: 'user',
+                status: 'active',
+                bio: '',
+                avatarUrl: 'preset:taiji',
+                invitedBy: null,
+                inviterName: null,
+                inviteCode: null,
+                registerNote: '',
+                reviewedBy: null,
+                reviewerName: null,
+                reviewedAt: null,
+                reviewNote: '',
+                lastLoginAt: new Date().toISOString(),
+                loginCount: 1,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+              },
+              accessPass: null,
+              policy: {
+                registrationMode: 'open',
+                allowUserInvite: true,
+                userInviteQuota: 5,
+                userInviteAutoApprove: true,
+                requireEmailOnRegister: false,
+                requireReasonOnApproval: false,
+                requireLoginToAccess: false,
+                allowAccessCode: true,
+                accessCodeSessionHours: 24
+              }
+            }
+          };
+        }
+        if (opts.url.includes('/api/v1/system/announcements')) {
+          return { url: opts.url, status: 200, headers: { 'content-type': 'application/json' }, data: { ok: true, items: [] } };
+        }
+        if (opts.url.includes('/api/v1/ai/interpret')) {
+          const sse =
+            'event: meta\ndata: {"type":"meta","chartId":"YJ-NAT","strategy":{"id":1,"version":1,"name":"v1"},"isManaged":true,"provider":"deepseek","model":"deepseek-flash","contextWindow":1048576,"reasoningEffort":"auto"}\n\n' +
+            'event: delta\ndata: {"type":"delta","text":"原生传输通道成功"}\n\n' +
+            'event: done\ndata: {"type":"done","chartId":"YJ-NAT","interpretation":"原生传输通道成功","provider":"deepseek","model":"deepseek-flash","latencyMs":8,"usedFallback":false,"isManaged":true,"usage":null}\n\n';
+          return { url: opts.url, status: 200, headers: { 'content-type': 'text/event-stream' }, data: sse };
+        }
+        return {
+          url: opts.url,
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          data: { choices: [{ message: { content: 'pong' } }] }
+        };
+      }
+    };
+
+    const host = createMobileHost({
+      sqlExecutor,
+      vault,
+      nativeHttp: true,
+      capacitorHttp: mockCapacitorHttp
+    });
+
+    // Masked **** key preservation on upsertAiConfig & testAiConnection
+    const created = await host.storage.upsertAiConfig({
+      name: '移动掩码渠道',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: 'sk-real-mobile-secret-7766',
+      model: 'gpt-5',
+      isActive: true
+    });
+    expect(created.apiKey).toContain('****');
+
+    await host.storage.upsertAiConfig({
+      id: created.id,
+      name: '移动掩码渠道',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: created.apiKey,
+      model: 'gpt-5-mini',
+      isActive: true
+    });
+    expect(await vault.get('ai.apiKey.移动掩码渠道')).toBe('sk-real-mobile-secret-7766');
+
+    const probe = await host.apiClient.testAiConnection({
+      id: created.id,
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: created.apiKey,
+      model: 'gpt-5-mini'
+    });
+    expect(probe.ok).toBe(true);
+    const probeReq = capturedRequests.find((r) => r.url.includes('api.openai.com'));
+    expect(probeReq?.headers?.Authorization).toBe('Bearer sk-real-mobile-secret-7766');
+
+    // Native online SSE streaming routes through aiTransport (CapacitorHttp), not window.fetch
+    await host.syncBridge.setServerUrl('https://yijing.example.com');
+    await host.apiClient.login({ account: 'native-user', password: 'secret-password' });
+    const chart = divine({ mode: 'liuyao', method: 'coins', seed: 'mobile-native-sse', question: '原生 SSE 路由' });
+    await host.storage.saveReading(chart);
+
+    const events: string[] = [];
+    await host.apiClient.streamInterpret(
+      { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+      (ev) => {
+        if (ev.type === 'delta') events.push(ev.text);
+      }
+    );
+    expect(events.join('')).toBe('原生传输通道成功');
+    const sseReq = capturedRequests.find((r) => r.url.includes('/api/v1/ai/interpret'));
+    expect(sseReq?.headers?.Authorization).toBe('Bearer tok-native-sse');
+
+    // Renaming AI channel deletes old config name and old vault key
+    await host.storage.upsertAiConfig({
+      id: created.id,
+      name: '移动掩码渠道-重命名',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: created.apiKey,
+      model: 'gpt-5-mini',
+      isActive: true
+    });
+    const names = (await host.storage.listAiConfigs()).map((c) => c.name);
+    expect(names).toContain('移动掩码渠道-重命名');
+    expect(names).not.toContain('移动掩码渠道');
+    expect(await vault.get('ai.apiKey.移动掩码渠道')).toBeNull();
+    expect(await vault.get('ai.apiKey.移动掩码渠道-重命名')).toBe('sk-real-mobile-secret-7766');
+
+    sqlExecutor.close();
   });
 
   it('streams AI interpretations offline (local-rule & split-chunk OpenAI SSE) and online (connected server SSE)', async () => {
@@ -756,8 +872,9 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
 
     const encoder = new TextEncoder();
     const rawOpenaiSse = encoder.encode(
-      'data: {"choices":[{"delta":{"reasoning_content":"先察世应"}}]}\n' +
-        'data: {"choices":[{"delta":{"content":"乾卦刚健，中正笃行。"}}]}\n'
+      'data: {"choices":[{"delta":{"reasoning_content":"先察世应"}}]}\n\n' +
+        'data: {"choices":[{"delta":{"content":"乾卦刚健，中正笃行。"}}]}\n\n' +
+        'data: [DONE]\n\n'
     );
     const openaiChunks = [
       rawOpenaiSse.slice(0, 35),
@@ -767,6 +884,60 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
 
     const mockStreamFetch: typeof globalThis.fetch = async (input) => {
       const url = String(input);
+      if (url.includes('/api/v1/auth/login')) {
+        return new Response(JSON.stringify({ ok: true, token: 'tok-online-ai' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/api/v1/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            user: {
+              id: 'u-online',
+              username: 'online-ai',
+              email: 'online-ai@example.com',
+              displayName: '在线测试用户',
+              role: 'user',
+              status: 'active',
+              bio: '',
+              avatarUrl: 'preset:taiji',
+              invitedBy: null,
+              inviterName: null,
+              inviteCode: null,
+              registerNote: '',
+              reviewedBy: null,
+              reviewerName: null,
+              reviewedAt: null,
+              reviewNote: '',
+              lastLoginAt: new Date().toISOString(),
+              loginCount: 1,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            },
+            accessPass: null,
+            policy: {
+              registrationMode: 'open',
+              allowUserInvite: true,
+              userInviteQuota: 5,
+              userInviteAutoApprove: true,
+              requireEmailOnRegister: false,
+              requireReasonOnApproval: false,
+              requireLoginToAccess: true,
+              allowAccessCode: true,
+              accessCodeSessionHours: 24
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v1/system/announcements')) {
+        return new Response(JSON.stringify({ ok: true, items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
       if (url.includes('/api/v1/ai/interpret')) {
         const sse = [
           'event: meta\ndata: {"type":"meta","chartId":"YJ-SRV","strategy":{"id":1,"version":1,"name":"v1"},"isManaged":true,"provider":"deepseek","model":"deepseek-flash","contextWindow":1048576,"reasoningEffort":"auto"}\n\n',
@@ -840,8 +1011,9 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
       '乾卦刚健，中正笃行。'
     );
 
-    // 3. Online connected server SSE
+    // 3. Online connected server SSE (authenticated session required)
     await host.syncBridge.setServerUrl('https://ai.yijing.example');
+    await host.apiClient.login({ account: 'online-ai', password: 'test-pass' });
     const serverEvents: AiSseEvent[] = [];
     await host.apiClient.streamInterpret(
       { chartId: chart.chartId, stream: true, allowLocalFallback: true },
@@ -899,8 +1071,8 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     expect(flakyDb.open).toHaveBeenCalledTimes(2);
     await retryingSql.close();
 
-    await capSql.transaction(async () => {
-      await capSql.execute('INSERT INTO t VALUES (?)', ['a']);
+    await capSql.transaction(async (tx) => {
+      await (tx ?? capSql).execute('INSERT INTO t VALUES (?)', ['a']);
     });
     expect(executedSql).toContain('BEGIN IMMEDIATE;');
     expect(executedSql).toContain('COMMIT;');
@@ -1048,13 +1220,11 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
 
     const adminContent = readFileSync(resolve(assetsDir, adminChunk!), 'utf8');
     expect(adminContent).toContain('RESTORE_CONFIRMED');
-    expect(adminContent).toContain('IMPORT_LEGACY_V1_CONFIRMED');
 
     const entryChunk = jsFiles.find((f) => f.startsWith('index-'));
     expect(entryChunk).toBeDefined();
     const entryContent = readFileSync(resolve(assetsDir, entryChunk!), 'utf8');
     expect(entryContent).not.toContain('RESTORE_CONFIRMED');
-    expect(entryContent).not.toContain('IMPORT_LEGACY_V1_CONFIRMED');
     expect(entryContent).not.toMatch(
       new RegExp(`from\\s*["']\\.\\/${adminChunk!.replace('.', '\\.')}["']`)
     );

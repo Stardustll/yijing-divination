@@ -1,9 +1,10 @@
+// @vitest-environment node
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 // @ts-expect-error Node ESM helper script without generated TypeScript declarations
-import { hardenMainAndroidManifest, writeDebugCleartextManifest } from '../scripts/prepare-android.mjs';
+import { hardenMainAndroidManifest, updateGradleVersion, writeDebugCleartextManifest, writeSecureStoragePlugin, writeStreamingHttpPlugin } from '../scripts/prepare-android.mjs';
 
 // Capacitor 7 `android-template.tar.gz` 的 app/src/main/AndroidManifest.xml 原始结构
 const CAPACITOR_TEMPLATE_MANIFEST = `<?xml version="1.0" encoding="utf-8"?>
@@ -103,5 +104,127 @@ describe('Android prepare script manifest handling', () => {
     // main manifest 不被 debug 写入影响
     expect(readFileSync(mainPath, 'utf8')).toBe(mainBefore);
     expect(mainBefore).toContain('android:usesCleartextTraffic="false"');
+  });
+
+  it('生成 Android Keystore AES-GCM SecureStoragePlugin 并在 MainActivity 注册且幂等', () => {
+    const androidDir = createTempAndroidProject();
+    const packageDir = join(
+      androidDir,
+      'app',
+      'src',
+      'main',
+      'java',
+      'com',
+      'yijing',
+      'divination'
+    );
+    mkdirSync(packageDir, { recursive: true });
+    const mainActivityPath = join(packageDir, 'MainActivity.java');
+    writeFileSync(
+      mainActivityPath,
+      `package com.yijing.divination;\n\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {}\n`,
+      'utf8'
+    );
+
+    const first = writeSecureStoragePlugin(androidDir);
+    expect(first.pluginPath).toBe(join(packageDir, 'SecureStoragePlugin.java'));
+    expect(first.mainActivityPath).toBe(mainActivityPath);
+
+    const pluginSource = readFileSync(first.pluginPath, 'utf8');
+    expect(pluginSource).toContain('package com.yijing.divination;');
+    expect(pluginSource).toContain('@CapacitorPlugin(name = "SecureStoragePlugin")');
+    expect(pluginSource).toContain('"AndroidKeyStore"');
+    expect(pluginSource).toContain('"AES/GCM/NoPadding"');
+    expect(pluginSource).toContain('"yijing.vault."');
+    expect(pluginSource).toContain('public void get(PluginCall call)');
+    expect(pluginSource).toContain('public void set(PluginCall call)');
+    expect(pluginSource).toContain('public void remove(PluginCall call)');
+    expect(pluginSource).toContain('public void keys(PluginCall call)');
+    expect(pluginSource).toContain('result.put("value", JSONObject.NULL)');
+    expect(pluginSource).toContain('commit()');
+    // P0-5: transient GeneralSecurityException / IOException must not delete stored entries,
+    // and `.encryptionSecret` must never be auto-deleted even on fatal keystore errors.
+    expect(pluginSource).toContain('import android.security.keystore.KeyPermanentlyInvalidatedException;');
+    expect(pluginSource).toContain('import javax.crypto.AEADBadTagException;');
+    expect(pluginSource).toContain('if (!key.endsWith(".encryptionSecret"))');
+    expect(pluginSource).toContain(
+      'catch (AEADBadTagException | KeyPermanentlyInvalidatedException | IllegalArgumentException err)'
+    );
+    expect(pluginSource).toContain('catch (GeneralSecurityException | IOException err)');
+
+    const mainSource = readFileSync(mainActivityPath, 'utf8');
+    expect(mainSource).toContain('import android.os.Bundle;');
+    expect(mainSource).toContain('registerPlugin(SecureStoragePlugin.class);');
+    expect(mainSource.indexOf('registerPlugin(SecureStoragePlugin.class)')).toBeLessThan(
+      mainSource.indexOf('super.onCreate(savedInstanceState)')
+    );
+
+    writeSecureStoragePlugin(androidDir);
+    expect(readFileSync(first.pluginPath, 'utf8')).toBe(pluginSource);
+    expect(readFileSync(mainActivityPath, 'utf8')).toBe(mainSource);
+  });
+
+  it('幂等更新已有 app/build.gradle 的 versionCode 与 versionName（即使已包含标记）', () => {
+    const existing = [
+      'android {',
+      '    defaultConfig {',
+      "        versionCode((project.findProperty('versionCode') ?: '20100').toInteger())",
+      "        versionName(project.findProperty('versionName')?.toString() ?: '2.1.0')",
+      '    }',
+      '    // yijing-android-config',
+      '}'
+    ].join('\n');
+
+    const bumped = updateGradleVersion(existing, '2.2.3', 20203);
+    expect(bumped).toContain("versionCode((project.findProperty('versionCode') ?: '20203').toInteger())");
+    expect(bumped).toContain("versionName(project.findProperty('versionName')?.toString() ?: '2.2.3')");
+    expect(bumped).toContain('// yijing-android-config');
+    expect(updateGradleVersion(bumped, '2.2.3', 20203)).toBe(bumped);
+  });
+
+  it('生成 StreamingHttpPlugin 并在 MainActivity 与 SecureStoragePlugin 并列注册且幂等', () => {
+    const androidDir = createTempAndroidProject();
+    const packageDir = join(
+      androidDir,
+      'app',
+      'src',
+      'main',
+      'java',
+      'com',
+      'yijing',
+      'divination'
+    );
+    mkdirSync(packageDir, { recursive: true });
+    const mainActivityPath = join(packageDir, 'MainActivity.java');
+    writeFileSync(
+      mainActivityPath,
+      `package com.yijing.divination;\n\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {}\n`,
+      'utf8'
+    );
+
+    writeSecureStoragePlugin(androidDir);
+    const first = writeStreamingHttpPlugin(androidDir);
+    expect(first.pluginPath).toBe(join(packageDir, 'StreamingHttpPlugin.java'));
+    expect(first.mainActivityPath).toBe(mainActivityPath);
+
+    const pluginSource = readFileSync(first.pluginPath, 'utf8');
+    expect(pluginSource).toContain('package com.yijing.divination;');
+    expect(pluginSource).toContain('@CapacitorPlugin(name = "StreamingHttpPlugin")');
+    expect(pluginSource).toContain('public void startStream(PluginCall call)');
+    expect(pluginSource).toContain('public void abortStream(PluginCall call)');
+    expect(pluginSource).toContain('conn.setInstanceFollowRedirects(false);');
+    expect(pluginSource).toContain('private static final int MAX_STREAM_BYTES = 32 * 1024 * 1024;');
+    expect(pluginSource).toContain('protected void handleOnDestroy()');
+
+    const mainSource = readFileSync(mainActivityPath, 'utf8');
+    expect(mainSource).toContain('registerPlugin(SecureStoragePlugin.class);');
+    expect(mainSource).toContain('registerPlugin(StreamingHttpPlugin.class);');
+    expect(mainSource.indexOf('registerPlugin(StreamingHttpPlugin.class)')).toBeLessThan(
+      mainSource.indexOf('super.onCreate(savedInstanceState)')
+    );
+
+    writeStreamingHttpPlugin(androidDir);
+    expect(readFileSync(first.pluginPath, 'utf8')).toBe(pluginSource);
+    expect(readFileSync(mainActivityPath, 'utf8')).toBe(mainSource);
   });
 });

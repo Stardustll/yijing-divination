@@ -1,12 +1,16 @@
 /**
  * Hono + `@hono/zod-openapi` application factory wiring all `/api/v1/*` routes, `/openapi.json`,
- * security middleware, Drizzle SQLite WAL database, automatic v1.4.3 migration, and graceful lifecycle management.
+ * security middleware, Drizzle SQLite WAL database, and graceful lifecycle management.
  * ZERO CLI and ZERO Agent Skill installer routes!
  */
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { OpenAPIHono } from '@hono/zod-openapi';
+import { sanitizeSecretText } from '@yijing/ai';
 import type { HttpTransport } from '@yijing/ai';
 import type { SystemRuntimeMode } from '@yijing/contracts';
 import { createServerDatabase, type ServerDatabase } from './db/index.js';
@@ -24,7 +28,7 @@ import { createStrategiesRoutes } from './routes/strategies.js';
 import { createSyncRoutes } from './routes/sync.js';
 import { createSystemRoutes } from './routes/system.js';
 import { createAccountLockGuard, createRateLimiter } from './security/rate-limiter.js';
-import { HttpStatusError } from './security/ssrf.js';
+import { createSafeNodeAiTransport, HttpStatusError } from './security/ssrf.js';
 
 export interface CreateServerAppOptions {
   dbPath?: string;
@@ -62,6 +66,24 @@ export interface ServerAppInstance {
 }
 
 const SESSION_PURGE_INTERVAL_MS = 15 * 60 * 1000;
+const DEFAULT_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
+const LARGE_BODY_LIMIT_BYTES = 32 * 1024 * 1024;
+const LARGE_BODY_ROUTE_PATHS = new Set([
+  '/api/v1/admin/system-data/restore'
+]);
+
+/**
+ * Build the structured 413 response for oversized request bodies.
+ *
+ * @param c Hono request context with requestId already populated by security middleware.
+ * @returns JSON 413 response.
+ */
+function payloadTooLargeResponse(c: Context<AppEnv>) {
+  return c.json(
+    { error: '请求体超过大小上限', code: 'PAYLOAD_TOO_LARGE', requestId: c.get('requestId') },
+    413
+  );
+}
 
 const STATIC_MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -95,7 +117,7 @@ function resolveWebDistDir(option?: string | false): string | null {
 
 /**
  * Create a complete, testable Yijing Divination v2.0 Hono server instance with OpenAPI 3.1 docs,
- * Drizzle SQLite WAL storage, automatic v1.4.3 lossless migration, and full security parity.
+ * Drizzle SQLite WAL storage, and full security parity.
  *
  * @param options Database path, runtime mode, security/rate-limit settings, and optional AI transport.
  * @returns App instance containing Hono `app`, `db`, `runtimeMode`, and `close()`.
@@ -167,7 +189,9 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
       windowMs: Number(rlObj?.accountLockWindowMs) || Number(process.env.YIJING_LOGIN_LOCK_WINDOW_MS) || 15 * 60 * 1000
     }),
     inFlightManagedCalls: new Map(),
-    aiTransport: options.aiTransport
+    aiTransport: options.aiTransport,
+    privateAllowedAiTransport: createSafeNodeAiTransport({ allowPrivate: true }),
+    publicOnlyAiTransport: createSafeNodeAiTransport({ allowPrivate: false })
   };
 
   const app = new OpenAPIHono<AppEnv>({
@@ -190,6 +214,12 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
   });
 
   app.use('*', createSecurityMiddleware(deps));
+  const defaultBodyLimit = bodyLimit({ maxSize: DEFAULT_BODY_LIMIT_BYTES, onError: payloadTooLargeResponse });
+  const largeBodyLimit = bodyLimit({ maxSize: LARGE_BODY_LIMIT_BYTES, onError: payloadTooLargeResponse });
+  app.use('*', (c, next) => {
+    const limiter = LARGE_BODY_ROUTE_PATHS.has(c.req.path) ? largeBodyLimit : defaultBodyLimit;
+    return limiter(c, next);
+  });
   app.use('*', createAuthGateMiddleware(deps));
 
   app.onError((err, c) => {
@@ -209,7 +239,8 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
     if (typeof status === 'number' && status >= 400 && status < 500) {
       return c.json({ error: err.message || '请求格式错误', requestId }, status as 400);
     }
-    return c.json({ error: err.message || '服务器内部错误', code: 'INTERNAL_ERROR', requestId }, 500);
+    console.error(`[yijing-server] unhandled error requestId=${requestId}:`, sanitizeSecretText(err instanceof Error ? err.stack || err.message : String(err)));
+    return c.json({ error: '服务器内部错误', code: 'INTERNAL_ERROR', requestId }, 500);
   });
 
   app.route('/api/v1/system', createSystemRoutes(deps));
@@ -232,7 +263,7 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
   const webDistRoot = resolveWebDistDir(options.webDistDir);
   if (webDistRoot) {
     const indexHtmlPath = join(webDistRoot, 'index.html');
-    app.on(['GET', 'HEAD'], '*', (c, next) => {
+    app.on(['GET', 'HEAD'], '*', async (c, next) => {
       const reqPath = c.req.path;
       if (reqPath === '/api' || reqPath.startsWith('/api/') || reqPath === '/openapi.json') {
         return next();
@@ -263,24 +294,30 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
         return c.json({ error: 'Forbidden path', requestId: c.get('requestId') }, 403);
       }
 
-      const sendFile = (filePath: string, cacheControl: string) => {
+      const sendFile = async (filePath: string, cacheControl: string) => {
+        const fileStat = await stat(filePath);
+        const etag = `W/"${fileStat.size.toString(16)}-${Math.floor(fileStat.mtimeMs).toString(16)}"`;
+        c.header('ETag', etag);
+        c.header('Cache-Control', cacheControl);
+        if (c.req.header('if-none-match') === etag) {
+          return c.body(null, 304);
+        }
         const mime = STATIC_MIME_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
         c.header('Content-Type', mime);
-        c.header('Cache-Control', cacheControl);
         if (c.req.method === 'HEAD') return c.body(null, 200);
-        return c.body(readFileSync(filePath), 200);
+        return c.body(await readFile(filePath), 200);
       };
 
       if (relPath && existsSync(candidate)) {
-        const realCandidate = realpathSync(candidate);
+        const realCandidate = await realpath(candidate);
         if (!realCandidate.startsWith(`${webDistRoot}${sep}`)) {
           return c.json({ error: 'Forbidden path', requestId: c.get('requestId') }, 403);
         }
-        if (statSync(realCandidate).isFile()) {
+        if ((await stat(realCandidate)).isFile()) {
           const cacheControl = relPath === 'index.html' || relPath === 'sw.js'
             ? 'no-cache'
             : (relPath.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600');
-          return sendFile(realCandidate, cacheControl);
+          return await sendFile(realCandidate, cacheControl);
         }
       }
 
@@ -288,7 +325,7 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
         return c.json({ error: 'Not Found', path: reqPath, requestId: c.get('requestId') }, 404);
       }
 
-      return sendFile(indexHtmlPath, 'no-cache');
+      return await sendFile(indexHtmlPath, 'no-cache');
     });
   }
 

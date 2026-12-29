@@ -60,24 +60,30 @@ self.addEventListener('fetch', (event) => {
   // 绝不拦截或缓存任何 /api/* 动态、认证或 SSE 请求
   if (!isCacheableStaticRequest(req, url)) return;
 
+  const isHashedAsset = url.pathname.startsWith('/assets/');
   event.respondWith(
-    fetch(req)
-      .then(async (res) => {
-        if (res.ok && res.type === 'basic') {
-          const clone = res.clone();
-          const cache = await caches.open(CACHE_NAME);
-          await cache.put(req, clone).catch(() => {});
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      if (isHashedAsset) {
+        const cached = await cache.match(req);
+        if (cached) return cached;
+      }
+      try {
+        const res = await fetch(req);
+        const contentType = res.headers.get('content-type') || '';
+        const isHtmlFallbackForAsset = req.mode !== 'navigate' && contentType.includes('text/html');
+        if (res.ok && res.type === 'basic' && !isHtmlFallbackForAsset) {
+          await cache.put(req, res.clone()).catch(() => {});
         }
         return res;
-      })
-      .catch(async () => {
-        const cache = await caches.open(CACHE_NAME);
+      } catch {
         const matched = await cache.match(req);
         if (matched) return matched;
         if (req.mode === 'navigate') {
-          return cache.match('./index.html');
+          return (await cache.match('./index.html')) ?? new Response('Offline', { status: 503, statusText: 'Offline' });
         }
         return new Response('Offline', { status: 503, statusText: 'Offline' });
-      })
+      }
+    })()
   );
 });

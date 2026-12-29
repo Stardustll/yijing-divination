@@ -48,6 +48,8 @@ export class CloudPreconditionError extends Error {
  * Uniform object-storage contract implemented by `WebDavSyncTransport` and `S3SyncTransport`.
  */
 export interface CloudBlobStore {
+  /** Stable identity of the target endpoint/bucket/prefix used to namespace watermarks. */
+  readonly targetKey?: string;
   ensureLayout(): Promise<void>;
   getObject(relativePath: string): Promise<CloudGetResult | null>;
   putObject(relativePath: string, body: string | Uint8Array, options?: CloudPutOptions): Promise<CloudPutResult>;

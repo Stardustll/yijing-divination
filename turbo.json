@@ -10,11 +10,11 @@
       "outputs": []
     },
     "test": {
-      "dependsOn": ["build"],
-      "outputs": []
+      "dependsOn": ["^build"],
+      "outputs": [],
+      "env": ["TZ"]
     },
     "lint": {
-      "dependsOn": ["^build"],
       "outputs": []
     }
   }

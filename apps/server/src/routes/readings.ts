@@ -7,6 +7,7 @@ import { divine, exportChartHtml, type ChartResult } from '@yijing/core';
 import {
   CreateReadingRequestSchema,
   ListReadingsQuerySchema,
+  UpdateReadingMetaRequestSchema,
   UpsertVerificationRequestSchema
 } from '@yijing/contracts';
 import { HttpStatusError } from '../security/ssrf.js';
@@ -129,6 +130,30 @@ export function createReadingsRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> 
 
   app.openapi(
     createRoute({
+      method: 'patch',
+      path: '/{chartId}/meta',
+      tags: ['Readings'],
+      summary: 'Update personal metadata (starred, tags, remindAt) for a reading',
+      request: {
+        params: z.object({ chartId: z.string().min(1).max(64) }),
+        body: { content: { 'application/json': { schema: UpdateReadingMetaRequestSchema } } }
+      },
+      responses: {
+        200: { description: 'Updated reading record', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } },
+        404: { description: 'Reading not found', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
+      }
+    }),
+    (c) => {
+      const { chartId } = c.req.valid('param');
+      const body = c.req.valid('json');
+      const reading = deps.db.readings.updateReadingMeta(c.get('ownerId'), chartId, body);
+      if (!reading) throw new HttpStatusError(404, `未找到对应卦盘记录: ${chartId}`);
+      return c.json({ ok: true, reading });
+    }
+  );
+
+  app.openapi(
+    createRoute({
       method: 'delete',
       path: '/{chartId}',
       tags: ['Readings'],
@@ -216,7 +241,7 @@ export function createReadingsRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> 
           : null
       });
       c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'");
-      c.header('Content-Disposition', `inline; filename="${chartId}.html"`);
+      c.header('Content-Disposition', `inline; filename="${chartId.replace(/[^A-Za-z0-9._-]/g, '_')}.html"`);
       return c.html(html);
     }
   );

@@ -1,6 +1,12 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
-import type { HttpRequestOptions, HttpResponse, HttpStreamResponse, HttpTransport } from '@yijing/ai';
+import {
+  sanitizeSecretText,
+  type HttpRequestOptions,
+  type HttpResponse,
+  type HttpStreamResponse,
+  type HttpTransport
+} from '@yijing/ai';
 import type { SqlExecuteResult, SqlExecutor, SqlParam } from '@yijing/sync';
 
 /** Rust `db_execute` / `db_batch_transaction` 写入结果。 */
@@ -30,6 +36,7 @@ export interface RustHttpRequest {
   body?: string;
   bodyBase64?: string;
   timeoutMs?: number;
+  responseMode?: 'text' | 'base64';
   vaultHeaders?: VaultHeaderInjection[];
 }
 
@@ -99,8 +106,15 @@ export interface TauriBridge {
 
   openDataDir(): Promise<string>;
   openExternalUrl(url: string): Promise<void>;
-  saveArchiveDialog(defaultPath?: string): Promise<string | null>;
-  openArchiveDialog(): Promise<string | null>;
+  writeTextFile(path: string, content: string): Promise<void>;
+  readTextFile(path: string): Promise<string>;
+  saveArchiveDialog(
+    defaultPath?: string,
+    filters?: Array<{ name: string; extensions: string[] }>
+  ): Promise<string | null>;
+  openArchiveDialog(
+    filters?: Array<{ name: string; extensions: string[] }>
+  ): Promise<string | null>;
 }
 
 /** 可选测试注入参数（支持 Vitest 注入 mock `invoke` 与 `Channel`）。 */
@@ -135,6 +149,15 @@ function bytesToBase64(bytes: Uint8Array): string {
   return globalThis.btoa(binary);
 }
 
+function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
+  const binary = globalThis.atob(encoded);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 function normalizeHeaders(headers?: HeadersInit): Record<string, string> {
   const out: Record<string, string> = {};
   if (!headers) return out;
@@ -154,6 +177,20 @@ function normalizeHeaders(headers?: HeadersInit): Record<string, string> {
     if (value !== undefined) out[key] = String(value);
   }
   return out;
+}
+
+/**
+ * 将桥接层错误统一脱敏，保留 AbortError 语义与非敏感错误细节。
+ *
+ * @param err 原始错误对象
+ * @returns 脱敏后的 Error
+ */
+function toSanitizedBridgeError(err: unknown): Error {
+  const raw = err as { name?: string; message?: string } | null;
+  if (raw?.name === 'AbortError' || raw?.name === 'TimeoutError') return err as Error;
+  const next = new Error(sanitizeSecretText(raw?.message ?? String(err)));
+  if (raw?.name) next.name = raw.name;
+  return next;
 }
 
 /**
@@ -191,10 +228,20 @@ export function createTauriBridge(options: CreateTauriBridgeOptions = {}): Tauri
       vaultSet: (key: string, value: string) => callInvoke<void>('vault_set', { key, value }),
       vaultDelete: (key: string) => callInvoke<boolean>('vault_delete', { key }),
 
-      httpRequest: (req: RustHttpRequest) => callInvoke<RustHttpResponse>('http_request', { req }),
-      httpStreamStart: (req: RustStreamRequest, onChunk: (chunk: RustStreamChunk) => void) => {
+      httpRequest: async (req: RustHttpRequest) => {
+        try {
+          return await callInvoke<RustHttpResponse>('http_request', { req });
+        } catch (err) {
+          throw toSanitizedBridgeError(err);
+        }
+      },
+      httpStreamStart: async (req: RustStreamRequest, onChunk: (chunk: RustStreamChunk) => void) => {
         const onEvent = buildChannel(onChunk);
-        return callInvoke<StreamStartAck>('http_stream_start', { req, onEvent });
+        try {
+          return await callInvoke<StreamStartAck>('http_stream_start', { req, onEvent });
+        } catch (err) {
+          throw toSanitizedBridgeError(err);
+        }
       },
       httpStreamAbort: (streamId: string) => callInvoke<boolean>('http_stream_abort', { streamId }),
 
@@ -207,19 +254,25 @@ export function createTauriBridge(options: CreateTauriBridgeOptions = {}): Tauri
 
       openDataDir: () => callInvoke<string>('desktop_open_data_dir'),
       openExternalUrl: (url: string) => callInvoke<void>('desktop_open_url', { url }),
-      saveArchiveDialog: async (defaultPath?: string) => {
+      writeTextFile: (path: string, content: string) =>
+        callInvoke<void>('desktop_write_text_file', { path, content }),
+      readTextFile: (path: string) => callInvoke<string>('desktop_read_text_file', { path }),
+      saveArchiveDialog: async (
+        defaultPath?: string,
+        filters?: Array<{ name: string; extensions: string[] }>
+      ) => {
         if (options.dialogImpl) return options.dialogImpl.save(defaultPath);
         const picked = await saveDialog({
           defaultPath: defaultPath ?? 'yijing-backup.yijing',
-          filters: [{ name: '易道卷宗档案', extensions: ['yijing', 'json'] }]
+          filters: filters ?? [{ name: '易道卷宗档案', extensions: ['yijing', 'json'] }]
         });
         return typeof picked === 'string' ? picked : null;
       },
-      openArchiveDialog: async () => {
+      openArchiveDialog: async (filters?: Array<{ name: string; extensions: string[] }>) => {
         if (options.dialogImpl) return options.dialogImpl.open();
         const picked = await openDialog({
           multiple: false,
-          filters: [{ name: '易道卷宗档案', extensions: ['yijing', 'json'] }]
+          filters: filters ?? [{ name: '易道卷宗档案', extensions: ['yijing', 'json'] }]
         });
         return typeof picked === 'string' ? picked : null;
       }
@@ -242,12 +295,17 @@ export function createTauriBridge(options: CreateTauriBridgeOptions = {}): Tauri
     },
     vaultDelete: async (key) => memVault.delete(key),
     async httpRequest(req) {
-      const res = await globalThis.fetch(req.url, {
-        method: req.method ?? 'GET',
-        headers: req.headers,
-        body: req.body,
-        redirect: 'error'
-      });
+      let res: Response;
+      try {
+        res = await globalThis.fetch(req.url, {
+          method: req.method ?? 'GET',
+          headers: req.headers,
+          body: req.body,
+          redirect: 'error'
+        });
+      } catch (err) {
+        throw toSanitizedBridgeError(err);
+      }
       const text = await res.text();
       const headers: Record<string, string> = {};
       res.headers.forEach((v, k) => {
@@ -296,7 +354,11 @@ export function createTauriBridge(options: CreateTauriBridgeOptions = {}): Tauri
           if (ctrl.signal.aborted) {
             onChunk({ type: 'aborted', streamId });
           } else {
-            onChunk({ type: 'error', streamId, error: err instanceof Error ? err.message : String(err) });
+            onChunk({
+              type: 'error',
+              streamId,
+              error: sanitizeSecretText(err instanceof Error ? err.message : String(err))
+            });
           }
         } finally {
           activeAborts.delete(streamId);
@@ -319,6 +381,8 @@ export function createTauriBridge(options: CreateTauriBridgeOptions = {}): Tauri
     windowState: async () => ({ maximized: false, alwaysOnTop: false }),
     openDataDir: async () => '',
     openExternalUrl: async () => {},
+    writeTextFile: () => Promise.reject(new Error('当前未运行在 Tauri 2 原生环境，缺少本地文件写入桥接')),
+    readTextFile: () => Promise.reject(new Error('当前未运行在 Tauri 2 原生环境，缺少本地文件读取桥接')),
     saveArchiveDialog: async () => null,
     openArchiveDialog: async () => null
   };
@@ -326,50 +390,48 @@ export function createTauriBridge(options: CreateTauriBridgeOptions = {}): Tauri
 
 /**
  * 基于 Tauri Rust `rusqlite` WAL 命令构造 `@yijing/sync` 兼容的 `SqlExecutor`，
- * 并对顶层 `transaction()` 自动加异步队列锁，避免并发嵌套 `BEGIN` 冲突。
+ * 将顶层 `query()`、`execute()` 与 `transaction()` 统一串行化到 `txChain`，
+ * 避免独立读写插入进行中的 `BEGIN IMMEDIATE` 事务；事务回调收到直连事务作用域 `tx`。
  *
  * @param bridge Tauri 2 IPC 桥接实例
  * @returns 可直接注入 `SqlLocalRepository` 的 `SqlExecutor`
  */
 export function createTauriSqlExecutor(bridge: TauriBridge): SqlExecutor {
-  let txQueue = Promise.resolve();
-  let activeDepth = 0;
+  let txChain: Promise<unknown> = Promise.resolve();
 
-  const runSerialized = async <T>(fn: () => Promise<T>): Promise<T> => {
-    if (activeDepth > 0) {
-      activeDepth += 1;
-      try {
-        return await fn();
-      } finally {
-        activeDepth -= 1;
-      }
-    }
-    const prev = txQueue;
-    let release!: () => void;
-    txQueue = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await prev;
-    activeDepth = 1;
-    await bridge.dbExecute('BEGIN IMMEDIATE');
-    try {
-      const result = await fn();
-      await bridge.dbExecute('COMMIT');
-      return result;
-    } catch (err) {
-      await bridge.dbExecute('ROLLBACK');
-      throw err;
-    } finally {
-      activeDepth = 0;
-      release();
-    }
+  const enqueue = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = txChain.then(run, run);
+    txChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  };
+
+  const txExecutor: SqlExecutor = {
+    query: <T = Record<string, unknown>>(sql: string, params?: readonly SqlParam[]) =>
+      bridge.dbQuery<T>(sql, params),
+    execute: (sql: string, params?: readonly SqlParam[]) => bridge.dbExecute(sql, params),
+    transaction: <T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> => fn(txExecutor)
   };
 
   return {
     query: <T = Record<string, unknown>>(sql: string, params?: readonly SqlParam[]) =>
-      bridge.dbQuery<T>(sql, params),
-    execute: (sql: string, params?: readonly SqlParam[]) => bridge.dbExecute(sql, params),
-    transaction: runSerialized
+      enqueue(() => bridge.dbQuery<T>(sql, params)),
+    execute: (sql: string, params?: readonly SqlParam[]) =>
+      enqueue(() => bridge.dbExecute(sql, params)),
+    transaction: <T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> =>
+      enqueue(async () => {
+        await bridge.dbExecute('BEGIN IMMEDIATE');
+        try {
+          const result = await fn(txExecutor);
+          await bridge.dbExecute('COMMIT');
+          return result;
+        } catch (err) {
+          await bridge.dbExecute('ROLLBACK').catch(() => {});
+          throw err;
+        }
+      })
   };
 }
 
@@ -402,8 +464,21 @@ export function createTauriFetch(bridge: TauriBridge): typeof globalThis.fetch {
       body = rawBody.toString();
     }
 
-    const res = await bridge.httpRequest({ url, method, headers, body, bodyBase64 });
-    const responseBody = res.status === 204 || res.status === 205 || res.status === 304 ? null : res.body;
+    let res: RustHttpResponse;
+    try {
+      res = await bridge.httpRequest({ url, method, headers, body, bodyBase64 });
+    } catch (err) {
+      throw toSanitizedBridgeError(err);
+    }
+    if (init?.signal?.aborted) {
+      throw new DOMException('请求已中止', 'AbortError');
+    }
+    const emptyStatus = res.status === 204 || res.status === 205 || res.status === 304;
+    const responseBody = emptyStatus
+      ? null
+      : res.bodyBase64
+        ? base64ToBytes(res.bodyBase64)
+        : res.body;
     return new Response(responseBody, { status: res.status, headers: res.headers });
   }) as typeof globalThis.fetch;
 }
@@ -429,14 +504,19 @@ export function createTauriAiTransport(
       if (options.signal?.aborted) {
         throw new DOMException('AI 请求已中止', 'AbortError');
       }
-      const res = await bridge.httpRequest({
-        url: options.url,
-        method: options.method ?? 'GET',
-        headers: options.headers,
-        body: options.body,
-        timeoutMs: options.timeoutMs,
-        vaultHeaders: resolvedVaultHeaders
-      });
+      let res: RustHttpResponse;
+      try {
+        res = await bridge.httpRequest({
+          url: options.url,
+          method: options.method ?? 'GET',
+          headers: options.headers,
+          body: options.body,
+          timeoutMs: options.timeoutMs,
+          vaultHeaders: resolvedVaultHeaders
+        });
+      } catch (err) {
+        throw toSanitizedBridgeError(err);
+      }
       return {
         status: res.status,
         ok: res.ok,
@@ -466,6 +546,8 @@ export function createTauriAiTransport(
           rejectMeta = reject;
         }
       );
+      // Prevent unhandled rejection if signal aborts before `await metaPromise`.
+      metaPromise.catch(() => {});
 
       const notify = () => {
         if (waiter) {
@@ -500,17 +582,19 @@ export function createTauriAiTransport(
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      const ack = await bridge.httpStreamStart(
-        {
-          streamId,
-          url: options.url,
-          method: options.method ?? 'POST',
-          headers: options.headers,
-          body: options.body,
-          timeoutMs: options.timeoutMs,
-          vaultHeaders: resolvedVaultHeaders
-        },
-        (frame) => {
+      let ack: StreamStartAck;
+      try {
+        ack = await bridge.httpStreamStart(
+          {
+            streamId,
+            url: options.url,
+            method: options.method ?? 'POST',
+            headers: options.headers,
+            body: options.body,
+            timeoutMs: options.timeoutMs,
+            vaultHeaders: resolvedVaultHeaders
+          },
+          (frame) => {
           if (frame.type === 'meta') {
             if (!settledMeta) {
               settledMeta = true;
@@ -534,7 +618,7 @@ export function createTauriAiTransport(
             if (!finished) pushItem({ kind: 'error', error: abortErr });
             signal?.removeEventListener('abort', onAbort);
           } else if (frame.type === 'error') {
-            const err = new Error(frame.error);
+            const err = toSanitizedBridgeError(new Error(frame.error));
             if (!settledMeta) {
               settledMeta = true;
               rejectMeta(err);
@@ -543,7 +627,11 @@ export function createTauriAiTransport(
             signal?.removeEventListener('abort', onAbort);
           }
         }
-      );
+        );
+      } catch (err) {
+        signal?.removeEventListener('abort', onAbort);
+        throw toSanitizedBridgeError(err);
+      }
 
       // Re-check abort in case signal fired during invoke setup
       if (signal?.aborted) {
@@ -574,6 +662,9 @@ export function createTauriAiTransport(
           }
         } finally {
           signal?.removeEventListener('abort', onAbort);
+          if (!finished) {
+            void bridge.httpStreamAbort(ack.streamId).catch(() => {});
+          }
         }
       };
 

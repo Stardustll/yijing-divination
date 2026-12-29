@@ -102,6 +102,8 @@ describe('5 Consolidated Admin Workspaces & Audit requestId Traceability', () =>
       headers: adminHeaders
     });
     expect(rolled.status).toBe(200);
+    expect(rolled.body.restoredVersion).toBe(1);
+    expect((rolled.body.restoredVersions as Array<Record<string, unknown>>).length).toBe(1);
     const memberStratAfter = await reqJson(app, '/api/v1/strategies/current', { headers: memberHeaders });
     expect((((memberStratAfter.body.strategy as Record<string, unknown>).config as Record<string, Record<string, unknown>>).liuyaoWeights).xunkongPenalty).toBe(1.0);
 
@@ -151,5 +153,52 @@ describe('5 Consolidated Admin Workspaces & Audit requestId Traceability', () =>
     });
     expect(okRestore.status).toBe(200);
     expect((okRestore.body.restored as Record<string, number>).readings).toBe(1);
+  });
+
+  it('excludes personal (is_managed = 0) AI usage logs from /api/v1/admin/managed-ai/usage', async () => {
+    const { app, db } = spawnApp();
+    const login = await reqJson(app, '/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ account: 'admin', password: 'AdminPassword123!' })
+    });
+    const adminHeaders = { Authorization: `Bearer ${String(login.body.token)}` };
+
+    const created = await reqJson(app, '/api/v1/admin/users-access/users', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ username: 'privateusage', password: 'Password123', displayName: '隐私用户' })
+    });
+    expect(created.status).toBe(200);
+    const memberId = String((created.body.user as Record<string, unknown>).id);
+
+    db.ai.recordAiUsageLog({
+      userId: memberId,
+      configName: 'Personal Secret Config',
+      isManaged: false,
+      action: 'interpret',
+      provider: 'custom',
+      model: 'private-model-x',
+      status: 'ok',
+      latencyMs: 123
+    });
+    db.ai.recordAiUsageLog({
+      userId: memberId,
+      configName: 'Managed Pool Config',
+      isManaged: true,
+      action: 'interpret',
+      provider: 'openai',
+      model: 'managed-model-y',
+      status: 'ok',
+      latencyMs: 456
+    });
+
+    const usageRes = await reqJson(app, '/api/v1/admin/managed-ai/usage', { headers: adminHeaders });
+    expect(usageRes.status).toBe(200);
+    expect(usageRes.body.total).toBe(1);
+    const items = usageRes.body.items as Array<Record<string, unknown>>;
+    expect(items).toHaveLength(1);
+    expect(items[0]?.isManaged).toBe(true);
+    expect(items[0]?.model).toBe('managed-model-y');
+    expect(items[0]?.configName).toBe('Managed Pool Config');
   });
 });

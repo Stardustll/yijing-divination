@@ -6,6 +6,7 @@ import type {
   ReadingRecord,
   ReadingSort,
   TimingMatch,
+  VerificationAnalytics,
   VerificationOutcome
 } from '@yijing/contracts';
 import {
@@ -39,9 +40,11 @@ import {
   List,
   Search,
   SlidersHorizontal,
+  Star,
   Trash2
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArchiveTransferDialog } from '../components/ArchiveTransferDialog';
 import type { AppHostAdapter } from '../host/types';
 import { triggerBrowserDownload } from '../lib/archive';
 import {
@@ -73,8 +76,10 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
   const { toast } = useToast();
   const [items, setItems] = useState<ReadingRecord[]>([]);
   const [total, setTotal] = useState(0);
+  const [analytics, setAnalytics] = useState<VerificationAnalytics | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ReadingRecord | null>(null);
   const [verifyTarget, setVerifyTarget] = useState<ReadingRecord | null>(null);
   const [draftOutcome, setDraftOutcome] = useState<Exclude<VerificationOutcome, 'pending'> | null>(null);
@@ -93,9 +98,18 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
   const [sort, setSort] = useState<ReadingSort>('created_desc');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [starredOnly, setStarredOnly] = useState(false);
+  const [dueRemindOnly, setDueRemindOnly] = useState(false);
+  const [tagFilter, setTagFilter] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [dueCount, setDueCount] = useState(0);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'cards' | 'timeline'>('cards');
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 250);
@@ -104,6 +118,7 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
 
   const loadReadings = useCallback(
     async (append = false, currentOffset = 0) => {
+      const seq = ++reqIdRef.current;
       if (append) setLoadingMore(true);
       else setLoading(true);
       try {
@@ -114,22 +129,50 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
           followUp,
           sort,
           search: debouncedSearch.trim() || undefined,
+          starred: starredOnly ? true : undefined,
+          tag: tagFilter.trim() || undefined,
+          from: dateFrom || undefined,
+          to: dateTo || undefined,
+          dueRemindOnly: dueRemindOnly ? true : undefined,
           limit: PAGE_SIZE,
           offset: currentOffset
         });
+        if (seq !== reqIdRef.current) return;
         setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         setTotal(res.total);
       } finally {
-        if (append) setLoadingMore(false);
-        else setLoading(false);
+        if (seq === reqIdRef.current) {
+          if (append) setLoadingMore(false);
+          else setLoading(false);
+        }
       }
     },
-    [category, debouncedSearch, followUp, host.storage, mode, outcome, sort]
+    [category, dateFrom, dateTo, debouncedSearch, dueRemindOnly, followUp, host.storage, mode, outcome, sort, starredOnly, tagFilter]
   );
+
+  useEffect(() => {
+    void host.storage
+      .listReadings({ dueRemindOnly: true, limit: 1 })
+      .then((res) => setDueCount(res.total))
+      .catch(() => {});
+  }, [host.storage, refreshKey, total]);
 
   useEffect(() => {
     void loadReadings(false, 0);
   }, [loadReadings, refreshKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void host.storage
+      .getAnalytics()
+      .then((res) => {
+        if (!cancelled) setAnalytics(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [host.storage, refreshKey, total]);
 
   const handleOpen = async (chartId: string) => {
     const detail = await host.storage.getReadingDetail(chartId);
@@ -252,8 +295,13 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
           }
         : null
     });
-    triggerBrowserDownload(`${chartId}.html`, html, 'text/html;charset=utf-8');
-    toast({ title: `已导出卷宗 ${chartId}.html`, tone: 'good' });
+    const filename = `${chartId}.html`;
+    const mimeType = 'text/html;charset=utf-8';
+    const handled = host.exportFile ? await host.exportFile(filename, html, mimeType) : false;
+    if (!handled) {
+      triggerBrowserDownload(filename, html, mimeType);
+    }
+    toast({ title: `已导出卷宗 ${filename}`, tone: 'good' });
   };
 
   const handleConfirmDelete = async () => {
@@ -265,37 +313,6 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
     await loadReadings(false, 0);
   };
 
-  const handleExportArchive = async () => {
-    const archive = await host.syncBridge.exportArchive({ scope: 'full', includeAiKeys: false });
-    const stamp = new Date().toISOString().slice(0, 10);
-    triggerBrowserDownload(
-      `yijing-archive-${stamp}.yijing`,
-      JSON.stringify(archive, null, 2),
-      'application/json;charset=utf-8'
-    );
-    toast({ title: '已导出 .yijing 便携档案', tone: 'good' });
-  };
-
-  const handleImportArchiveFile = async (file: File) => {
-    try {
-      const text = await file.text();
-      const parsed: unknown = JSON.parse(text);
-      const summary = await host.syncBridge.importArchive(parsed);
-      toast({
-        title: '档案导入完成',
-        description: `导入 ${summary.readings} 份卦录、${summary.verifications} 条验卦与 ${summary.interpretations} 条解卦`,
-        tone: 'good'
-      });
-      await loadReadings();
-    } catch (err) {
-      toast({
-        title: '档案导入失败',
-        description: err instanceof Error ? err.message : String(err),
-        tone: 'danger'
-      });
-    }
-  };
-
   return (
      <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3 sm:gap-4 sm:p-4 md:p-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -304,24 +321,32 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
           <p className="mt-0.5 text-xs text-ink-muted">共收录 {total} 份历史卦盘，支持验卦回溯与离线便携档案</p>
         </div>
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          <Button size="sm" variant="outline" onClick={handleExportArchive}>
+          <Button
+            size="sm"
+            variant={batchMode ? 'primary' : 'outline'}
+            onClick={() => {
+              setBatchMode((v) => !v);
+              setSelectedIds([]);
+            }}
+          >
+            <span>{batchMode ? '退出批量' : '批量管理'}</span>
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => setExportDialogOpen(true)}>
             <FileDown className="h-3.5 w-3.5" />
             <span>导出 .yijing</span>
           </Button>
-          <Button size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}>
-            <FileUp className="h-3.5 w-3.5" />
-            <span>导入档案</span>
-          </Button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".yijing,.json,application/json"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handleImportArchiveFile(file);
-              e.target.value = '';
-            }}
+          <ArchiveTransferDialog
+            host={host}
+            exportOpen={exportDialogOpen}
+            onExportOpenChange={setExportDialogOpen}
+            chartIds={selectedIds.length > 0 ? selectedIds : undefined}
+            onImported={() => loadReadings(false, 0)}
+            renderImportTrigger={(openImport) => (
+              <Button size="sm" variant="outline" onClick={openImport}>
+                <FileUp className="h-3.5 w-3.5" />
+                <span>导入档案</span>
+              </Button>
+            )}
           />
           <div className="inline-flex rounded-[var(--radius-control)] border border-border-subtle bg-surface-rail p-0.5">
             <Button
@@ -343,6 +368,56 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
           </div>
         </div>
       </header>
+
+      {analytics && (
+        <div
+          data-testid="ledger-kpi-strip"
+          className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4"
+        >
+          <Card>
+            <CardContent className="p-3">
+              <div className="text-[11px] text-ink-muted">总卦数</div>
+              <div className="mt-0.5 font-mono tabular-nums text-lg font-bold text-ink-primary">
+                {analytics.totalReadings}
+              </div>
+            </CardContent>
+          </Card>
+          <button
+            type="button"
+            onClick={() => setOutcome((prev) => (prev === 'pending' ? '' : 'pending'))}
+            aria-pressed={outcome === 'pending'}
+            className="rounded-[var(--radius-panel)] text-left cursor-pointer"
+          >
+            <Card className={outcome === 'pending' ? 'border-accent-ochre-border bg-accent-ochre-soft' : 'hover:border-border-strong'}>
+              <CardContent className="p-3">
+                <div className="text-[11px] text-ink-muted">待验数（点击筛选）</div>
+                <div className="mt-0.5 font-mono tabular-nums text-lg font-bold text-accent-ochre">
+                  {Math.max(0, analytics.totalReadings - analytics.verifiedCount)}
+                </div>
+              </CardContent>
+            </Card>
+          </button>
+          <Card>
+            <CardContent className="p-3">
+              <div className="text-[11px] text-ink-muted">已验准确率</div>
+              <div className="mt-0.5 font-mono tabular-nums text-lg font-bold text-accent-jade">
+                {analytics.verifiedCount > 0 ? `${(analytics.accuracyRate * 100).toFixed(1)}%` : '—'}
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-3">
+              <div className="text-[11px] text-ink-muted">主力流派</div>
+              <div className="mt-0.5 truncate text-sm font-semibold text-ink-primary">
+                {(() => {
+                  const top = [...analytics.byMode].sort((a, b) => b.total - a.total)[0];
+                  return top ? SCHOOL_SHORT_LABELS[top.mode] : '暂无记录';
+                })()}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* 多维筛选工具栏：搜索始终展示，其余筛选在手机端折叠到可展开面板 */}
       <Card>
@@ -471,6 +546,86 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
               </Button>
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2 text-xs">
+            <Button
+              size="sm"
+              variant={starredOnly ? 'primary' : 'outline'}
+              aria-pressed={starredOnly}
+              onClick={() => setStarredOnly((v) => !v)}
+            >
+              <Star className={`h-3.5 w-3.5 ${starredOnly ? 'fill-current' : ''}`} />
+              <span>仅看收藏</span>
+            </Button>
+            <Button
+              size="sm"
+              variant={dueRemindOnly ? 'primary' : 'outline'}
+              aria-pressed={dueRemindOnly}
+              onClick={() => setDueRemindOnly((v) => !v)}
+            >
+              <span>到期复盘{dueCount > 0 ? ` (${dueCount})` : ''}</span>
+            </Button>
+            <Input
+              aria-label="按标签筛选"
+              value={tagFilter}
+              onChange={(e) => setTagFilter(e.target.value)}
+              placeholder="标签筛选…"
+              className="h-8 w-32 text-xs"
+            />
+            <Input
+              aria-label="起始日期"
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="h-8 w-36 text-xs"
+            />
+            <Input
+              aria-label="结束日期"
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="h-8 w-36 text-xs"
+            />
+          </div>
+
+          {batchMode && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent-secondary-border bg-accent-secondary-soft px-3 py-2 text-xs">
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setSelectedIds((prev) =>
+                      prev.length === items.length ? [] : items.map((r) => r.chartId)
+                    )
+                  }
+                >
+                  {selectedIds.length === items.length && items.length > 0 ? '取消全选' : '全选当前页'}
+                </Button>
+                <span className="font-mono tabular-nums text-ink-secondary">
+                  已选 {selectedIds.length} 项
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={selectedIds.length === 0}
+                  onClick={() => setExportDialogOpen(true)}
+                >
+                  批量导出选中 .yijing
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={selectedIds.length === 0}
+                  onClick={() => setBatchDeleteOpen(true)}
+                >
+                  批量删除
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -517,19 +672,63 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
           {items.map((item) => {
             const verOutcome = item.verification?.outcome ?? 'pending';
             const outcomeMeta = OUTCOME_META[verOutcome];
+            const isSelected = selectedIds.includes(item.chartId);
+            const now = new Date();
+            const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+            const isDueReminder =
+              Boolean(item.remindAt) && item.remindAt! <= today && verOutcome === 'pending';
             return (
               <Card key={item.chartId} className="flex flex-col justify-between">
                 <CardContent className="flex flex-col gap-2.5 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {batchMode && (
+                        <input
+                          type="checkbox"
+                          aria-label={`选择 ${item.chartId}`}
+                          checked={isSelected}
+                          onChange={() =>
+                            setSelectedIds((prev) =>
+                              prev.includes(item.chartId)
+                                ? prev.filter((id) => id !== item.chartId)
+                                : [...prev, item.chartId]
+                            )
+                          }
+                          className="h-4 w-4 cursor-pointer accent-accent-primary"
+                        />
+                      )}
                       <Badge tone="accent">{SCHOOL_SHORT_LABELS[item.mode]}</Badge>
                       <Badge tone="neutral">{item.categoryName}</Badge>
                       <Badge tone={outcomeMeta.tone}>{outcomeMeta.label}</Badge>
                       {item.hasAiInterpretation && <Badge tone="info">AI 解读</Badge>}
+                      {isDueReminder && <Badge tone="warn">到期复盘</Badge>}
+                      {(item.tags ?? []).map((tag) => (
+                        <Badge key={tag} tone="outline">
+                          #{tag}
+                        </Badge>
+                      ))}
                     </div>
-                    <span className="font-mono text-[11px] text-ink-muted">
-                      {item.createdAt.slice(0, 16).replace('T', ' ')}
-                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={item.starred ? `取消收藏 ${item.chartId}` : `收藏 ${item.chartId}`}
+                        aria-pressed={Boolean(item.starred)}
+                        onClick={async () => {
+                          await host.storage.updateReadingMeta(item.chartId, {
+                            starred: !item.starred
+                          });
+                          await loadReadings(false, 0);
+                        }}
+                        className="rounded p-1 text-ink-muted hover:text-accent-ochre cursor-pointer"
+                      >
+                        <Star
+                          className={`h-3.5 w-3.5 ${item.starred ? 'fill-accent-ochre text-accent-ochre' : ''}`}
+                        />
+                      </button>
+                      <span className="font-mono text-[11px] text-ink-muted">
+                        {item.createdAt.slice(0, 16).replace('T', ' ')}
+                      </span>
+                    </div>
                   </div>
 
                   <div>
@@ -797,6 +996,37 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
             </Button>
             <Button variant="danger" onClick={() => void handleConfirmDelete()}>
               确认删除
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={batchDeleteOpen} onOpenChange={setBatchDeleteOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>确认批量删除 {selectedIds.length} 份卦录？</DialogTitle>
+            <DialogDescription>
+              删除后所选卦录将在当前列表中归档移除，并可通过同步墓碑传播至其他设备。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBatchDeleteOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              onClick={async () => {
+                const targets = [...selectedIds];
+                setBatchDeleteOpen(false);
+                setSelectedIds([]);
+                for (const chartId of targets) {
+                  await host.storage.deleteReading(chartId);
+                }
+                toast({ title: `已批量删除 ${targets.length} 份卦录`, tone: 'neutral' });
+                await loadReadings(false, 0);
+              }}
+            >
+              确认批量删除
             </Button>
           </DialogFooter>
         </DialogContent>

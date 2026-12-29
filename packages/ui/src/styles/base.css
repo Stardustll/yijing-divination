@@ -82,7 +82,7 @@
   border-radius: 9999px;
   background: var(--accent-primary-solid);
   border: 2px solid var(--surface-panel);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-subtle);
   transition: transform 120ms ease, background-color 120ms ease;
 }
 
@@ -96,7 +96,7 @@
   border-radius: 9999px;
   background: var(--accent-primary-solid);
   border: 2px solid var(--surface-panel);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  box-shadow: var(--shadow-subtle);
   transition: transform 120ms ease, background-color 120ms ease;
 }
 

@@ -6,7 +6,7 @@
 
 ## 环境与边界
 
-- **Node.js `>= 22.12.0` + pnpm `>= 11`（`corepack enable`）+ Turborepo + TypeScript 5.8**。统一使用 pnpm，不要切换到 npm / yarn / bun。
+- **Node.js `>= 22.13.0` + pnpm `>= 11`（`corepack enable`）+ Turborepo + TypeScript 5.9（`pnpm-lock.yaml` 实装 `5.9.3`，根声明 `^5.8.3`）**。统一使用 pnpm，不要切换到 npm / yarn / bun。
 - 修改 Tauri 2 桌面端（`apps/desktop/src-tauri/`）需要 Rust stable。
 - 构建 Capacitor 7 Android 安装包（`apps/mobile/`）需要 **JDK 21** 与 Android SDK（Platform 35）。
 - 面向 AI Agent 的独立零依赖技能包与 CLI 脚本维护于 [`Stardustll/yijing-divination-skill`](https://github.com/Stardustll/yijing-divination-skill)。本仓库**严禁包含 CLI 入口、本机 Agent Skill 安装器或宿主机 Harness 扫描**。
@@ -37,7 +37,7 @@
 - 服务端 `apps/server/` 基于 Hono + `@hono/zod-openapi` + Drizzle ORM（Node 22 内置 `node:sqlite` WAL），路由按域拆分在 `apps/server/src/routes/`，边界数据统一经 `@yijing/contracts` Zod Schema 校验。
 - 函数保持扁平，不做没有业务意义的抽象、兜底和无效 `try-catch`；所有顶层函数添加标准 JSDoc 注释。
 - 不新增 `any`；类型使用标准顶层 `import type`。
-- 新增或修改 `/api/v1/*` 接口时，同步覆盖安全响应头、2 MB 体积上限、RBAC / 访问门禁守卫和审计日志；涉及 `HostApiClient` / `AppHostAdapter` 变更时，同步更新 `memoryHost`、`webHost`、`desktopHost` 与 `mobileHost` 四端宿主。
+- 新增或修改 `/api/v1/*` 接口时，同步覆盖安全响应头、RBAC / 访问门禁守卫和审计日志；请求体 2 MB 上限由服务端全局 `bodyLimit` 中间件统一保障（超限返回 `413` + `code: 'PAYLOAD_TOO_LARGE'`，管理员全站恢复/旧版导入路由单独放宽至 32 MB），单接口只需关注自身 Zod Schema 与业务边界。涉及 `HostApiClient` / `AppHostAdapter` 变更时，同步更新 `memoryHost`、`webHost`、`desktopHost` 与 `mobileHost` 四端宿主。
 - 编写跨平台 SQLite 测试时先关闭连接与 HTTP 服务，再删除临时目录，避免 Windows `EBUSY`。
 
 ### 前端与 UI（`packages/ui/`、`packages/app-features/`、`apps/web/`、`apps/desktop/`、`apps/mobile/`）
@@ -56,8 +56,9 @@
 在项目根目录按需运行定向检查，或在提交完整改动前执行全仓验证：
 
 ```sh
-# 全仓构建、类型检查、Lint 与测试
+# 全仓构建、版本一致性、类型检查、Lint 与测试
 pnpm build
+node scripts/verify-release.mjs
 pnpm typecheck
 pnpm lint
 pnpm exec turbo run test --concurrency=4

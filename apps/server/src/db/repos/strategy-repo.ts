@@ -18,7 +18,8 @@ import {
   enrichVerifiedCasesWithSnapshots,
   escapeSqlLike,
   formatOptimizationRow,
-  formatStrategyRow
+  formatStrategyRow,
+  sanitizeMetricsPayload
 } from './formatters.js';
 
 export interface StrategyRepo {
@@ -100,7 +101,13 @@ export interface StrategyRepo {
     };
   };
   rejectAdminProposal(runId: number): { run: OptimizationRunRecord };
-  rollbackAdminProposal(runId: number): { run: OptimizationRunRecord; changed: boolean; globalStrategy: StrategyProfileRecord };
+  rollbackAdminProposal(runId: number): {
+    run: OptimizationRunRecord;
+    changed: boolean;
+    globalStrategy: StrategyProfileRecord;
+    restoredVersion: number;
+    restoredVersions: Array<{ ownerId: string; version: number }>;
+  };
 }
 
 /**
@@ -280,7 +287,7 @@ export function createStrategyRepo(client: DatabaseClient): StrategyRepo {
       input.selectedUserIds?.length ? JSON.stringify(input.selectedUserIds) : null,
       input.selectedChartIds?.length ? JSON.stringify(input.selectedChartIds) : null,
       input.sampleCount ?? 0,
-      JSON.stringify(input.metrics || {}),
+      JSON.stringify(sanitizeMetricsPayload(input.metrics || {})),
       input.diagnosisMarkdown || '',
       JSON.stringify(input.proposedConfig || DEFAULT_STRATEGY_CONFIG),
       JSON.stringify(input.diff || []),
@@ -316,7 +323,7 @@ export function createStrategyRepo(client: DatabaseClient): StrategyRepo {
       patch.status ?? cur.status,
       patch.appliedStrategyId !== undefined ? patch.appliedStrategyId : cur.appliedStrategyId,
       patch.resolvedAt !== undefined ? patch.resolvedAt : cur.resolvedAt,
-      JSON.stringify(patch.metrics ?? cur.metrics),
+      JSON.stringify(sanitizeMetricsPayload(patch.metrics ?? cur.metrics)),
       id
     );
     return getOptimizationRun(id)!;
@@ -370,43 +377,44 @@ export function createStrategyRepo(client: DatabaseClient): StrategyRepo {
     return { items: rows.map((r) => formatOptimizationRow(r)!), total, statusCounts };
   };
 
-  const applyPersonalProposal: StrategyRepo['applyPersonalProposal'] = (ownerId, runId) => {
-    const run = getOptimizationRun(runId);
-    if (!run || run.scopeType !== 'self' || run.ownerId !== ownerId) {
-      throw new HttpStatusError(404, `未找到优化提案 ID: ${runId}`);
-    }
-    if (run.status === 'rolled_back') throw new HttpStatusError(400, '该优化提案已撤回，请重新生成提案');
-    if (run.status === 'rejected') throw new HttpStatusError(400, '该优化提案已被驳回，无法采纳生效');
-    if (run.status === 'applied' && run.appliedStrategyId) {
-      const existing = getStrategyById(run.appliedStrategyId, ownerId);
-      if (existing) return { run, appliedStrategy: existing };
-    }
+  const applyPersonalProposal: StrategyRepo['applyPersonalProposal'] = (ownerId, runId) =>
+    runInTransaction(() => {
+      const run = getOptimizationRun(runId);
+      if (!run || run.scopeType !== 'self' || run.ownerId !== ownerId) {
+        throw new HttpStatusError(404, `未找到优化提案 ID: ${runId}`);
+      }
+      if (run.status === 'rolled_back') throw new HttpStatusError(400, '该优化提案已撤回，请重新生成提案');
+      if (run.status === 'rejected') throw new HttpStatusError(400, '该优化提案已被驳回，无法采纳生效');
+      if (run.status === 'applied' && run.appliedStrategyId) {
+        const existing = getStrategyById(run.appliedStrategyId, ownerId);
+        if (existing) return { run, appliedStrategy: existing };
+      }
 
-    const currentActive = getActiveStrategy(ownerId);
-    const validated = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, run.proposedConfig);
-    const nextNum = Math.max(...listStrategies(ownerId).map((s) => s.version), 0) + 1;
-    const summary = String(run.metrics?.changeSummary || '').trim();
-    const createdBy = run.analyzerMode === 'manual' ? 'user-manual' : (run.analyzerMode === 'ai' ? 'ai-optimizer' : 'stat-optimizer');
+      const currentActive = getActiveStrategy(ownerId);
+      const validated = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, run.proposedConfig);
+      const nextNum = Math.max(...listStrategies(ownerId).map((s) => s.version), 0) + 1;
+      const summary = String(run.metrics?.changeSummary || '').trim();
+      const createdBy = run.analyzerMode === 'manual' ? 'user-manual' : (run.analyzerMode === 'ai' ? 'ai-optimizer' : 'stat-optimizer');
 
-    const appliedStrategy = createStrategyVersion({
-      ownerId,
-      name: String(run.metrics?.customName || '').trim() || `策略 v${nextNum} · ${summary.slice(0, 28) || '验卦优化'}`,
-      config: validated.config,
-      changeSummary: summary || `采纳优化提案 #${run.id}`,
-      rationale: run.rationale,
-      evidenceChartIds: run.evidenceChartIds,
-      createdBy,
-      parentVersionId: currentActive.id,
-      activate: true
+      const appliedStrategy = createStrategyVersion({
+        ownerId,
+        name: String(run.metrics?.customName || '').trim() || `策略 v${nextNum} · ${summary.slice(0, 28) || '验卦优化'}`,
+        config: validated.config,
+        changeSummary: summary || `采纳优化提案 #${run.id}`,
+        rationale: run.rationale,
+        evidenceChartIds: run.evidenceChartIds,
+        createdBy,
+        parentVersionId: currentActive.id,
+        activate: true
+      });
+
+      const updatedRun = updateOptimizationRun(run.id, {
+        status: 'applied',
+        appliedStrategyId: appliedStrategy.id,
+        resolvedAt: nextTimestamp()
+      });
+      return { run: updatedRun, appliedStrategy };
     });
-
-    const updatedRun = updateOptimizationRun(run.id, {
-      status: 'applied',
-      appliedStrategyId: appliedStrategy.id,
-      resolvedAt: nextTimestamp()
-    });
-    return { run: updatedRun, appliedStrategy };
-  };
 
   const rejectPersonalProposal: StrategyRepo['rejectPersonalProposal'] = (ownerId, runId) => {
     const run = getOptimizationRun(runId);
@@ -578,25 +586,44 @@ export function createStrategyRepo(client: DatabaseClient): StrategyRepo {
     runInTransaction(() => {
       const run = getOptimizationRun(runId);
       if (!run || run.scopeType !== 'admin_cohort') throw new HttpStatusError(404, `未找到管理员优化提案 ID: ${runId}`);
-      if (run.status === 'rolled_back') {
-        return { run, changed: false, globalStrategy: getGlobalDefaultStrategy() };
+      if (run.status !== 'rolled_back' && run.status !== 'applied') {
+        throw new HttpStatusError(400, '仅已下发生效的提案支持撤回');
       }
-      if (run.status !== 'applied') throw new HttpStatusError(400, '仅已下发生效的提案支持撤回');
 
+      const changed = run.status !== 'rolled_back';
       const receipt = (run.metrics?.appliedResult ?? {}) as {
         rollbackTargets?: Array<{ ownerId: string; previousId: number; appliedId: number }>;
       };
+      const restoredVersions: Array<{ ownerId: string; version: number }> = [];
       for (const target of receipt.rollbackTargets || []) {
-        const curActive = getActiveStrategy(target.ownerId);
-        if (curActive.id === target.appliedId && getStrategyById(target.previousId, target.ownerId)) {
-          activateStrategyVersion(target.previousId, target.ownerId);
-          if (target.ownerId !== GLOBAL_STRATEGY_OWNER) {
-            recordDeployment(target.ownerId, target.previousId);
+        if (changed) {
+          const curActive = getActiveStrategy(target.ownerId);
+          if (curActive.id === target.appliedId && getStrategyById(target.previousId, target.ownerId)) {
+            const activated = activateStrategyVersion(target.previousId, target.ownerId);
+            if (target.ownerId !== GLOBAL_STRATEGY_OWNER) {
+              recordDeployment(target.ownerId, target.previousId);
+            }
+            restoredVersions.push({ ownerId: target.ownerId, version: activated.version });
+            continue;
           }
         }
+        restoredVersions.push({ ownerId: target.ownerId, version: getActiveStrategy(target.ownerId).version });
       }
-      const updated = updateOptimizationRun(runId, { status: 'rolled_back', resolvedAt: nextTimestamp() });
-      return { run: updated, changed: true, globalStrategy: getGlobalDefaultStrategy() };
+      const updated = changed
+        ? updateOptimizationRun(runId, { status: 'rolled_back', resolvedAt: nextTimestamp() })
+        : run;
+      const distinctVersions = [...new Set(restoredVersions.map((item) => item.version))];
+      const globalTarget = restoredVersions.find((item) => item.ownerId === GLOBAL_STRATEGY_OWNER);
+      const restoredVersion = distinctVersions.length === 1
+        ? distinctVersions[0]!
+        : (globalTarget?.version ?? restoredVersions[0]?.version ?? getGlobalDefaultStrategy().version);
+      return {
+        run: updated,
+        changed,
+        globalStrategy: getGlobalDefaultStrategy(),
+        restoredVersion,
+        restoredVersions
+      };
     });
 
   ensureGlobalDefaultStrategy();

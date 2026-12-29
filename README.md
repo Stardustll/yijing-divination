@@ -18,11 +18,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-1D1C1A?style=flat-square" alt="MIT License" /></a>
 </p>
 <p>
-  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D22.12-2B6B50?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22.12+" /></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D22.13-2B6B50?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22.13+" /></a>
   <a href="https://pnpm.io/"><img src="https://img.shields.io/badge/pnpm-11%20Monorepo-8B6424?style=flat-square&logo=pnpm&logoColor=white" alt="pnpm 11" /></a>
   <a href="apps/desktop"><img src="https://img.shields.io/badge/Desktop-Tauri%202-2E5266?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" /></a>
   <a href="apps/mobile"><img src="https://img.shields.io/badge/Mobile-Capacitor%207-2B6B50?style=flat-square&logo=capacitor&logoColor=white" alt="Capacitor 7" /></a>
-  <a href="https://github.com/Stardustll/yijing-divination-skill"><img src="https://img.shields.io/badge/Companion-yijing--divination--skill-A93226?style=flat-square" alt="Independent Skills Repo" /></a>
+  <a href="https://github.com/Stardustll/yijing-divination-skill"><img src="https://img.shields.io/badge/Agent%20Skill-yijing--divination--skill-A06628?style=flat-square" alt="Independent Skills Repo" /></a>
 </p>
 
 <p>
@@ -80,7 +80,7 @@ docker compose up -d
 
 打开 `http://127.0.0.1:3864` 即可使用（健康探针：`/api/v1/system/health`；OpenAPI 文档：`/openapi.json`）。镜像地址：`stardustll/yijing-divination:latest`。
 
-### 方式二：从源码构建运行（Node `>= 22.12.0` + pnpm `>= 11`）
+### 方式二：从源码构建运行（Node `>= 22.13.0` + pnpm `>= 11`）
 
 ```sh
 git clone https://github.com/Stardustll/yijing-divination.git
@@ -113,7 +113,8 @@ yijing-divination/
 │   ├── web/           # @yijing/web —— Vite 7 + React 19 Web SPA / PWA
 │   ├── desktop/       # @yijing/desktop —— Tauri 2 零 Sidecar 桌面端（Rust rusqlite + OS Keyring）
 │   └── mobile/        # @yijing/mobile —— Capacitor 7 Android / iOS 客户端
-├── deploy/            # 生产 Dockerfile、docker-compose.yml 与 Nginx 反代配置示例
+├── Dockerfile         # 唯一镜像构建来源（多阶段 Node 22 Alpine 非 root 运行时）
+├── deploy/            # deploy/docker-compose.yml（基于根 Dockerfile 源码构建）与 Nginx 反代配置示例
 ├── docs/              # 架构指南、使用与部署、发布规则、验收清单与方格古典卡片资产
 └── research/          # 古籍排盘考据与生态调研
 ```
@@ -126,11 +127,12 @@ yijing-divination/
 | 命令 | 说明 |
 | :--- | :--- |
 | `pnpm build` | 通过 Turborepo 按依赖拓扑全量构建所有 packages 与 apps |
+| `node scripts/verify-release.mjs` | 校验发布版本清单与各包 `dist` 出口产物（`--skip-dist` 跳过产物检查） |
 | `pnpm typecheck` | 全仓 TypeScript 严格类型检查 |
 | `pnpm exec turbo run test --concurrency=4` | 运行全仓单元测试、黄金快照、迁移与跨端 E2E 回归 |
 | `pnpm test:rust` | 运行 Tauri 2 Rust 宿主单元测试（SQLite WAL / Keyring / SSRF Proxy） |
 | `pnpm start` | 启动已构建的 `@yijing/server`（同源托管 `apps/web/dist`） |
-| `pnpm dev:web` / `pnpm dev:server` | 启动 Web 热重载或本地服务端 |
+| `pnpm dev:web` / `pnpm dev:server` | 启动 Web 热重载开发服务；或构建后以非 watch 方式启动本地服务端 |
 | `pnpm dev:desktop` / `pnpm build:desktop` | 开发或构建 Tauri 2 零 Sidecar 原生桌面安装包 |
 | `pnpm dev:mobile` / `pnpm build:mobile` | 开发或构建 Capacitor 7 移动端静态产物 |
 

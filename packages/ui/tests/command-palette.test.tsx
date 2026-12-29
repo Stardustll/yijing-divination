@@ -36,7 +36,7 @@ describe('CommandPalette', () => {
   };
 
   it('opens on Ctrl+K and Cmd+K, filters by query, and invokes command on Enter', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { commands, onTheme, onCast } = buildCommands();
 
     render(<CommandPalette commands={commands} />);
@@ -65,7 +65,7 @@ describe('CommandPalette', () => {
   });
 
   it('shows empty state when no command matches', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { commands } = buildCommands();
 
     render(<CommandPalette commands={commands} defaultOpen={true} />);

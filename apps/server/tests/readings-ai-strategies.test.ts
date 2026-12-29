@@ -229,6 +229,14 @@ describe('Drizzle ORM, Readings, Managed AI Pool/Quota/SSE, Admin Privacy Bounda
     for (const ev of events) {
       expect(AiSseEventSchema.safeParse(ev).success).toBe(true);
     }
+    const doneEvent = events[events.length - 1] as Record<string, unknown>;
+    expect(doneEvent.userInterpretationRecord ?? null).toBeNull();
+    const doneAssistantRecord = doneEvent.interpretationRecord as Record<string, unknown>;
+    expect(typeof doneAssistantRecord.clientUid).toBe('string');
+    const initialDbRow = db.client.sqlite.prepare(
+      "SELECT client_uid FROM ai_interpretations WHERE chart_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1"
+    ).get(chartId) as { client_uid: string };
+    expect(doneAssistantRecord.clientUid).toBe(initialDbRow.client_uid);
 
     // Second managed call hits daily quota 429 on BOTH /api/v1/ai/followup AND /api/v1/strategies/optimize!
     await reqJson(app, `/api/v1/readings/${chartId}/verification`, {
@@ -274,8 +282,50 @@ describe('Drizzle ORM, Readings, Managed AI Pool/Quota/SSE, Admin Privacy Bounda
       body: JSON.stringify({ chartId, question: '下周二合适吗？', stream: false })
     });
     expect(followOk.status).toBe(200);
+    const followUser = followOk.body.userInterpretationRecord as Record<string, unknown>;
+    const followAssistant = followOk.body.interpretationRecord as Record<string, unknown>;
+    expect(followUser?.role).toBe('user');
+    expect(followUser?.content).toBe('下周二合适吗？');
+    expect(followAssistant?.role).toBe('assistant');
+    expect(typeof followUser?.clientUid).toBe('string');
+    expect(typeof followAssistant?.clientUid).toBe('string');
+    expect(followUser?.clientUid).not.toBe(followAssistant?.clientUid);
     const thread = await reqJson(app, `/api/v1/readings/${chartId}/interpretations`, { headers: userHeaders });
     expect((thread.body.items as unknown[]).length).toBe(3); // assistant + user followup + assistant reply
+    const threadItems = thread.body.items as Array<Record<string, unknown>>;
+    expect(threadItems[1]?.clientUid).toBe(followUser?.clientUid);
+    expect(threadItems[2]?.clientUid).toBe(followAssistant?.clientUid);
+    const followDbRows = db.client.sqlite.prepare(
+      'SELECT role, client_uid FROM ai_interpretations WHERE chart_id = ? ORDER BY id ASC'
+    ).all(chartId) as Array<{ role: string; client_uid: string }>;
+    expect(followDbRows.map((row) => row.client_uid)).toEqual(threadItems.map((item) => item.clientUid));
+
+    const streamFollowRes = await app.request('/api/v1/ai/followup', {
+      method: 'POST',
+      headers: { ...userHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chartId, question: '如果改到周三下午呢？', stream: true })
+    });
+    expect(streamFollowRes.status).toBe(200);
+    const streamFollowEvents = (await streamFollowRes.text())
+      .split('\n\n')
+      .map((block) => block.split('\n').find((l) => l.startsWith('data:'))?.slice(5).trim())
+      .filter((x): x is string => Boolean(x))
+      .map((raw) => JSON.parse(raw) as Record<string, unknown>);
+    const streamDone = streamFollowEvents[streamFollowEvents.length - 1] as Record<string, unknown>;
+    expect(streamDone.type).toBe('done');
+    const streamUser = streamDone.userInterpretationRecord as Record<string, unknown>;
+    const streamAssistant = streamDone.interpretationRecord as Record<string, unknown>;
+    expect(streamUser?.role).toBe('user');
+    expect(streamUser?.content).toBe('如果改到周三下午呢？');
+    expect(streamAssistant?.role).toBe('assistant');
+    expect(typeof streamUser?.clientUid).toBe('string');
+    expect(typeof streamAssistant?.clientUid).toBe('string');
+    expect(streamUser?.clientUid).not.toBe(streamAssistant?.clientUid);
+    const streamDbRows = db.client.sqlite.prepare(
+      'SELECT role, client_uid FROM ai_interpretations WHERE chart_id = ? ORDER BY id DESC LIMIT 2'
+    ).all(chartId) as Array<{ role: string; client_uid: string }>;
+    expect(streamDbRows[1]).toEqual({ role: 'user', client_uid: streamUser?.clientUid });
+    expect(streamDbRows[0]).toEqual({ role: 'assistant', client_uid: streamAssistant?.clientUid });
 
     // Run statistical strategy optimization + apply + rollback
     const opt = await reqJson(app, '/api/v1/strategies/optimize', {

@@ -9,7 +9,6 @@ import {
   AdminCreateAccessCodesRequestSchema,
   AdminCreateAnnouncementRequestSchema,
   AdminCreateInvitationsRequestSchema,
-  AdminLegacyV1ImportRequestSchema,
   AdminListAuditLogsQuerySchema,
   AdminManagedAiConfigRecordSchema,
   AdminManagedAiStatsSchema,
@@ -412,6 +411,66 @@ describe('AI configuration, policy, usage & SSE contracts', () => {
       expect(AiSseEventSchema.safeParse(evt).success).toBe(true);
     }
     expect(AiSseEventSchema.safeParse({ type: 'unknown', text: 'bad' }).success).toBe(false);
+
+    const interpretationRecord = {
+      id: 201,
+      clientUid: 'interp_lead_1',
+      chartId: 'YJ-20261225-A1B2C3',
+      role: 'assistant',
+      content: '本卦地天泰，主客相得。',
+      providerName: 'DeepSeek',
+      model: 'deepseek-flash',
+      strategyVersionId: 3,
+      strategyVersion: 2,
+      promptSnapshot: null,
+      usage: null,
+      createdAt: NOW_ISO
+    };
+    const userInterpretationRecord = {
+      id: 200,
+      clientUid: 'interp_user_1',
+      chartId: 'YJ-20261225-A1B2C3',
+      role: 'user',
+      content: '应期能否细化到旬日？',
+      providerName: 'DeepSeek',
+      model: 'deepseek-flash',
+      strategyVersionId: 3,
+      strategyVersion: 2,
+      promptSnapshot: null,
+      usage: null,
+      createdAt: NOW_ISO
+    };
+    const parsedDone = AiSseEventSchema.parse({
+      type: 'done',
+      chartId: 'YJ-20261225-A1B2C3',
+      interpretation: '本卦地天泰，主客相得。',
+      interpretationRecord,
+      userInterpretationRecord,
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      latencyMs: 2100,
+      usedFallback: false,
+      isManaged: true
+    });
+    expect(parsedDone.type).toBe('done');
+    if (parsedDone.type === 'done') {
+      expect(parsedDone.interpretationRecord?.clientUid).toBe('interp_lead_1');
+      expect(parsedDone.interpretationRecord?.strategyVersion).toBe(2);
+      expect(parsedDone.userInterpretationRecord?.clientUid).toBe('interp_user_1');
+      expect(parsedDone.userInterpretationRecord?.strategyVersion).toBe(2);
+    }
+    const parsedNullUser = AiSseEventSchema.parse({
+      type: 'done',
+      chartId: 'YJ-20261225-A1B2C3',
+      interpretation: '本卦地天泰，主客相得。',
+      userInterpretationRecord: null,
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      latencyMs: 2100,
+      usedFallback: false,
+      isManaged: true
+    });
+    expect(parsedNullUser.type === 'done' ? parsedNullUser.userInterpretationRecord : 'unexpected').toBeNull();
   });
 });
 
@@ -836,23 +895,6 @@ describe('5 Consolidated Admin Workspaces contracts', () => {
       dryRun: true,
       backup: sampleBackup
     }).success).toBe(true);
-
-    // Explicit confirm + matching source input required for v1.4.3 import
-    expect(AdminLegacyV1ImportRequestSchema.safeParse({
-      confirm: 'IMPORT_LEGACY_V1_CONFIRMED',
-      sourceType: 'sqlite_v1_4_3'
-    }).success).toBe(false);
-    expect(AdminLegacyV1ImportRequestSchema.safeParse({
-      confirm: 'IMPORT_LEGACY_V1_CONFIRMED',
-      sourceType: 'sqlite_v1_4_3',
-      sourcePath: '/data/legacy-1.4.3.db',
-      dryRun: true
-    }).success).toBe(true);
-    expect(AdminLegacyV1ImportRequestSchema.safeParse({
-      confirm: 'IMPORT_LEGACY_V1_CONFIRMED',
-      sourceType: 'account_json_v1',
-      payload: { version: '1.0.0', readings: [] }
-    }).success).toBe(true);
   });
 });
 
@@ -1106,7 +1148,7 @@ describe('Sync Protocol v3, WebDAV/S3 E2EE & .yijing v2 Archive contracts', () =
     }).success).toBe(false);
   });
 
-  it('validates .yijing v2 plain/encrypted archives and accurately detects legacy v1 backups', () => {
+  it('validates .yijing v2 plain/encrypted archives and rejects legacy v1 formats', () => {
     const v2Plain = {
       format: 'yijing-archive' as const,
       schemaVersion: 2 as const,
@@ -1114,7 +1156,7 @@ describe('Sync Protocol v3, WebDAV/S3 E2EE & .yijing v2 Archive contracts', () =
       scope: 'full' as const,
       includeAiKeys: false,
       exportedAt: NOW_ISO,
-      appVersion: '2.0.0',
+      appVersion: '2.1.1',
       checksum: SHA256_SAMPLE,
       data: { readings: [], verifications: [], interpretations: [], strategies: [], aiConfigs: [] }
     };
@@ -1128,7 +1170,7 @@ describe('Sync Protocol v3, WebDAV/S3 E2EE & .yijing v2 Archive contracts', () =
       scope: 'account' as const,
       includeAiKeys: true,
       exportedAt: NOW_ISO,
-      appVersion: '2.0.0',
+      appVersion: '2.1.1',
       envelope: {
         version: 1 as const,
         kdf: { name: 'PBKDF2' as const, hash: 'SHA-256' as const, iterations: 600000, salt: BASE64_16_BYTES },
@@ -1139,7 +1181,7 @@ describe('Sync Protocol v3, WebDAV/S3 E2EE & .yijing v2 Archive contracts', () =
     expect(YijingArchiveEnvelopeSchema.safeParse(v2Encrypted).success).toBe(true);
     expect(detectArchiveEnvelopeKind(v2Encrypted)).toBe('v2-encrypted');
 
-    // Legacy v1 encrypted matching web/backup-crypto.js
+    // Legacy v1 encrypted and plain payloads are rejected after v1 removal
     const legacyV1Encrypted = {
       format: 'yijing-backup-encrypted' as const,
       version: 1 as const,
@@ -1147,10 +1189,9 @@ describe('Sync Protocol v3, WebDAV/S3 E2EE & .yijing v2 Archive contracts', () =
       cipher: { name: 'AES-GCM' as const, iv: BASE64_12_BYTES },
       data: BASE64_17_BYTES
     };
-    expect(YijingArchiveEnvelopeSchema.safeParse(legacyV1Encrypted).success).toBe(true);
-    expect(detectArchiveEnvelopeKind(legacyV1Encrypted)).toBe('legacy-v1-encrypted');
+    expect(YijingArchiveEnvelopeSchema.safeParse(legacyV1Encrypted).success).toBe(false);
+    expect(detectArchiveEnvelopeKind(legacyV1Encrypted)).toBe('unknown');
 
-    // Legacy v1 plain matching exportAccountBundle()
     const legacyV1Plain = {
       version: '1.0.0' as const,
       exportedAt: NOW_ISO,
@@ -1161,10 +1202,10 @@ describe('Sync Protocol v3, WebDAV/S3 E2EE & .yijing v2 Archive contracts', () =
       strategies: [],
       aiConfigs: []
     };
-    expect(YijingArchiveEnvelopeSchema.safeParse(legacyV1Plain).success).toBe(true);
-    expect(detectArchiveEnvelopeKind(legacyV1Plain)).toBe('legacy-v1-plain');
+    expect(YijingArchiveEnvelopeSchema.safeParse(legacyV1Plain).success).toBe(false);
+    expect(detectArchiveEnvelopeKind(legacyV1Plain)).toBe('unknown');
 
-    // Malformed v2 archive must NOT silently fall through to legacy v1
+    // Malformed v2 archive returns unknown
     expect(detectArchiveEnvelopeKind({
       format: 'yijing-archive',
       schemaVersion: 2,

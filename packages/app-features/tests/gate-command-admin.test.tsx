@@ -76,7 +76,7 @@ function createMockAdminApi(): HostAdminApi {
     totalInviteUsages: 7,
     accessCodesActiveCount: 2,
     settings: policy,
-    aiPolicy: { enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30 },
+    aiPolicy: { enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30, maxConcurrentPerUser: 3 },
     managedAi: {
       totalConfigs: 1,
       enabledConfigs: 1,
@@ -119,8 +119,8 @@ function createMockAdminApi(): HostAdminApi {
     listManagedAiConfigs: vi.fn().mockResolvedValue([]),
     upsertManagedAiConfig: vi.fn().mockResolvedValue({}),
     deleteManagedAiConfig: vi.fn().mockResolvedValue(undefined),
-    getAiPolicy: vi.fn().mockResolvedValue({ enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30 }),
-    updateAiPolicy: vi.fn().mockResolvedValue({ enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30 }),
+    getAiPolicy: vi.fn().mockResolvedValue({ enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30, maxConcurrentPerUser: 3 }),
+    updateAiPolicy: vi.fn().mockResolvedValue({ enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30, maxConcurrentPerUser: 3 }),
     probeManagedAi: vi.fn().mockResolvedValue({ ok: true, provider: 'deepseek', model: 'deepseek-reasoner', latencyMs: 42 }),
     getManagedAiStats: vi.fn().mockResolvedValue({
       totalManagedConfigs: 1,
@@ -190,14 +190,13 @@ function createMockAdminApi(): HostAdminApi {
       checkedAt: NOW
     }),
     exportSanitizedBackup: vi.fn().mockResolvedValue({}),
-    restoreSanitizedBackup: vi.fn().mockResolvedValue({ ok: true, dryRun: false, summary: 'restored' }),
-    importLegacyV1: vi.fn().mockResolvedValue({ ok: true, dryRun: false, summary: 'imported' })
+    restoreSanitizedBackup: vi.fn().mockResolvedValue({ ok: true, dryRun: false, summary: 'restored' })
   };
 }
 
 describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () => {
   it('displays SiteAccessGate with Login, Register (mode banner + invite check), and Access Code tabs when gated', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost({
       initialAuth: {
         connected: true,
@@ -248,13 +247,13 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
   });
 
   it('opens CommandPalette on Ctrl+K to search 64 hexagrams and switch themes', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost();
 
     render(<YijingApp host={host} defaultTheme="xuanzhi" />);
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    const searchInput = await screen.findByLabelText('搜索命令');
+    const searchInput = await screen.findByLabelText('搜索命令', {}, { timeout: 5000 });
 
     await user.type(searchInput, '暗夜曜墨');
     await user.click(screen.getByRole('option', { name: /切换主题：暗夜曜墨/ }));
@@ -262,17 +261,20 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
 
     // 再次打开检索 64 卦「水雷屯」并直达典籍库详情
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    const input2 = await screen.findByLabelText('搜索命令');
+    const input2 = await screen.findByLabelText('搜索命令', {}, { timeout: 5000 });
     await user.type(input2, '水雷屯');
     await user.click(screen.getByRole('option', { name: /第3卦 水雷屯/ }));
 
-    await waitFor(() => {
-      expect(screen.getByText(/第 3 卦 · 水雷屯/)).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByText(/第 3 卦 · 水雷屯/)).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
   });
 
   it('hides Admin entry for non-admin/offline users and lazy-loads all 5 Admin Workspaces strictly for admin role', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     // 1. 普通用户不可见管理入口
     const userHost = createMemoryHost({
@@ -322,14 +324,13 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
       () => {
         expect(document.querySelector('[data-admin-workspace="system_data"]')).not.toBeNull();
         expect(screen.getByPlaceholderText('输入 RESTORE_CONFIRMED')).toBeInTheDocument();
-        expect(screen.getByPlaceholderText('输入 IMPORT_LEGACY_V1_CONFIRMED')).toBeInTheDocument();
       },
       { timeout: 5000 }
     );
   });
 
   it('shows online-unauthenticated state in sidebar when server is connected without gate and opens login modal', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost({
       initialAuth: {
         connected: true,
@@ -384,5 +385,40 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
       expect(screen.queryByTestId('site-access-gate')).not.toBeInTheDocument();
       expect(screen.queryByText('未登录（在线）')).not.toBeInTheDocument();
     });
+  });
+
+  it('keeps desktop drag titlebar and window controls visible after collapsing sidebar', async () => {
+    const user = userEvent.setup();
+    const minimize = vi.fn();
+    const toggleMaximize = vi.fn();
+    const close = vi.fn();
+    const host = createMemoryHost({
+      platform: 'desktop',
+      windowControls: { minimize, toggleMaximize, close }
+    });
+
+    const { container } = render(<YijingApp host={host} />);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-tauri-drag-region]')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: '折叠侧边栏' }));
+    const sidebar = container.querySelector('aside[data-collapsed="true"]');
+    expect(sidebar).toBeInTheDocument();
+
+    const minBtn = screen.getByRole('button', { name: '最小化窗口' });
+    const maxBtn = screen.getByRole('button', { name: '最大化或还原窗口' });
+    const closeBtn = screen.getByRole('button', { name: '关闭窗口' });
+    expect(minBtn).toBeVisible();
+    expect(maxBtn).toBeVisible();
+    expect(closeBtn).toBeVisible();
+
+    await user.click(minBtn);
+    await user.click(maxBtn);
+    await user.click(closeBtn);
+    expect(minimize).toHaveBeenCalledTimes(1);
+    expect(toggleMaximize).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });

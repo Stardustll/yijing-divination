@@ -13,7 +13,7 @@ export default defineConfig({
     archive: 'src/archive.ts'
   },
   format: ['esm'],
-  dts: true,
+  dts: false,
   clean: true,
   splitting: true,
   sourcemap: true,

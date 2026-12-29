@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { createWebHost } from '../src/host/webHost';
 
 describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShell build)', () => {
-  it('persists readings, verifications, AI interpretations, strategies, and plain/encrypted .yijing v2 + legacy v1.4.3 archives', async () => {
+  it('persists readings, verifications, AI interpretations, strategies, and plain/encrypted .yijing v2 archives', async () => {
     const host = createWebHost({ dbName: `test-db-${Date.now()}` });
 
     const chart = divine({
@@ -110,34 +110,6 @@ describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShe
     const importedEnc = await host3.syncBridge.importArchive(encArchive, 'Web-Archive-Secret-2026!');
     expect(importedEnc.readings).toBe(1);
     expect(importedEnc.aiConfigs).toBe(2);
-
-    // 3. Legacy v1.4.3 plaintext account bundle compatibility via @yijing/sync
-    const legacyV1Plain = {
-      version: '1.0.0',
-      exportedAt: '2026-01-15T10:00:00.000Z',
-      readings: [
-        {
-          chartId: 'YJ-LEGACY-001',
-          createdAt: '2026-01-15T09:00:00.000Z',
-          mode: 'meihua',
-          method: 'numbers',
-          question: '旧版 v1.4.3 迁移卦例',
-          categoryId: 'general',
-          categoryName: '综合占问',
-          benName: '乾为天',
-          bianName: '天风姤',
-          ruleSummary: '体用比和',
-          chart: { chartId: 'YJ-LEGACY-001', mode: 'meihua' }
-        }
-      ],
-      verifications: [],
-      interpretations: [],
-      strategies: [],
-      aiConfigs: []
-    };
-    const legacyImported = await host3.syncBridge.importArchive(legacyV1Plain);
-    expect(legacyImported.readings).toBe(1);
-    expect((await host3.storage.listReadings({ search: 'v1.4.3' })).total).toBe(1);
 
     // Soft Delete
     await host.storage.deleteReading(chart.chartId);
@@ -327,14 +299,12 @@ describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShe
 
     const adminChunkContent = readFileSync(resolve(assetsDir, adminChunk!), 'utf8');
     expect(adminChunkContent).toContain('RESTORE_CONFIRMED');
-    expect(adminChunkContent).toContain('IMPORT_LEGACY_V1_CONFIRMED');
 
     const entryChunk = jsFiles.find((f) => f.startsWith('index-'));
     expect(entryChunk).toBeDefined();
     const entryContent = readFileSync(resolve(assetsDir, entryChunk!), 'utf8');
     // 主入口仅通过动态 import() 引用异步 admin chunk，绝不静态 import，也不内联管理确认码
     expect(entryContent).not.toContain('RESTORE_CONFIRMED');
-    expect(entryContent).not.toContain('IMPORT_LEGACY_V1_CONFIRMED');
     expect(entryContent).not.toMatch(new RegExp(`from\\s*["']\\.\\/${adminChunk!.replace('.', '\\.')}["']`));
 
     // 确认 index.html 不对异步 admin chunk 发出静态 <link rel="modulepreload">

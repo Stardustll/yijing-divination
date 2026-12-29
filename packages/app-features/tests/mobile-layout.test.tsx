@@ -12,7 +12,7 @@ import { createMemoryHost } from '../src/host/memoryHost';
 
 describe('mobile layout (320-430dp)', () => {
   it('CastView compresses school cards and folds advanced settings by default on mobile', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost();
 
     render(
@@ -66,7 +66,7 @@ describe('mobile layout (320-430dp)', () => {
   });
 
   it('SettingsStrategyView uses 2-column metrics and single-row scrollable tabs on mobile', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost();
     const auth = await host.apiClient.getAuthState();
 
@@ -110,7 +110,7 @@ describe('mobile layout (320-430dp)', () => {
   });
 
   it('LedgerView folds mobile filters, shows active count, and resets filters', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost();
 
     render(
@@ -153,7 +153,7 @@ describe('mobile layout (320-430dp)', () => {
   });
 
   it('LibraryView keeps search visible, folds other filters, and resets them', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     render(
       <ThemeProvider>
@@ -197,6 +197,7 @@ describe('mobile layout (320-430dp)', () => {
       question: '深链加载卦盘不应触发 Hooks 顺序错误',
       datetime: '2025-06-02T10:00:00+08:00'
     });
+    expect(chart.casting.lines).toEqual([7, 8, 7, 8, 9, 6]);
     const host = createMemoryHost({ initialCharts: [chart] });
 
     const { rerender } = render(
@@ -227,6 +228,7 @@ describe('mobile layout (320-430dp)', () => {
       question: '下月项目交付是否顺利推进',
       datetime: '2025-06-02T10:00:00+08:00'
     });
+    expect(chart.casting.lines).toEqual([7, 8, 7, 8, 9, 6]);
     const host = createMemoryHost({ initialCharts: [chart] });
 
     render(

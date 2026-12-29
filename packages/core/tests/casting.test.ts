@@ -22,10 +22,13 @@ describe('@yijing/core casting & isomorphic crypto', () => {
       '易经排盘·梅花易数·京房纳甲:2024',
       'x'.repeat(1000)
     ];
-    for (const input of vectors) {
-      const actual = Buffer.from(sha256Bytes(input)).toString('hex');
-      const expected = createHash('sha256').update(input, 'utf8').digest('hex');
-      expect(actual).toBe(expected);
+    const digests = vectors.map((input) => ({
+      input,
+      actual: Buffer.from(sha256Bytes(input)).toString('hex'),
+      expected: createHash('sha256').update(input, 'utf8').digest('hex')
+    }));
+    for (const { input, actual, expected } of digests) {
+      expect(actual, `sha256(${input.slice(0, 24)})`).toBe(expected);
     }
   });
 
@@ -33,17 +36,23 @@ describe('@yijing/core casting & isomorphic crypto', () => {
     const counts: Record<number, number> = { 6: 0, 7: 0, 8: 0, 9: 0 };
     const sampleHexagrams = 17000;
     let totalLines = 0;
+    let badLengthCount = 0;
 
+    // 十万次量级蒙特卡洛：循环内只做纯计数，任何 expect 都会把耗时放大 50 倍以上（CD-12），
+    // 异常样本计数改为循环外统一断言，非法爻值直接抛错即时失败。
     for (let i = 0; i < sampleHexagrams; i++) {
       const res = castDayan();
-      expect(res.lines).toHaveLength(6);
+      if (res.lines.length !== 6) badLengthCount++;
       for (const v of res.lines) {
-        expect([6, 7, 8, 9]).toContain(v);
+        if (v !== 6 && v !== 7 && v !== 8 && v !== 9) {
+          throw new Error(`大衍起卦产出非法爻值: ${String(v)}`);
+        }
         counts[v]++;
         totalLines++;
       }
     }
 
+    expect(badLengthCount, '大衍起卦爻数非 6 的样本数').toBe(0);
     expect(totalLines).toBeGreaterThanOrEqual(100000);
     const expected: Record<number, number> = { 6: 0.0625, 7: 0.3125, 8: 0.4375, 9: 0.1875 };
     for (const k of [6, 7, 8, 9]) {
@@ -69,17 +78,21 @@ describe('@yijing/core casting & isomorphic crypto', () => {
     const counts: Record<number, number> = { 6: 0, 7: 0, 8: 0, 9: 0 };
     const sampleHexagrams = 17000;
     let totalLines = 0;
+    let badLengthCount = 0;
 
     for (let i = 0; i < sampleHexagrams; i++) {
       const res = castCoins();
-      expect(res.lines).toHaveLength(6);
+      if (res.lines.length !== 6) badLengthCount++;
       for (const v of res.lines) {
-        expect([6, 7, 8, 9]).toContain(v);
+        if (v !== 6 && v !== 7 && v !== 8 && v !== 9) {
+          throw new Error(`金钱卦产出非法爻值: ${String(v)}`);
+        }
         counts[v]++;
         totalLines++;
       }
     }
 
+    expect(badLengthCount, '金钱卦爻数非 6 的样本数').toBe(0);
     expect(totalLines).toBeGreaterThanOrEqual(100000);
     const expected: Record<number, number> = { 6: 0.125, 7: 0.375, 8: 0.375, 9: 0.125 };
     for (const k of [6, 7, 8, 9]) {

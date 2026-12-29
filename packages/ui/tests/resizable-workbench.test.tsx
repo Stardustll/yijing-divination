@@ -6,7 +6,7 @@ import { ResizableSplitPane } from '../src/components/primitives/ResizableSplitP
 
 describe('ResizableSplitPane & WorkbenchLayout', () => {
   it('renders horizontal panes, resizes via keyboard separator, and toggles focus mode', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onFocusChange = vi.fn();
     const onSizesChange = vi.fn();
 
@@ -72,7 +72,7 @@ describe('ResizableSplitPane & WorkbenchLayout', () => {
   });
 
   it('adapts WorkbenchLayout cleanly between desktop resizable panes and mobile tabs + MobileBottomNav', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     const { rerender } = render(
       <WorkbenchLayout

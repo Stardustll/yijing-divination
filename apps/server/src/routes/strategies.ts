@@ -8,6 +8,7 @@ import {
   computeStrategyDiff,
   DEFAULT_STRATEGY_CONFIG,
   IMMUTABLE_LAWS,
+  sanitizeSecretText,
   STRATEGY_BOUNDS,
   validateAndClampStrategyPatch
 } from '@yijing/ai';
@@ -19,6 +20,8 @@ import { HttpStatusError } from '../security/ssrf.js';
 import {
   assertAllowedAiUpstreamUrl,
   assertAllowedManagedAiUpstreamUrl,
+  reserveManagedAiSlot,
+  resolveAiTransport,
   writeRequestAudit,
   type AppEnv,
   type AppRuntimeDeps
@@ -274,47 +277,56 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
         }
       }
 
-      let reservedSlot = false;
-      const releaseSlot = () => {
-        if (!reservedSlot) return;
-        reservedSlot = false;
-        const next = (deps.inFlightManagedCalls.get(ownerId) || 0) - 1;
-        if (next > 0) deps.inFlightManagedCalls.set(ownerId, next);
-        else deps.inFlightManagedCalls.delete(ownerId);
-      };
-
-      const aiPolicy = deps.db.ai.getAiPolicy();
-      if (isManagedCall && role !== 'admin' && aiPolicy.dailyLimitPerUser > 0) {
-        const quota = deps.db.ai.getManagedAiQuotaStatus(ownerId, role);
-        const inFlight = deps.inFlightManagedCalls.get(ownerId) || 0;
-        if (quota.dailyLimit > 0 && quota.usedToday + inFlight >= quota.dailyLimit) {
-          return c.json(
-            {
-              error: `今日统一托管 AI 额度已用完（${quota.usedToday}/${quota.dailyLimit}），请明日再试`,
-              code: 'MANAGED_AI_QUOTA_EXCEEDED',
-              quota
-            },
-            429
-          );
-        }
-        deps.inFlightManagedCalls.set(ownerId, inFlight + 1);
-        reservedSlot = true;
+      let releaseSlot: () => void = () => undefined;
+      if (isManagedCall) {
+        const slot = reserveManagedAiSlot(c, deps, ownerId, role);
+        if (!slot.ok) return c.json(slot.error, 429);
+        releaseSlot = slot.release;
       }
+
+      let usageLogged = false;
+      const recordUsageOnce = (entry: Parameters<typeof deps.db.ai.recordAiUsageLog>[0]) => {
+        if (usageLogged) return;
+        usageLogged = true;
+        deps.db.ai.recordAiUsageLog(entry);
+      };
 
       let finalProposal: Awaited<ReturnType<typeof buildDualEngineProposal>>['finalProposal'];
       let analyzerMode: 'ai' | 'statistical';
       let aiFallbackReason: string | null;
+      let proposalUsage: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null } | null | undefined;
       try {
-        ({ finalProposal, analyzerMode, aiFallbackReason } = await buildDualEngineProposal(
+        const proposalResult = await buildDualEngineProposal(
           aiConfig,
           { version: currentStrategy.version, config: currentStrategy.config },
           analytics,
           verifiedCases,
-          { focusNote: body.focusNote, transport: deps.aiTransport }
-        ));
+          { focusNote: body.focusNote, transport: resolveAiTransport(c, deps, isManagedCall), signal: c.req.raw.signal }
+        );
+        finalProposal = proposalResult.finalProposal;
+        analyzerMode = proposalResult.analyzerMode;
+        aiFallbackReason = proposalResult.aiFallbackReason;
+        proposalUsage = (proposalResult as { usage?: typeof proposalUsage }).usage;
+        if (c.req.raw.signal.aborted) {
+          if (aiConfig && aiConfig.provider !== 'local-rule') {
+            recordUsageOnce({
+              userId: ownerId,
+              configId: aiConfig.id,
+              configName: aiConfig.name,
+              isManaged: isManagedCall,
+              action: 'optimize',
+              provider: aiConfig.provider,
+              model: aiConfig.model,
+              status: 'aborted',
+              latencyMs: Date.now() - startedMs,
+              errorMessage: '客户端已断开，策略优化中止'
+            });
+          }
+          throw new HttpStatusError(499, '请求已取消', 'REQUEST_ABORTED');
+        }
         if (aiConfig && aiConfig.provider !== 'local-rule') {
           if (analyzerMode === 'ai') {
-            deps.db.ai.recordAiUsageLog({
+            recordUsageOnce({
               userId: ownerId,
               configId: aiConfig.id,
               configName: aiConfig.name,
@@ -323,10 +335,13 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
               provider: aiConfig.provider,
               model: aiConfig.model,
               status: 'ok',
-              latencyMs: Date.now() - startedMs
+              latencyMs: Date.now() - startedMs,
+              promptTokens: proposalUsage?.promptTokens ?? null,
+              completionTokens: proposalUsage?.completionTokens ?? null,
+              totalTokens: proposalUsage?.totalTokens ?? null
             });
           } else if (aiFallbackReason) {
-            deps.db.ai.recordAiUsageLog({
+            recordUsageOnce({
               userId: ownerId,
               configId: aiConfig.id,
               configName: aiConfig.name,
@@ -336,11 +351,25 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
               model: aiConfig.model,
               status: 'error',
               latencyMs: Date.now() - startedMs,
-              errorMessage: aiFallbackReason
+              errorMessage: sanitizeSecretText(aiFallbackReason).slice(0, 500)
             });
           }
         }
       } finally {
+        if (aiConfig && aiConfig.provider !== 'local-rule' && !usageLogged && isManagedCall) {
+          recordUsageOnce({
+            userId: ownerId,
+            configId: aiConfig.id,
+            configName: aiConfig.name,
+            isManaged: isManagedCall,
+            action: 'optimize',
+            provider: aiConfig.provider,
+            model: aiConfig.model,
+            status: 'error',
+            latencyMs: Date.now() - startedMs,
+            errorMessage: '策略优化调用未正常完成'
+          });
+        }
         releaseSlot();
       }
 
@@ -358,7 +387,7 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
           warnings: finalProposal.warnings,
           clampedFields: finalProposal.clampedFields,
           changeSummary: finalProposal.changeSummary,
-          aiFallbackReason
+          aiFallbackReason: aiFallbackReason ? sanitizeSecretText(aiFallbackReason).slice(0, 500) : aiFallbackReason
         },
         diagnosisMarkdown: finalProposal.diagnosisMarkdown,
         proposedConfig: finalProposal.proposedConfig,

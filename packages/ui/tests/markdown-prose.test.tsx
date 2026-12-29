@@ -48,4 +48,32 @@ describe('MarkdownProse', () => {
     expect(screen.getByText('**尚未闭合')).toBeInTheDocument();
     expect(screen.getByText('{"a": 1')).toBeInTheDocument();
   });
+
+  it('skips re-parsing unchanged content when parent re-renders', () => {
+    let parseCalls = 0;
+    const text = '**稳定** 内容\n\n- 条目一\n- 条目二';
+    const content = {
+      replace: (pattern: string | RegExp, replacement: string) => {
+        parseCalls += 1;
+        return text.replace(pattern, replacement);
+      }
+    } as unknown as string;
+    const { rerender } = render(
+      <div data-tick={1}>
+        <MarkdownProse content={content} />
+      </div>
+    );
+    expect(parseCalls).toBe(1);
+    rerender(
+      <div data-tick={2}>
+        <MarkdownProse content={content} />
+      </div>
+    );
+    rerender(
+      <div data-tick={3}>
+        <MarkdownProse content={content} />
+      </div>
+    );
+    expect(parseCalls).toBe(1);
+  });
 });

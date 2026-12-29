@@ -1,28 +1,28 @@
 import { z } from 'zod';
 import {
+  FORBIDDEN_GUIDELINE_RE,
+  IMMUTABLE_LAWS,
+  MEIHUA_FORBIDDEN_TERMS,
+  MEIHUA_FORBIDDEN_TERM_RE
+} from '@yijing/core/strategy';
+import {
   CategoryIdSchema,
   DayBoundarySchema,
   DivinationModeSchema,
   IsoDateTimeSchema
 } from './common.js';
 
+export { IMMUTABLE_LAWS, MEIHUA_FORBIDDEN_TERMS };
+
 /**
- * Six immutable classical divination invariants that strategies and optimizers may never override.
+ * Compiled pattern matching any forbidden cross-school term (same instance as `@yijing/core`).
  */
-export const IMMUTABLE_LAWS = [
-  '《周易》六十四卦卦辞、三百八十四爻辞、彖传、大小象与乾用九/坤用六原典文本绝对不可篡改',
-  '京房纳甲八宫世应、天干地支装卦、变爻依本卦本宫定六亲及六神起例绝对不可篡改',
-  '大衍筮法（1/16, 5/16, 7/16, 3/16）与三钱摇卦（1/8, 3/8, 3/8, 1/8）正统概率分布绝对不可篡改',
-  '二十四节气精确天文交节（立春换年、十二节换月建）、紫金山天文定朔与真太阳时公式绝对不可篡改',
-  '六爻、梅花易数、周易古筮三派体系严格隔离红线（梅花绝不混入六亲/六神/世应/纳甲）绝对不可篡改',
-  '古礼「一事不二占」原盘锁定原则与医疗、法律、金融审慎文化边界绝对不可篡改'
-] as const;
+export const MEIHUA_FORBIDDEN_TERM_PATTERN = MEIHUA_FORBIDDEN_TERM_RE;
 
 /**
  * Pattern guarding custom guidelines against violating immutable classical laws or school isolation.
  */
-export const FORBIDDEN_GUIDELINE_PATTERN =
-  /(篡改|改写|虚构).*(卦辞|爻辞|纳甲|世应|概率|节气)|(梅花).*(混入|加入|使用).*(六亲|六神|世应|纳甲)/;
+export const FORBIDDEN_GUIDELINE_PATTERN = FORBIDDEN_GUIDELINE_RE;
 
 /**
  * Casting preference sub-strategy with exact bounds matching strategy-schema.mjs.
@@ -92,12 +92,23 @@ export type CustomGuidelineScope = z.infer<typeof CustomGuidelineScopeSchema>;
 export const CustomGuidelineSchema = z.object({
   id: z.string().trim().min(1).max(48),
   scope: CustomGuidelineScopeSchema,
-  rule: z.string().trim().min(1).max(240).refine(
-    (rule) => !FORBIDDEN_GUIDELINE_PATTERN.test(rule),
-    { message: '准则条目触碰不可篡改古法铁律或流派隔离红线' }
-  ),
+  rule: z.string().trim().min(1).max(240),
   evidenceChartIds: z.array(z.string().trim().min(1).max(64)).max(10).default([])
-}).strict();
+}).strict().superRefine((g, ctx) => {
+  if (FORBIDDEN_GUIDELINE_PATTERN.test(g.rule)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['rule'],
+      message: '准则条目触碰不可篡改古法铁律或流派隔离红线'
+    });
+  } else if (g.scope === 'meihua' && MEIHUA_FORBIDDEN_TERM_PATTERN.test(g.rule)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['rule'],
+      message: '梅花流派准则不得包含其他流派禁用术语'
+    });
+  }
+});
 export type CustomGuideline = z.infer<typeof CustomGuidelineSchema>;
 
 /**
@@ -106,7 +117,12 @@ export type CustomGuideline = z.infer<typeof CustomGuidelineSchema>;
 export const AiReadingStyleSchema = z.object({
   directness: z.enum(['decisive', 'balanced', 'cautious']),
   classicalCitationDepth: z.enum(['concise', 'standard', 'deep']),
-  structureEmphasis: z.array(z.string().trim().min(1).max(40)).max(8),
+  structureEmphasis: z.array(
+    z.string().trim().min(1).max(40).refine(
+      (item) => !MEIHUA_FORBIDDEN_TERM_PATTERN.test(item),
+      { message: '结构重点不得包含跨派禁用术语' }
+    )
+  ).max(8),
   customGuidelines: z.array(CustomGuidelineSchema).max(12)
 }).strict();
 export type AiReadingStyle = z.infer<typeof AiReadingStyleSchema>;
@@ -139,48 +155,10 @@ export const StrategyConfigPatchSchema = z.object({
 export type StrategyConfigPatch = z.infer<typeof StrategyConfigPatchSchema>;
 
 /**
- * Canonical baseline v1 strategy configuration.
+ * Canonical baseline v1 strategy configuration re-exported from `@yijing/core/strategy`.
  */
-export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
-  castingStrategy: {
-    defaultMode: 'liuyao',
-    defaultMethodByMode: { liuyao: 'coins', meihua: 'time', zhouyi: 'dayan' },
-    categoryPreferredMode: {},
-    defaultDayBoundary: 'zi_23',
-    defaultUseTrueSolarTime: false,
-    requireQuestionClarification: true
-  },
-  liuyaoWeights: {
-    monthWeight: 1.0,
-    dayWeight: 1.0,
-    movingLineWeight: 1.2,
-    xunkongPenalty: 1.0,
-    yuepoPenalty: 1.0,
-    andongBonus: 1.0,
-    shiYingWeight: 1.0,
-    includeShenshaInPrompt: false,
-    strictClassicPriority: 'zengshan',
-    yingqiBias: 'balanced'
-  },
-  meihuaWeights: {
-    outcomeWeight: 1.6,
-    processWeight: 1.0,
-    seasonalQiWeight: 1.2,
-    useExternalOmen: true,
-    includeCuoZong: true
-  },
-  zhouyiStrategy: {
-    includeMutualAndOpposite: true,
-    emphasizeXiangzhuan: true,
-    gaodaoModernContext: true
-  },
-  aiReadingStyle: {
-    directness: 'balanced',
-    classicalCitationDepth: 'standard',
-    structureEmphasis: [],
-    customGuidelines: []
-  }
-};
+import { DEFAULT_STRATEGY_CONFIG as CORE_DEFAULT_STRATEGY_CONFIG } from '@yijing/core/strategy';
+export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = CORE_DEFAULT_STRATEGY_CONFIG as StrategyConfig;
 
 /**
  * Field-level diff entry comparing two strategy versions.

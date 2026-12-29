@@ -627,7 +627,7 @@ export type AdminListAuditLogsQuery = z.infer<typeof AdminListAuditLogsQuerySche
  * ============================================================================ */
 
 /**
- * Server runtime deployment modes (web-server, desktop sidecar, local-app, cloud-server).
+ * Server runtime deployment modes (web-server, desktop, local-app, cloud-server).
  */
 export const SystemRuntimeModeSchema = z.enum([
   'web-server',
@@ -795,31 +795,3 @@ export const AdminRestoreBackupRequestSchema = z.object({
   backup: AdminSanitizedBackupExportSchema
 });
 export type AdminRestoreBackupRequest = z.infer<typeof AdminRestoreBackupRequestSchema>;
-
-/**
- * Explicit-confirmation request to migrate/import legacy v1.4.3 SQLite DB or JSON backups.
- */
-export const AdminLegacyV1ImportRequestSchema = z.object({
-  confirm: z.literal('IMPORT_LEGACY_V1_CONFIRMED'),
-  sourceType: z.enum(['sqlite_v1_4_3', 'admin_json_v1', 'account_json_v1']),
-  sourcePath: z.string().trim().min(1).max(1024).optional(),
-  payload: z.record(z.unknown()).optional(),
-  targetOwnerId: z.string().trim().min(1).max(128).optional(),
-  dryRun: z.boolean().default(false)
-}).superRefine((val, ctx) => {
-  if (val.sourceType === 'sqlite_v1_4_3' && !val.sourcePath) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['sourcePath'],
-      message: '导入 v1.4.3 SQLite 数据库必须指定 sourcePath'
-    });
-  }
-  if (val.sourceType !== 'sqlite_v1_4_3' && !val.payload) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['payload'],
-      message: '导入旧版 JSON 备份必须提供 payload'
-    });
-  }
-});
-export type AdminLegacyV1ImportRequest = z.infer<typeof AdminLegacyV1ImportRequestSchema>;

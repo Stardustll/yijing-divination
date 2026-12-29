@@ -30,6 +30,9 @@ import { HttpStatusError } from '../security/ssrf.js';
 import {
   assertAllowedAiUpstreamUrl,
   assertAllowedManagedAiUpstreamUrl,
+  reserveManagedAiSlot,
+  resolveAiTransport,
+  withNonEmptyProbeResult,
   type AppEnv,
   type AppRuntimeDeps
 } from '../middleware/context.js';
@@ -155,7 +158,8 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         }
       },
       responses: {
-        200: { description: 'Connectivity test result', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
+        200: { description: 'Connectivity test result', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } },
+        429: { description: 'Managed AI quota or concurrency exceeded', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
       }
     }),
     async (c) => {
@@ -201,8 +205,34 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
           await assertAllowedAiUpstreamUrl(c, deps, target.baseUrl, true);
         }
       }
-      const result = await testAiConnection(target, { transport: deps.aiTransport });
-      return c.json(result);
+      const isManagedTest = Boolean(target && target.provider !== 'local-rule' && target.isManaged);
+      let releaseSlot: () => void = () => undefined;
+      if (isManagedTest) {
+        const slot = reserveManagedAiSlot(c, deps, ownerId, role);
+        if (!slot.ok) return c.json(slot.error, 429);
+        releaseSlot = slot.release;
+      }
+      const probeStartMs = Date.now();
+      try {
+        const result = withNonEmptyProbeResult(await testAiConnection(target, { transport: resolveAiTransport(c, deps, Boolean(target?.isManaged)), signal: c.req.raw.signal }));
+        if (isManagedTest && target) {
+          deps.db.ai.recordAiUsageLog({
+            userId: ownerId,
+            configId: target.id,
+            configName: target.name,
+            isManaged: true,
+            action: 'test',
+            provider: target.provider,
+            model: target.model,
+            status: c.req.raw.signal.aborted ? 'aborted' : (result.ok ? 'ok' : 'error'),
+            latencyMs: Date.now() - probeStartMs,
+            errorMessage: result.ok ? '' : sanitizeSecretText(result.error || '').slice(0, 500)
+          });
+        }
+        return c.json(result);
+      } finally {
+        releaseSlot();
+      }
     }
   );
 
@@ -251,7 +281,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       if (target && target.provider !== 'local-rule' && target.baseUrl) {
         await assertAllowedAiUpstreamUrl(c, deps, target.baseUrl, true);
       }
-      const result = await fetchProviderModels(target, { transport: deps.aiTransport });
+      const result = await fetchProviderModels(target, { transport: resolveAiTransport(c, deps, false), signal: c.req.raw.signal });
       return c.json(result);
     }
   );
@@ -305,33 +335,21 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
     }
 
     // Reserve daily quota + in-flight concurrency slot for managed calls (admins exempt)
-    let reservedSlot = false;
-    const releaseSlot = () => {
-      if (!reservedSlot) return;
-      reservedSlot = false;
-      const next = (deps.inFlightManagedCalls.get(ownerId) || 0) - 1;
-      if (next > 0) deps.inFlightManagedCalls.set(ownerId, next);
-      else deps.inFlightManagedCalls.delete(ownerId);
+    let releaseSlot: () => void = () => undefined;
+    let usageLogged = false;
+    const recordUsageOnce = (entry: Parameters<typeof deps.db.ai.recordAiUsageLog>[0]) => {
+      if (usageLogged) return;
+      usageLogged = true;
+      deps.db.ai.recordAiUsageLog(entry);
     };
 
-    const aiPolicy = deps.db.ai.getAiPolicy();
-    if (isManagedCall && role !== 'admin' && aiPolicy.dailyLimitPerUser > 0) {
-      const quota = deps.db.ai.getManagedAiQuotaStatus(ownerId, role);
-      const inFlight = deps.inFlightManagedCalls.get(ownerId) || 0;
-      if (quota.dailyLimit > 0 && quota.usedToday + inFlight >= quota.dailyLimit) {
-        return c.json(
-          {
-            error: `今日统一托管 AI 额度已用完（${quota.usedToday}/${quota.dailyLimit}），请明日再试`,
-            code: 'MANAGED_AI_QUOTA_EXCEEDED',
-            quota
-          },
-          429
-        );
-      }
-      deps.inFlightManagedCalls.set(ownerId, inFlight + 1);
-      reservedSlot = true;
+    if (isManagedCall) {
+      const slot = reserveManagedAiSlot(c, deps, ownerId, role);
+      if (!slot.ok) return c.json(slot.error, 429);
+      releaseSlot = slot.release;
     }
 
+    let estimatedPromptTokens = 1;
     try {
       const targetId = params.chartId || (typeof params.chart?.chartId === 'string' ? params.chart.chartId : undefined);
       let detail = targetId ? deps.db.readings.getReading(ownerId, targetId) : null;
@@ -350,9 +368,9 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const reasoningEffort = useLocal ? 'off' : (resolvedTarget?.reasoningEffort || 'auto');
       const budget = computeContextBudget(contextWindow);
 
-      const analytics = deps.db.readings.getVerificationAnalytics(ownerId);
-      const relatedCases: RelatedVerifiedCase[] = analytics.recentVerifiedCases
-        .filter((item) => item.chartId !== activeChart.chartId && (item.categoryId === activeChart.category?.id || item.mode === activeChart.mode))
+      const recentCases = deps.db.readings.listRecentVerifiedCases(ownerId, 30);
+      const relatedCases: RelatedVerifiedCase[] = recentCases
+        .filter((item) => item.chartId !== activeChart.chartId && item.mode === activeChart.mode)
         .slice(0, budget.maxRelatedCases);
 
       const prompt = buildDirectReadingMessages(activeChart, activeStrategy, {
@@ -362,6 +380,9 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         contextWindow
       });
       const usageAction = params.followUpQuestion?.trim() ? 'followup' : 'interpret';
+      const promptChars = prompt.systemPrompt.length
+        + prompt.messages.reduce((total, message) => total + String(message.content || '').length, 0);
+      estimatedPromptTokens = Math.max(1, Math.ceil(promptChars / 4));
 
       const persistAndFormat = (
         replyText: string,
@@ -370,9 +391,13 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         usage: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null; reasoningTokens?: number | null } | null,
         usedFallback: boolean
       ) => {
+        if (!String(replyText || '').trim()) {
+          throw new Error('AI 服务返回空内容');
+        }
         const trimmedQ = String(params.followUpQuestion || '').trim();
+        let savedUser: ReturnType<typeof deps.db.readings.saveInterpretation> | null = null;
         if (trimmedQ) {
-          deps.db.readings.saveInterpretation(ownerId, {
+          savedUser = deps.db.readings.saveInterpretation(ownerId, {
             chartId: activeChart.chartId,
             role: 'user',
             content: trimmedQ,
@@ -398,7 +423,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         });
         const latencyMs = Date.now() - startedMs;
         if (!usedFallback) {
-          deps.db.ai.recordAiUsageLog({
+          recordUsageOnce({
             userId: ownerId,
             configId: resolvedTarget?.id ?? null,
             configName: resolvedTarget?.name || '',
@@ -416,7 +441,8 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         return {
           chartId: activeChart.chartId,
           interpretation: replyText,
-          interpretationRecord: savedAssistant,
+          interpretationRecord: { ...savedAssistant, strategyVersion: activeStrategy.version },
+          userInterpretationRecord: savedUser ? { ...savedUser, strategyVersion: activeStrategy.version } : null,
           provider,
           model,
           latencyMs,
@@ -431,18 +457,43 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         return streamSSE(c, async (stream) => {
           const abortController = new AbortController();
           stream.onAbort(() => abortController.abort());
+          const onRequestAbort = () => abortController.abort();
+          c.req.raw.signal.addEventListener('abort', onRequestAbort, { once: true });
+          if (c.req.raw.signal.aborted) abortController.abort();
 
           let writeChain = Promise.resolve();
-          const writeEvent = (ev: AiSseEvent): Promise<void> => {
+          let pendingWrites = 0;
+          const MAX_PENDING_SSE_WRITES = 128;
+          const enqueueWrite = (fn: () => Promise<void>): Promise<void> => {
+            if (abortController.signal.aborted) return writeChain;
+            if (pendingWrites >= MAX_PENDING_SSE_WRITES) {
+              abortController.abort();
+              return writeChain;
+            }
+            pendingWrites += 1;
             writeChain = writeChain
               .then(async () => {
-                if (!abortController.signal.aborted) {
-                  await stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
-                }
+                if (!abortController.signal.aborted) await fn();
               })
-              .catch(() => undefined);
+              .catch(() => {
+                abortController.abort();
+              })
+              .finally(() => {
+                pendingWrites = Math.max(0, pendingWrites - 1);
+              });
             return writeChain;
           };
+          const writeEvent = (ev: AiSseEvent): Promise<void> =>
+            enqueueWrite(() => stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) }));
+          // Comment keep-alive frames are ignored by all four client SSE parsers (they filter `data:` lines).
+          const heartbeat = setInterval(() => {
+            void enqueueWrite(async () => {
+              await stream.write(': ping\n\n');
+            });
+          }, 15_000);
+          heartbeat.unref?.();
+          let streamedText = '';
+          let upstreamStarted = false;
 
           try {
             await writeEvent({
@@ -469,13 +520,15 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
               const donePayload = persistAndFormat(text, 'local-rule', 'classical-rule-engine', null, true);
               await writeEvent({ type: 'done', ...donePayload });
             } else {
+              upstreamStarted = true;
               const res = await streamAiCompletion(resolvedTarget!, {
                 systemPrompt: prompt.systemPrompt,
                 messages: prompt.messages,
                 reasoningEffort,
                 signal: abortController.signal,
-                transport: deps.aiTransport,
+                transport: resolveAiTransport(c, deps, isManagedCall),
                 onEvent: (ev) => {
+                  if (ev.type === 'delta') streamedText += ev.text;
                   writeEvent(ev);
                 }
               });
@@ -488,8 +541,8 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
             await writeChain;
             if (!abortController.signal.aborted) {
               const msg = sanitizeSecretText(err instanceof Error ? err.message : String(err)).slice(0, 500);
-              if (!useLocal && resolvedTarget) {
-                deps.db.ai.recordAiUsageLog({
+              if (upstreamStarted && !useLocal && resolvedTarget) {
+                recordUsageOnce({
                   userId: ownerId,
                   configId: resolvedTarget.id,
                   configName: resolvedTarget.name,
@@ -499,13 +552,37 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
                   model: resolvedTarget.model,
                   status: 'error',
                   latencyMs: Date.now() - startedMs,
+                  promptTokens: estimatedPromptTokens,
+                  completionTokens: streamedText ? Math.ceil(streamedText.length / 4) : 0,
+                  totalTokens: estimatedPromptTokens + (streamedText ? Math.ceil(streamedText.length / 4) : 0),
                   errorMessage: msg
                 });
               }
               await writeEvent({ type: 'error', error: msg });
             }
           } finally {
+            clearInterval(heartbeat);
+            c.req.raw.signal.removeEventListener('abort', onRequestAbort);
             await writeChain;
+            if (upstreamStarted && !useLocal && resolvedTarget && !usageLogged) {
+              const aborted = abortController.signal.aborted;
+              const completionTokens = streamedText ? Math.ceil(streamedText.length / 4) : 0;
+              recordUsageOnce({
+                userId: ownerId,
+                configId: resolvedTarget.id,
+                configName: resolvedTarget.name,
+                isManaged: isManagedCall,
+                action: usageAction,
+                provider: resolvedTarget.provider,
+                model: resolvedTarget.model,
+                status: aborted ? 'aborted' : 'error',
+                latencyMs: Date.now() - startedMs,
+                promptTokens: estimatedPromptTokens,
+                completionTokens,
+                totalTokens: estimatedPromptTokens + completionTokens,
+                errorMessage: aborted ? '客户端已断开，流式响应中止' : '流式调用未正常完成'
+              });
+            }
             releaseSlot();
           }
         });
@@ -525,14 +602,19 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
           systemPrompt: prompt.systemPrompt,
           messages: prompt.messages,
           reasoningEffort,
-          transport: deps.aiTransport
+          signal: c.req.raw.signal,
+          transport: resolveAiTransport(c, deps, isManagedCall)
         });
+        if (c.req.raw.signal.aborted) {
+          throw new Error('请求已取消');
+        }
         const payload = persistAndFormat(res.text, res.provider, res.model, res.usage, false);
         return c.json({ ok: true, ...payload, history: deps.db.readings.listInterpretations(ownerId, activeChart.chartId) });
       } catch (err) {
-        const msg = sanitizeSecretText(err instanceof Error ? err.message : String(err)).slice(0, 500);
+        const aborted = c.req.raw.signal.aborted;
+        const msg = aborted ? '请求已取消' : sanitizeSecretText(err instanceof Error ? err.message : String(err)).slice(0, 500);
         if (!useLocal && resolvedTarget) {
-          deps.db.ai.recordAiUsageLog({
+          recordUsageOnce({
             userId: ownerId,
             configId: resolvedTarget.id,
             configName: resolvedTarget.name,
@@ -540,11 +622,15 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
             action: usageAction,
             provider: resolvedTarget.provider,
             model: resolvedTarget.model,
-            status: 'error',
+            status: aborted ? 'aborted' : 'error',
             latencyMs: Date.now() - startedMs,
-            errorMessage: msg
+            promptTokens: estimatedPromptTokens,
+            completionTokens: 0,
+            totalTokens: estimatedPromptTokens,
+            errorMessage: aborted ? '客户端已断开，非流式请求中止' : msg
           });
         }
+        if (aborted) throw new HttpStatusError(499, '请求已取消', 'REQUEST_ABORTED');
         throw new HttpStatusError(502, msg);
       } finally {
         releaseSlot();

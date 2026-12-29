@@ -60,7 +60,7 @@ export const ApiErrorSchema = z.object({
 });
 export type ApiError = z.infer<typeof ApiErrorSchema>;
 
-const PRIVATE_IPV4_RE = /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/;
+const PRIVATE_IPV4_RE = /^(0\.|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/;
 const BLOCKED_METADATA_HOSTS = new Set([
   'metadata.google.internal',
   'metadata.goog',
@@ -71,16 +71,15 @@ const BLOCKED_METADATA_HOSTS = new Set([
 ]);
 
 /**
- * 从 IPv4-mapped IPv6 地址（`::ffff:a.b.c.d` 或 `::ffff:xxxx:xxxx`）提取点分 IPv4 地址。
+ * 从 IPv6 过渡地址（IPv4-mapped `::ffff:`、IPv4-compatible `::`、NAT64 `64:ff9b::`、6to4 `2002:`）提取点分 IPv4 地址。
  *
- * @param host 已去除方括号的小写主机名
- * @returns 点分 IPv4 字符串，非映射地址返回 null
+ * @param host 已去除方括号和 zone id 的小写 IPv6 主机名
+ * @returns 点分 IPv4 字符串，非过渡地址返回 null
  */
-function extractMappedIpv4FromIpv6(host: string): string | null {
-  const normalized = host.split('%')[0] ?? '';
-  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(normalized);
+function extractEmbeddedIpv4FromIpv6(host: string): string | null {
+  const dotted = /^(?:::ffff:|::|64:ff9b::)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
   if (dotted) return dotted[1] ?? null;
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(normalized);
+  const hex = /^(?:::ffff:|::|64:ff9b::|2002:)([0-9a-f]{1,4}):([0-9a-f]{1,4})(?::|$)/.exec(host);
   if (!hex) return null;
   const high = Number.parseInt(hex[1] ?? '', 16);
   const low = Number.parseInt(hex[2] ?? '', 16);
@@ -97,8 +96,10 @@ function extractMappedIpv4FromIpv6(host: string): string | null {
 function isPrivateIpv6Host(host: string): boolean {
   const normalized = (host.split('%')[0] ?? '').toLowerCase();
   if (normalized === '::1' || normalized === '::') return true;
-  const mappedIpv4 = extractMappedIpv4FromIpv6(normalized);
-  if (mappedIpv4) return PRIVATE_IPV4_RE.test(mappedIpv4);
+  if (normalized.startsWith('::ffff:')) {
+    const mappedIpv4 = extractEmbeddedIpv4FromIpv6(normalized);
+    if (mappedIpv4) return PRIVATE_IPV4_RE.test(mappedIpv4);
+  }
   const firstHextetText = normalized.startsWith('::') ? '' : (normalized.split(':')[0] ?? '');
   if (!firstHextetText) return false;
   const firstHextet = Number.parseInt(firstHextetText, 16);
@@ -125,9 +126,18 @@ export function isSafeEndpointUrl(rawUrl: string, httpsOnlyForPublic = false): b
   const host = isBracketedIpv6 ? rawHost.slice(1, -1) : rawHost.replace(/\.+$/, '');
   if (!host) return false;
   const isIpv6 = isBracketedIpv6 || host.includes(':');
-  const mappedIpv4 = isIpv6 ? extractMappedIpv4FromIpv6(host) : null;
-  const metadataLookupHost = mappedIpv4 ?? (isIpv6 ? host.split('%')[0] ?? host : host);
+  const bareHost = isIpv6 ? (host.split('%')[0] ?? host) : host;
+  const embeddedIpv4 = isIpv6 ? extractEmbeddedIpv4FromIpv6(bareHost) : null;
+  const metadataLookupHost = embeddedIpv4 ?? bareHost;
   if (BLOCKED_METADATA_HOSTS.has(host) || BLOCKED_METADATA_HOSTS.has(metadataLookupHost)) return false;
+
+  if (isIpv6) {
+    if (embeddedIpv4 && /^0\./.test(embeddedIpv4)) return false;
+    const isTransitionIpv6 = /^(?:64:ff9b::|2002:|::(?!1$)(?!$)(?!ffff:))/i.test(bareHost);
+    if (embeddedIpv4 && isTransitionIpv6 && PRIVATE_IPV4_RE.test(embeddedIpv4)) return false;
+  } else if (/^0\./.test(host)) {
+    return false;
+  }
 
   if (parsed.protocol === 'http:' && httpsOnlyForPublic) {
     const isPrivate = isIpv6

@@ -33,7 +33,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/yijing.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/yijing.example.com/privkey.pem;
     ssl_protocols       TLSv1.2 TLSv1.3;
-    ssl_ciphers         HIGH:!aNULL:!MD5;
+    ssl_ciphers         ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
     ssl_prefer_server_ciphers on;
     ssl_session_cache   shared:YijingSSL:10m;
     ssl_session_timeout 1d;
@@ -42,10 +42,14 @@ server {
     # Transport security header (enable preload only after verifying all subdomains use HTTPS)
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 
-    # Align upload ceiling with application 2MB JSON guard (413 Payload Too Large)
+    # Application enforces a 2MB JSON body limit (413 PAYLOAD_TOO_LARGE); align Nginx at 2m to reject earlier.
+    # Admin restore route allows 32MB at the application layer (dedicated location below).
     client_max_body_size 2m;
 
     # Common upstream proxy headers
+    # SECURITY: with YIJING_TRUST_PROXY=1 the app honors X-Real-IP first, then X-Forwarded-For.
+    # These headers MUST be overwritten with $remote_addr (never pass through client-supplied
+    # values); otherwise a spoofed 127.0.0.1 can hit the loopback-only single-user whitelist.
     proxy_http_version 1.1;
     proxy_set_header Host              $host;
     proxy_set_header X-Real-IP         $remote_addr;
@@ -73,6 +77,15 @@ server {
         # allow 10.0.0.0/8;
         # deny all;
         proxy_pass http://yijing_backend;
+    }
+
+    # Admin archival restore: application raises body limit to 32MB for this route only
+    location = /api/v1/admin/system-data/restore {
+        client_max_body_size 32m;
+        proxy_pass         http://yijing_backend;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout    120s;
+        proxy_send_timeout    120s;
     }
 
     # Standard API and static Web workbench traffic

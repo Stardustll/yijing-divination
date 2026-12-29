@@ -6,14 +6,14 @@
 
 ## 项目概览
 
-易道卷宗（Yijing Divination）是一套跨平台、本地优先的正统《易经》排盘、AI 解卦、验卦演进与自托管多端同步平台（当前版本 `v2.1.1`）：基于 **Node.js 24 + pnpm 11 + Turborepo + TypeScript 5.8** Monorepo，交付 Hono API 服务端、React 19 Web/PWA、Tauri 2 零 Sidecar Rust 桌面端与 Capacitor 7 移动端。面向外部贡献者的入口是 [`CONTRIBUTING.md`](CONTRIBUTING.md)，不要把本文件当成对外贡献指南。
+易道卷宗（Yijing Divination）是一套跨平台、本地优先的正统《易经》排盘、AI 解卦、验卦演进与自托管多端同步平台（当前版本 `v2.1.1`）：基于 **Node.js 22（`>=22.13.0`，CI/Docker 固定 `22.22.2`）+ pnpm 11 + Turborepo + TypeScript 5.9（lockfile 实装 `5.9.3`）** Monorepo，交付 Hono API 服务端、React 19 Web/PWA、Tauri 2 零 Sidecar Rust 桌面端与 Capacitor 7 移动端。面向外部贡献者的入口是 [`CONTRIBUTING.md`](CONTRIBUTING.md)，不要把本文件当成对外贡献指南。
 
 **双仓库解耦边界**：面向 AI Agent 的独立零依赖技能包与 CLI 排盘脚本已拆分至独立仓库 [`Stardustll/yijing-divination-skill`](https://github.com/Stardustll/yijing-divination-skill)。**本仓库严禁包含 CLI 命令行入口、本机 Agent Skill 安装器或宿主机 Harness 扫描代码**（设置关于页仅允许保留外部 GitHub 文档静态链接）。
 
 顶层目录按「是否被别的包依赖」划分，新增目录必须遵守：
 
 - `apps/`：可交付的应用，依赖图的叶子节点，不被任何包 import：
-  - `server`（`@yijing/server`）：Hono + `@hono/zod-openapi` + Drizzle ORM（Node 24 内置 `node:sqlite` WAL）+ 同源托管 `apps/web/dist`
+  - `server`（`@yijing/server`）：Hono + `@hono/zod-openapi` + Drizzle ORM（Node 22 内置 `node:sqlite` WAL）+ 同源托管 `apps/web/dist`
   - `web`（`@yijing/web`）：Vite 7 + React 19 Web SPA / PWA（`IndexedDbLocalRepository`）
   - `desktop`（`@yijing/desktop`）：Tauri 2 零 Sidecar 桌面客户端（纯 Rust `rusqlite` WAL + OS Keyring + CORS-free HTTP/SSE 代理）
   - `mobile`（`@yijing/mobile`）：Capacitor 7 Android / iOS 客户端（`@capacitor-community/sqlite` + 系统安全密库 + `CapacitorHttp`）
@@ -80,7 +80,7 @@ apps/*  (server / web / desktop / mobile)
 | 安全边界、鉴权、密库加密与防护 | [`SECURITY.md`](SECURITY.md) |
 | 古籍经文版本、历法公式与名例出处 | [`research/classical-books-and-rules.md`](research/classical-books-and-rules.md) |
 | 变更记录与未发布条目 | [`CHANGELOG.md`](CHANGELOG.md) |
-| CI、Release 与 Docker 多架构发布流水线 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml)、[`release.yml`](.github/workflows/release.yml)、[`docker-publish.yml`](.github/workflows/docker-publish.yml) |
+| CI、Release 与 Docker 多架构发布流水线 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml)、[`release.yml`](.github/workflows/release.yml)、[`docker-publish.yml`](.github/workflows/docker-publish.yml)、[`scripts/verify-release.mjs`](scripts/verify-release.mjs) |
 | Android 原生工程准备与 APK 签名校验 | [`apps/mobile/scripts/prepare-android.mjs`](apps/mobile/scripts/prepare-android.mjs)、[`verify-android-release.sh`](apps/mobile/scripts/verify-android-release.sh) |
 
 表中没有覆盖的任务，直接从目标包 `package.json`、源码和现有测试开始。
@@ -129,7 +129,7 @@ apps/*  (server / web / desktop / mobile)
 
 ## TypeScript、UI 与跨端约束
 
-- 统一使用 **Node.js `>= 24`**、**pnpm `>= 11`** 与 **Turborepo** 管理工作区；不要切换到 npm/yarn/bun。
+- 统一使用 **Node.js `>=22.13.0`（CI/Docker 固定 `22.22.2`）**、**pnpm `>= 11`** 与 **Turborepo** 管理工作区；不要切换到 npm/yarn/bun。
 - 不新增 `any`；无法确定外部 API 时先检查已安装依赖的类型定义。边界数据使用 `unknown` 并经 `@yijing/contracts` Zod Schema 校验或收窄。
 - 类型使用标准顶层 `import type`，不得使用 `import("pkg").Type`。运行时动态 `import()` 仅用于明确的懒加载或代码分割（如 `AdminShell`）。
 - 不通过删除功能、降低类型安全或降级依赖来消除类型错误。依赖升级会扩大任务范围时，先说明影响并征得用户同意。
@@ -216,18 +216,20 @@ pnpm --filter @yijing/mobile run android:prepare
 
 - 注意 Turborepo 缓存与构建顺序：全仓并行 `pnpm typecheck` 若遇共享包 `dist/` 正在重建，先完成 `pnpm build` 再对报错包复跑 `typecheck`。
 - 不默认启动长驻的 `pnpm dev:web`、`pnpm dev:server`、`pnpm dev:desktop`、`pnpm dev:mobile` 或 `pnpm start`；仅在用户明确要求本地预览时启动，结束时妥善关闭。
-- 修改 Android 构建脚本或工作流时，确认 `verify-android-release.sh` 为纯 LF 换行；注意 `@capacitor/android` 7 与 `@capacitor-community/sqlite` 7 硬性要求 **JDK 21**。
+- 修改 Android 构建脚本或工作流时，确认 `verify-android-release.sh` 为纯 LF 换行（根 [`.gitattributes`](.gitattributes) 已声明 `*.sh text eol=lf`，不要在 Windows 上手工改回 CRLF）；注意 `@capacitor/android` 7 与 `@capacitor-community/sqlite` 7 硬性要求 **JDK 21**。
 - 文档专用修改至少核对链接、路径、命令与残留词，不要求为了形式运行全量构建或 Rust 测试。
 
 ## 版本管理与发版
 
-- 本仓库是版本号统一来源；正式发版时必须同步更新以下位置并保证 `v<version>` Git 标签完全一致（`.github/workflows/release.yml` 会强制校验）：
+- 本仓库是版本号统一来源；正式发版时必须同步更新以下位置并保证 `v<version>` Git 标签完全一致。完整清单由 [`scripts/verify-release.mjs`](scripts/verify-release.mjs) 强制校验（Release `verify` 作业以 `--skip-dist --github-output` 校验版本与标签并写入输出，CI `monorepo-linux` 作业在构建后校验完整清单与 `dist` 入口产物）：
   1. 11 个 `package.json`（根目录 + 6 个 `packages/*` + 4 个 `apps/*`）
   2. `apps/desktop/src-tauri/tauri.conf.json`、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/Cargo.lock`（仅 `yijing-divination-desktop` 条目）
   3. `apps/server/src/app.ts`（健康探针与 OpenAPI 版本）
   4. `apps/web/public/sw.js`（`CACHE_NAME`）
   5. 4 端宿主默认 `appVersion`（`packages/app-features/src/host/memoryHost.ts`、`apps/web/src/host/webHost.ts`、`apps/desktop/src/host/desktopHost.ts`、`apps/mobile/src/host/mobileHost.ts`）
   6. `CHANGELOG.md`（从 `Unreleased` 归档至新版本段）与 `README.md` 版本说明
+  7. 各包 `package.json` 的 `main` / `module` / `types` / `exports` 目标文件已在 `dist` 中存在
+- 修改上述任一位置后运行 `node scripts/verify-release.mjs` 自检（未构建 `dist` 时加 `--skip-dist`；可用位置参数、`--expect=<version>` 或 `EXPECTED_VERSION` 指定期望版本，`v` 前缀会被忽略；`--github-output` 在全部通过后写入 `GITHUB_OUTPUT`）。
 - Android `versionCode` 由 `major * 10000 + minor * 100 + patch` 自动计算（要求 `major <= 255`、`minor < 100`、`patch < 100` 且非 `0.0.0`）。
 - 正式 Release 产物包含四平台桌面安装包、签名 Android APK、`web-pwa.zip` 与 `SHA256SUMS.txt`（不含静态 `mobile-dist.zip`），随后自动构建推送 Docker Hub 多架构镜像。
 - 未经用户明确要求，禁止自行升级版本号、打 tag、推送 Release、上传制品或部署生产服务。

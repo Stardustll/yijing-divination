@@ -16,6 +16,7 @@ import {
   type SqlExecutor,
   type SqlParam
 } from '../src/repository/index.js';
+import { mergeSyncChanges } from '../src/merge.js';
 
 function createNodeSqliteExecutor(db: DatabaseSync): SqlExecutor {
   return {
@@ -35,109 +36,265 @@ function createNodeSqliteExecutor(db: DatabaseSync): SqlExecutor {
 /**
  * Lightweight spec-compatible in-memory IDBFactory shim to verify IndexedDbLocalRepository in Node tests.
  */
-function createFakeIdbFactory(): IDBFactory {
-  const databases = new Map<string, Map<string, { keyPath: string; rows: Map<unknown, unknown> }>>();
+interface IdbTestFactory {
+  indexedDB: IDBFactory;
+  transactions: Array<{ stores: string[]; mode: IDBTransactionMode }>;
+}
 
-  const makeReq = <T>(executor: () => T): IDBRequest<T> => {
-    const req: Record<string, unknown> = {
+interface FakeStoreDef {
+  keyPath: string;
+  rows: Map<unknown, unknown>;
+}
+
+interface FakeDbState {
+  stores: Map<string, FakeStoreDef>;
+  queue: FakeTransaction[];
+  active: FakeTransaction | null;
+}
+
+interface FakeRequest<T = unknown> {
+  result: T | undefined;
+  error: unknown;
+  onsuccess: (() => void) | null;
+  onerror: (() => void) | null;
+}
+
+interface PendingOp {
+  kind: 'get' | 'getAll' | 'indexGetAll' | 'put' | 'delete' | 'clear';
+  store: string;
+  key?: unknown;
+  value?: unknown;
+  indexName?: string;
+  req: FakeRequest;
+}
+
+interface FakeTransaction {
+  oncomplete: (() => void) | null;
+  onerror: (() => void) | null;
+  onabort: (() => void) | null;
+  error: unknown;
+  start: () => void;
+  abort: () => void;
+  objectStore: (name: string) => {
+    getAll: () => IDBRequest;
+    get: (key: unknown) => IDBRequest;
+    put: (value: unknown) => IDBRequest;
+    delete: (key: unknown) => IDBRequest;
+    clear: () => IDBRequest;
+    index: (indexName: string) => { getAll: (query?: unknown) => IDBRequest };
+  };
+}
+
+/**
+ * Spec-shaped single-transaction IndexedDB test double: one native-style transaction covers
+ * all requested stores, stages writes in a working copy, commits only on oncomplete, and
+ * discards the entire working copy on onabort/request error. Transactions are queued FIFO
+ * to model IndexedDB readwrite scope locking.
+ */
+function createFakeIdbFactory(
+  options: {
+    failPut?: (storeName: string, value: unknown) => boolean;
+    onPut?: (storeName: string, value: unknown) => Promise<void> | undefined;
+  } = {}
+): IdbTestFactory {
+  const databases = new Map<string, FakeDbState>();
+  const transactions: Array<{ stores: string[]; mode: IDBTransactionMode }> = [];
+
+  const makeRequest = <T = unknown>(): FakeRequest<T> => ({
+    result: undefined,
+    error: null,
+    onsuccess: null,
+    onerror: null
+  });
+
+  const open = (name: string): IDBOpenDBRequest => {
+    const req = {
       result: undefined,
       error: null,
+      onupgradeneeded: null,
       onsuccess: null,
       onerror: null
+    } as Record<string, unknown>;
+    const isNew = !databases.has(name);
+    if (isNew) databases.set(name, { stores: new Map(), queue: [], active: null });
+    const dbState = databases.get(name)!;
+
+    const createTransaction = (storeNames: string | string[], mode: IDBTransactionMode = 'readonly'): IDBTransaction => {
+      const names = Array.isArray(storeNames) ? [...storeNames] : [storeNames];
+      transactions.push({ stores: names, mode });
+      for (const storeName of names) {
+        if (!dbState.stores.has(storeName)) throw new Error(`Store ${storeName} not found`);
+      }
+
+      let finished = false;
+      let started = false;
+      let commitTimer: ReturnType<typeof setTimeout> | null = null;
+      let rawError: unknown = null;
+      const queue: PendingOp[] = [];
+      const working = new Map<string, Map<unknown, unknown>>();
+
+      const tx = {} as FakeTransaction;
+
+      const finish = (kind: 'complete' | 'abort') => {
+        if (finished) return;
+        finished = true;
+        if (commitTimer !== null) {
+          clearTimeout(commitTimer);
+          commitTimer = null;
+        }
+        if (kind === 'complete') {
+          for (const storeName of names) {
+            dbState.stores.get(storeName)!.rows = new Map(working.get(storeName)!);
+          }
+          tx.error = null;
+          tx.oncomplete?.();
+        } else {
+          tx.error = rawError ?? new Error('AbortError');
+          tx.onerror?.();
+          tx.onabort?.();
+        }
+        dbState.active = null;
+        const next = dbState.queue.shift();
+        if (next) {
+          dbState.active = next;
+          queueMicrotask(next.start);
+        }
+      };
+
+      const processNext = async () => {
+        if (finished) return;
+        if (queue.length === 0) {
+          if (commitTimer === null) {
+            commitTimer = setTimeout(() => {
+              commitTimer = null;
+              finish('complete');
+            }, 0);
+          }
+          return;
+        }
+        if (commitTimer !== null) {
+          clearTimeout(commitTimer);
+          commitTimer = null;
+        }
+        const op = queue.shift()!;
+        try {
+          const storeRows = working.get(op.store)!;
+          if (op.kind === 'getAll') {
+            op.req.result = [...storeRows.values()].map((value) => structuredClone(value));
+          } else if (op.kind === 'get') {
+            const found = storeRows.get(op.key);
+            op.req.result = found === undefined ? undefined : structuredClone(found);
+          } else if (op.kind === 'indexGetAll') {
+            op.req.result = [...storeRows.values()]
+              .filter((value) => (value as Record<string, unknown>)[op.indexName!] === op.key)
+              .map((value) => structuredClone(value));
+          } else if (op.kind === 'put') {
+            const gate = options.onPut?.(op.store, op.value);
+            if (gate) await gate;
+            if (finished) return;
+            if (options.failPut?.(op.store, op.value)) {
+              throw new Error(`QuotaExceededError: ${op.store}`);
+            }
+            const keyPath = dbState.stores.get(op.store)!.keyPath;
+            const value = op.value as Record<string, unknown>;
+            const key = value[keyPath];
+            storeRows.set(key, structuredClone(value));
+            op.req.result = key;
+          } else if (op.kind === 'delete') {
+            storeRows.delete(op.key);
+            op.req.result = undefined;
+          } else {
+            storeRows.clear();
+            op.req.result = undefined;
+          }
+          op.req.onsuccess?.();
+        } catch (err) {
+          op.req.error = err;
+          op.req.onerror?.();
+          rawError = err;
+          finish('abort');
+          return;
+        }
+        queueMicrotask(() => { void processNext(); });
+      };
+
+      const enqueue = (op: PendingOp): IDBRequest => {
+        if (finished) throw new Error('TransactionInactiveError');
+        if (commitTimer !== null) {
+          clearTimeout(commitTimer);
+          commitTimer = null;
+        }
+        queue.push(op);
+        if (started) queueMicrotask(() => { void processNext(); });
+        return op.req as unknown as IDBRequest;
+      };
+
+      tx.start = () => {
+        started = true;
+        for (const storeName of names) {
+          const rows = dbState.stores.get(storeName)!.rows;
+          working.set(
+            storeName,
+            new Map([...rows.entries()].map(([key, value]) => [key, structuredClone(value)]))
+          );
+        }
+        queueMicrotask(() => { void processNext(); });
+      };
+      tx.abort = () => {
+        rawError = new Error('AbortError');
+        finish('abort');
+      };
+      tx.objectStore = (storeName: string) => {
+        if (!names.includes(storeName)) throw new Error(`Store ${storeName} not in transaction`);
+        return {
+          getAll: () => enqueue({ kind: 'getAll', store: storeName, req: makeRequest() }),
+          get: (key: unknown) => enqueue({ kind: 'get', store: storeName, key, req: makeRequest() }),
+          put: (value: unknown) => enqueue({ kind: 'put', store: storeName, value, req: makeRequest() }),
+          delete: (key: unknown) => enqueue({ kind: 'delete', store: storeName, key, req: makeRequest() }),
+          clear: () => enqueue({ kind: 'clear', store: storeName, req: makeRequest() }),
+          index: (indexName: string) => ({
+            getAll: (query?: unknown) => enqueue({ kind: 'indexGetAll', store: storeName, indexName, key: query, req: makeRequest() })
+          })
+        };
+      };
+
+      if (dbState.active) {
+        dbState.queue.push(tx);
+      } else {
+        dbState.active = tx;
+        queueMicrotask(tx.start);
+      }
+      return tx as unknown as IDBTransaction;
     };
+
+    const db = {
+      objectStoreNames: {
+        contains: (storeName: string) => dbState.stores.has(storeName)
+      },
+      createObjectStore: (storeName: string, opts?: { keyPath?: string }) => {
+        dbState.stores.set(storeName, { keyPath: opts?.keyPath ?? 'id', rows: new Map() });
+        return { createIndex: () => ({}) };
+      },
+      close: () => undefined,
+      transaction: createTransaction
+    };
+
     queueMicrotask(() => {
-      try {
-        req.result = executor();
-        if (typeof req.onsuccess === 'function') (req.onsuccess as () => void)();
-      } catch (err) {
-        req.error = err;
-        if (typeof req.onerror === 'function') (req.onerror as () => void)();
+      req.result = db;
+      if (isNew && typeof req.onupgradeneeded === 'function') {
+        (req.onupgradeneeded as () => void)();
+      }
+      if (typeof req.onsuccess === 'function') {
+        (req.onsuccess as () => void)();
       }
     });
-    return req as unknown as IDBRequest<T>;
+    return req as unknown as IDBOpenDBRequest;
   };
 
   return {
-    open(name: string): IDBOpenDBRequest {
-      const req: Record<string, unknown> = {
-        result: undefined,
-        error: null,
-        onupgradeneeded: null,
-        onsuccess: null,
-        onerror: null
-      };
-      const isNew = !databases.has(name);
-      if (isNew) databases.set(name, new Map());
-      const storeMap = databases.get(name)!;
-
-      const db: Record<string, unknown> = {
-        objectStoreNames: {
-          contains: (storeName: string) => storeMap.has(storeName)
-        },
-        createObjectStore: (storeName: string, opts?: { keyPath?: string }) => {
-          storeMap.set(storeName, { keyPath: opts?.keyPath ?? 'id', rows: new Map() });
-          return { createIndex: () => ({}) };
-        },
-        close: () => undefined,
-        transaction: (storeNames: string | string[]) => {
-          const names = Array.isArray(storeNames) ? storeNames : [storeNames];
-          const tx: Record<string, unknown> = {
-            oncomplete: null,
-            onerror: null,
-            onabort: null,
-            error: null,
-            objectStore: (storeName: string) => {
-              if (!names.includes(storeName)) throw new Error(`Store ${storeName} not in transaction`);
-              const store = storeMap.get(storeName)!;
-              return {
-                getAll: () => makeReq(() => [...store.rows.values()].map((v) => structuredClone(v))),
-                get: (key: unknown) => makeReq(() => {
-                  const val = store.rows.get(key);
-                  return val === undefined ? undefined : structuredClone(val);
-                }),
-                put: (value: Record<string, unknown>) => makeReq(() => {
-                  const key = value[store.keyPath];
-                  store.rows.set(key, structuredClone(value));
-                  return key;
-                }),
-                delete: (key: unknown) => makeReq(() => {
-                  store.rows.delete(key);
-                }),
-                clear: () => makeReq(() => {
-                  store.rows.clear();
-                }),
-                index: (indexName: string) => ({
-                  getAll: (query?: unknown) => makeReq(() => {
-                    const all = [...store.rows.values()].map((v) => structuredClone(v));
-                    if (query === undefined) return all;
-                    return all.filter((item) => (item as Record<string, unknown>)[indexName] === query);
-                  })
-                })
-              };
-            }
-          };
-          queueMicrotask(() => {
-            queueMicrotask(() => {
-              if (typeof tx.oncomplete === 'function') (tx.oncomplete as () => void)();
-            });
-          });
-          return tx;
-        }
-      };
-
-      queueMicrotask(() => {
-        req.result = db;
-        if (isNew && typeof req.onupgradeneeded === 'function') {
-          (req.onupgradeneeded as () => void)();
-        }
-        if (typeof req.onsuccess === 'function') {
-          (req.onsuccess as () => void)();
-        }
-      });
-
-      return req as unknown as IDBOpenDBRequest;
-    }
-  } as unknown as IDBFactory;
+    indexedDB: { open } as unknown as IDBFactory,
+    transactions
+  };
 }
 
 function makeReading(chartId: string, overrides: Partial<SyncReadingPayload> = {}): SyncReadingPayload {
@@ -326,8 +483,8 @@ describe('LocalRepository drivers', () => {
 
     // Verify SQLite transaction rollback on failure
     await expect(
-      repoA.transaction(async () => {
-        await repoA.upsertReading(makeReading('rollback-id'));
+      repoA.transaction(async (tx) => {
+        await tx.upsertReading(makeReading('rollback-id'));
         throw new Error('forced failure');
       })
     ).rejects.toThrow('forced failure');
@@ -337,7 +494,7 @@ describe('LocalRepository drivers', () => {
   });
 
   it('passes full repository contract on IndexedDbLocalRepository with ownerId isolation', async () => {
-    const fakeIdb = createFakeIdbFactory();
+    const { indexedDB: fakeIdb } = createFakeIdbFactory();
     await runRepositoryContractSuite(async () => new IndexedDbLocalRepository({
       ownerId: 'user-idb-1',
       deviceId: 'dev-idb-1',
@@ -358,7 +515,7 @@ describe('LocalRepository drivers', () => {
   it('handles transaction rollback, tombstone resurrection and clear-receipt dirty cleanup across all drivers', async () => {
     const db = new DatabaseSync(':memory:');
     const executor = createNodeSqliteExecutor(db);
-    const fakeIdb = createFakeIdbFactory();
+    const { indexedDB: fakeIdb } = createFakeIdbFactory();
     const factories: Array<() => Promise<LocalRepository>> = [
       async () => new MemoryLocalRepository({ ownerId: 'hard-mem', deviceId: 'dev-hard-mem' }),
       async () => new SqlLocalRepository(executor, { ownerId: 'hard-sql', deviceId: 'dev-hard-sql' }),
@@ -370,9 +527,9 @@ describe('LocalRepository drivers', () => {
       await repo.init();
 
       // 事务失败回滚：写入的数据与 dirty 记录都不能残留
-      await expect(repo.transaction(async () => {
-        await repo.upsertReading(makeReading('tx-rollback'));
-        await repo.upsertVerification(makeVerification('tx-rollback'));
+      await expect(repo.transaction(async (tx) => {
+        await tx.upsertReading(makeReading('tx-rollback'));
+        await tx.upsertVerification(makeVerification('tx-rollback'));
         throw new Error('forced tx rollback');
       })).rejects.toThrow('forced tx rollback');
       expect(await repo.getReading('tx-rollback')).toBeNull();
@@ -407,54 +564,55 @@ describe('LocalRepository drivers', () => {
   });
 
   it('serializes concurrent IndexedDB transactions so one rollback cannot overwrite another transaction writes', async () => {
-    const fakeIdb = createFakeIdbFactory();
+    let releasePut!: () => void;
+    let markPutHeld!: () => void;
+    const putGate = new Promise<void>((resolve) => { releasePut = resolve; });
+    const putHeld = new Promise<void>((resolve) => { markPutHeld = resolve; });
+    const { indexedDB: fakeIdb } = createFakeIdbFactory({
+      onPut: (storeName, value) => {
+        if (storeName === 'readings' && (value as SyncReadingPayload).chartId === 'concurrent-fail') {
+          markPutHeld();
+          return putGate;
+        }
+        return undefined;
+      }
+    });
     const repo = new IndexedDbLocalRepository({
       ownerId: 'idb-concurrent-tx',
       deviceId: 'dev-idb-concurrent-tx',
       indexedDB: fakeIdb
     });
     await repo.init();
+    await repo.clearDirtyChanges();
 
-    let releaseFirst!: () => void;
-    let markFirstReady!: () => void;
-    const firstPaused = new Promise<void>((resolve) => { releaseFirst = resolve; });
-    const firstReady = new Promise<void>((resolve) => { markFirstReady = resolve; });
-    const firstTransaction = repo.transaction(async () => {
-      await repo.upsertReading(makeReading('concurrent-fail'));
-      markFirstReady();
-      await firstPaused;
+    const firstTransaction = repo.transaction(async (tx) => {
+      await tx.upsertReading(makeReading('concurrent-fail'));
       throw new Error('first transaction failed');
     });
-    await firstReady;
+    await putHeld;
+    // While the transaction is active, an external UI write queues behind it (native scope lock).
+    const uiWrite = repo.upsertReading(makeReading('concurrent-ui-write'));
+    await new Promise((resolve) => setTimeout(resolve, 5));
 
-    const secondTransaction = repo.transaction(async () => {
-      await repo.upsertReading(makeReading('concurrent-success'));
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    // A concurrent top-level transaction must stay queued until the first finishes rollback.
-    expect(await repo.getReading('concurrent-success')).toBeNull();
-
-    releaseFirst();
+    releasePut();
     await expect(firstTransaction).rejects.toThrow('first transaction failed');
-    await secondTransaction;
+    await uiWrite;
     expect(await repo.getReading('concurrent-fail')).toBeNull();
-    expect((await repo.getReading('concurrent-success'))?.chartId).toBe('concurrent-success');
+    expect((await repo.getReading('concurrent-ui-write'))?.chartId).toBe('concurrent-ui-write');
     expect((await repo.listDirtyChanges()).map((e) => `${e.entity}:${e.key}`)).toEqual([
-      'readings:concurrent-success'
+      'readings:concurrent-ui-write'
     ]);
 
     // A failing transaction queued after a successful one must not roll back the earlier write.
     let markSecondReady!: () => void;
     const secondReady = new Promise<void>((resolve) => { markSecondReady = resolve; });
-    const successfulFirst = repo.transaction(async () => {
-      await repo.upsertReading(makeReading('keep-success'));
+    const successfulFirst = repo.transaction(async (tx) => {
+      await tx.upsertReading(makeReading('keep-success'));
       markSecondReady();
-      await new Promise((resolve) => setTimeout(resolve, 5));
     });
     await secondReady;
-    const failingSecond = repo.transaction(async () => {
-      await repo.upsertReading(makeReading('drop-rollback'));
+    const failingSecond = repo.transaction(async (tx) => {
+      await tx.upsertReading(makeReading('drop-rollback'));
       throw new Error('second transaction failed');
     });
     await expect(failingSecond).rejects.toThrow('second transaction failed');
@@ -463,5 +621,344 @@ describe('LocalRepository drivers', () => {
     expect(await repo.getReading('drop-rollback')).toBeNull();
 
     await repo.close();
+  });
+
+  it('keeps IndexedDB transaction atomic: single multi-store transaction, rollback on callback error and request error', async () => {
+    const { indexedDB: fakeIdb, transactions } = createFakeIdbFactory();
+    const repo = new IndexedDbLocalRepository({
+      ownerId: 'idb-atomic',
+      deviceId: 'dev-idb-atomic',
+      indexedDB: fakeIdb
+    });
+    await repo.init();
+    await repo.clearDirtyChanges();
+    transactions.length = 0;
+
+    await repo.transaction(async (tx) => {
+      await tx.upsertReading(makeReading('atomic-1'));
+      await tx.upsertVerification(makeVerification('atomic-1'));
+      await tx.upsertInterpretation(makeInterpretation('uid-atomic-1', 'atomic-1'));
+    });
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0]!.mode).toBe('readwrite');
+    expect(transactions[0]!.stores).toEqual(expect.arrayContaining([
+      'readings',
+      'verifications',
+      'interpretations',
+      'dirtyChanges'
+    ]));
+    expect(await repo.getReading('atomic-1')).not.toBeNull();
+    expect((await repo.listInterpretations('atomic-1')).length).toBe(1);
+
+    await expect(repo.transaction(async (tx) => {
+      await tx.upsertReading(makeReading('atomic-fail'));
+      await tx.upsertVerification(makeVerification('atomic-fail'));
+      throw new Error('atomic abort');
+    })).rejects.toThrow('atomic abort');
+    expect(await repo.getReading('atomic-fail')).toBeNull();
+    expect(await repo.getVerification('atomic-fail')).toBeNull();
+    expect((await repo.listDirtyChanges()).some((entry) => entry.key === 'atomic-fail')).toBe(false);
+
+    const { indexedDB: failingIdb } = createFakeIdbFactory({
+      failPut: (storeName, value) => storeName === 'readings' && (value as SyncReadingPayload).chartId === 'quota-fail'
+    });
+    const failingRepo = new IndexedDbLocalRepository({
+      ownerId: 'idb-quota',
+      deviceId: 'dev-idb-quota',
+      indexedDB: failingIdb
+    });
+    await failingRepo.init();
+    await expect(failingRepo.transaction(async (tx) => {
+      await tx.upsertReading(makeReading('quota-ok'));
+      await tx.upsertReading(makeReading('quota-fail'));
+    })).rejects.toThrow(/QuotaExceededError/);
+    expect(await failingRepo.getReading('quota-ok')).toBeNull();
+    expect((await failingRepo.listDirtyChanges()).length).toBe(0);
+    await repo.close();
+    await failingRepo.close();
+  });
+
+  it('mergeSyncChanges runs inside one IDB write transaction and rolls back completely on a late IDB failure', async () => {
+    const { indexedDB: fakeIdb, transactions } = createFakeIdbFactory();
+    const repo = new IndexedDbLocalRepository({
+      ownerId: 'idb-merge',
+      deviceId: 'dev-idb-merge',
+      indexedDB: fakeIdb
+    });
+    await repo.init();
+    await repo.clearDirtyChanges();
+    transactions.length = 0;
+
+    const merged = await mergeSyncChanges(repo, {
+      changes: {
+        readings: [makeReading('merge-idb-1')],
+        verifications: [makeVerification('merge-idb-1')],
+        interpretations: [],
+        strategies: [],
+        aiConfigs: []
+      }
+    }, { markAppliedDirty: false });
+    expect(merged.report.byEntity.readings.pulled).toBe(1);
+    expect(transactions.filter((item) => item.mode === 'readwrite')).toHaveLength(1);
+    expect(await repo.getReading('merge-idb-1')).not.toBeNull();
+    expect(await repo.getVerification('merge-idb-1')).not.toBeNull();
+
+    const { indexedDB: failingIdb } = createFakeIdbFactory({
+      failPut: (storeName, value) => storeName === 'dirtyChanges'
+        && (value as { compositeKey?: string }).compositeKey === 'interpretations:uid-late'
+    });
+    const failingRepo = new IndexedDbLocalRepository({
+      ownerId: 'idb-merge-fail',
+      deviceId: 'dev-idb-merge-fail',
+      indexedDB: failingIdb
+    });
+    await failingRepo.init();
+    await expect(mergeSyncChanges(failingRepo, {
+      changes: {
+        readings: [makeReading('merge-fail-1')],
+        verifications: [],
+        interpretations: [makeInterpretation('uid-late', 'merge-fail-1')],
+        strategies: [],
+        aiConfigs: []
+      }
+    }, { markAppliedDirty: true })).rejects.toThrow(/QuotaExceededError/);
+    expect(await failingRepo.getReading('merge-fail-1')).toBeNull();
+    expect((await failingRepo.listInterpretations()).length).toBe(0);
+    expect((await failingRepo.listDirtyChanges()).length).toBe(0);
+    await repo.close();
+    await failingRepo.close();
+  });
+
+  it('cleared receipts respect timestamps, keep newer offline edits dirty, and preserve same-batch live readings with children', async () => {
+    const db = new DatabaseSync(':memory:');
+    const executor = createNodeSqliteExecutor(db);
+    const createDrivers: Array<() => Promise<LocalRepository>> = [
+      async () => new MemoryLocalRepository({ ownerId: 'syn1-mem', deviceId: 'dev-syn1-mem' }),
+      async () => new SqlLocalRepository(executor, { ownerId: 'syn1-sql', deviceId: 'dev-syn1-sql' }),
+      async () => {
+        const { indexedDB } = createFakeIdbFactory();
+        return new IndexedDbLocalRepository({ ownerId: 'syn1-idb', deviceId: 'dev-syn1-idb', indexedDB });
+      }
+    ];
+
+    for (const createRepo of createDrivers) {
+      const repo = await createRepo();
+      await repo.init();
+
+      // 1. Stale cleared receipt must not wipe a newer local reading or its dirty child queue.
+      await repo.upsertReading(makeReading('syn1-newer', {
+        updatedAt: '2026-06-10T10:00:00.000Z',
+        question: '离线较新编辑'
+      }));
+      await repo.upsertVerification(makeVerification('syn1-newer', {
+        updatedAt: '2026-06-10T10:00:00.000Z',
+        userNotes: '较新验卦'
+      }));
+      await repo.upsertInterpretation({
+        ...makeInterpretation('uid-syn1-newer', 'syn1-newer'),
+        content: '较新解读',
+        createdAt: '2026-06-10T10:05:00.000Z'
+      });
+      const mergedStale = await mergeSyncChanges(repo, {
+        tombstones: [{ entity: 'readings', key: 'syn1-newer', deletedAt: '2026-06-05T10:00:00.000Z', cleared: true }]
+      }, { markAppliedDirty: false, now: '2026-06-11T00:00:00.000Z' });
+      expect(mergedStale.report.byEntity.readings.serverWins).toBe(1);
+      expect((await repo.getReading('syn1-newer'))?.question).toBe('离线较新编辑');
+      expect((await repo.getVerification('syn1-newer'))?.userNotes).toBe('较新验卦');
+      expect((await repo.listInterpretations('syn1-newer')).map((i) => i.content)).toEqual(['较新解读']);
+      const dirtyAfterStale = (await repo.listDirtyChanges()).map((entry) => `${entry.entity}:${entry.key}`);
+      expect(dirtyAfterStale).toEqual(expect.arrayContaining([
+        'readings:syn1-newer',
+        'verifications:syn1-newer',
+        'interpretations:uid-syn1-newer'
+      ]));
+
+      // 2. Same batch: cleared tombstone + newer live reading + verification + interpretation keeps all live data.
+      await repo.upsertReading(makeReading('syn1-batch', {
+        updatedAt: '2026-06-01T10:00:00.000Z',
+        question: '旧卦'
+      }));
+      await repo.upsertVerification(makeVerification('syn1-batch', {
+        updatedAt: '2026-06-01T10:00:00.000Z',
+        userNotes: '旧验卦'
+      }));
+      await repo.upsertInterpretation({
+        ...makeInterpretation('uid-syn1-batch-old', 'syn1-batch'),
+        content: '旧解读',
+        createdAt: '2026-06-01T10:05:00.000Z'
+      });
+      await mergeSyncChanges(repo, {
+        changes: {
+          readings: [makeReading('syn1-batch', {
+            updatedAt: '2026-06-10T10:00:00.000Z',
+            question: '清空后同名重建活卦'
+          })],
+          verifications: [makeVerification('syn1-batch', {
+            updatedAt: '2026-06-10T11:00:00.000Z',
+            userNotes: '重建验卦'
+          })],
+          interpretations: [{
+            ...makeInterpretation('uid-syn1-batch-new', 'syn1-batch'),
+            content: '重建解读',
+            createdAt: '2026-06-10T12:00:00.000Z'
+          }],
+          strategies: [],
+          aiConfigs: []
+        },
+        tombstones: [{ entity: 'readings', key: 'syn1-batch', deletedAt: '2026-06-05T10:00:00.000Z', cleared: true }]
+      }, { markAppliedDirty: false, now: '2026-06-11T00:00:00.000Z' });
+      expect((await repo.getReading('syn1-batch'))?.question).toBe('清空后同名重建活卦');
+      expect((await repo.getTombstone('readings', 'syn1-batch'))).toBeNull();
+      expect((await repo.getVerification('syn1-batch'))?.userNotes).toBe('重建验卦');
+      expect((await repo.listInterpretations('syn1-batch')).map((i) => i.content)).toEqual(['重建解读']);
+
+    if (repo instanceof IndexedDbLocalRepository) await repo.close();
+    }
+    db.close();
+  });
+
+  it('IndexedDB clearDirtyChanges honors optimistic expectations and updateSyncState merges concurrent patches atomically', async () => {
+    const { indexedDB } = createFakeIdbFactory();
+    const repo = new IndexedDbLocalRepository({ ownerId: 'idb-opt', deviceId: 'dev-idb-opt', indexedDB });
+    await repo.init();
+    await repo.init();
+    await repo.upsertReading(makeReading('idb-opt-1'));
+    const dirty = (await repo.listDirtyChanges()).find((e) => e.entity === 'readings' && e.key === 'idb-opt-1');
+    expect(dirty).toBeDefined();
+    await repo.clearDirtyChanges([{
+      entity: 'readings',
+      key: 'idb-opt-1',
+      expectedUpdatedAt: '1999-01-01T00:00:00.000Z',
+      expectedDeleted: false
+    }]);
+    expect((await repo.listDirtyChanges()).some((e) => e.key === 'idb-opt-1')).toBe(true);
+    await repo.clearDirtyChanges([{
+      entity: 'readings',
+      key: 'idb-opt-1',
+      expectedUpdatedAt: dirty!.updatedAt,
+      expectedDeleted: dirty!.deleted
+    }]);
+    expect((await repo.listDirtyChanges()).some((e) => e.key === 'idb-opt-1')).toBe(false);
+
+    await Promise.all([
+      repo.updateSyncState({ cursor: 321 }),
+      repo.updateSyncState({
+        lastSyncedAt: '2026-06-30T00:00:00.000Z',
+        cloudWatermarks: { 'dev-peer': 7 },
+        cloudTargetKey: 's3|bucket|prefix',
+        cursorServerUrl: 'http://127.0.0.1:8787'
+      })
+    ]);
+    const state = await repo.getSyncState();
+    expect(state.cursor).toBe(321);
+    expect(state.lastSyncedAt).toBe('2026-06-30T00:00:00.000Z');
+    expect(state.cloudWatermarks['dev-peer']).toBe(7);
+    expect(state.cloudTargetKey).toBe('s3|bucket|prefix');
+    expect(state.cursorServerUrl).toBe('http://127.0.0.1:8787');
+    await repo.close();
+  });
+
+  it('IndexedDB merge keeps tombstones monotonic and cleared flag sticky across ordering', async () => {
+    const { indexedDB } = createFakeIdbFactory();
+    const repo = new IndexedDbLocalRepository({ ownerId: 'idb-tomb', deviceId: 'dev-idb-tomb', indexedDB });
+    await repo.init();
+    await mergeSyncChanges(repo, {
+      tombstones: [{ entity: 'readings', key: 'tomb-1', deletedAt: '2026-06-10T10:00:00.000Z', cleared: true }]
+    }, { markAppliedDirty: false });
+    await mergeSyncChanges(repo, {
+      tombstones: [{ entity: 'readings', key: 'tomb-1', deletedAt: '2026-06-01T10:00:00.000Z' }]
+    }, { markAppliedDirty: false });
+    let tomb = await repo.getTombstone('readings', 'tomb-1');
+    expect(tomb?.deletedAt).toBe('2026-06-10T10:00:00.000Z');
+    expect(tomb?.cleared).toBe(true);
+    await mergeSyncChanges(repo, {
+      tombstones: [{ entity: 'readings', key: 'tomb-1', deletedAt: '2026-06-12T10:00:00.000Z' }]
+    }, { markAppliedDirty: false });
+    tomb = await repo.getTombstone('readings', 'tomb-1');
+    expect(tomb?.deletedAt).toBe('2026-06-12T10:00:00.000Z');
+    expect(tomb?.cleared).toBe(true);
+    await repo.close();
+  });
+
+  it('upsertTombstone keeps cleared sticky across Memory, SQL and IndexedDB drivers', async () => {
+    const db = new DatabaseSync(':memory:');
+    const executor = createNodeSqliteExecutor(db);
+    const { indexedDB } = createFakeIdbFactory();
+    const factories: Array<() => Promise<LocalRepository>> = [
+      async () => new MemoryLocalRepository({ ownerId: 'sticky-mem', deviceId: 'dev-sticky-mem' }),
+      async () => new SqlLocalRepository(executor, { ownerId: 'sticky-sql', deviceId: 'dev-sticky-sql' }),
+      async () => new IndexedDbLocalRepository({ ownerId: 'sticky-idb', deviceId: 'dev-sticky-idb', indexedDB })
+    ];
+
+    for (const createRepo of factories) {
+      const repo = await createRepo();
+      await repo.init();
+      await repo.upsertTombstone(
+        { entity: 'readings', key: 'sticky-1', deletedAt: '2026-06-05T10:00:00.000Z', cleared: true },
+        { markDirty: false }
+      );
+      const returned = await repo.upsertTombstone(
+        { entity: 'readings', key: 'sticky-1', deletedAt: '2026-06-06T10:00:00.000Z', cleared: false },
+        { markDirty: false }
+      );
+      expect(returned.cleared).toBe(true);
+      const stored = await repo.getTombstone('readings', 'sticky-1');
+      expect(stored?.deletedAt).toBe('2026-06-06T10:00:00.000Z');
+      expect(stored?.cleared).toBe(true);
+      if (repo instanceof IndexedDbLocalRepository) await repo.close();
+    }
+    db.close();
+  });
+
+  it('IndexedDB cleared delete uses one transaction and rolls back staged deletions on failure', async () => {
+    const { indexedDB, transactions } = createFakeIdbFactory();
+    const repo = new IndexedDbLocalRepository({ ownerId: 'idb-clear-tx', deviceId: 'dev-idb-clear-tx', indexedDB });
+    await repo.init();
+    await repo.upsertReading(makeReading('clear-tx-1'));
+    await repo.upsertVerification(makeVerification('clear-tx-1'));
+    await repo.upsertInterpretation(makeInterpretation('uid-clear-tx-1', 'clear-tx-1'));
+    transactions.length = 0;
+
+    await repo.deleteReading('clear-tx-1', '2026-06-07T10:00:00.000Z', { cleared: true });
+    expect(transactions.filter((item) => item.mode === 'readwrite')).toHaveLength(1);
+    expect(await repo.getReading('clear-tx-1')).toBeNull();
+    expect(await repo.getVerification('clear-tx-1')).toBeNull();
+    expect(await repo.getInterpretation('uid-clear-tx-1')).toBeNull();
+    expect((await repo.getTombstone('readings', 'clear-tx-1'))?.cleared).toBe(true);
+    const dirtyAfterClear = await repo.listDirtyChanges();
+    expect(dirtyAfterClear.map((entry) => `${entry.entity}:${entry.key}`)).toEqual(['readings:clear-tx-1']);
+    expect(dirtyAfterClear[0]?.deleted).toBe(true);
+    await repo.close();
+
+    const { indexedDB: failingIdb, transactions: failingTransactions } = createFakeIdbFactory({
+      failPut: (storeName) => storeName === 'tombstones'
+    });
+    const failingRepo = new IndexedDbLocalRepository({
+      ownerId: 'idb-clear-fail',
+      deviceId: 'dev-idb-clear-fail',
+      indexedDB: failingIdb
+    });
+    await failingRepo.init();
+    await failingRepo.upsertReading(makeReading('clear-fail-1'));
+    await failingRepo.upsertVerification(makeVerification('clear-fail-1'));
+    await failingRepo.upsertInterpretation(makeInterpretation('uid-clear-fail-1', 'clear-fail-1'));
+    const dirtyBefore = (await failingRepo.listDirtyChanges())
+      .map((entry) => `${entry.entity}:${entry.key}`)
+      .sort();
+    failingTransactions.length = 0;
+
+    await expect(
+      failingRepo.deleteReading('clear-fail-1', '2026-06-07T10:00:00.000Z', { cleared: true })
+    ).rejects.toThrow(/QuotaExceededError/);
+    expect(failingTransactions.filter((item) => item.mode === 'readwrite')).toHaveLength(1);
+    expect((await failingRepo.getReading('clear-fail-1'))?.chartId).toBe('clear-fail-1');
+    expect((await failingRepo.getVerification('clear-fail-1'))?.chartId).toBe('clear-fail-1');
+    expect((await failingRepo.getInterpretation('uid-clear-fail-1'))?.clientUid).toBe('uid-clear-fail-1');
+    expect(await failingRepo.getTombstone('readings', 'clear-fail-1')).toBeNull();
+    const dirtyAfter = (await failingRepo.listDirtyChanges())
+      .map((entry) => `${entry.entity}:${entry.key}`)
+      .sort();
+    expect(dirtyAfter).toEqual(dirtyBefore);
+    await failingRepo.close();
   });
 });

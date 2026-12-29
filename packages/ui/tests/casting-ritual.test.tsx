@@ -5,7 +5,7 @@ import { CastingRitual } from '../src/components/divination/CastingRitual';
 
 describe('CastingRitual', () => {
   it('renders manual line picker bottom-to-top visually and outputs [初爻..上爻] in exact order', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onComplete = vi.fn();
 
     const { container } = render(
@@ -43,7 +43,7 @@ describe('CastingRitual', () => {
   });
 
   it('supports instant three-coin casting and animation/instant switch toggle', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onComplete = vi.fn();
     // 固定 RNG：全部 < 0.5 → 全背 → 3+3+3 = 9 老阳
     render(
@@ -79,7 +79,7 @@ describe('CastingRitual', () => {
   });
 
   it('supports dayan stalk casting producing valid 6/7/8/9 lines', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onComplete = vi.fn();
 
     render(

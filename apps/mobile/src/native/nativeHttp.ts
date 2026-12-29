@@ -1,8 +1,10 @@
 import {
   Capacitor,
   CapacitorHttp,
+  registerPlugin,
   type HttpOptions,
-  type HttpResponse as CapHttpResponse
+  type HttpResponse as CapHttpResponse,
+  type PluginListenerHandle
 } from '@capacitor/core';
 import {
   createFetchTransport,
@@ -10,17 +12,45 @@ import {
   type HttpStreamResponse,
   type HttpTransport
 } from '@yijing/ai';
-import type { AiSseEvent } from '@yijing/contracts';
 
 /** Minimal CapacitorHttp surface required by the CORS-free mobile HTTP adapter. */
 export interface CapacitorHttpLike {
   request(options: HttpOptions): Promise<CapHttpResponse>;
 }
 
+/** Event payload shapes emitted by the native Android `StreamingHttpPlugin`. */
+export interface StreamingHttpPluginEvents {
+  streamMeta: { streamId: string; status: number; headers?: Record<string, string> };
+  streamChunk: { streamId: string; data: string };
+  streamEnd: { streamId: string };
+  streamError: { streamId: string; message: string };
+}
+
+/** Minimal Capacitor plugin surface for native incremental SSE streaming. */
+export interface StreamingHttpPluginLike {
+  startStream(options: {
+    streamId?: string;
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    connectTimeout?: number;
+    readTimeout?: number;
+  }): Promise<{ streamId: string }>;
+  abortStream(options: { streamId: string }): Promise<{ aborted?: boolean }>;
+  addListener<K extends keyof StreamingHttpPluginEvents>(
+    eventName: K,
+    listenerFunc: (event: StreamingHttpPluginEvents[K]) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+const NativeStreamingHttpPlugin = registerPlugin<StreamingHttpPluginLike>('StreamingHttpPlugin');
+
 /** Options for creating the mobile CORS-free `fetch` and `@yijing/ai` `HttpTransport`. */
 export interface CreateMobileHttpOptions {
   native?: boolean;
   capacitorHttp?: CapacitorHttpLike;
+  streamingPlugin?: StreamingHttpPluginLike | null;
   fetchImpl?: typeof globalThis.fetch;
 }
 
@@ -45,11 +75,19 @@ function normalizeHeaders(input?: HeadersInit): Record<string, string> {
   return out;
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i] as number);
+  }
+  return globalThis.btoa(binary);
+}
+
 function serializeRequestBody(body: BodyInit | null | undefined): string | undefined {
   if (body === undefined || body === null) return undefined;
   if (typeof body === 'string') return body;
-  if (body instanceof Uint8Array) return new TextDecoder().decode(body);
-  if (body instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(body));
+  if (body instanceof Uint8Array) return bytesToBase64(body);
+  if (body instanceof ArrayBuffer) return bytesToBase64(new Uint8Array(body));
   if (body instanceof URLSearchParams) return body.toString();
   return String(body);
 }
@@ -115,12 +153,16 @@ export function createMobileFetch(options: CreateMobileHttpOptions = {}): typeof
       throw new DOMException('请求已取消', 'AbortError');
     }
 
+    const timeoutMs = (init as { timeoutMs?: number } | undefined)?.timeoutMs;
     const reqOptions: HttpOptions = {
       url,
       method,
       headers,
       responseType: 'text',
       disableRedirects: init?.redirect === 'error',
+      ...(timeoutMs && timeoutMs > 0
+        ? { connectTimeout: timeoutMs, readTimeout: timeoutMs }
+        : {}),
       ...(serializedBody !== undefined ? { data: serializedBody } : {})
     };
     const nativeResponse = await capHttp.request(reqOptions);
@@ -279,12 +321,16 @@ async function performNativeStream(
 
   try {
     throwIfAborted();
+    const timeoutMs = request.timeoutMs;
     const reqOptions: HttpOptions = {
       url: request.url,
       method: request.method ?? 'POST',
       headers: request.headers,
       responseType: 'text',
       disableRedirects: true,
+      ...(timeoutMs && timeoutMs > 0
+        ? { connectTimeout: timeoutMs, readTimeout: timeoutMs }
+        : {}),
       ...(request.body !== undefined ? { data: request.body } : {})
     };
     const nativeResponse = await raceWithAbort(capHttp.request(reqOptions), signal);
@@ -318,9 +364,191 @@ async function performNativeStream(
   }
 }
 
+async function performNativeIncrementalStream(
+  plugin: StreamingHttpPluginLike,
+  request: HttpRequestOptions
+): Promise<HttpStreamResponse> {
+  const userSignal = request.signal;
+  const combined = combineAbortSignals(userSignal, request.timeoutMs);
+  const signal = combined.signal;
+  const streamId = `cap-stream-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const queue: Array<
+    { kind: 'chunk'; value: string } | { kind: 'end' } | { kind: 'error'; error: Error }
+  > = [];
+  let waiter: (() => void) | null = null;
+  let settledMeta = false;
+  let finished = false;
+  let listenersRemoved = false;
+  const handles: PluginListenerHandle[] = [];
+
+  let resolveMeta!: (meta: { status: number; ok: boolean; headers: Record<string, string> }) => void;
+  let rejectMeta!: (err: Error) => void;
+  const metaPromise = new Promise<{ status: number; ok: boolean; headers: Record<string, string> }>(
+    (resolve, reject) => {
+      resolveMeta = resolve;
+      rejectMeta = reject;
+    }
+  );
+  metaPromise.catch(() => {});
+
+  const notify = () => {
+    if (waiter) {
+      const fn = waiter;
+      waiter = null;
+      fn();
+    }
+  };
+
+  const cleanupListeners = () => {
+    if (listenersRemoved) return;
+    listenersRemoved = true;
+    signal?.removeEventListener('abort', onAbort);
+    combined.cleanup();
+    for (const handle of handles) {
+      void Promise.resolve(handle.remove()).catch(() => {});
+    }
+  };
+
+  const pushItem = (
+    item: { kind: 'chunk'; value: string } | { kind: 'end' } | { kind: 'error'; error: Error }
+  ) => {
+    if (finished) return;
+    queue.push(item);
+    if (item.kind !== 'chunk') finished = true;
+    notify();
+  };
+
+  const onAbort = () => {
+    const err = createStreamAbortError(userSignal?.aborted ? userSignal : signal);
+    void plugin.abortStream({ streamId }).catch(() => {});
+    if (!settledMeta) {
+      settledMeta = true;
+      rejectMeta(err);
+    }
+    pushItem({ kind: 'error', error: err });
+    cleanupListeners();
+  };
+
+  if (signal?.aborted) {
+    combined.cleanup();
+    throw createStreamAbortError(userSignal?.aborted ? userSignal : signal);
+  }
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    handles.push(
+      await plugin.addListener('streamMeta', (event) => {
+        if (event.streamId !== streamId || settledMeta) return;
+        settledMeta = true;
+        const headers = normalizeCapHeaders(event.headers);
+        resolveMeta({
+          status: event.status,
+          ok: event.status >= 200 && event.status < 300,
+          headers
+        });
+      }),
+      await plugin.addListener('streamChunk', (event) => {
+        if (event.streamId !== streamId || !event.data) return;
+        pushItem({ kind: 'chunk', value: event.data });
+      }),
+      await plugin.addListener('streamEnd', (event) => {
+        if (event.streamId !== streamId) return;
+        if (!settledMeta) {
+          settledMeta = true;
+          resolveMeta({ status: 200, ok: true, headers: { 'content-type': 'text/event-stream' } });
+        }
+        pushItem({ kind: 'end' });
+        cleanupListeners();
+      }),
+      await plugin.addListener('streamError', (event) => {
+        if (event.streamId !== streamId) return;
+        const err = new Error(event.message || '原生流式请求失败');
+        if (!settledMeta) {
+          settledMeta = true;
+          rejectMeta(err);
+        }
+        pushItem({ kind: 'error', error: err });
+        cleanupListeners();
+      })
+    );
+
+    const timeoutMs = request.timeoutMs;
+    await plugin.startStream({
+      streamId,
+      url: request.url,
+      method: request.method ?? 'POST',
+      headers: request.headers,
+      body: request.body,
+      ...(timeoutMs && timeoutMs > 0
+        ? { connectTimeout: timeoutMs, readTimeout: timeoutMs }
+        : {})
+    });
+
+    if (signal?.aborted) {
+      void plugin.abortStream({ streamId }).catch(() => {});
+      cleanupListeners();
+      throw createStreamAbortError(userSignal?.aborted ? userSignal : signal);
+    }
+
+    const meta = await metaPromise;
+
+    const streamGenerator = async function* (): AsyncIterable<string> {
+      try {
+        while (true) {
+          if (queue.length === 0) {
+            if (finished) break;
+            await new Promise<void>((resolve) => {
+              waiter = resolve;
+            });
+            continue;
+          }
+          const next = queue.shift() as
+            | { kind: 'chunk'; value: string }
+            | { kind: 'end' }
+            | { kind: 'error'; error: Error };
+          if (next.kind === 'chunk') {
+            yield next.value;
+          } else if (next.kind === 'end') {
+            break;
+          } else {
+            throw next.error;
+          }
+        }
+      } finally {
+        if (!finished) {
+          void plugin.abortStream({ streamId }).catch(() => {});
+        }
+        cleanupListeners();
+      }
+    };
+
+    return {
+      status: meta.status,
+      ok: meta.ok,
+      headers: meta.headers,
+      stream: streamGenerator,
+      async text(): Promise<string> {
+        let buf = '';
+        for await (const piece of streamGenerator()) {
+          buf += piece;
+        }
+        return buf;
+      }
+    };
+  } catch (err) {
+    if (!finished) {
+      void plugin.abortStream({ streamId }).catch(() => {});
+    }
+    cleanupListeners();
+    throw err;
+  }
+}
+
 /**
  * Build an `@yijing/ai` `HttpTransport` combining CORS-free `CapacitorHttp` for JSON requests
- * with native buffered SSE on Capacitor (bypassing WebView CORS) and incremental `fetch` on the web.
+ * with native incremental `StreamingHttpPlugin` SSE when available (falling back to buffered
+ * `CapacitorHttp` on Capacitor or incremental `fetch` on the web).
  *
  * @param options Mobile HTTP adapter configuration.
  * @returns `@yijing/ai` `HttpTransport`.
@@ -329,79 +557,23 @@ export function createMobileHttpTransport(options: CreateMobileHttpOptions = {})
   const mobileFetch = createMobileFetch(options);
   const useNative = options.native ?? Capacitor.isNativePlatform();
   const capHttp: CapacitorHttpLike = options.capacitorHttp ?? CapacitorHttp;
+  const streamingPlugin: StreamingHttpPluginLike | null =
+    options.streamingPlugin !== undefined
+      ? options.streamingPlugin
+      : useNative && Capacitor.isPluginAvailable('StreamingHttpPlugin')
+        ? NativeStreamingHttpPlugin
+        : null;
   const streamFetch = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const requestTransport = createFetchTransport(mobileFetch);
   const streamTransport = createFetchTransport(streamFetch);
 
   return {
     request: (req) => requestTransport.request(req),
-    stream: (req) => (useNative ? performNativeStream(capHttp, req) : streamTransport.stream(req))
+    stream: (req) =>
+      useNative
+        ? streamingPlugin
+          ? performNativeIncrementalStream(streamingPlugin, req)
+          : performNativeStream(capHttp, req)
+        : streamTransport.stream(req)
   };
-}
-
-/**
- * Consume an HTTP `text/event-stream` response across arbitrary UTF-8 and chunk boundaries,
- * parsing each `data:` frame into `@yijing/contracts` `AiSseEvent`.
- *
- * @param response Streaming `Response` object returned by `/api/v1/ai/interpret` or `/api/v1/ai/followup`.
- * @param onEvent Callback receiving each parsed `AiSseEvent`.
- * @param signal Optional `AbortSignal` cancelling stream reads cleanly.
- */
-export async function consumeSseFrames(
-  response: Response,
-  onEvent: (event: AiSseEvent) => void,
-  signal?: AbortSignal
-): Promise<void> {
-  if (!response.body) {
-    throw new Error('服务端未返回可读 SSE 流');
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-
-  const emitFrame = (frame: string) => {
-    const dataLines = frame
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trim());
-    if (dataLines.length === 0) return;
-    const payload = dataLines.join('\n');
-    if (payload === '[DONE]') return;
-    onEvent(JSON.parse(payload) as AiSseEvent);
-  };
-
-  const onAbort = () => {
-    void reader.cancel().catch(() => undefined);
-  };
-  if (signal) {
-    if (signal.aborted) {
-      await reader.cancel().catch(() => undefined);
-      throw new DOMException('AI 流式生成已中止', 'AbortError');
-    }
-    signal.addEventListener('abort', onAbort, { once: true });
-  }
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (signal?.aborted) {
-        throw new DOMException('AI 流式生成已中止', 'AbortError');
-      }
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const frames = buffer.split(/\r?\n\r?\n/);
-      buffer = frames.pop() ?? '';
-      for (const frame of frames) {
-        emitFrame(frame);
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      for (const frame of buffer.split(/\r?\n\r?\n/)) {
-        emitFrame(frame);
-      }
-    }
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-  }
 }
