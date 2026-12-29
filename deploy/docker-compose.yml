@@ -7,6 +7,11 @@ services:
       dockerfile: Dockerfile
     container_name: yijing-divination
     user: "1001:1001"
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${HOST:-127.0.0.1}:${PORT:-3864}:3864"
     environment:

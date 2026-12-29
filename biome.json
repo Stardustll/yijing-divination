@@ -50,6 +50,16 @@
   },
   "overrides": [
     {
+      "includes": ["scripts/verify-release.mjs"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noUndeclaredEnvVars": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["packages/contracts/src/auth.ts"],
       "linter": {
         "rules": {
