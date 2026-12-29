@@ -64,7 +64,7 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "lint": "tsc --noEmit"
+    "lint": "biome check src tests"
   },
   "devDependencies": {
     "tsup": "^8.5.0",

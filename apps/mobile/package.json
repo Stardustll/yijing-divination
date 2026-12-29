@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit",
+    "lint": "biome check src tests scripts",
     "test": "vitest run",
     "cap:sync": "cap sync",
     "cap:android": "cap open android",

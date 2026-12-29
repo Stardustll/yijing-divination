@@ -12,7 +12,7 @@
   "scripts": {
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
-    "lint": "turbo run lint",
+    "lint": "biome check .",
     "test": "turbo run test --concurrency=4",
     "start": "node apps/server/dist/main.js",
     "dev:server": "pnpm --filter @yijing/server... build && node apps/server/dist/main.js",
@@ -24,6 +24,7 @@
     "test:rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "turbo": "^2.5.0",
     "typescript": "^5.8.3",
     "vitest": "^3.2.0"

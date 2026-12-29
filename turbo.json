@@ -15,7 +15,6 @@
       "env": ["TZ"]
     },
     "lint": {
-      "dependsOn": ["^build"],
       "outputs": []
     }
   }
