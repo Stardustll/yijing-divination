@@ -804,6 +804,7 @@ export const AdminLegacyV1ImportRequestSchema = z.object({
   sourceType: z.enum(['sqlite_v1_4_3', 'admin_json_v1', 'account_json_v1']),
   sourcePath: z.string().trim().min(1).max(1024).optional(),
   payload: z.record(z.unknown()).optional(),
+  sourceMasterKey: z.string().min(1).max(1024).optional(),
   targetOwnerId: z.string().trim().min(1).max(128).optional(),
   dryRun: z.boolean().default(false)
 }).superRefine((val, ctx) => {

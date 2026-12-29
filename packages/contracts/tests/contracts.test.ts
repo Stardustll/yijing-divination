@@ -412,6 +412,66 @@ describe('AI configuration, policy, usage & SSE contracts', () => {
       expect(AiSseEventSchema.safeParse(evt).success).toBe(true);
     }
     expect(AiSseEventSchema.safeParse({ type: 'unknown', text: 'bad' }).success).toBe(false);
+
+    const interpretationRecord = {
+      id: 201,
+      clientUid: 'interp_lead_1',
+      chartId: 'YJ-20261225-A1B2C3',
+      role: 'assistant',
+      content: '本卦地天泰，主客相得。',
+      providerName: 'DeepSeek',
+      model: 'deepseek-flash',
+      strategyVersionId: 3,
+      strategyVersion: 2,
+      promptSnapshot: null,
+      usage: null,
+      createdAt: NOW_ISO
+    };
+    const userInterpretationRecord = {
+      id: 200,
+      clientUid: 'interp_user_1',
+      chartId: 'YJ-20261225-A1B2C3',
+      role: 'user',
+      content: '应期能否细化到旬日？',
+      providerName: 'DeepSeek',
+      model: 'deepseek-flash',
+      strategyVersionId: 3,
+      strategyVersion: 2,
+      promptSnapshot: null,
+      usage: null,
+      createdAt: NOW_ISO
+    };
+    const parsedDone = AiSseEventSchema.parse({
+      type: 'done',
+      chartId: 'YJ-20261225-A1B2C3',
+      interpretation: '本卦地天泰，主客相得。',
+      interpretationRecord,
+      userInterpretationRecord,
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      latencyMs: 2100,
+      usedFallback: false,
+      isManaged: true
+    });
+    expect(parsedDone.type).toBe('done');
+    if (parsedDone.type === 'done') {
+      expect(parsedDone.interpretationRecord?.clientUid).toBe('interp_lead_1');
+      expect(parsedDone.interpretationRecord?.strategyVersion).toBe(2);
+      expect(parsedDone.userInterpretationRecord?.clientUid).toBe('interp_user_1');
+      expect(parsedDone.userInterpretationRecord?.strategyVersion).toBe(2);
+    }
+    const parsedNullUser = AiSseEventSchema.parse({
+      type: 'done',
+      chartId: 'YJ-20261225-A1B2C3',
+      interpretation: '本卦地天泰，主客相得。',
+      userInterpretationRecord: null,
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      latencyMs: 2100,
+      usedFallback: false,
+      isManaged: true
+    });
+    expect(parsedNullUser.type === 'done' ? parsedNullUser.userInterpretationRecord : 'unexpected').toBeNull();
   });
 });
 

@@ -241,21 +241,49 @@ export const ReadingRecordSchema = z.object({
 export type ReadingRecord = z.infer<typeof ReadingRecordSchema>;
 
 /**
- * Classical Ganzhi override used when reproducing historical divination cases (matching calendar.mjs).
+ * 校验干支字段为六十甲子中真实存在的合法组合（拒绝仅单字存在但非六十甲子的伪干支）。
+ *
+ * @param label 柱位名称（年/月/日/时）
+ * @returns 干支字符串校验 Schema
  */
-const GANZHI_PAIR_RE = /^[甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]$/;
+function ganzhiPairSchema(label: string) {
+  return z.string().trim().refine(
+    (value) => SEXAGENARY_CYCLE_SET.has(value),
+    { message: `${label}干支须为六十甲子合法组合` }
+  );
+}
+
+const HEAVENLY_STEMS = '甲乙丙丁戊己庚辛壬癸';
+const EARTHLY_BRANCHES = '子丑寅卯辰巳午未申酉戌亥';
+const SEXAGENARY_CYCLE_SET = new Set<string>(
+  Array.from({ length: 60 }, (_, i) => `${HEAVENLY_STEMS[i % 10]}${EARTHLY_BRANCHES[i % 12]}`)
+);
 const BRANCH_CHAR_RE = /^[子丑寅卯辰巳午未申酉戌亥]$/;
 
+/**
+ * Classical Ganzhi override used when reproducing historical divination cases (matching calendar.mjs).
+ */
 export const GanzhiOverrideSchema = z.object({
-  yearGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '年干支须为天干+地支合法组合').optional(),
+  yearGanZhi: ganzhiPairSchema('年').optional(),
   monthBranch: z.string().trim().regex(BRANCH_CHAR_RE, '月建须为合法地支字符').optional(),
-  monthGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '月干支须为天干+地支合法组合').optional(),
-  dayGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '日干支须为天干+地支合法组合').optional(),
-  hourGanZhi: z.string().trim().regex(GANZHI_PAIR_RE, '时干支须为天干+地支合法组合').optional()
-}).strict().refine(
-  (v) => Boolean(v.yearGanZhi || v.monthBranch || v.monthGanZhi || v.dayGanZhi || v.hourGanZhi),
-  { message: '干支覆盖至少需提供年、月、日、时其中一项' }
-);
+  monthGanZhi: ganzhiPairSchema('月').optional(),
+  dayGanZhi: ganzhiPairSchema('日').optional(),
+  hourGanZhi: ganzhiPairSchema('时').optional()
+}).strict().superRefine((v, ctx) => {
+  if (!v.yearGanZhi && !v.monthBranch && !v.monthGanZhi && !v.dayGanZhi && !v.hourGanZhi) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '干支覆盖至少需提供年、月、日、时其中一项'
+    });
+  }
+  if (v.monthBranch && v.monthGanZhi && v.monthGanZhi.slice(-1) !== v.monthBranch) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['monthBranch'],
+      message: `月建 ${v.monthBranch} 与月干支 ${v.monthGanZhi} 的地支不一致`
+    });
+  }
+});
 export type GanzhiOverride = z.infer<typeof GanzhiOverrideSchema>;
 
 /**

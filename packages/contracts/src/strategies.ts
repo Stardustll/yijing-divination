@@ -19,6 +19,18 @@ export const IMMUTABLE_LAWS = [
 ] as const;
 
 /**
+ * Ten Liuyao-only terms strictly forbidden in Meihua (and Zhouyi) prompt/guideline output.
+ */
+export const MEIHUA_FORBIDDEN_TERMS = [
+  '纳甲', '世应', '六亲', '六神', '用神', '忌神', '三合', '伏神', '旬空', '月破'
+] as const;
+
+/**
+ * Compiled pattern matching any forbidden cross-school term.
+ */
+export const MEIHUA_FORBIDDEN_TERM_PATTERN = new RegExp(MEIHUA_FORBIDDEN_TERMS.join('|'));
+
+/**
  * Pattern guarding custom guidelines against violating immutable classical laws or school isolation.
  */
 export const FORBIDDEN_GUIDELINE_PATTERN =
@@ -92,12 +104,23 @@ export type CustomGuidelineScope = z.infer<typeof CustomGuidelineScopeSchema>;
 export const CustomGuidelineSchema = z.object({
   id: z.string().trim().min(1).max(48),
   scope: CustomGuidelineScopeSchema,
-  rule: z.string().trim().min(1).max(240).refine(
-    (rule) => !FORBIDDEN_GUIDELINE_PATTERN.test(rule),
-    { message: '准则条目触碰不可篡改古法铁律或流派隔离红线' }
-  ),
+  rule: z.string().trim().min(1).max(240),
   evidenceChartIds: z.array(z.string().trim().min(1).max(64)).max(10).default([])
-}).strict();
+}).strict().superRefine((g, ctx) => {
+  if (FORBIDDEN_GUIDELINE_PATTERN.test(g.rule)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['rule'],
+      message: '准则条目触碰不可篡改古法铁律或流派隔离红线'
+    });
+  } else if (g.scope === 'meihua' && MEIHUA_FORBIDDEN_TERM_PATTERN.test(g.rule)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['rule'],
+      message: '梅花流派准则不得包含其他流派禁用术语'
+    });
+  }
+});
 export type CustomGuideline = z.infer<typeof CustomGuidelineSchema>;
 
 /**
@@ -106,7 +129,12 @@ export type CustomGuideline = z.infer<typeof CustomGuidelineSchema>;
 export const AiReadingStyleSchema = z.object({
   directness: z.enum(['decisive', 'balanced', 'cautious']),
   classicalCitationDepth: z.enum(['concise', 'standard', 'deep']),
-  structureEmphasis: z.array(z.string().trim().min(1).max(40)).max(8),
+  structureEmphasis: z.array(
+    z.string().trim().min(1).max(40).refine(
+      (item) => !MEIHUA_FORBIDDEN_TERM_PATTERN.test(item),
+      { message: '结构重点不得包含跨派禁用术语' }
+    )
+  ).max(8),
   customGuidelines: z.array(CustomGuidelineSchema).max(12)
 }).strict();
 export type AiReadingStyle = z.infer<typeof AiReadingStyleSchema>;
