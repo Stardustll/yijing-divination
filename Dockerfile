@@ -7,6 +7,7 @@ WORKDIR /workspace
 RUN corepack enable && corepack prepare pnpm@11.24.0 --activate
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json turbo.json ./
+COPY scripts/version.mjs scripts/version.mjs
 COPY packages/core/package.json packages/core/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/ui/package.json packages/ui/
