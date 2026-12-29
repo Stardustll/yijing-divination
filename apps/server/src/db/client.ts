@@ -9,11 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { drizzle, type SqliteRemoteDatabase } from 'drizzle-orm/sqlite-proxy';
 import { initializeKeyring, resetKeyringStatus, type KeyringStatus } from '../security/keyring.js';
 import { decryptSecret, encryptSecret } from '../security/vault.js';
-import {
-  encryptLegacyPlaintextSecrets,
-  runAutoV1ToV2Migration,
-  type V1MigrationReport
-} from './migrate-v1.js';
+import { ensureV2SchemaTables } from './schema-ddl.js';
 import * as schema from './schema/index.js';
 
 export type DrizzleDb = SqliteRemoteDatabase<typeof schema>;
@@ -102,8 +98,6 @@ export interface DatabaseClient {
   drizzle: DrizzleDb;
   masterKey: string | undefined;
   keyringStatus: KeyringStatus;
-  v1Migration: V1MigrationReport;
-  legacyTempNotNull: boolean;
   nextTimestamp: () => string;
   nextSyncSeq: (ownerId: string) => number;
   getSyncHead: (ownerId: string) => number;
@@ -186,8 +180,8 @@ function normalizeSqlParams(params: unknown[]): SQLInputValue[] {
 
 /**
  * Open a SQLite WAL database via Node 22 built-in `node:sqlite` (`DatabaseSync`),
- * wire Drizzle ORM (`sqlite-proxy`), run automatic zero-CLI v1.4.3 -> v2 migration,
- * initialize the AES-256-GCM keyring, and encrypt any legacy plaintext secrets.
+ * wire Drizzle ORM (`sqlite-proxy`), initialize clean v2 schema DDL,
+ * and initialize the AES-256-GCM keyring.
  *
  * @param options Database path, keyring toggle, and optional explicit master key.
  * @returns Fully initialized `DatabaseClient`.
@@ -237,14 +231,12 @@ export function createDatabaseClient(options: DatabaseClientOptions = {}): Datab
     }
   };
 
-  let v1Migration: V1MigrationReport;
   let masterKey: string | undefined;
   let keyringStatus: KeyringStatus = { active: false, source: 'none' };
-  let legacyTempNotNull = false;
 
   try {
     sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
-    v1Migration = runAutoV1ToV2Migration(sqlite, dbPath, runInTransaction, nextTimestamp);
+    ensureV2SchemaTables(sqlite);
     ensureServerPerformanceSchema(sqlite);
     migrateOverlongSyncChartIds(sqlite, runInTransaction);
 
@@ -263,10 +255,6 @@ export function createDatabaseClient(options: DatabaseClientOptions = {}): Datab
       masterKey = options.masterKey?.trim() || process.env.YIJING_MASTER_KEY?.trim() || undefined;
       keyringStatus = { active: Boolean(masterKey), source: masterKey ? 'env' : 'none' };
     }
-
-    v1Migration.secretsEncrypted = encryptLegacyPlaintextSecrets(sqlite, runInTransaction, masterKey);
-    const aiCols = sqlite.prepare('PRAGMA table_info(ai_configs)').all() as Array<{ name: string; notnull: number }>;
-    legacyTempNotNull = Boolean(aiCols.find((c) => c.name === 'temperature')?.notnull);
   } catch (err) {
     sqlite.close();
     throw err;
@@ -315,8 +303,6 @@ export function createDatabaseClient(options: DatabaseClientOptions = {}): Datab
     drizzle: drizzleDb,
     masterKey,
     keyringStatus,
-    v1Migration,
-    legacyTempNotNull,
     nextTimestamp,
     nextSyncSeq,
     getSyncHead,

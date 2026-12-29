@@ -211,7 +211,7 @@ cd apps/mobile/android && ./gradlew --no-daemon assembleDebug
 
 </details>
 
-请求体默认由服务端全局 `bodyLimit` 强制限制为 **2 MB**（覆盖 `Content-Length` 与 chunked，超限返回 `413` + `code: 'PAYLOAD_TOO_LARGE'`）；管理员全站恢复（`POST /api/v1/admin/system-data/restore`）与旧版导入（`POST /api/v1/admin/system-data/import-legacy-v1`）路由单独放宽至 **32 MB**。
+请求体默认由服务端全局 `bodyLimit` 强制限制为 **2 MB**（覆盖 `Content-Length` 与 chunked，超限返回 `413` + `code: 'PAYLOAD_TOO_LARGE'`）；管理员全站恢复（`POST /api/v1/admin/system-data/restore`）路由单独放宽至 **32 MB**。
 
 自动生成的主密钥经 `AES-256-GCM` 包装后存入 `system_settings`，备份实例时必须**同时保留 SQLite 数据库和宿主密钥文件**（Docker 默认为 `/data/.yijing-keyring.key`）。
 
@@ -225,10 +225,6 @@ cd apps/mobile/android && ./gradlew --no-daemon assembleDebug
   - 托管 AI 渠道只恢复元数据（名称、服务商、Base URL、模型、分发范围等）；脱敏备份无法恢复密钥，新建渠道的 Key 为空，已有渠道仅在 `baseUrl` 与 `provider` 均未变时保留原 Key，否则清空，**恢复后需管理员重新填写 API Key**。
   - 备份中策略/卦录等归属用户若不存在于目标库且无法映射，恢复返回 `400` + `code: 'ORPHAN_OWNER'` 并整体回滚，不会写入孤儿记录；`replace` 模式会清空非访客公告与卦录，并清理对应的清空回执。
   - `merge` 模式按 `(owner_id, chart_id)` 等业务主键 UPSERT，不删除备份之后新增的验卦/解读，并保留已有策略激活态。
-- **旧版 v1.4.3 导入**：`POST /api/v1/admin/system-data/import-legacy-v1` 支持旧版 SQLite 库与 JSON 备份，同样需要显式口令确认与 `dryRun`。
-  - 源库若含 `enc:v1:` 加密的 AI Key，必须提供源实例主密钥：在请求顶层传 `sourceMasterKey`（兼容旧版 `payload.sourceMasterKey`）。缺失返回 `400` + `SOURCE_MASTER_KEY_REQUIRED`，解密失败返回 `400` + `SOURCE_MASTER_KEY_INVALID`；导入成功后会用目标实例主密钥重新加密入库，源密钥不写入审计日志。
-  - 用户按 `id` → 同名（忽略大小写）→ 同邮箱映射到目标库既有账号，不重复建号；无法映射的业务记录若未指定 `targetOwnerId` 则返回 `400` + `UNMAPPED_LEGACY_OWNER` 并整体回滚。
-  - JSON 导入补齐策略、验卦、解读与卦录关联，所有业务记录统一归属 `targetOwnerId`（忽略载荷内自带的 `ownerId`）。
 
 如果要做完整的实例迁移或灾备，先停服务，再同时复制 SQLite 数据库和宿主密钥文件；只复制 JSON 备份或只复制数据库，都不足以恢复已加密的 AI Key。
 
@@ -267,7 +263,7 @@ cd apps/mobile/android && ./gradlew --no-daemon assembleDebug
 4. **CORS**：按需将 `YIJING_CORS_ORIGINS` 收紧到实际域名。
 5. **容器权限**：镜像默认以 UID 1001 运行，仅挂载 `/data`；复用已有卷时确认宿主目录允许 UID 1001 写入。
 6. **审计与巡检**：定期通过 `GET /api/v1/admin/system-data/backup` 归档脱敏快照并关注审计日志中的高频失败登录。
-7. **请求体上限**：应用默认限制 2 MB（超限 `413` `PAYLOAD_TOO_LARGE`），管理员恢复/旧版导入路由为 32 MB；使用 Nginx 时保持示例配置中 `client_max_body_size` 与应用上限对齐。
+7. **请求体上限**：应用默认限制 2 MB（超限 `413` `PAYLOAD_TOO_LARGE`），管理员恢复路由为 32 MB；使用 Nginx 时保持示例配置中 `client_max_body_size` 与应用上限对齐。
 
 ---
 

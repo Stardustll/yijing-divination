@@ -17,6 +17,8 @@ import {
   History,
   LayoutDashboard,
   LogIn,
+  Maximize2,
+  Minus,
   Palette,
   Search,
   Settings,
@@ -610,9 +612,53 @@ function YijingAppInner({
 
   return (
     <div
-      className="flex h-full min-h-0 w-full overflow-hidden bg-surface-canvas text-ink-primary"
+      className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-surface-canvas text-ink-primary"
       data-yijing-app-shell=""
     >
+      {/* 桌面端无边框窗口拖拽标题栏（侧栏折叠或窄视口下保持始终可见） */}
+      {host.windowControls && (
+        <div
+          data-tauri-drag-region=""
+          className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-surface-rail px-3 select-none"
+        >
+          <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-ink-muted pointer-events-none">
+            <span className="truncate font-serif font-bold tracking-wide text-ink-primary">
+              易道卷宗
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="最小化窗口"
+              onClick={host.windowControls.minimize}
+              className="h-6 w-6"
+            >
+              <Minus className="h-3 w-3" />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="最大化或还原窗口"
+              onClick={host.windowControls.toggleMaximize}
+              className="h-6 w-6"
+            >
+              <Maximize2 className="h-3 w-3" />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="关闭窗口"
+              onClick={host.windowControls.close}
+              className="h-6 w-6"
+            >
+              <X className="h-3 w-3" />
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
       <AppSidebar
         activeSpace={activeSpace}
         onSelectSpace={setActiveSpace}
@@ -621,7 +667,6 @@ function YijingAppInner({
         syncStatus={syncStatus}
         onLogout={() => void handleLogout()}
         onOpenAuth={() => setAuthModalOpen(true)}
-        windowControls={host.windowControls}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -817,6 +862,7 @@ function YijingAppInner({
             onSelect={(id) => setActiveSpace(id as AppSpaceId)}
           />
         </div>
+      </div>
       </div>
 
       {paletteLoaded && (

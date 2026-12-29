@@ -1,4 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const dnsMocks = vi.hoisted(() => ({
+  lookup: vi.fn<(host: string, opts: { all: true }) => Promise<Array<{ address: string }>>>()
+}));
+
+vi.mock('node:dns/promises', () => ({
+  lookup: dnsMocks.lookup
+}));
+
 import { HttpStatusError, classifyIpAddress, validateAiUpstreamUrl } from '../src/security/ssrf.js';
 import {
   ACCESS_PASS_COOKIE_NAME,
@@ -23,6 +32,7 @@ import {
 
 afterEach(() => {
   vi.useRealTimers();
+  dnsMocks.lookup.mockReset();
   setRuntimeMasterKey(null);
 });
 
@@ -178,7 +188,25 @@ describe('SSRF address classification and validateAiUpstreamUrl', () => {
     }
   });
 
+  it('blocks DNS hostnames resolving to cloud metadata IPs even when allowPrivate=true', async () => {
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '169.254.169.254' }]);
+    await expectRejected('http://rebind-aws.example/v1', { allowPrivate: true }, '云元数据');
+
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '100.100.100.200' }]);
+    await expectRejected('https://rebind-aliyun.example/v1', { allowPrivate: true }, '云元数据');
+
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '10.0.0.5' }]);
+    const allowed = await validateAiUpstreamUrl('http://intranet-ollama.example/v1', { allowPrivate: true });
+    expect(allowed.hostname).toBe('intranet-ollama.example');
+
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '127.0.0.1' }]);
+    await expectRejected('https://rebind-loopback.example/v1', { allowPrivate: false }, '受限内网或元数据');
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '10.0.0.5' }]);
+    await expectRejected('https://rebind-rfc1918.example/v1', { allowPrivate: false }, '受限内网或元数据');
+  });
+
   it('preserves local/admin allowPrivate policy while still rejecting metadata', async () => {
+    dnsMocks.lookup.mockResolvedValueOnce([{ address: '127.0.0.1' }]);
     for (const url of [
       'http://127.0.0.1:11434/v1',
       'http://[::ffff:7f00:1]:11434/v1',

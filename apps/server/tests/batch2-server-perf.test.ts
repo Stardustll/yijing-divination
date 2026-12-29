@@ -703,6 +703,7 @@ describe('Batch 2 server perf: SS-12 non-stream AbortSignal propagation', () => 
       // Personal config aborted call is tracked as aborted (not erroneous persisted reply).
       expect(usageRows.length === 0 || usageRows[0]!.status === 'aborted').toBe(true);
     } finally {
+      if ('closeAllConnections' in server && typeof server.closeAllConnections === 'function') server.closeAllConnections();
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
   });
@@ -821,6 +822,7 @@ describe('Batch 2 server perf: SS-12 non-stream AbortSignal propagation', () => 
       ).get(user.userId) as { cnt: number }).cnt);
       expect(runCount).toBe(0);
     } finally {
+      if ('closeAllConnections' in server && typeof server.closeAllConnections === 'function') server.closeAllConnections();
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
   });

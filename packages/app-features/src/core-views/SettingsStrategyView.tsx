@@ -1883,7 +1883,7 @@ export function SettingsStrategyView({
           {/* 通道 C：.yijing 便携离线档案 */}
           <Card>
             <CardHeader>
-              <CardTitle>便携离线档案（.yijing v2 & v1.4.3 兼容）</CardTitle>
+              <CardTitle>便携离线档案（.yijing v2）</CardTitle>
               <CardDescription>无需任何服务器即可跨设备完整迁移卦录、验卦、AI 对话与策略历史</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-wrap items-center gap-2">
@@ -1893,7 +1893,7 @@ export function SettingsStrategyView({
               </Button>
               <Button size="sm" variant="outline" onClick={() => archiveFileRef.current?.click()}>
                 <FileUp className="h-3.5 w-3.5" />
-                <span>导入 .yijing / v1.4.3 JSON</span>
+                <span>导入 .yijing 档案</span>
               </Button>
               <input
                 ref={archiveFileRef}

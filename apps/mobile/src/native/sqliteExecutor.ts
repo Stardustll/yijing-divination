@@ -178,6 +178,7 @@ export class CapacitorSqlExecutor implements SqlExecutor {
       }
 
       await db.query('PRAGMA journal_mode = WAL');
+      await db.query('PRAGMA busy_timeout = 5000');
       await db.query('PRAGMA synchronous = NORMAL');
       await db.query('PRAGMA foreign_keys = ON');
       this.handle = db;
@@ -190,14 +191,16 @@ export class CapacitorSqlExecutor implements SqlExecutor {
     return this.openPromise;
   }
 
-  /**
-   * Execute a read-only SQL query and return matching rows.
-   *
-   * @param sql Parameterized SQL query.
-   * @param params Positional bind parameters.
-   * @returns Result rows.
-   */
-  async query<T = Record<string, unknown>>(
+  private enqueue<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.txChain.then(run, run);
+    this.txChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  private async runQuery<T = Record<string, unknown>>(
     sql: string,
     params?: readonly SqlParam[]
   ): Promise<T[]> {
@@ -206,14 +209,7 @@ export class CapacitorSqlExecutor implements SqlExecutor {
     return (res.values ?? []) as T[];
   }
 
-  /**
-   * Execute a mutating or DDL SQL statement without implicit nested plugin transactions.
-   *
-   * @param sql Parameterized SQL statement.
-   * @param params Positional bind parameters.
-   * @returns Affected row count and last insert rowid.
-   */
-  async execute(sql: string, params?: readonly SqlParam[]): Promise<SqlExecuteResult> {
+  private async runExecute(sql: string, params?: readonly SqlParam[]): Promise<SqlExecuteResult> {
     const db = await this.open();
     const bound = normalizeSqlParams(params);
     const res =
@@ -227,31 +223,56 @@ export class CapacitorSqlExecutor implements SqlExecutor {
   }
 
   /**
-   * Execute an async unit of work inside a serialized top-level SQLite transaction (`BEGIN IMMEDIATE`).
+   * Execute a read-only SQL query serialized against active transactions.
    *
-   * @param fn Transactional async callback.
+   * @param sql Parameterized SQL query.
+   * @param params Positional bind parameters.
+   * @returns Result rows.
+   */
+  async query<T = Record<string, unknown>>(
+    sql: string,
+    params?: readonly SqlParam[]
+  ): Promise<T[]> {
+    return this.enqueue(() => this.runQuery<T>(sql, params));
+  }
+
+  /**
+   * Execute a mutating or DDL SQL statement serialized against active transactions.
+   *
+   * @param sql Parameterized SQL statement.
+   * @param params Positional bind parameters.
+   * @returns Affected row count and last insert rowid.
+   */
+  async execute(sql: string, params?: readonly SqlParam[]): Promise<SqlExecuteResult> {
+    return this.enqueue(() => this.runExecute(sql, params));
+  }
+
+  /**
+   * Execute an async unit of work inside a serialized top-level SQLite transaction (`BEGIN IMMEDIATE`).
+   * Passes a transaction-scoped `SqlExecutor` that bypasses `txChain` and supports re-entrant calls.
+   *
+   * @param fn Transactional async callback receiving a transaction-scoped executor.
    * @returns Callback return value.
    */
-  async transaction<T>(fn: () => Promise<T>): Promise<T> {
-    const runExclusive = async (): Promise<T> => {
+  async transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
+    const txExecutor: SqlExecutor = {
+      query: <R = Record<string, unknown>>(sql: string, params?: readonly SqlParam[]) =>
+        this.runQuery<R>(sql, params),
+      execute: (sql: string, params?: readonly SqlParam[]) => this.runExecute(sql, params),
+      transaction: <R>(inner: (tx: SqlExecutor) => Promise<R>): Promise<R> => inner(txExecutor)
+    };
+    return this.enqueue(async () => {
       const db = await this.open();
       await db.execute('BEGIN IMMEDIATE;', false);
       try {
-        const result = await fn();
+        const result = await fn(txExecutor);
         await db.execute('COMMIT;', false);
         return result;
       } catch (err) {
-        await db.execute('ROLLBACK;', false).catch(() => undefined);
+        await db.execute('ROLLBACK;', false).catch(() => {});
         throw err;
       }
-    };
-
-    const next = this.txChain.then(runExclusive, runExclusive);
-    this.txChain = next.then(
-      () => undefined,
-      () => undefined
-    );
-    return next;
+    });
   }
 
   /**

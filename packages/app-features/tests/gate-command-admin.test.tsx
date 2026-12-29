@@ -190,8 +190,7 @@ function createMockAdminApi(): HostAdminApi {
       checkedAt: NOW
     }),
     exportSanitizedBackup: vi.fn().mockResolvedValue({}),
-    restoreSanitizedBackup: vi.fn().mockResolvedValue({ ok: true, dryRun: false, summary: 'restored' }),
-    importLegacyV1: vi.fn().mockResolvedValue({ ok: true, dryRun: false, summary: 'imported' })
+    restoreSanitizedBackup: vi.fn().mockResolvedValue({ ok: true, dryRun: false, summary: 'restored' })
   };
 }
 
@@ -325,7 +324,6 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
       () => {
         expect(document.querySelector('[data-admin-workspace="system_data"]')).not.toBeNull();
         expect(screen.getByPlaceholderText('输入 RESTORE_CONFIRMED')).toBeInTheDocument();
-        expect(screen.getByPlaceholderText('输入 IMPORT_LEGACY_V1_CONFIRMED')).toBeInTheDocument();
       },
       { timeout: 5000 }
     );
@@ -387,5 +385,40 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
       expect(screen.queryByTestId('site-access-gate')).not.toBeInTheDocument();
       expect(screen.queryByText('未登录（在线）')).not.toBeInTheDocument();
     });
+  });
+
+  it('keeps desktop drag titlebar and window controls visible after collapsing sidebar', async () => {
+    const user = userEvent.setup();
+    const minimize = vi.fn();
+    const toggleMaximize = vi.fn();
+    const close = vi.fn();
+    const host = createMemoryHost({
+      platform: 'desktop',
+      windowControls: { minimize, toggleMaximize, close }
+    });
+
+    const { container } = render(<YijingApp host={host} />);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-tauri-drag-region]')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: '折叠侧边栏' }));
+    const sidebar = container.querySelector('aside[data-collapsed="true"]');
+    expect(sidebar).toBeInTheDocument();
+
+    const minBtn = screen.getByRole('button', { name: '最小化窗口' });
+    const maxBtn = screen.getByRole('button', { name: '最大化或还原窗口' });
+    const closeBtn = screen.getByRole('button', { name: '关闭窗口' });
+    expect(minBtn).toBeVisible();
+    expect(maxBtn).toBeVisible();
+    expect(closeBtn).toBeVisible();
+
+    await user.click(minBtn);
+    await user.click(maxBtn);
+    await user.click(closeBtn);
+    expect(minimize).toHaveBeenCalledTimes(1);
+    expect(toggleMaximize).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });

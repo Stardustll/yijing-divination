@@ -11,7 +11,6 @@ import type {
   AdminCreateAnnouncementRequest,
   AdminCreateInvitationsRequest,
   AdminCreateUserRequest,
-  AdminLegacyV1ImportRequest,
   AdminListAccessCodesQuery,
   AdminListAnnouncementsQuery,
   AdminListAuditLogsQuery,
@@ -240,9 +239,6 @@ export interface HostAdminApi {
   exportSanitizedBackup: () => Promise<AdminSanitizedBackupExport>;
   restoreSanitizedBackup: (
     req: AdminRestoreBackupRequest
-  ) => Promise<{ ok: boolean; dryRun: boolean; summary: string }>;
-  importLegacyV1: (
-    req: AdminLegacyV1ImportRequest
   ) => Promise<{ ok: boolean; dryRun: boolean; summary: string }>;
 }
 

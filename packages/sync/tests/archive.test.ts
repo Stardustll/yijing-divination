@@ -122,7 +122,7 @@ function collectFiles(dir: string, exts: readonly string[]): string[] {
   return results;
 }
 
-describe('.yijing v2 archive codec & v1.4.3 legacy compatibility', () => {
+describe('.yijing v2 archive codec', () => {
   it('round-trips plaintext .yijing v2 archives with scope filtering and SHA-256 checksum validation', async () => {
     const srcRepo = new MemoryLocalRepository({ deviceId: 'dev-export' });
     await srcRepo.init();
@@ -195,6 +195,14 @@ describe('.yijing v2 archive codec & v1.4.3 legacy compatibility', () => {
       decodeYijingArchive(scopeTampered, { passphrase: 'archive-strong-password' })
     ).rejects.toThrow(/AAD/);
 
+    // Stripping cipher.aad must also fail unconditional AAD verification
+    const aadStripped = structuredClone(encrypted);
+    if (!aadStripped.encrypted) throw new Error('expected encrypted archive');
+    delete aadStripped.envelope.cipher.aad;
+    await expect(
+      decodeYijingArchive(aadStripped, { passphrase: 'archive-strong-password' })
+    ).rejects.toThrow(/AAD/);
+
     const dstRepo = new MemoryLocalRepository({ deviceId: 'dev-dec' });
     await dstRepo.init();
     const res = await importYijingArchive(dstRepo, raw, { passphrase: 'archive-strong-password' });
@@ -203,132 +211,26 @@ describe('.yijing v2 archive codec & v1.4.3 legacy compatibility', () => {
     expect((await dstRepo.getAiConfig('MyGemini'))?.apiKey).toBe('AIza-secret-archive-key-777');
   });
 
-  it('imports real v1.4.3 plaintext and web/backup-crypto.js encrypted backups cleanly', async () => {
+  it('rejects removed v1.4.3 plaintext and encrypted legacy backup formats', async () => {
     const legacyPlainPayload = {
       exportedAt: '2025-11-20T12:00:00.000Z',
       version: '1.0.0',
       ownerId: 'u_legacy_1',
-      user: { id: 'u_legacy_1', username: 'laowang' },
-      strategies: [
-        {
-          id: 7,
-          version: 2,
-          name: '旧版自定义策略 v2',
-          isActive: true,
-          config: structuredClone(DEFAULT_STRATEGY_CONFIG),
-          changeSummary: '旧版微调',
-          rationale: '历史经验',
-          evidenceChartIds: ['legacy-chart-1'],
-          createdBy: 'user',
-          createdAt: '2025-11-01T00:00:00.000Z',
-          updatedAt: '2025-11-01T00:00:00.000Z'
-        }
-      ],
-      readings: [
-        {
-          chartId: 'legacy-chart-1',
-          createdAt: '2025-11-10T09:00:00.000Z',
-          updatedAt: '2025-11-10T09:00:00.000Z',
-          mode: 'liuyao',
-          method: 'coins',
-          question: 'v1.4.3 旧版卦录问财',
-          categoryId: 'wealth',
-          categoryName: '求财经营',
-          benName: '风天小畜',
-          bianName: '风火家人',
-          ruleSummary: '旧版规则摘要',
-          strategyVersionId: 7,
-          chart: { chartId: 'legacy-chart-1', mode: 'liuyao' }
-        }
-      ],
-      verifications: [
-        {
-          chartId: 'legacy-chart-1',
-          outcome: 'accurate',
-          accuracyScore: 5,
-          timingMatch: 'exact',
-          actualEvent: '旧版已应验',
-          feedbackTags: ['用神准确'],
-          userNotes: '旧版验卦记录',
-          createdAt: '2025-11-12T10:00:00.000Z',
-          updatedAt: '2025-11-12T10:00:00.000Z'
-        }
-      ],
-      interpretations: [
-        {
-          id: 42,
-          chartId: 'legacy-chart-1',
-          role: 'assistant',
-          content: '旧版无 clientUid 的 AI 解卦内容',
-          providerName: 'DeepSeek',
-          model: 'deepseek-chat',
-          strategyVersionId: 7,
-          createdAt: '2025-11-10T09:05:00.000Z'
-        }
-      ],
-      aiConfigs: [
-        {
-          id: 1,
-          name: 'LegacyPersonal',
-          provider: 'deepseek',
-          baseUrl: 'https://api.deepseek.com/v1',
-          apiKey: 'sk-****masked',
-          hasApiKey: true,
-          model: 'deepseek-chat',
-          contextWindow: 65536,
-          reasoningEffort: 'auto',
-          isActive: true,
-          createdAt: '2025-11-01T00:00:00.000Z',
-          updatedAt: '2025-11-01T00:00:00.000Z'
-        },
-        {
-          id: 2,
-          name: 'GlobalAdminPool',
-          provider: 'openai',
-          baseUrl: 'https://api.openai.com/v1',
-          apiKey: '',
-          hasApiKey: true,
-          model: 'gpt-5',
-          isGlobal: true,
-          createdAt: '2025-11-01T00:00:00.000Z',
-          updatedAt: '2025-11-01T00:00:00.000Z'
-        }
-      ]
+      readings: [],
+      verifications: [],
+      interpretations: [],
+      strategies: [],
+      aiConfigs: []
     };
+    await expect(decodeYijingArchive(legacyPlainPayload)).rejects.toThrow(/无法识别的归档或备份文件格式/);
 
-    // 1. Plaintext v1.4.3 backup import
-    const repoPlain = new MemoryLocalRepository({ deviceId: 'dev-v1-plain' });
-    await repoPlain.init();
-    const resPlain = await importYijingArchive(repoPlain, legacyPlainPayload);
-    expect(resPlain.archive.kind).toBe('legacy-v1-plain');
-    expect((await repoPlain.getReading('legacy-chart-1'))?.strategyVersion).toBe(2);
-    expect((await repoPlain.getVerification('legacy-chart-1'))?.actualEvent).toBe('旧版已应验');
-    const interps = await repoPlain.listInterpretations('legacy-chart-1');
-    expect(interps.length).toBe(1);
-    expect(interps[0]?.clientUid).toBe('legacy-chart-1:assistant:2025-11-10T09:05:00.000Z:0');
-    // Masked key must NOT be persisted as raw secret, and isGlobal config must be skipped
-    expect((await repoPlain.getAiConfig('LegacyPersonal'))?.apiKey).toBeUndefined();
-    expect(await repoPlain.getAiConfig('GlobalAdminPool')).toBeNull();
-
-    // 2. Real v1.4.3 web/backup-crypto.js encrypted backup fixture import
     const encryptedV1Raw = readFileSync(
       join(__dirname, 'fixtures', 'legacy-v1.4.3-encrypted-backup.json'),
       'utf8'
     );
-    const encryptedV1 = JSON.parse(encryptedV1Raw) as unknown;
-
-    const repoEnc = new MemoryLocalRepository({ deviceId: 'dev-v1-enc' });
-    await repoEnc.init();
-    const resEnc = await importYijingArchive(repoEnc, encryptedV1Raw, {
-      passphrase: 'legacy-v1-pass-2025'
-    });
-    expect(resEnc.archive.kind).toBe('legacy-v1-encrypted');
-    expect((await repoEnc.getReading('legacy-chart-1'))?.question).toBe('v1.4.3 旧版卦录问财');
-    expect((await repoEnc.listStrategies())[0]?.version).toBe(2);
-
     await expect(
-      decodeYijingArchive(encryptedV1, { passphrase: 'bad-v1-pass' })
-    ).rejects.toThrow(/密码错误/);
+      decodeYijingArchive(encryptedV1Raw, { passphrase: 'legacy-v1-pass-2025' })
+    ).rejects.toThrow(/无法识别的归档或备份文件格式/);
   });
 
   it('round-trips multi-megabyte encrypted archives and never throws RangeError on oversized Base64 fields', async () => {

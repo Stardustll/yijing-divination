@@ -31,6 +31,10 @@
   --color-accent-ochre-soft: var(--accent-ochre-soft);
   --color-accent-ochre-border: var(--accent-ochre-border);
 
+  --color-status-good: var(--status-good);
+  --color-status-warn: var(--status-warn);
+  --color-status-danger: var(--status-danger);
+
   --color-border-subtle: var(--border-subtle);
   --color-border-strong: var(--border-strong);
 
@@ -91,6 +95,10 @@
   --accent-ochre: #8B6424;
   --accent-ochre-soft: rgba(139, 100, 36, 0.115);
   --accent-ochre-border: rgba(139, 100, 36, 0.32);
+
+  --status-good: var(--accent-jade);
+  --status-warn: var(--accent-ochre);
+  --status-danger: var(--accent-primary);
 
   --border-subtle: #E0D6C4;
   --border-strong: #C2B39B;
@@ -156,6 +164,10 @@
   --accent-ochre-soft: rgba(223, 186, 116, 0.16);
   --accent-ochre-border: rgba(223, 186, 116, 0.38);
 
+  --status-good: var(--accent-jade);
+  --status-warn: var(--accent-ochre);
+  --status-danger: var(--accent-primary);
+
   --border-subtle: #332F28;
   --border-strong: #534B3F;
 
@@ -212,6 +224,10 @@
   --accent-ochre: #B45309;
   --accent-ochre-soft: rgba(180, 83, 9, 0.10);
   --accent-ochre-border: rgba(180, 83, 9, 0.28);
+
+  --status-good: var(--accent-jade);
+  --status-warn: var(--accent-ochre);
+  --status-danger: #DC2626;
 
   --border-subtle: #E4E4E7;
   --border-strong: #D4D4D8;
@@ -270,6 +286,10 @@
   --accent-ochre: #FBBF24;
   --accent-ochre-soft: rgba(251, 191, 36, 0.14);
   --accent-ochre-border: rgba(251, 191, 36, 0.34);
+
+  --status-good: var(--accent-jade);
+  --status-warn: var(--accent-ochre);
+  --status-danger: #F87171;
 
   --border-subtle: #27272A;
   --border-strong: #3F3F46;

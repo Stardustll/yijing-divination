@@ -98,9 +98,9 @@ describe('buildQueryString', () => {
 });
 
 describe('createHostAdminApi', () => {
-  it('exposes the full 43-method HostAdminApi surface', () => {
+  it('exposes the full 42-method HostAdminApi surface', () => {
     const { admin } = createAdminRecorder(() => ({}));
-    expect(Object.keys(admin)).toHaveLength(43);
+    expect(Object.keys(admin)).toHaveLength(42);
   });
 
   it('maps routes, unwraps payloads, and encodes path params consistently across workspaces', async () => {
@@ -124,7 +124,6 @@ describe('createHostAdminApi', () => {
       if (path === '/api/v1/system/health') return { ok: true, status: 'ok', service: 'yijing' };
       if (path === '/api/v1/system/ready') return { ok: true, ready: true, checks: { database: true, corpus: true } };
       if (path === '/api/v1/admin/system-data/restore') return { ok: true, dryRun: false, restored: { readings: 2 } };
-      if (path === '/api/v1/admin/system-data/import-legacy-v1') return { ok: true, dryRun: true, users: 1 };
       return {};
     });
 
@@ -152,11 +151,6 @@ describe('createHostAdminApi', () => {
       dryRun: false,
       summary: 'readings=2'
     });
-    expect(await admin.importLegacyV1({} as never)).toEqual({
-      ok: true,
-      dryRun: true,
-      summary: JSON.stringify({ ok: true, dryRun: true, users: 1 })
-    });
 
     expect(calls.map((c) => `${c.init?.method ?? 'GET'} ${c.path}`)).toEqual([
       'GET /api/v1/admin/system-data/overview',
@@ -172,8 +166,7 @@ describe('createHostAdminApi', () => {
       'POST /api/v1/admin/strategy-cohort/optimizations/42/rollback',
       'GET /api/v1/system/health',
       'GET /api/v1/system/ready',
-      'POST /api/v1/admin/system-data/restore',
-      'POST /api/v1/admin/system-data/import-legacy-v1'
+      'POST /api/v1/admin/system-data/restore'
     ]);
   });
 });

@@ -2,7 +2,7 @@
 
 # 易道卷宗（Yijing Divination）v2.1 架构指南
 
-本文档描述 v2.x 全平台重构后的双仓库拓扑、pnpm Monorepo 分层架构、多通道同步与端到端加密协议、无感 v1.4.3 迁移、三端宿主设计、视觉主题令牌体系及 5 大管理工作区。
+本文档描述 v2.x 全平台重构后的双仓库拓扑、pnpm Monorepo 分层架构、多通道同步与端到端加密协议、三端宿主设计、视觉主题令牌体系及 5 大管理工作区。
 
 ---
 
@@ -69,24 +69,14 @@ deploy/
   - `deltas/<deviceId>-<seq>.enc`：每台设备独立追加增量密文包，避免覆盖冲突；
   - `snapshots/snap-<epoch>.enc`：增量达到阈值后自动压缩为带 SHA-256 校验的加密全量快照并清理旧增量。
 
-### 3.3 `.yijing` v2 便携归档与 v1.4.3 兼容
+### 3.3 `.yijing` v2 便携归档
 
 - 支持导出纯 JSON（含规范化 SHA-256 校验和）或口令加密（`AES-256-GCM`）的 `.yijing` v2 归档，可按 `full` / `readings` / `strategies` / `account` 范围裁剪并控制是否携带个人 AI 密钥。
-- 导入器自动识别 4 种格式：`.yijing` v2 明文、`.yijing` v2 加密、旧版 v1.4.3 `backup-crypto.js` 加密备份、旧版 v1.4.3 明文账号导出包，通过确定性合并引擎无损合入本地仓库。
+- 导入器自动识别 `.yijing` v2 明文与 `.yijing` v2 加密归档，通过确定性合并引擎无损合入本地仓库。
 
 ---
 
-## 4. 自动零 CLI 的 v1.4.3 Schema v5 无损迁移
-
-服务端启动时若检测到挂载路径下存在旧版 `v1.4.3`（Schema v5）SQLite 数据库，**无需任何 CLI 命令或手动脚本**：
-
-1. **自动热备份**：迁移前自动在同目录保留只读快照备份，失败可完整回退；
-2. **结构与游标补齐**：在同一 SQLite WAL 事务内升级表结构、回填 `sync_seq` 单调序号与 `client_uid`，无损保留全部用户、会话策略、卦录、验卦、AI 对话、策略版本、公告与审计记录；
-3. **密库兼容**：沿用与 v1.4.3 字节级兼容的 AES-256-GCM 密库格式（`enc:v1:...`），既有的个人与托管 AI 密钥无需重新录入。
-
----
-
-## 5. 三端客户端架构（统一 `<YijingApp>` 宿主抽象）
+## 4. 三端客户端架构（统一 `<YijingApp>` 宿主抽象）
 
 Web、Desktop、Mobile 三端共享 `@yijing/app-features` 中的同一 `<YijingApp host={...} />`，仅通过注入薄宿主适配器 `AppHostAdapter` 桥接平台能力：
 
@@ -110,7 +100,7 @@ Web、Desktop、Mobile 三端共享 `@yijing/app-features` 中的同一 `<Yijing
 
 ---
 
-## 6. 四套语义 Design Tokens 与三派视觉隔离
+## 5. 四套语义 Design Tokens 与三派视觉隔离
 
 `@yijing/ui` 通过 `data-theme` 驱动全部色彩与层次令牌，组件层禁止硬编码色值，并在渲染层严格隔离六爻（世应/纳甲/六亲/旬空/月破/飞伏）、梅花（体用/本互变/四季卦气）与周易古筮（变占七法/经传爻辞）的术语与视觉元素：
 
@@ -123,7 +113,7 @@ Web、Desktop、Mobile 三端共享 `@yijing/app-features` 中的同一 `<Yijing
 
 ---
 
-## 7. 五大整合管理工作区与安全红线
+## 6. 五大整合管理工作区与安全红线
 
 管理后台仅对已登录的活跃 `admin` 角色挂载（异步懒加载 `AdminShell`，普通用户与离线用户永不下载管理代码），服务端对应 5 组严格 RBAC 保护的 `/api/v1/admin/*` 路由域：
 
@@ -131,4 +121,4 @@ Web、Desktop、Mobile 三端共享 `@yijing/app-features` 中的同一 `<Yijing
 2. **托管 AI 枢纽（`/api/v1/admin/managed-ai/*`）**：站点统一托管渠道池 CRUD、分发范围（`all_users` / `selected_users` / `admins_only`，可由管理员搜索并分页选择目标用户）、健康探测、每日每用户配额与并发槽位守卫（默认并发上限 `3`，覆盖解卦、追问、策略优化与 `YIJING_AI_*` 环境变量兜底渠道，超限 `429` `MANAGED_AI_CONCURRENCY_EXCEEDED`）、调用统计与明细（含 `aborted` 状态，失败/中止调用同样计额）。**严格隐私红线：管理员接口与全站备份绝不暴露普通用户的私有 AI 配置与密钥。**
 3. **策略与群组演进（`/api/v1/admin/strategy-cohort/*`）**：跨用户脱敏验卦群组分析、全局默认策略管理、手动或双引擎优化提案定向下发（`global_default` / `all_users` / `selected_users`）及原子回滚（返回实际恢复的 `restoredVersion` / `restoredVersions`）；无合格样本时返回 `400` `NO_ELIGIBLE_SAMPLES`。
 4. **公告与安全审计（`/api/v1/admin/announcements-audit/*`）**：全站定时/置顶/分级公告管理，以及按 `requestId`、操作者、动作、状态精确检索的安全审计日志。
-5. **系统健康与数据治理（`/api/v1/admin/system-data/*`）**：站点概览、运行与密库诊断、孤立记录与游标对账、零明文脱敏全站备份导出、显式口令确认恢复（`RESTORE_CONFIRMED`，支持 `merge` / `replace` 与 `dryRun`，恢复用户/邀请码/访问码/托管渠道元数据；新用户为不可登录哨兵密码待管理员重置，新托管渠道 Key 为空待重填，孤儿归属返回 `400` `ORPHAN_OWNER` 并回滚）以及旧版 v1.4.3 导入（`IMPORT_LEGACY_V1_CONFIRMED`，跨实例需提供 `sourceMasterKey`）。
+5. **系统健康与数据治理（`/api/v1/admin/system-data/*`）**：站点概览、运行与密库诊断、孤立记录与游标对账、零明文脱敏全站备份导出与显式口令确认恢复（`RESTORE_CONFIRMED`，支持 `merge` / `replace` 与 `dryRun`，恢复用户/邀请码/访问码/托管渠道元数据；新用户为不可登录哨兵密码待管理员重置，新托管渠道 Key 为空待重填，孤儿归属返回 `400` `ORPHAN_OWNER` 并回滚）。

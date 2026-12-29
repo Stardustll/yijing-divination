@@ -68,7 +68,7 @@ export interface AiRepo {
  * @returns AiRepo instance.
  */
 export function createAiRepo(client: DatabaseClient): AiRepo {
-  const { sqlite, runInTransaction, nextTimestamp, nextSyncSeq, encrypt, masterKey, legacyTempNotNull } = client;
+  const { sqlite, runInTransaction, nextTimestamp, nextSyncSeq, encrypt, masterKey } = client;
 
   const getAiPolicy = (): AiPolicy => {
     const defaults = getDefaultAiPolicy();
@@ -287,7 +287,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
         nextBaseUrl,
         finalApiKey,
         input.model || preset.defaultModel,
-        legacyTempNotNull ? 0.4 : null,
+        null,
         ctxWin,
         effort,
         shouldActivate ? 1 : 0,
@@ -632,7 +632,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
           nextBaseUrl,
           finalApiKey,
           input.model || preset.defaultModel,
-          legacyTempNotNull ? 0.4 : null,
+          null,
           input.contextWindow ?? preset.defaultContextWindow,
           input.reasoningEffort ?? preset.defaultReasoningEffort,
           shouldActivate ? 1 : 0,
@@ -679,7 +679,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
   };
 
   const listAdminAiUsageLogs: AiRepo['listAdminAiUsageLogs'] = (query = {}) => {
-    const where: string[] = [];
+    const where: string[] = ['is_managed = 1'];
     const params: Array<string | number> = [];
     if (query.configId) {
       where.push('config_id = ?');

@@ -557,24 +557,9 @@ describe('Batch 0 server-http: request body size limit (P1-11 / SS-31)', () => {
     expect(String(chunkedBody.requestId || '').length).toBeGreaterThan(0);
   });
 
-  it('allows >=3.2MB admin archive import requests on relaxed routes', async () => {
+  it('allows >=3.2MB admin archive restore requests on relaxed routes', async () => {
     const { app } = spawnApp();
     const adminHeaders = await loginAdmin(app);
-    const largeBody = JSON.stringify({
-      confirm: 'IMPORT_LEGACY_V1_CONFIRMED',
-      sourceType: 'account_json_v1',
-      dryRun: true,
-      payload: { readings: [], padding: 'z'.repeat(3_500_000) }
-    });
-    expect(Buffer.byteLength(largeBody)).toBeGreaterThan(3.2 * 1024 * 1024);
-    const res = await reqJson(app, '/api/v1/admin/system-data/import-legacy-v1', {
-      method: 'POST',
-      headers: adminHeaders,
-      body: largeBody
-    });
-    expect(res.status).toBe(200);
-    expect(res.body.ok).toBe(true);
-
     const backupRes = await reqJson(app, '/api/v1/admin/system-data/backup', { headers: adminHeaders });
     expect(backupRes.status).toBe(200);
     const paddedBackup = { ...backupRes.body, padding: 'w'.repeat(3_500_000) };

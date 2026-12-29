@@ -17,7 +17,9 @@ import {
   computeVerificationAnalytics,
   createHostAdminApi,
   createSingleFlight,
+  isServerFallbackStatus,
   persistOnlineSseDone,
+  resolveUpdatedApiKey,
   runOfflineAiStream as runSharedOfflineAiStream,
   type AppHostAdapter,
   type HostApiClient,
@@ -122,11 +124,7 @@ function cloudTargetIdentity(target: CloudSyncTargetConfig): string {
 function isServerFallbackError(err: unknown): boolean {
   const detail = err as { status?: number; code?: string } | null;
   if (!detail) return false;
-  return (
-    detail.status === 401 ||
-    detail.code === 'ACCESS_REQUIRED' ||
-    detail.code === 'UNAUTHORIZED'
-  );
+  return isServerFallbackStatus(detail.status, detail.code);
 }
 
 function buildDefaultBaselineStrategy(ts: string): StrategyProfileRecord {
@@ -1027,9 +1025,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         (matchedByIdName ? await repo.getAiConfig(matchedByIdName) : null) ??
         (await repo.getAiConfig(input.name));
       const preset = PROVIDER_PRESETS[input.provider] ?? PROVIDER_PRESETS.custom;
-      const incomingKey = input.apiKey?.trim() ?? '';
-      const rawApiKey =
-        incomingKey && !incomingKey.includes('****') ? incomingKey : (prior?.apiKey ?? '');
+      const rawApiKey = resolveUpdatedApiKey(input.apiKey, prior?.apiKey);
 
       if (matchedByIdName && matchedByIdName !== input.name) {
         await repo.deleteAiConfig(matchedByIdName, ts, { markDirty: true });
@@ -1477,7 +1473,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         ? {
             ...stored,
             ...config,
-            apiKey: config.apiKey && !config.apiKey.includes('****') ? config.apiKey : (stored.apiKey ?? '')
+            apiKey: resolveUpdatedApiKey(config.apiKey, stored.apiKey)
           }
         : config;
       return testAiConnection(draft, { transport: createFetchTransport(fetchFn) });
@@ -1498,7 +1494,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         ? {
             ...stored,
             ...config,
-            apiKey: config.apiKey && !config.apiKey.includes('****') ? config.apiKey : (stored.apiKey ?? '')
+            apiKey: resolveUpdatedApiKey(config.apiKey, stored.apiKey)
           }
         : config;
       return fetchProviderModels(draft, { transport: createFetchTransport(fetchFn) });

@@ -160,7 +160,7 @@ function selectRowsByKeys<T extends Record<string, unknown>>(
  * @returns SyncRepo instance.
  */
 export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRepo): SyncRepo {
-  const { sqlite, runInTransaction, nextTimestamp, getSyncHead, encrypt, masterKey, legacyTempNotNull } = client;
+  const { sqlite, runInTransaction, nextTimestamp, getSyncHead, encrypt, masterKey } = client;
 
   const buildAiConfigPayload = (row: Record<string, unknown>, includeAiKeys: boolean): SyncAiConfigPayload => {
     const deletedAt = row.deleted_at ? String(row.deleted_at) : null;
@@ -1125,7 +1125,7 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
           const seq = nextSyncSeqInBatch();
           const res = insertAiConfigStmt.run(
             ownerId, key, cfg.provider, cfg.baseUrl, finalApiKey, model,
-            legacyTempNotNull ? 0.4 : null, cfg.contextWindow, cfg.reasoningEffort, activate,
+            null, cfg.contextWindow, cfg.reasoningEffort, activate,
             cfg.createdAt, cfg.updatedAt, cfg.deletedAt ?? null, seq
           );
           aiConfigByName.set(key, {
@@ -1143,7 +1143,7 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
           const seq = nextSyncSeqInBatch();
           insertAiConfigStmt.run(
             ownerId, copyName, cfg.provider, cfg.baseUrl, finalApiKey, model,
-            legacyTempNotNull ? 0.4 : null, cfg.contextWindow, cfg.reasoningEffort, 0,
+            null, cfg.contextWindow, cfg.reasoningEffort, 0,
             cfg.createdAt, now, null, seq
           );
           duplicatedCount.aiConfigs += 1;

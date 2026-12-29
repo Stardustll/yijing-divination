@@ -8,8 +8,6 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
-  Maximize2,
-  Minus,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -17,11 +15,10 @@ import {
   Settings,
   ShieldAlert,
   Sparkles,
-  User as UserIcon,
-  X
+  User as UserIcon
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import type { HostAuthState, HostSyncStatus, HostWindowControls } from '../host/types';
+import type { HostAuthState, HostSyncStatus } from '../host/types';
 import { resolveAvatarPreset } from '../lib/avatars';
 
 /** 主导航空间标识。 */
@@ -36,7 +33,6 @@ export interface AppSidebarProps {
   syncStatus: HostSyncStatus | null;
   onLogout: () => void;
   onOpenAuth?: () => void;
-  windowControls?: HostWindowControls;
 }
 
 const CORE_NAV_ITEMS: readonly { id: AppSpaceId; label: string; icon: ReactNode }[] = [
@@ -61,8 +57,7 @@ export function AppSidebar({
   authState,
   syncStatus,
   onLogout,
-  onOpenAuth,
-  windowControls
+  onOpenAuth
 }: AppSidebarProps) {
   const { theme, cycleTheme, themes } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
@@ -135,21 +130,6 @@ export function AppSidebar({
           {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
         </Button>
       </div>
-
-      {/* 桌面无边框窗口控制（仅 Desktop Tauri 宿主注入时展示） */}
-      {windowControls && !collapsed && (
-        <div className="flex items-center justify-end gap-1 border-b border-border-subtle px-3 py-1">
-          <Button size="icon" variant="ghost" aria-label="最小化窗口" onClick={windowControls.minimize} className="h-6 w-6">
-            <Minus className="h-3 w-3" />
-          </Button>
-          <Button size="icon" variant="ghost" aria-label="最大化或还原窗口" onClick={windowControls.toggleMaximize} className="h-6 w-6">
-            <Maximize2 className="h-3 w-3" />
-          </Button>
-          <Button size="icon" variant="ghost" aria-label="关闭窗口" onClick={windowControls.close} className="h-6 w-6">
-            <X className="h-3 w-3" />
-          </Button>
-        </div>
-      )}
 
       {/* Cmd+K 搜索入口 */}
       <div className="px-2.5 pt-3">

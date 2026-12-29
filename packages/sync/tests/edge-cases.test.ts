@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  SYNC_CHANGE_SET_LIMITS,
   SYNC_CHANGE_SET_TOTAL_LIMIT,
   SYNC_PREFLIGHT_KEY_LIMIT,
   SYNC_PROTOCOL_VERSION,
@@ -625,21 +624,16 @@ describe('@yijing/sync edge-case hardening regressions', () => {
     expect(SYNC_CHANGE_SET_TOTAL_LIMIT).toBe(76000);
     expect(SYNC_PREFLIGHT_KEY_LIMIT).toBeGreaterThanOrEqual(SYNC_CHANGE_SET_TOTAL_LIMIT);
 
-    const makeSummary = (entity: 'readings' | 'verifications' | 'interpretations' | 'strategies' | 'aiConfigs', index: number) => ({
-      entity,
-      key: `${entity}-${index}`,
+    // Reuse lightweight shared summary references to avoid allocating 176k unique objects while testing real Zod .max() bounds.
+    const sharedSummary = {
+      entity: 'readings' as const,
+      key: 'readings-0',
       syncSeq: 0,
       updatedAt: '2026-01-01T00:00:00.000Z',
       contentHash: 'a'.repeat(64),
       deleted: false
-    });
-    const distributedKeys = [
-      ...Array.from({ length: SYNC_CHANGE_SET_LIMITS.readings }, (_, i) => makeSummary('readings', i)),
-      ...Array.from({ length: SYNC_CHANGE_SET_LIMITS.verifications }, (_, i) => makeSummary('verifications', i)),
-      ...Array.from({ length: SYNC_CHANGE_SET_LIMITS.interpretations }, (_, i) => makeSummary('interpretations', i)),
-      ...Array.from({ length: SYNC_CHANGE_SET_LIMITS.strategies }, (_, i) => makeSummary('strategies', i)),
-      ...Array.from({ length: SYNC_CHANGE_SET_LIMITS.aiConfigs }, (_, i) => makeSummary('aiConfigs', i))
-    ];
+    };
+    const distributedKeys = Array.from({ length: SYNC_CHANGE_SET_TOTAL_LIMIT }, () => sharedSummary);
     expect(distributedKeys).toHaveLength(SYNC_CHANGE_SET_TOTAL_LIMIT);
 
     const preflight = SyncPreflightRequestSchema.safeParse({
@@ -661,13 +655,7 @@ describe('@yijing/sync edge-case hardening regressions', () => {
     });
     expect(preflightResponse.success).toBe(true);
 
-    const overLimitKeys = [
-      ...distributedKeys,
-      ...Array.from(
-        { length: SYNC_PREFLIGHT_KEY_LIMIT - distributedKeys.length + 1 },
-        (_, i) => makeSummary('readings', i)
-      )
-    ];
+    const overLimitKeys = Array.from({ length: SYNC_PREFLIGHT_KEY_LIMIT + 1 }, () => sharedSummary);
     expect(SyncPreflightRequestSchema.safeParse({
       deviceId: 'dev-total-limit',
       cursor: 0,

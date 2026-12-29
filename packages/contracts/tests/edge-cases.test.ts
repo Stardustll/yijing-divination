@@ -21,6 +21,19 @@ describe('@yijing/contracts edge-case hardening regressions', () => {
     expect(isSafeEndpointUrl('https://[::ffff:a9fe:a9fe]/latest', true)).toBe(false);
     expect(isSafeEndpointUrl('http://[2001:db8::1]/path', true)).toBe(false);
     expect(isSafeEndpointUrl('https://user:pass@sync.example.com', true)).toBe(false);
+
+    // 0.0.0.0/8, NAT64, 6to4, and IPv4-compatible IPv6 metadata/private forms
+    expect(isSafeEndpointUrl('http://0.0.0.0:8080', true)).toBe(false);
+    expect(isSafeEndpointUrl('https://0.1.2.3/api', false)).toBe(false);
+    expect(isSafeEndpointUrl('http://[::ffff:0.0.0.0]/api', true)).toBe(false);
+    expect(isSafeEndpointUrl('https://[64:ff9b::169.254.169.254]/latest', false)).toBe(false);
+    expect(isSafeEndpointUrl('http://[64:ff9b::7f00:1]:8080', true)).toBe(false);
+    expect(isSafeEndpointUrl('http://[64:ff9b::10.0.0.1]/api', false)).toBe(false);
+    expect(isSafeEndpointUrl('https://[2002:a9fe:a9fe::1]/latest', false)).toBe(false);
+    expect(isSafeEndpointUrl('http://[2002:7f00:1::1]:8080', true)).toBe(false);
+    expect(isSafeEndpointUrl('http://[2002:c0a8:101::1]/api', false)).toBe(false);
+    expect(isSafeEndpointUrl('https://[::a9fe:a9fe]/latest', false)).toBe(false);
+    expect(isSafeEndpointUrl('http://[::7f00:1]:8080', true)).toBe(false);
   });
 
   it('报数契约与 core 一致：只接受 1~3 个正整数', () => {

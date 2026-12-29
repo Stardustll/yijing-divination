@@ -17,7 +17,7 @@ const httpServer = serve(
   },
   (info) => {
     console.log(
-      `[yijing-server v2] listening on http://${info.address}:${info.port} (mode=${instance.runtimeMode}, v1Migrated=${instance.db.client.v1Migration.migrated})`
+      `[yijing-server v2] listening on http://${info.address}:${info.port} (mode=${instance.runtimeMode})`
     );
   }
 );

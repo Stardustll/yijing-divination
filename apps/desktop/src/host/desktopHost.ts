@@ -20,7 +20,9 @@ import {
   computeVerificationAnalytics,
   createHostAdminApi,
   createSingleFlight,
+  isServerFallbackStatus,
   persistOnlineSseDone,
+  resolveUpdatedApiKey,
   runOfflineAiStream,
   type AppHostAdapter,
   type ArchiveImportSummary,
@@ -160,11 +162,7 @@ function sanitizeHostError(err: unknown): Error {
 function isServerFallbackError(err: unknown): boolean {
   const detail = err as { status?: number; code?: string } | null;
   if (!detail) return false;
-  return (
-    detail.status === 401 ||
-    detail.code === 'ACCESS_REQUIRED' ||
-    detail.code === 'UNAUTHORIZED'
-  );
+  return isServerFallbackStatus(detail.status, detail.code);
 }
 
 /**
@@ -1165,17 +1163,18 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         }
       }
 
-      if (input.apiKey?.trim()) {
+      const priorSecret = existing
+        ? (await readAiVaultSecret(existing.name)) ?? undefined
+        : await readAiVaultSecret(input.name);
+      const nextSecret = resolveUpdatedApiKey(input.apiKey, priorSecret ?? undefined);
+      if (input.apiKey?.trim() && !input.apiKey.includes('****')) {
         const newKey = await aiVaultKey(input.name);
-        await bridge.vaultSet(newKey, input.apiKey.trim());
+        await bridge.vaultSet(newKey, nextSecret);
         await bridge.vaultDelete(legacyAiVaultKey(input.name));
-      } else if (existing && existing.name !== input.name) {
-        const oldSecret = await readAiVaultSecret(existing.name);
-        if (oldSecret) {
-          await bridge.vaultSet(await aiVaultKey(input.name), oldSecret);
-          await bridge.vaultDelete(await aiVaultKey(existing.name));
-          await bridge.vaultDelete(legacyAiVaultKey(existing.name));
-        }
+      } else if (existing && existing.name !== input.name && nextSecret) {
+        await bridge.vaultSet(await aiVaultKey(input.name), nextSecret);
+        await bridge.vaultDelete(await aiVaultKey(existing.name));
+        await bridge.vaultDelete(legacyAiVaultKey(existing.name));
       }
 
       const secret = await readAiVaultSecret(input.name);

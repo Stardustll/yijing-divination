@@ -30,6 +30,7 @@ import { HttpStatusError } from '../security/ssrf.js';
 import {
   assertAllowedAiUpstreamUrl,
   assertAllowedManagedAiUpstreamUrl,
+  resolveAiTransport,
   withNonEmptyProbeResult,
   type AppEnv,
   type AppRuntimeDeps
@@ -202,7 +203,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
           await assertAllowedAiUpstreamUrl(c, deps, target.baseUrl, true);
         }
       }
-      const result = withNonEmptyProbeResult(await testAiConnection(target, { transport: deps.aiTransport, signal: c.req.raw.signal }));
+      const result = withNonEmptyProbeResult(await testAiConnection(target, { transport: resolveAiTransport(c, deps, Boolean(target?.isManaged)), signal: c.req.raw.signal }));
       return c.json(result);
     }
   );
@@ -252,7 +253,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       if (target && target.provider !== 'local-rule' && target.baseUrl) {
         await assertAllowedAiUpstreamUrl(c, deps, target.baseUrl, true);
       }
-      const result = await fetchProviderModels(target, { transport: deps.aiTransport, signal: c.req.raw.signal });
+      const result = await fetchProviderModels(target, { transport: resolveAiTransport(c, deps, false), signal: c.req.raw.signal });
       return c.json(result);
     }
   );
@@ -516,7 +517,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
                 messages: prompt.messages,
                 reasoningEffort,
                 signal: abortController.signal,
-                transport: deps.aiTransport,
+                transport: resolveAiTransport(c, deps, isManagedCall),
                 onEvent: (ev) => {
                   if (ev.type === 'delta') streamedText += ev.text;
                   writeEvent(ev);
@@ -593,7 +594,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
           messages: prompt.messages,
           reasoningEffort,
           signal: c.req.raw.signal,
-          transport: deps.aiTransport
+          transport: resolveAiTransport(c, deps, isManagedCall)
         });
         if (c.req.raw.signal.aborted) {
           throw new Error('请求已取消');

@@ -43,7 +43,7 @@ export function buildPlainYijingArchiveV2(
 }
 
 /**
- * 解析 `.yijing` v2 明文档案或 v1.4.3 明文导出包，返回统一的 `SyncChangeSet`。
+ * 解析 `.yijing` v2 明文档案，返回统一的 `SyncChangeSet`。
  *
  * @param raw 经 JSON.parse 解析的档案对象
  * @returns 识别类型与抽取出的变更集
@@ -57,29 +57,10 @@ export function parsePlainArchiveInput(raw: unknown): {
     const parsed = YijingArchivePlainV2Schema.parse(raw);
     return { kind, data: parsed.data };
   }
-  if (kind === 'v2-encrypted' || kind === 'legacy-v1-encrypted') {
+  if (kind === 'v2-encrypted') {
     throw new Error('该档案已加密，请接入 WebCrypto 解密口令或在完整同步引擎中导入');
   }
-  if (kind === 'legacy-v1-plain') {
-    const obj = raw as Record<string, unknown>;
-    return {
-      kind,
-      data: {
-        readings: Array.isArray(obj.readings) ? (obj.readings as SyncChangeSet['readings']) : [],
-        verifications: Array.isArray(obj.verifications)
-          ? (obj.verifications as SyncChangeSet['verifications'])
-          : [],
-        interpretations: Array.isArray(obj.interpretations)
-          ? (obj.interpretations as SyncChangeSet['interpretations'])
-          : [],
-        strategies: Array.isArray(obj.strategies)
-          ? (obj.strategies as SyncChangeSet['strategies'])
-          : [],
-        aiConfigs: Array.isArray(obj.aiConfigs) ? (obj.aiConfigs as SyncChangeSet['aiConfigs']) : []
-      }
-    };
-  }
-  throw new Error('无法识别的档案格式，请选择合法的 .yijing 或旧版 .json 备份文件');
+  throw new Error('无法识别的档案格式，请选择合法的 .yijing v2 档案文件');
 }
 
 /**

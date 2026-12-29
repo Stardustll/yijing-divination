@@ -27,8 +27,7 @@ export interface SystemDataWorkspaceProps {
 
 /**
  * 管理工作区 5：系统健康与数据治理
- * （运行健康与 Vault 状态诊断、存储对账巡检、全站脱敏备份导出、显式确认码 `RESTORE_CONFIRMED` 恢复、
- * 旧版 v1.4.3 DB/JSON `IMPORT_LEGACY_V1_CONFIRMED` 迁移导入）。
+ * （运行健康与 Vault 状态诊断、存储对账巡检、全站脱敏备份导出、显式确认码 `RESTORE_CONFIRMED` 恢复）。
  *
  * @param props 管理员 API 实例
  * @returns 系统健康与数据治理面板
@@ -41,8 +40,6 @@ export function SystemDataWorkspace({ adminApi }: SystemDataWorkspaceProps) {
 
   const [restoreConfirm, setRestoreConfirm] = useState('');
   const [restoreBackupJson, setRestoreBackupJson] = useState('');
-  const [legacyConfirm, setLegacyConfirm] = useState('');
-  const [legacySourcePath, setLegacySourcePath] = useState('');
 
   const load = useCallback(async () => {
     const [h, r, rec] = await Promise.all([
@@ -92,26 +89,6 @@ export function SystemDataWorkspace({ adminApi }: SystemDataWorkspaceProps) {
         tone: 'danger'
       });
     }
-  };
-
-  const handleImportLegacyV1 = async () => {
-    if (legacyConfirm.trim() !== 'IMPORT_LEGACY_V1_CONFIRMED') {
-      toast({ title: '请输入精确确认口令 IMPORT_LEGACY_V1_CONFIRMED', tone: 'warn' });
-      return;
-    }
-    if (!legacySourcePath.trim()) {
-      toast({ title: '请输入旧版 v1.4.3 SQLite 文件路径', tone: 'warn' });
-      return;
-    }
-    const res = await adminApi.importLegacyV1({
-      confirm: 'IMPORT_LEGACY_V1_CONFIRMED',
-      sourceType: 'sqlite_v1_4_3',
-      sourcePath: legacySourcePath.trim(),
-      dryRun: false
-    });
-    toast({ title: 'v1.4.3 无损迁移完成', description: res.summary, tone: 'good' });
-    setLegacyConfirm('');
-    await load();
   };
 
   return (
@@ -212,39 +189,6 @@ export function SystemDataWorkspace({ adminApi }: SystemDataWorkspaceProps) {
               </Button>
             </div>
           </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>旧版 v1.4.3 SQLite / JSON 无损迁移导入</CardTitle>
-          <CardDescription>
-            须输入精确确认口令 <code className="font-mono">IMPORT_LEGACY_V1_CONFIRMED</code>
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-wrap items-center gap-2 text-xs">
-          <Input
-            aria-label="v1.4.3 数据库路径"
-            value={legacySourcePath}
-            onChange={(e) => setLegacySourcePath(e.target.value)}
-            placeholder="/data/yijing-v1.4.3.db"
-            className="max-w-xs font-mono"
-          />
-          <Input
-            aria-label="旧版迁移确认口令"
-            value={legacyConfirm}
-            onChange={(e) => setLegacyConfirm(e.target.value)}
-            placeholder="输入 IMPORT_LEGACY_V1_CONFIRMED"
-            className="max-w-xs font-mono"
-          />
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={legacyConfirm.trim() !== 'IMPORT_LEGACY_V1_CONFIRMED'}
-            onClick={handleImportLegacyV1}
-          >
-            启动 v1.4.3 导入
-          </Button>
         </CardContent>
       </Card>
     </div>

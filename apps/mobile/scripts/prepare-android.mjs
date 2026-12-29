@@ -180,6 +180,7 @@ const SECURE_STORAGE_PLUGIN_JAVA = `package __PACKAGE__;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import com.getcapacitor.JSObject;
@@ -193,6 +194,7 @@ import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyStore;
 import java.util.Map;
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -281,9 +283,14 @@ public class SecureStoragePlugin extends Plugin {
             JSObject result = new JSObject();
             result.put("value", new String(plain, StandardCharsets.UTF_8));
             call.resolve(result);
-        } catch (GeneralSecurityException | IllegalArgumentException | IOException err) {
-            prefs().edit().remove(key).commit();
+        } catch (AEADBadTagException | KeyPermanentlyInvalidatedException | IllegalArgumentException err) {
+            // Never auto-delete the database encryption secret even on fatal keystore errors.
+            if (!key.endsWith(".encryptionSecret")) {
+                prefs().edit().remove(key).commit();
+            }
             call.reject("安全存储密文已失效，请重新登录或重新填写凭据", "DECRYPT_FAILED", err);
+        } catch (GeneralSecurityException | IOException err) {
+            call.reject("安全存储暂时不可用，请重试", "CRYPTO_ERROR", err);
         }
     }
 

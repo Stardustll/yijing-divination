@@ -32,7 +32,6 @@
   - 所有持久化 AI API Key 均经 `AES-256-GCM`（`enc:v1:<ivHex>:<tagHex>:<cipherHex>`）加密入库；列表、默认导出与全站备份返回掩码，严禁暴露明文。
   - 修改配置的 `baseUrl` 或 `provider` 但未提供新明文 Key 时不再复用旧密文（清空并要求重填）；用户提交以 `enc:v1:` 开头的伪密文返回 `400`。
   - **脱敏备份恢复**：全站备份不含密码哈希与 Key。恢复时已有账号保留原密码，新建账号写入不可登录的哨兵密码须管理员重置；托管渠道仅恢复元数据，新渠道 Key 为空、已有渠道仅在端点与服务商均未变时保留原 Key；归属用户不存在的业务记录返回 `400` `ORPHAN_OWNER` 并整体回滚。
-  - **旧版 v1.4.3 导入**：源库含加密 Key 时必须提供源实例主密钥（请求顶层 `sourceMasterKey`，兼容 `payload.sourceMasterKey`），缺失/错误分别返回 `400` `SOURCE_MASTER_KEY_REQUIRED` / `SOURCE_MASTER_KEY_INVALID`；导入后用目标主密钥重新加密，源密钥与密文不写入审计日志；无法映射的用户归属返回 `400` `UNMAPPED_LEGACY_OWNER` 并回滚。
 - **WebDAV / S3 端到端加密（`@yijing/sync`）**：
   - 客户端使用 `PBKDF2-SHA256`（默认 310,000 次迭代）派生 `AES-256-GCM` 密钥，并将对象路径绑定为 AAD；云端仅存储密文信封（`EncryptedBlobEnvelope`），零明文泄漏。
   - 同步空间 manifest 携带固定 `keyCheck` 校验器；每次派生密钥后、任何拉取/推送前先校验，口令不匹配立即中止同步（不读不写），防止错误口令写入密文或抢占空空间。旧空间（无 `keyCheck`）先用已有密文试解验证，验证通过后才补写 `keyCheck` 再推送。
@@ -60,7 +59,7 @@
 - 上游响应体、错误体与 SSE 流均设字节上限（响应体默认 32 MiB、SSE 单行 1 MiB、流累计 32 MiB），超限立即取消上游连接并抛出脱敏错误，不缓冲无界响应。
 - 跨用户诊断摘要与 AI 解读快照按 `(owner_id, chart_id)` 隔离，`relatedCases` 仅限同流派案例；错误消息、策略 `metrics` 与 `aiFallbackReason` 经密钥脱敏并限长。
 - 默认不信任 `X-Forwarded-For`，仅在 `YIJING_TRUST_PROXY=1` 时从代理头读取客户端 IP（优先 `X-Real-IP`，退回 `X-Forwarded-For`）。开启 `trustProxy` 时，反向代理**必须用真实对端地址覆盖写入**这两个头（如 Nginx `proxy_set_header X-Real-IP $remote_addr;` 与 `proxy_set_header X-Forwarded-For $remote_addr;`），**严禁透传客户端自带的 `X-Real-IP`/`X-Forwarded-For`**；否则伪造 `127.0.0.1` 可命中回环单机白名单（免登录本地模式）并干扰限流与登录锁定判定。
-- 服务端全局 `bodyLimit` 中间件强制请求体默认上限 2 MB（覆盖 `Content-Length` 与 chunked），超限返回 `413` + `{ code: 'PAYLOAD_TOO_LARGE', requestId }`；管理员全站恢复与旧版导入路由（`POST /api/v1/admin/system-data/restore`、`POST /api/v1/admin/system-data/import-legacy-v1`）单独放宽至 32 MB。同源静态 SPA 托管严格校验原始路径与 `realpath`，拦截 `..`、`%2e%2e`、反斜杠、空字节与符号链接逃逸（返回 `403`）。
+- 服务端全局 `bodyLimit` 中间件强制请求体默认上限 2 MB（覆盖 `Content-Length` 与 chunked），超限返回 `413` + `{ code: 'PAYLOAD_TOO_LARGE', requestId }`；管理员全站恢复路由（`POST /api/v1/admin/system-data/restore`）单独放宽至 32 MB。同源静态 SPA 托管严格校验原始路径与 `realpath`，拦截 `..`、`%2e%2e`、反斜杠、空字节与符号链接逃逸（返回 `403`）。
 - AI 流式与历史文本统一经无 XSS 的 `MarkdownProse` 渲染；`audit_logs` 记录关键认证、同步、管理与数据操作（不记录密码与密钥）。
 
 ---

@@ -283,30 +283,42 @@ fn format_reqwest_error(context: &str, err: reqwest::Error) -> String {
     format!("{context}: {}", err.without_url())
 }
 
+/// Incrementally decodes incoming SSE bytes into UTF-8 text, keeping any trailing incomplete
+/// multi-byte sequence in `pending` and replacing invalid byte sequences with `U+FFFD`
+/// without recursion or per-byte allocations.
 pub fn decode_utf8_streaming(pending: &mut Vec<u8>, incoming: &[u8]) -> String {
     pending.extend_from_slice(incoming);
-    match std::str::from_utf8(pending) {
-        Ok(valid) => {
-            let out = valid.to_string();
-            pending.clear();
-            out
-        }
-        Err(err) => {
-            let valid_up_to = err.valid_up_to();
-            let mut out = String::from_utf8_lossy(&pending[..valid_up_to]).into_owned();
-            if let Some(invalid_len) = err.error_len() {
-                out.push('\u{FFFD}');
-                pending.drain(..valid_up_to + invalid_len);
-                if !pending.is_empty() {
-                    let rest = std::mem::take(pending);
-                    out.push_str(&decode_utf8_streaming(pending, &rest));
-                }
-            } else {
-                pending.drain(..valid_up_to);
+    let mut out = String::with_capacity(pending.len());
+    let mut pos = 0;
+
+    while pos < pending.len() {
+        match std::str::from_utf8(&pending[pos..]) {
+            Ok(valid) => {
+                out.push_str(valid);
+                pos = pending.len();
             }
-            out
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                if valid_up_to > 0 {
+                    let valid = std::str::from_utf8(&pending[pos..pos + valid_up_to])
+                        .expect("valid UTF-8 prefix");
+                    out.push_str(valid);
+                    pos += valid_up_to;
+                }
+                if let Some(invalid_len) = err.error_len() {
+                    out.push('\u{FFFD}');
+                    pos += invalid_len;
+                } else {
+                    break;
+                }
+            }
         }
     }
+
+    if pos > 0 {
+        pending.drain(..pos);
+    }
+    out
 }
 
 #[tauri::command]
@@ -544,5 +556,15 @@ mod tests {
         }
         assert!(pending.is_empty());
         assert_eq!(out, sample);
+    }
+
+    #[test]
+    fn utf8_streaming_decoder_handles_64k_invalid_bytes_without_stack_overflow() {
+        let invalid = vec![0xFFu8; 65_536];
+        let mut pending = Vec::new();
+        let out = decode_utf8_streaming(&mut pending, &invalid);
+        assert!(pending.is_empty());
+        assert_eq!(out.chars().count(), 65_536);
+        assert!(out.chars().all(|ch| ch == '\u{FFFD}'));
     }
 }

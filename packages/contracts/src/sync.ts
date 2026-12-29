@@ -548,7 +548,7 @@ export const CloudDeltaPayloadSchema = z.object({
 export type CloudDeltaPayload = z.infer<typeof CloudDeltaPayloadSchema>;
 
 /* ============================================================================
- * 3. Portable Archive `.yijing` v2 & Legacy v1 Backup Compatibility
+ * 3. Portable Archive `.yijing` v2
  * ============================================================================ */
 
 /**
@@ -604,70 +604,27 @@ export const YijingArchiveEncryptedV2Schema = z.object({
 export type YijingArchiveEncryptedV2 = z.infer<typeof YijingArchiveEncryptedV2Schema>;
 
 /**
- * Legacy v1.4.3 WebCrypto encrypted backup envelope produced by web/backup-crypto.js.
+ * Discriminated union for all `.yijing` v2 portable archives (plain or encrypted).
  */
-export const LegacyBackupEncryptedV1Schema = z.object({
-  format: z.literal('yijing-backup-encrypted'),
-  version: z.literal(1),
-  kdf: Pbkdf2KdfParamsSchema,
-  cipher: z.object({
-    name: z.literal('AES-GCM'),
-    iv: Base64AesGcmIvSchema
-  }).strict(),
-  data: Base64CiphertextSchema
-}).strict();
-export type LegacyBackupEncryptedV1 = z.infer<typeof LegacyBackupEncryptedV1Schema>;
-
-/**
- * Legacy v1.4.3 plaintext account export bundle produced by exportAccountBundle().
- * Explicitly requires `format` to be undefined so malformed v2 archives never fall through.
- */
-export const LegacyBackupPlainV1Schema = z.object({
-  format: z.undefined(),
-  version: z.literal('1.0.0'),
-  exportedAt: IsoDateTimeSchema,
-  ownerId: z.string().min(1).max(128).optional(),
-  user: z.record(z.unknown()).nullable().optional(),
-  readings: z.array(z.record(z.unknown())).default([]),
-  verifications: z.array(z.record(z.unknown())).default([]),
-  interpretations: z.array(z.record(z.unknown())).default([]),
-  strategies: z.array(z.record(z.unknown())).default([]),
-  aiConfigs: z.array(z.record(z.unknown())).default([])
-});
-export type LegacyBackupPlainV1 = z.infer<typeof LegacyBackupPlainV1Schema>;
-
-/**
- * Discriminated union for all `.yijing` v2 archives plus legacy v1.4.3 encrypted/plain backups.
- */
-export const YijingArchiveEnvelopeSchema = z.union([
-  z.discriminatedUnion('format', [
-    YijingArchivePlainV2Schema,
-    YijingArchiveEncryptedV2Schema,
-    LegacyBackupEncryptedV1Schema
-  ]),
-  LegacyBackupPlainV1Schema
+export const YijingArchiveEnvelopeSchema = z.discriminatedUnion('format', [
+  YijingArchivePlainV2Schema,
+  YijingArchiveEncryptedV2Schema
 ]);
 export type YijingArchiveEnvelope = z.infer<typeof YijingArchiveEnvelopeSchema>;
 
 export type ArchiveEnvelopeKind =
   | 'v2-plain'
   | 'v2-encrypted'
-  | 'legacy-v1-encrypted'
-  | 'legacy-v1-plain'
   | 'unknown';
 
 /**
- * Classify a parsed JSON archive object into v2 plain/encrypted or legacy v1 backup variants.
+ * Classify a parsed JSON archive object into v2 plain or encrypted `.yijing` variants.
  *
- * @param input Unknown parsed JSON value from a `.yijing` or `.json` backup file.
+ * @param input Unknown parsed JSON value from a `.yijing` archive file.
  * @returns Detected archive envelope kind, or `'unknown'` if unrecognized or invalid.
  */
 export function detectArchiveEnvelopeKind(input: unknown): ArchiveEnvelopeKind {
   const parsed = YijingArchiveEnvelopeSchema.safeParse(input);
   if (!parsed.success) return 'unknown';
-  const env = parsed.data;
-  if (env.format === 'yijing-archive') return 'v2-plain';
-  if (env.format === 'yijing-archive-encrypted') return 'v2-encrypted';
-  if (env.format === 'yijing-backup-encrypted') return 'legacy-v1-encrypted';
-  return 'legacy-v1-plain';
+  return parsed.data.format === 'yijing-archive' ? 'v2-plain' : 'v2-encrypted';
 }

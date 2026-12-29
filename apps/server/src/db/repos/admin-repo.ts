@@ -2,7 +2,7 @@
  * Consolidated 5-workspace admin governance repository:
  * Users directory/CRUD/batch/reviews, announcements, cross-tenant readings,
  * reconciliation diagnostics, sanitized backup export (ZERO private user AI configs/keys!),
- * explicit-confirm restore, and v1.4.3 DB/JSON migration import.
+ * and explicit-confirm restore.
  */
 import { randomBytes } from 'node:crypto';
 import type {
@@ -29,7 +29,6 @@ import type {
 import { HttpStatusError } from '../../security/ssrf.js';
 import { hasVaultKey } from '../../security/vault.js';
 import { GLOBAL_AI_OWNER, GLOBAL_STRATEGY_OWNER, type DatabaseClient } from '../client.js';
-import { importLegacyV1SqliteFile } from '../migrate-v1.js';
 import type { AiRepo } from './ai-repo.js';
 import type { AuthRepo } from './auth-repo.js';
 import {
@@ -92,14 +91,6 @@ export interface AdminRepo {
   getReconciliationStats(): AdminReconciliationStats;
   exportSanitizedBackup(): AdminSanitizedBackupExport;
   restoreSanitizedBackup(req: AdminRestoreBackupRequest): { dryRun: boolean; restored: Record<string, number> };
-  importLegacyV1(input: {
-    sourceType: 'sqlite_v1_4_3' | 'admin_json_v1' | 'account_json_v1';
-    sourcePath?: string;
-    payload?: Record<string, unknown>;
-    sourceMasterKey?: string;
-    targetOwnerId?: string;
-    dryRun?: boolean;
-  }): Record<string, unknown>;
 }
 
 /**
@@ -1069,197 +1060,6 @@ export function createAdminRepo(
     return { dryRun: false, restored: counts };
   };
 
-  const importLegacyV1: AdminRepo['importLegacyV1'] = (input) => {
-    if (input.sourceType === 'sqlite_v1_4_3') {
-      if (!input.sourcePath) throw new HttpStatusError(400, '缺少 sourcePath');
-      const payloadSourceKey = typeof input.payload?.sourceMasterKey === 'string'
-        ? input.payload.sourceMasterKey.trim()
-        : '';
-      const sourceMasterKey = String(input.sourceMasterKey || payloadSourceKey).trim();
-      return importLegacyV1SqliteFile(sqlite, input.sourcePath, {
-        runInTransaction,
-        nextSyncSeq,
-        targetMasterKey: masterKey,
-        sourceMasterKey: sourceMasterKey || undefined,
-        fallbackOwnerId: input.targetOwnerId,
-        dryRun: input.dryRun
-      });
-    }
-    const payload = input.payload || {};
-    const targetOwner = input.targetOwnerId || 'local';
-    const pickArray = (...keys: string[]): Array<Record<string, unknown>> => {
-      for (const key of keys) {
-        const value = payload[key];
-        if (Array.isArray(value)) return value as Array<Record<string, unknown>>;
-      }
-      return [];
-    };
-    const readingsList = pickArray('readings');
-    const verificationsList = pickArray('verifications');
-    const interpretationsList = pickArray('interpretations', 'ai_interpretations');
-    const strategiesList = pickArray('strategies', 'strategyProfiles', 'strategy_profiles');
-    if (input.dryRun) {
-      return {
-        dryRun: true,
-        sourceType: input.sourceType,
-        readings: readingsList.length,
-        verifications: verificationsList.length,
-        interpretations: interpretationsList.length,
-        strategies: strategiesList.length
-      };
-    }
-    const counts = {
-      dryRun: false,
-      sourceType: input.sourceType,
-      readings: 0,
-      verifications: 0,
-      interpretations: 0,
-      strategies: 0
-    };
-    runInTransaction(() => {
-      const strategyIdMap = new Map<number, number>();
-      const insStrat = sqlite.prepare(`
-        INSERT INTO strategy_profiles (
-          owner_id, version, name, is_active, parent_version_id, config_json,
-          change_summary, rationale, evidence_chart_ids_json, created_by, created_at, updated_at, sync_seq
-        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(owner_id, version) DO UPDATE SET
-          name = excluded.name,
-          config_json = excluded.config_json,
-          change_summary = excluded.change_summary,
-          rationale = excluded.rationale,
-          evidence_chart_ids_json = excluded.evidence_chart_ids_json,
-          created_by = excluded.created_by,
-          updated_at = excluded.updated_at,
-          sync_seq = excluded.sync_seq
-      `);
-      for (const s of strategiesList) {
-        const version = Math.max(1, Number(s.version ?? 1));
-        const now = nextTimestamp();
-        const createdAt = String(s.createdAt || s.created_at || now);
-        const configJson = typeof s.config_json === 'string'
-          ? s.config_json
-          : JSON.stringify(s.config ?? s.configJson ?? {});
-        const evidenceJson = typeof s.evidence_chart_ids_json === 'string'
-          ? s.evidence_chart_ids_json
-          : JSON.stringify(s.evidenceChartIds ?? s.evidence_chart_ids ?? []);
-        insStrat.run(
-          targetOwner,
-          version,
-          String(s.name || `导入策略 v${version}`),
-          (s.isActive ?? s.is_active) ? 1 : 0,
-          configJson,
-          String(s.changeSummary ?? s.change_summary ?? ''),
-          String(s.rationale ?? ''),
-          evidenceJson,
-          String(s.createdBy ?? s.created_by ?? 'legacy-import'),
-          createdAt,
-          String(s.updatedAt || s.updated_at || createdAt),
-          nextSyncSeq(targetOwner)
-        );
-        const restored = sqlite.prepare('SELECT id FROM strategy_profiles WHERE owner_id = ? AND version = ?').get(targetOwner, version) as { id: number } | undefined;
-        if (restored && s.id !== undefined && s.id !== null) strategyIdMap.set(Number(s.id), Number(restored.id));
-        counts.strategies += 1;
-      }
-
-      const insReading = sqlite.prepare(`
-        INSERT OR IGNORE INTO readings (
-          chart_id, owner_id, created_at, updated_at, deleted_at, sync_seq, mode, method,
-          question, category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id
-        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const r of readingsList) {
-        const chartId = String(r.chartId || r.chart_id || '');
-        if (!chartId) continue;
-        const now = nextTimestamp();
-        const createdAt = String(r.createdAt || r.created_at || now);
-        const rawStrategyRef = r.strategyVersionId ?? r.strategy_version_id;
-        const mappedStrategyId = rawStrategyRef !== null && rawStrategyRef !== undefined
-          ? (strategyIdMap.get(Number(rawStrategyRef)) ?? null)
-          : null;
-        const res = insReading.run(
-          chartId, targetOwner, createdAt, String(r.updatedAt || r.updated_at || createdAt),
-          nextSyncSeq(targetOwner), String(r.mode || 'liuyao'), String(r.method || 'coins'),
-          String(r.question || ''), String(r.categoryId || r.category_id || 'general'),
-          String(r.categoryName || r.category_name || '综合占问'), String(r.benName || r.ben_name || ''),
-          String(r.bianName || r.bian_name || ''), JSON.stringify(r.chart || { chartId }),
-          String(r.ruleSummary || r.rule_summary || ''), mappedStrategyId
-        );
-        if (Number(res.changes) > 0) counts.readings += 1;
-      }
-
-      const insVer = sqlite.prepare(`
-        INSERT INTO verifications (
-          chart_id, owner_id, outcome, accuracy_score, timing_match, actual_event,
-          feedback_tags_json, user_notes, created_at, updated_at, deleted_at, sync_seq
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(owner_id, chart_id) DO UPDATE SET
-          outcome = excluded.outcome,
-          accuracy_score = excluded.accuracy_score,
-          timing_match = excluded.timing_match,
-          actual_event = excluded.actual_event,
-          feedback_tags_json = excluded.feedback_tags_json,
-          user_notes = excluded.user_notes,
-          updated_at = excluded.updated_at,
-          deleted_at = excluded.deleted_at,
-          sync_seq = excluded.sync_seq
-      `);
-      for (const v of verificationsList) {
-        const chartId = String(v.chartId || v.chart_id || '');
-        if (!chartId) continue;
-        if (!sqlite.prepare('SELECT 1 FROM readings WHERE owner_id = ? AND chart_id = ?').get(targetOwner, chartId)) continue;
-        const now = nextTimestamp();
-        const createdAt = String(v.createdAt || v.created_at || now);
-        const tags = Array.isArray(v.feedbackTags)
-          ? JSON.stringify(v.feedbackTags)
-          : (typeof v.feedback_tags_json === 'string' ? v.feedback_tags_json : JSON.stringify(v.feedbackTags ?? []));
-        const scoreRaw = v.accuracyScore ?? v.accuracy_score;
-        const accuracyScore = scoreRaw === null || scoreRaw === undefined || scoreRaw === '' ? null : Number(scoreRaw);
-        insVer.run(
-          chartId, targetOwner, String(v.outcome || 'pending'),
-          accuracyScore,
-          String(v.timingMatch || v.timing_match || 'na'), String(v.actualEvent || v.actual_event || ''),
-          tags, String(v.userNotes || v.user_notes || ''), createdAt,
-          String(v.updatedAt || v.updated_at || createdAt),
-          (v.deletedAt ?? v.deleted_at) ? String(v.deletedAt ?? v.deleted_at) : null,
-          nextSyncSeq(targetOwner)
-        );
-        counts.verifications += 1;
-      }
-
-      const insInterp = sqlite.prepare(`
-        INSERT INTO ai_interpretations (
-          owner_id, client_uid, chart_id, role, content, provider_name, model,
-          strategy_version_id, prompt_snapshot, usage_json, created_at, sync_seq
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const a of interpretationsList) {
-        const chartId = String(a.chartId || a.chart_id || '');
-        if (!chartId) continue;
-        if (!sqlite.prepare('SELECT 1 FROM readings WHERE owner_id = ? AND chart_id = ?').get(targetOwner, chartId)) continue;
-        const createdAt = String(a.createdAt || a.created_at || nextTimestamp());
-        const role = String(a.role || 'assistant');
-        const uid = String(a.clientUid || a.client_uid || `${chartId}:${role}:${createdAt}`);
-        if (sqlite.prepare('SELECT 1 FROM ai_interpretations WHERE owner_id = ? AND client_uid = ?').get(targetOwner, uid)) continue;
-        const rawStrategyRef = a.strategyVersionId ?? a.strategy_version_id;
-        const mappedStrategyId = rawStrategyRef !== null && rawStrategyRef !== undefined
-          ? (strategyIdMap.get(Number(rawStrategyRef)) ?? null)
-          : null;
-        const usageJson = typeof a.usage_json === 'string' ? a.usage_json : (a.usage ? JSON.stringify(a.usage) : null);
-        const promptSnapshot = typeof a.promptSnapshot === 'string'
-          ? a.promptSnapshot
-          : (typeof a.prompt_snapshot === 'string' ? a.prompt_snapshot : null);
-        insInterp.run(
-          targetOwner, uid, chartId, role, String(a.content || ''),
-          String(a.providerName || a.provider_name || ''), String(a.model || ''),
-          mappedStrategyId, promptSnapshot, usageJson, createdAt, nextSyncSeq(targetOwner)
-        );
-        counts.interpretations += 1;
-      }
-    });
-    return counts;
-  };
-
   void GLOBAL_AI_OWNER;
 
   return {
@@ -1283,7 +1083,6 @@ export function createAdminRepo(
     adminBatchDeleteReadings,
     getReconciliationStats,
     exportSanitizedBackup,
-    restoreSanitizedBackup,
-    importLegacyV1
+    restoreSanitizedBackup
   };
 }

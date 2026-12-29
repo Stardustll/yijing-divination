@@ -35,7 +35,7 @@ export interface SqlExecuteResult {
 export interface SqlExecutor {
   query<T = Record<string, unknown>>(sql: string, params?: readonly SqlParam[]): Promise<T[]> | T[];
   execute(sql: string, params?: readonly SqlParam[]): Promise<SqlExecuteResult | void> | SqlExecuteResult | void;
-  transaction?<T>(fn: () => Promise<T>): Promise<T>;
+  transaction?<T>(fn: (tx?: SqlExecutor) => Promise<T>): Promise<T>;
 }
 
 export interface SqlRepositoryOptions {
@@ -285,7 +285,7 @@ interface DirtyRow {
  */
 export class SqlLocalRepository implements LocalRepository {
   readonly ownerId: string;
-  private readonly executor: SqlExecutor;
+  private executor: SqlExecutor;
   private readonly initialDeviceId?: string;
   private inTransaction = false;
   private txChain: Promise<unknown> = Promise.resolve();
@@ -331,7 +331,8 @@ export class SqlLocalRepository implements LocalRepository {
 
   async clearAll(): Promise<void> {
     const state = await this.getSyncState();
-    await this.transaction(async () => {
+    await this.transaction(async (txRepo) => {
+      const repo = txRepo as SqlLocalRepository;
       for (const table of [
         'sync_readings',
         'sync_verifications',
@@ -341,14 +342,14 @@ export class SqlLocalRepository implements LocalRepository {
         'sync_tombstones',
         'sync_dirty_changes'
       ]) {
-        await this.executor.execute(`DELETE FROM ${table} WHERE owner_id = ?`, [this.ownerId]);
+        await repo.executor.execute(`DELETE FROM ${table} WHERE owner_id = ?`, [repo.ownerId]);
       }
-      await this.executor.execute(
+      await repo.executor.execute(
         `UPDATE sync_state
          SET cursor = 0, last_synced_at = NULL, target_config_json = NULL, cloud_watermarks_json = '{}',
              cloud_target_key = NULL, cursor_server_url = NULL, applied_deployment_revision = 0, updated_at = ?
          WHERE owner_id = ?`,
-        [new Date().toISOString(), this.ownerId]
+        [new Date().toISOString(), repo.ownerId]
       );
     });
     if (!state.deviceId) await this.initSchema();
@@ -601,37 +602,39 @@ export class SqlLocalRepository implements LocalRepository {
     const markDirty = options.markDirty !== false;
 
     if (options.cleared) {
-      await this.transaction(async () => {
-        await this.executor.execute(
+      await this.transaction(async (txRepo) => {
+        const repo = txRepo as SqlLocalRepository;
+        await repo.executor.execute(
           "DELETE FROM sync_dirty_changes WHERE owner_id = ? AND entity = 'interpretations' AND entity_key IN (SELECT client_uid FROM sync_interpretations WHERE owner_id = ? AND chart_id = ?)",
-          [this.ownerId, this.ownerId, chartId]
+          [repo.ownerId, repo.ownerId, chartId]
         );
-        await this.executor.execute(
+        await repo.executor.execute(
           "DELETE FROM sync_dirty_changes WHERE owner_id = ? AND ((entity = 'readings' AND entity_key = ?) OR (entity = 'verifications' AND entity_key = ?))",
-          [this.ownerId, chartId, chartId]
+          [repo.ownerId, chartId, chartId]
         );
-        await this.executor.execute('DELETE FROM sync_readings WHERE owner_id = ? AND chart_id = ?', [this.ownerId, chartId]);
-        await this.executor.execute('DELETE FROM sync_verifications WHERE owner_id = ? AND chart_id = ?', [this.ownerId, chartId]);
-        await this.executor.execute('DELETE FROM sync_interpretations WHERE owner_id = ? AND chart_id = ?', [this.ownerId, chartId]);
-        await this.upsertTombstone({ entity: 'readings', key: chartId, deletedAt, cleared: true }, { markDirty });
+        await repo.executor.execute('DELETE FROM sync_readings WHERE owner_id = ? AND chart_id = ?', [repo.ownerId, chartId]);
+        await repo.executor.execute('DELETE FROM sync_verifications WHERE owner_id = ? AND chart_id = ?', [repo.ownerId, chartId]);
+        await repo.executor.execute('DELETE FROM sync_interpretations WHERE owner_id = ? AND chart_id = ?', [repo.ownerId, chartId]);
+        await repo.upsertTombstone({ entity: 'readings', key: chartId, deletedAt, cleared: true }, { markDirty });
       });
       return Boolean(existing);
     }
 
     if (!existing) return false;
-    await this.transaction(async () => {
-      await this.executor.execute(
+    await this.transaction(async (txRepo) => {
+      const repo = txRepo as SqlLocalRepository;
+      await repo.executor.execute(
         'UPDATE sync_readings SET deleted_at = ?, updated_at = ? WHERE owner_id = ? AND chart_id = ?',
-        [deletedAt, deletedAt, this.ownerId, chartId]
+        [deletedAt, deletedAt, repo.ownerId, chartId]
       );
-      await this.upsertTombstone({ entity: 'readings', key: chartId, deletedAt }, { markDirty });
-      const verification = await this.getVerification(chartId);
+      await repo.upsertTombstone({ entity: 'readings', key: chartId, deletedAt }, { markDirty });
+      const verification = await repo.getVerification(chartId);
       if (verification && !verification.deletedAt) {
-        await this.executor.execute(
+        await repo.executor.execute(
           'UPDATE sync_verifications SET deleted_at = ?, updated_at = ? WHERE owner_id = ? AND chart_id = ?',
-          [deletedAt, deletedAt, this.ownerId, chartId]
+          [deletedAt, deletedAt, repo.ownerId, chartId]
         );
-        await this.upsertTombstone({ entity: 'verifications', key: chartId, deletedAt }, { markDirty });
+        await repo.upsertTombstone({ entity: 'verifications', key: chartId, deletedAt }, { markDirty });
       }
     });
     return true;
@@ -1290,7 +1293,10 @@ export class SqlLocalRepository implements LocalRepository {
       const txRepo = Object.create(this) as SqlLocalRepository;
       txRepo.inTransaction = true;
       if (this.executor.transaction) {
-        return this.executor.transaction(() => fn(txRepo));
+        return this.executor.transaction((tx) => {
+          txRepo.executor = tx ?? this.executor;
+          return fn(txRepo);
+        });
       }
       await this.executor.execute('BEGIN IMMEDIATE');
       try {

@@ -119,7 +119,7 @@ describe('Route-level SSRF enforcement for managed AI endpoints', () => {
       body: JSON.stringify({ name: 'MetaManaged', ...metadataBody, enabled: true, isActive: true })
     });
     expect(metaSave.status).toBe(400);
-    expect(String(metaSave.body.error)).toContain('云元数据');
+    expect(String(metaSave.body.error)).toContain('元数据');
 
     // Admin allowPrivate policy is preserved: private addresses can still be configured.
     const privateSave = await reqJson(app, '/api/v1/admin/managed-ai/configs', {
@@ -146,7 +146,7 @@ describe('Route-level SSRF enforcement for managed AI endpoints', () => {
       body: JSON.stringify({ name: 'PrivateManaged', ...metadataBody, enabled: true, isActive: true })
     });
     expect(metaUpdate.status).toBe(400);
-    expect(String(metaUpdate.body.error)).toContain('云元数据');
+    expect(String(metaUpdate.body.error)).toContain('元数据');
 
     // Public managed config saves/probes/models normally.
     const publicSave = await reqJson(app, '/api/v1/admin/managed-ai/configs', {

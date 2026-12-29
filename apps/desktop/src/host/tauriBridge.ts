@@ -365,7 +365,8 @@ export function createTauriBridge(options: CreateTauriBridgeOptions = {}): Tauri
 
 /**
  * 基于 Tauri Rust `rusqlite` WAL 命令构造 `@yijing/sync` 兼容的 `SqlExecutor`，
- * 并对顶层 `transaction()` 自动加异步队列锁，避免并发嵌套 `BEGIN` 冲突。
+ * 将顶层 `query()`、`execute()` 与 `transaction()` 统一串行化到 `txChain`，
+ * 避免独立读写插入进行中的 `BEGIN IMMEDIATE` 事务；事务回调收到直连事务作用域 `tx`。
  *
  * @param bridge Tauri 2 IPC 桥接实例
  * @returns 可直接注入 `SqlLocalRepository` 的 `SqlExecutor`
@@ -373,18 +374,7 @@ export function createTauriBridge(options: CreateTauriBridgeOptions = {}): Tauri
 export function createTauriSqlExecutor(bridge: TauriBridge): SqlExecutor {
   let txChain: Promise<unknown> = Promise.resolve();
 
-  const runSerialized = <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = async (): Promise<T> => {
-      await bridge.dbExecute('BEGIN IMMEDIATE');
-      try {
-        const result = await fn();
-        await bridge.dbExecute('COMMIT');
-        return result;
-      } catch (err) {
-        await bridge.dbExecute('ROLLBACK');
-        throw err;
-      }
-    };
+  const enqueue = <T>(run: () => Promise<T>): Promise<T> => {
     const next = txChain.then(run, run);
     txChain = next.then(
       () => undefined,
@@ -393,11 +383,30 @@ export function createTauriSqlExecutor(bridge: TauriBridge): SqlExecutor {
     return next;
   };
 
-  return {
+  const txExecutor: SqlExecutor = {
     query: <T = Record<string, unknown>>(sql: string, params?: readonly SqlParam[]) =>
       bridge.dbQuery<T>(sql, params),
     execute: (sql: string, params?: readonly SqlParam[]) => bridge.dbExecute(sql, params),
-    transaction: runSerialized
+    transaction: <T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> => fn(txExecutor)
+  };
+
+  return {
+    query: <T = Record<string, unknown>>(sql: string, params?: readonly SqlParam[]) =>
+      enqueue(() => bridge.dbQuery<T>(sql, params)),
+    execute: (sql: string, params?: readonly SqlParam[]) =>
+      enqueue(() => bridge.dbExecute(sql, params)),
+    transaction: <T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> =>
+      enqueue(async () => {
+        await bridge.dbExecute('BEGIN IMMEDIATE');
+        try {
+          const result = await fn(txExecutor);
+          await bridge.dbExecute('COMMIT');
+          return result;
+        } catch (err) {
+          await bridge.dbExecute('ROLLBACK').catch(() => {});
+          throw err;
+        }
+      })
   };
 }
 

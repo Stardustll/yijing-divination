@@ -1,6 +1,6 @@
 /**
  * Hono + `@hono/zod-openapi` application factory wiring all `/api/v1/*` routes, `/openapi.json`,
- * security middleware, Drizzle SQLite WAL database, automatic v1.4.3 migration, and graceful lifecycle management.
+ * security middleware, Drizzle SQLite WAL database, and graceful lifecycle management.
  * ZERO CLI and ZERO Agent Skill installer routes!
  */
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -26,7 +26,7 @@ import { createStrategiesRoutes } from './routes/strategies.js';
 import { createSyncRoutes } from './routes/sync.js';
 import { createSystemRoutes } from './routes/system.js';
 import { createAccountLockGuard, createRateLimiter } from './security/rate-limiter.js';
-import { HttpStatusError } from './security/ssrf.js';
+import { createSafeNodeAiTransport, HttpStatusError } from './security/ssrf.js';
 
 export interface CreateServerAppOptions {
   dbPath?: string;
@@ -67,8 +67,7 @@ const SESSION_PURGE_INTERVAL_MS = 15 * 60 * 1000;
 const DEFAULT_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
 const LARGE_BODY_LIMIT_BYTES = 32 * 1024 * 1024;
 const LARGE_BODY_ROUTE_PATHS = new Set([
-  '/api/v1/admin/system-data/restore',
-  '/api/v1/admin/system-data/import-legacy-v1'
+  '/api/v1/admin/system-data/restore'
 ]);
 
 /**
@@ -116,7 +115,7 @@ function resolveWebDistDir(option?: string | false): string | null {
 
 /**
  * Create a complete, testable Yijing Divination v2.0 Hono server instance with OpenAPI 3.1 docs,
- * Drizzle SQLite WAL storage, automatic v1.4.3 lossless migration, and full security parity.
+ * Drizzle SQLite WAL storage, and full security parity.
  *
  * @param options Database path, runtime mode, security/rate-limit settings, and optional AI transport.
  * @returns App instance containing Hono `app`, `db`, `runtimeMode`, and `close()`.
@@ -188,7 +187,9 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
       windowMs: Number(rlObj?.accountLockWindowMs) || Number(process.env.YIJING_LOGIN_LOCK_WINDOW_MS) || 15 * 60 * 1000
     }),
     inFlightManagedCalls: new Map(),
-    aiTransport: options.aiTransport
+    aiTransport: options.aiTransport,
+    privateAllowedAiTransport: createSafeNodeAiTransport({ allowPrivate: true }),
+    publicOnlyAiTransport: createSafeNodeAiTransport({ allowPrivate: false })
   };
 
   const app = new OpenAPIHono<AppEnv>({

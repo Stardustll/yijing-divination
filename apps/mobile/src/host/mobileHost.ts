@@ -17,7 +17,9 @@ import {
   computeVerificationAnalytics,
   createHostAdminApi,
   createSingleFlight,
+  isServerFallbackStatus,
   persistOnlineSseDone,
+  resolveUpdatedApiKey,
   runOfflineAiStream,
   type AppHostAdapter,
   type ArchiveImportSummary,
@@ -150,6 +152,7 @@ export interface InterpretChartStreamParams {
     rawApiKey: string;
   }>;
   fetchFn: typeof globalThis.fetch;
+  useTransportStream?: boolean;
   aiTransport: HttpTransport;
   onEvent: (event: AiSseEvent) => void;
   /** 在线 SSE 轮次落库仓库（markDirty:false，保持卦录 updatedAt 不变）。 */
@@ -192,7 +195,7 @@ function sanitizeCloudTargetForState(target: CloudSyncTargetConfig): {
 function isAuthRequiredError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   const apiError = err as Error & { status?: number; code?: string };
-  return apiError.status === 401 || apiError.code === 'ACCESS_REQUIRED';
+  return isServerFallbackStatus(apiError.status, apiError.code);
 }
 
 /**
@@ -306,55 +309,84 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
       if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
       else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
 
-      const res = await params.fetchFn(`${serverUrl}${params.endpointPath}`, {
-        method: 'POST',
-        headers,
-        signal,
-        body: JSON.stringify(params.requestBody)
-      });
-      if (res.ok) {
-        if (!res.body) throw new Error('服务端未返回可读 SSE 流');
-        let onlineStrategyVersion: number | null = null;
-        await consumeSseStream<AiSseEvent>(
-          res.body,
-          async (event) => {
-            if (event.type === 'meta') {
-              if (event.strategy) onlineStrategyVersion = event.strategy.version;
-              onEvent(event);
-              return;
-            }
-            if (event.type !== 'done') {
-              onEvent(event);
-              return;
-            }
-            onEvent(
-              await persistOnlineSseDone({
-                event,
-                store: params.onlineTurnStore,
-                chartId: params.chart?.chartId ?? requestChartId ?? null,
-                followUpQuestion: trimmedFollowUp || undefined,
-                metaStrategyVersion: onlineStrategyVersion,
-                getActiveStrategyVersion: async () => (await params.storage.getActiveStrategy())?.version ?? null,
-                clientUidPrefix: 'mob'
-              })
-            );
-          },
-          { signal }
+      let onlineStrategyVersion: number | null = null;
+      const handleOnlineSseEvent = async (event: AiSseEvent) => {
+        if (event.type === 'meta') {
+          if (event.strategy) onlineStrategyVersion = event.strategy.version;
+          onEvent(event);
+          return;
+        }
+        if (event.type !== 'done') {
+          onEvent(event);
+          return;
+        }
+        onEvent(
+          await persistOnlineSseDone({
+            event,
+            store: params.onlineTurnStore,
+            chartId: params.chart?.chartId ?? requestChartId ?? null,
+            followUpQuestion: trimmedFollowUp || undefined,
+            metaStrategyVersion: onlineStrategyVersion,
+            getActiveStrategyVersion: async () => (await params.storage.getActiveStrategy())?.version ?? null,
+            clientUidPrefix: 'mob'
+          })
         );
+      };
+
+      const targetUrl = `${serverUrl}${params.endpointPath}`;
+      const serializedBody = JSON.stringify(params.requestBody);
+      let resStatus: number;
+      let resOk: boolean;
+      let readErrorBody: () => Promise<{ error?: string; code?: string } | null>;
+      let sseSource: ReadableStream<Uint8Array> | AsyncIterable<string> | null;
+
+      if (params.useTransportStream) {
+        const streamRes = await params.aiTransport.stream({
+          url: targetUrl,
+          method: 'POST',
+          headers,
+          body: serializedBody,
+          signal
+        });
+        resStatus = streamRes.status;
+        resOk = streamRes.ok;
+        readErrorBody = async () => {
+          const text = await streamRes.text().catch(() => '');
+          try {
+            return JSON.parse(text) as { error?: string; code?: string };
+          } catch {
+            return null;
+          }
+        };
+        sseSource = resOk ? streamRes.stream() : null;
+      } else {
+        const res = await params.fetchFn(targetUrl, {
+          method: 'POST',
+          headers,
+          signal,
+          body: serializedBody
+        });
+        resStatus = res.status;
+        resOk = res.ok;
+        readErrorBody = async () =>
+          (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+        sseSource = resOk ? res.body : null;
+      }
+
+      if (resOk) {
+        if (!sseSource) throw new Error('服务端未返回可读 SSE 流');
+        await consumeSseStream<AiSseEvent>(sseSource, handleOnlineSseEvent, { signal });
         return;
       }
-      const errBody = (await res.json().catch(() => null)) as {
-        error?: string;
-        code?: string;
-      } | null;
-      const requiresAuth = res.status === 401 || errBody?.code === 'ACCESS_REQUIRED';
+      const errBody = await readErrorBody();
+      const requiresAuth = isServerFallbackStatus(resStatus, errBody?.code);
       if (!requiresAuth || !params.allowLocalFallback) {
         if (requiresAuth) {
           throw new Error(
             `服务端需要登录或有效访问码（ACCESS_REQUIRED）：${errBody?.error || '请重新登录或兑换访问码'}`
           );
         }
-        throw new Error(errBody?.error || `服务端流式解卦失败（HTTP ${res.status}）`);
+        throw new Error(errBody?.error || `服务端流式解卦失败（HTTP ${resStatus}）`);
       }
     }
   }
@@ -435,6 +467,7 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
     },
     followUpQuestion: trimmedFollowUp,
     allowLocalFallback: params.allowLocalFallback,
+    serverFallback: Boolean(serverUrl),
     signal,
     startedMs: startedAt,
     clientUidPrefix: 'mob',
@@ -1062,13 +1095,13 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const ts = new Date().toISOString();
       const nextVersion = raw.reduce((max, s) => Math.max(max, s.version), 0) + 1;
 
-      await repo.transaction(async () => {
+      await repo.transaction(async (txRepo) => {
         for (const s of raw) {
           if (s.isActive) {
-            await repo.upsertStrategy({ ...s, isActive: false, updatedAt: ts });
+            await txRepo.upsertStrategy({ ...s, isActive: false, updatedAt: ts });
           }
         }
-        await repo.upsertStrategy({
+        await txRepo.upsertStrategy({
           version: nextVersion,
           name: input.name || `移动端调优策略 v${nextVersion}`,
           isActive: true,
@@ -1093,11 +1126,11 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const target = raw.find((s) => s.version === strategyId);
       if (!target) throw new Error('未找到目标策略版本');
       const ts = new Date().toISOString();
-      await repo.transaction(async () => {
+      await repo.transaction(async (txRepo) => {
         for (const s of raw) {
           const isTarget = s.version === strategyId;
           if (s.isActive !== isTarget) {
-            await repo.upsertStrategy({ ...s, isActive: isTarget, updatedAt: ts });
+            await txRepo.upsertStrategy({ ...s, isActive: isTarget, updatedAt: ts });
           }
         }
       });
@@ -1262,21 +1295,21 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const priorKey = existing
         ? (await vault.get(`${VAULT_KEYS.aiKeyPrefix}${existing.name}`)) ?? ''
         : '';
-      const rawApiKey = input.apiKey?.trim() ? input.apiKey.trim() : priorKey;
+      const rawApiKey = resolveUpdatedApiKey(input.apiKey, priorKey);
       if (rawApiKey) {
         await vault.set(`${VAULT_KEYS.aiKeyPrefix}${input.name}`, rawApiKey);
       }
 
       const willActivate = input.isActive ?? existing?.isActive ?? false;
-      await repo.transaction(async () => {
+      await repo.transaction(async (txRepo) => {
         if (willActivate) {
           for (const item of existingList) {
             if (item.isActive && item.name !== input.name) {
-              await repo.upsertAiConfig({ ...item, isActive: false, updatedAt: ts });
+              await txRepo.upsertAiConfig({ ...item, isActive: false, updatedAt: ts });
             }
           }
         }
-        await repo.upsertAiConfig({
+        await txRepo.upsertAiConfig({
           name: input.name,
           provider: input.provider,
           baseUrl: input.baseUrl,
@@ -1319,11 +1352,11 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const target = list.find((c) => aiIdByName.get(c.name) === id);
       if (!target) throw new Error('未找到指定 AI 渠道');
       const ts = new Date().toISOString();
-      await repo.transaction(async () => {
+      await repo.transaction(async (txRepo) => {
         for (const item of list) {
           const isTarget = item.name === target.name;
           if (item.isActive !== isTarget) {
-            await repo.upsertAiConfig({ ...item, isActive: isTarget, updatedAt: ts });
+            await txRepo.upsertAiConfig({ ...item, isActive: isTarget, updatedAt: ts });
           }
         }
       });
@@ -1527,6 +1560,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         onlineTurnStore: repo,
         resolveOfflineAiConfig: resolveActiveOfflineAiConfig,
         fetchFn: streamFetch,
+        useTransportStream: !options.fetchImpl && options.nativeHttp !== false,
         aiTransport,
         onEvent,
         signal
@@ -1550,6 +1584,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         onlineTurnStore: repo,
         resolveOfflineAiConfig: resolveActiveOfflineAiConfig,
         fetchFn: streamFetch,
+        useTransportStream: !options.fetchImpl && options.nativeHttp !== false,
         aiTransport,
         onEvent,
         signal
@@ -1574,7 +1609,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       const probeTarget = {
         provider: config.provider ?? stored?.provider ?? 'local-rule',
         baseUrl: config.baseUrl ?? stored?.baseUrl ?? '',
-        apiKey: config.apiKey ?? vaultKey ?? '',
+        apiKey: resolveUpdatedApiKey(config.apiKey, vaultKey ?? undefined),
         model: config.model ?? stored?.model ?? ''
       };
       return probeAiEndpoint(probeTarget, { transport: aiTransport });
@@ -1599,10 +1634,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         {
           provider: config.provider ?? stored?.provider ?? 'local-rule',
           baseUrl: config.baseUrl ?? stored?.baseUrl ?? '',
-          apiKey:
-            config.apiKey && !config.apiKey.includes('****')
-              ? config.apiKey
-              : (vaultKey ?? '')
+          apiKey: resolveUpdatedApiKey(config.apiKey, vaultKey ?? undefined)
         },
         { transport: aiTransport }
       );

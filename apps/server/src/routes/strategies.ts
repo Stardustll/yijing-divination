@@ -20,6 +20,7 @@ import { HttpStatusError } from '../security/ssrf.js';
 import {
   assertAllowedAiUpstreamUrl,
   assertAllowedManagedAiUpstreamUrl,
+  resolveAiTransport,
   writeRequestAudit,
   type AppEnv,
   type AppRuntimeDeps
@@ -329,7 +330,7 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
           { version: currentStrategy.version, config: currentStrategy.config },
           analytics,
           verifiedCases,
-          { focusNote: body.focusNote, transport: deps.aiTransport, signal: c.req.raw.signal }
+          { focusNote: body.focusNote, transport: resolveAiTransport(c, deps, isManagedCall), signal: c.req.raw.signal }
         ));
         if (c.req.raw.signal.aborted) {
           if (aiConfig && aiConfig.provider !== 'local-rule') {

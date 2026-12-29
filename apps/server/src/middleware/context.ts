@@ -23,6 +23,8 @@ export interface AppRuntimeDeps {
   loginLock: AccountLockGuard;
   inFlightManagedCalls: Map<string, number>;
   aiTransport?: HttpTransport;
+  privateAllowedAiTransport: HttpTransport;
+  publicOnlyAiTransport: HttpTransport;
 }
 
 export interface RequestVariables {
@@ -206,6 +208,30 @@ export async function assertAllowedManagedAiUpstreamUrl(
 ): Promise<void> {
   if (!String(rawUrl || '').trim()) return;
   await validateAiUpstreamUrl(rawUrl, { allowPrivate: true, requireDnsResolution });
+}
+
+/**
+ * Resolve the effective `HttpTransport` for an AI upstream call.
+ * Uses an explicitly injected test transport when present; otherwise selects a pre-built
+ * connection-level SSRF-safe Node transport matching the caller's `allowPrivate` policy.
+ *
+ * @param c Hono request context.
+ * @param deps Shared server runtime dependencies.
+ * @param isManaged Whether the target channel is an admin-managed gateway.
+ * @returns Effective `HttpTransport` for the upstream request.
+ */
+export function resolveAiTransport(
+  c: Context<AppEnv>,
+  deps: AppRuntimeDeps,
+  isManaged: boolean
+): HttpTransport {
+  if (deps.aiTransport) return deps.aiTransport;
+  const authUser = c.get('authUser');
+  const allowPrivate = isManaged
+    || deps.runtimeMode !== 'cloud-server'
+    || authUser?.role === 'admin'
+    || process.env.YIJING_ALLOW_PRIVATE_AI_URLS === '1';
+  return allowPrivate ? deps.privateAllowedAiTransport : deps.publicOnlyAiTransport;
 }
 
 /**

@@ -19,7 +19,6 @@ import {
   createPbkdf2Params,
   computeRecordContentHash,
   computeRecordContentHashSync,
-  decodeYijingArchive,
   mergeSyncChanges,
   resolveLwwDecision,
   resolveTombstoneMerge,
@@ -522,55 +521,6 @@ describe('Batch 1 sync invariants', () => {
     expect((await repo.getReading('race-1'))?.question).toBe('用户并发新编辑');
     expect((await repo.listInterpretations('race-1')).map((i) => i.clientUid).sort()).toEqual(['uid-first', 'uid-second']);
     expect((await repo.listDirtyChanges()).some((e) => e.entity === 'readings' && e.key === 'race-1')).toBe(true);
-  });
-
-  it('keeps duplicate legacy archive interpretations distinct via suffixed fallback clientUid', async () => {
-    const legacy = {
-      exportedAt: '2025-11-20T12:00:00.000Z',
-      version: '1.0.0',
-      readings: [
-        {
-          chartId: 'legacy-dup-1',
-          createdAt: '2025-11-10T09:00:00.000Z',
-          updatedAt: '2025-11-10T09:00:00.000Z',
-          mode: 'liuyao',
-          method: 'coins',
-          question: '旧版重复对话',
-          categoryId: 'general',
-          categoryName: '综合占问',
-          benName: '乾为天',
-          bianName: '',
-          ruleSummary: '摘要',
-          chart: { chartId: 'legacy-dup-1' }
-        }
-      ],
-      verifications: [],
-      interpretations: [
-        {
-          chartId: 'legacy-dup-1',
-          role: 'assistant',
-          content: '同毫秒解读一',
-          providerName: 'p',
-          model: 'm',
-          createdAt: '2025-11-10T09:05:00.000Z'
-        },
-        {
-          chartId: 'legacy-dup-1',
-          role: 'assistant',
-          content: '同毫秒解读二',
-          providerName: 'p',
-          model: 'm',
-          createdAt: '2025-11-10T09:05:00.000Z'
-        }
-      ],
-      strategies: [],
-      aiConfigs: []
-    };
-    const decoded = await decodeYijingArchive(legacy);
-    expect(decoded.data.interpretations).toHaveLength(2);
-    const uids = decoded.data.interpretations.map((item) => item.clientUid);
-    expect(new Set(uids).size).toBe(2);
-    expect(uids.every((uid) => uid.length <= 128)).toBe(true);
   });
 
   it('rejects poison keys listed in 400 details without bisecting legal records', async () => {

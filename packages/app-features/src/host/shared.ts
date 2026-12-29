@@ -34,6 +34,34 @@ import type {
 import type { HostAdminApi, HostLocalStorage } from './types';
 
 /**
+ * 解析 AI 配置更新或测活时的 API Key：空值或包含脱敏掩码 `****` 时保留既有密钥。
+ *
+ * @param incoming 前端传入的候选密钥
+ * @param prior 本地仓储或密库中已保存的旧密钥
+ * @returns 应持久化或用于请求的真实密钥
+ */
+export function resolveUpdatedApiKey(
+  incoming: string | undefined,
+  prior: string | undefined
+): string {
+  const trimmed = incoming?.trim() ?? '';
+  if (!trimmed || trimmed.includes('****')) return prior ?? '';
+  return trimmed;
+}
+
+/**
+ * 判断服务端 HTTP 状态码或错误码是否属于认证失效，可按 `allowLocalFallback` 回退本地。
+ * 403 等策略拒绝不得回退。
+ *
+ * @param status HTTP 状态码（可选）
+ * @param code 服务端业务错误码（可选）
+ * @returns 仅在 401、`UNAUTHORIZED` 或 `ACCESS_REQUIRED` 时返回 true
+ */
+export function isServerFallbackStatus(status: number | undefined, code?: string): boolean {
+  return status === 401 || code === 'UNAUTHORIZED' || code === 'ACCESS_REQUIRED';
+}
+
+/**
  * 编码对象为查询串（跳过 undefined/null/空串，数组重复追加同名键，URLSearchParams 编码）。
  *
  * @param params 查询参数对象
@@ -58,7 +86,7 @@ export function buildQueryString(params: Record<string, unknown> | undefined): s
 export type HostApiRequester = <T>(path: string, init?: RequestInit) => Promise<T>;
 
 /**
- * 创建 43 个方法与管理端 `/api/v1/admin/*` 严格对齐的 `HostAdminApi`。
+ * 创建 42 个方法与管理端 `/api/v1/admin/*` 严格对齐的 `HostAdminApi`。
  * 三端共享同一路由映射、响应解包与错误语义（含托管探针按已保存 ID 走 `/configs/{id}/test`）。
  *
  * @param apiRequest 宿主侧 API 请求函数
@@ -332,17 +360,6 @@ export function createHostAdminApi(apiRequest: HostApiRequester): HostAdminApi {
             .join(', ')
         : '完成';
       return { ok: Boolean(res.ok), dryRun: Boolean(res.dryRun), summary: counts };
-    },
-    importLegacyV1: async (req) => {
-      const res = await apiRequest<Record<string, unknown>>('/api/v1/admin/system-data/import-legacy-v1', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return {
-        ok: Boolean(res.ok),
-        dryRun: Boolean(res.dryRun),
-        summary: JSON.stringify(res)
-      };
     }
   };
 }

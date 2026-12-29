@@ -142,6 +142,15 @@ describe('Android prepare script manifest handling', () => {
     expect(pluginSource).toContain('public void keys(PluginCall call)');
     expect(pluginSource).toContain('result.put("value", JSONObject.NULL)');
     expect(pluginSource).toContain('commit()');
+    // P0-5: transient GeneralSecurityException / IOException must not delete stored entries,
+    // and `.encryptionSecret` must never be auto-deleted even on fatal keystore errors.
+    expect(pluginSource).toContain('import android.security.keystore.KeyPermanentlyInvalidatedException;');
+    expect(pluginSource).toContain('import javax.crypto.AEADBadTagException;');
+    expect(pluginSource).toContain('if (!key.endsWith(".encryptionSecret"))');
+    expect(pluginSource).toContain(
+      'catch (AEADBadTagException | KeyPermanentlyInvalidatedException | IllegalArgumentException err)'
+    );
+    expect(pluginSource).toContain('catch (GeneralSecurityException | IOException err)');
 
     const mainSource = readFileSync(mainActivityPath, 'utf8');
     expect(mainSource).toContain('import android.os.Bundle;');
