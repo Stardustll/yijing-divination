@@ -20,7 +20,8 @@ import {
   enrichVerifiedCasesWithSnapshots,
   escapeSqlLike,
   formatInterpretationRow,
-  formatVerificationRow
+  formatVerificationRow,
+  type AggregatedVerifiedCase
 } from './formatters.js';
 import type { StrategyRepo } from './strategy-repo.js';
 
@@ -46,6 +47,7 @@ export interface ReadingsRepo {
     }
   ): AiInterpretationRecord;
   getVerificationAnalytics(ownerId: string): ReturnType<typeof aggregateVerificationRows>;
+  listRecentVerifiedCases(ownerId: string, limit?: number): AggregatedVerifiedCase[];
 }
 
 const SORT_SQL: Record<string, string> = {
@@ -100,7 +102,8 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
         bian_name = excluded.bian_name,
         chart_json = excluded.chart_json,
         rule_summary = excluded.rule_summary,
-        strategy_version_id = COALESCE(excluded.strategy_version_id, readings.strategy_version_id)
+        strategy_version_id = COALESCE(excluded.strategy_version_id, readings.strategy_version_id),
+        content_hash = NULL
     `).run(
       chart.chartId,
       owner,
@@ -146,9 +149,10 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
   const listInterpretations: ReadingsRepo['listInterpretations'] = (ownerId, chartId) => {
     const owner = ownerId || DEFAULT_OWNER;
     const rows = sqlite.prepare(`
-      SELECT ai.*
+      SELECT ai.*, sp.version AS strategy_version
       FROM ai_interpretations ai
       JOIN readings r ON r.chart_id = ai.chart_id AND r.owner_id = ai.owner_id
+      LEFT JOIN strategy_profiles sp ON sp.id = ai.strategy_version_id
       WHERE ai.chart_id = ? AND ai.owner_id = ? AND r.deleted_at IS NULL
       ORDER BY ai.id ASC
     `).all(chartId, owner) as Array<Record<string, unknown>>;
@@ -179,7 +183,12 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       now,
       syncSeq
     );
-    const row = sqlite.prepare('SELECT * FROM ai_interpretations WHERE id = ?').get(Number(res.lastInsertRowid)) as Record<string, unknown>;
+    const row = sqlite.prepare(`
+      SELECT ai.*, sp.version AS strategy_version
+      FROM ai_interpretations ai
+      LEFT JOIN strategy_profiles sp ON sp.id = ai.strategy_version_id
+      WHERE ai.id = ?
+    `).get(Number(res.lastInsertRowid)) as Record<string, unknown>;
     return formatInterpretationRow(row)!;
   };
 
@@ -415,8 +424,36 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       ORDER BY r.created_at DESC
     `).all(owner) as Array<Record<string, unknown>>;
     const analytics = aggregateVerificationRows(rows, { includeOwner: false, caseLimit: 30 });
-    enrichVerifiedCasesWithSnapshots(sqlite, analytics.recentVerifiedCases);
+    enrichVerifiedCasesWithSnapshots(sqlite, analytics.recentVerifiedCases, owner);
     return analytics;
+  };
+
+  const listRecentVerifiedCases: ReadingsRepo['listRecentVerifiedCases'] = (ownerId, limit = 30) => {
+    const owner = ownerId || DEFAULT_OWNER;
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 30));
+    const rows = sqlite.prepare(`
+      SELECT
+        r.chart_id, r.owner_id, r.created_at, r.updated_at, r.mode, r.method, r.question,
+        r.category_id, r.category_name, r.ben_name, r.bian_name, r.rule_summary, r.strategy_version_id,
+        sp.version AS strategy_version, sp.name AS strategy_name,
+        v.outcome, v.accuracy_score, v.timing_match, v.actual_event, v.feedback_tags_json, v.user_notes
+      FROM readings r
+      LEFT JOIN verifications v ON v.chart_id = r.chart_id AND v.owner_id = r.owner_id AND v.deleted_at IS NULL
+      LEFT JOIN strategy_profiles sp ON sp.id = r.strategy_version_id
+      WHERE r.owner_id = ? AND r.deleted_at IS NULL
+        AND COALESCE(v.outcome, '') <> ''
+        AND (
+          v.outcome IN ('accurate','partial','inaccurate')
+          OR COALESCE(v.user_notes, '') <> ''
+          OR COALESCE(v.actual_event, '') <> ''
+          OR (v.feedback_tags_json IS NOT NULL AND TRIM(v.feedback_tags_json) NOT IN ('', '[]'))
+        )
+      ORDER BY r.created_at DESC
+      LIMIT ?
+    `).all(owner, safeLimit) as Array<Record<string, unknown>>;
+    const analytics = aggregateVerificationRows(rows, { includeOwner: false, caseLimit: safeLimit });
+    enrichVerifiedCasesWithSnapshots(sqlite, analytics.recentVerifiedCases, owner);
+    return analytics.recentVerifiedCases;
   };
 
   return {
@@ -427,6 +464,7 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
     upsertVerification,
     listInterpretations,
     saveInterpretation,
-    getVerificationAnalytics
+    getVerificationAnalytics,
+    listRecentVerifiedCases
   };
 }

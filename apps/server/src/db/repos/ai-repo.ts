@@ -3,6 +3,7 @@
  * Enforces strict privacy boundary: admins NEVER read/decrypt private user API keys, and users NEVER read managed secrets or baseUrls.
  */
 import { normalizeAiRuntimeConfig, PROVIDER_PRESETS, sanitizeSecretText, type AiRuntimeConfig } from '@yijing/ai';
+import { DEFAULT_MAX_CONCURRENT_PER_USER } from '@yijing/contracts';
 import type {
   AdminManagedAiConfigRecord,
   AdminManagedAiStats,
@@ -39,7 +40,7 @@ export interface AiRepo {
     action: AiUsageLogRecord['action'];
     provider: string;
     model: string;
-    status: 'ok' | 'error';
+    status: AiUsageLogRecord['status'];
     latencyMs: number;
     promptTokens?: number | null;
     completionTokens?: number | null;
@@ -57,6 +58,7 @@ export interface AiRepo {
   listAdminAiUsageLogs(query?: Partial<AdminManagedAiUsageQuery>): { items: AiUsageLogRecord[]; total: number; limit: number; offset: number };
   getManagedAiStats(): AdminManagedAiStats;
   computeUserAiAccess(userId: string, role: UserRole): { aiAccessMode: 'personal' | 'managed_targeted' | 'managed_global' | 'none'; aiEffectiveLabel: string };
+  computeUsersAiAccessBatch(users: ReadonlyArray<{ id: string; role: UserRole }>): Map<string, { aiAccessMode: 'personal' | 'managed_targeted' | 'managed_global' | 'none'; aiEffectiveLabel: string }>;
 }
 
 /**
@@ -73,10 +75,14 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     const row = sqlite.prepare("SELECT value_json FROM system_settings WHERE key = 'ai_policy'").get() as { value_json: string } | undefined;
     if (!row) return defaults;
     const parsed = JSON.parse(row.value_json) as Partial<AiPolicy>;
+    const parsedConcurrency = Number(parsed.maxConcurrentPerUser);
     return {
       enabled: parsed.enabled !== undefined ? Boolean(parsed.enabled) : defaults.enabled,
       allowUserCustomAi: parsed.allowUserCustomAi !== undefined ? Boolean(parsed.allowUserCustomAi) : defaults.allowUserCustomAi,
-      dailyLimitPerUser: Number.isInteger(Number(parsed.dailyLimitPerUser)) ? Math.max(0, Math.min(10000, Number(parsed.dailyLimitPerUser))) : defaults.dailyLimitPerUser
+      dailyLimitPerUser: Number.isInteger(Number(parsed.dailyLimitPerUser)) ? Math.max(0, Math.min(10000, Number(parsed.dailyLimitPerUser))) : defaults.dailyLimitPerUser,
+      maxConcurrentPerUser: Number.isInteger(parsedConcurrency) && parsedConcurrency > 0
+        ? Math.max(1, Math.min(100, parsedConcurrency))
+        : (defaults.maxConcurrentPerUser ?? DEFAULT_MAX_CONCURRENT_PER_USER)
     };
   };
 
@@ -86,7 +92,10 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
       const next: AiPolicy = {
         enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : cur.enabled,
         allowUserCustomAi: patch.allowUserCustomAi !== undefined ? Boolean(patch.allowUserCustomAi) : cur.allowUserCustomAi,
-        dailyLimitPerUser: patch.dailyLimitPerUser !== undefined ? patch.dailyLimitPerUser : cur.dailyLimitPerUser
+        dailyLimitPerUser: patch.dailyLimitPerUser !== undefined ? patch.dailyLimitPerUser : cur.dailyLimitPerUser,
+        maxConcurrentPerUser: patch.maxConcurrentPerUser !== undefined
+          ? Math.max(1, Math.min(100, Number(patch.maxConcurrentPerUser)))
+          : cur.maxConcurrentPerUser
       };
       const now = nextTimestamp();
       sqlite.prepare(`
@@ -218,8 +227,18 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
         | undefined;
 
       const incomingKey = String(input.apiKey ?? '').trim();
-      const keepStored = (!incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey)) && Boolean(existing);
-      const finalApiKey = keepStored ? String(existing!.api_key || '') : encrypt(incomingKey);
+      const isEncryptedKey = incomingKey.startsWith('enc:v1:');
+      if (isEncryptedKey) {
+        throw new HttpStatusError(400, 'API Key 不能为密文格式，请填写明文密钥');
+      }
+      const hasPlainIncomingKey = Boolean(incomingKey) && !incomingKey.includes('****') && !/^\*+$/.test(incomingKey);
+      const nextBaseUrl = input.baseUrl || preset.baseUrl;
+      const sameEndpoint = Boolean(existing)
+        && String(existing!.base_url || '') === nextBaseUrl
+        && String(existing!.provider || '') === input.provider;
+      const finalApiKey = hasPlainIncomingKey
+        ? encrypt(incomingKey)
+        : (sameEndpoint ? String(existing!.api_key || '') : '');
       const now = nextTimestamp();
       const syncSeq = nextSyncSeq(owner);
       const ctxWin = input.contextWindow ?? Number(existing?.context_window || preset.defaultContextWindow);
@@ -240,7 +259,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
         `).run(
           input.name,
           input.provider,
-          input.baseUrl || preset.baseUrl,
+          nextBaseUrl,
           finalApiKey,
           input.model || preset.defaultModel,
           ctxWin,
@@ -265,7 +284,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
         owner,
         input.name,
         input.provider,
-        input.baseUrl || preset.baseUrl,
+        nextBaseUrl,
         finalApiKey,
         input.model || preset.defaultModel,
         legacyTempNotNull ? 0.4 : null,
@@ -374,6 +393,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
           contextWindow: process.env.YIJING_AI_CONTEXT_WINDOW,
           reasoningEffort: process.env.YIJING_AI_REASONING_EFFORT,
           isActive: true,
+          isManaged: true,
           source: 'env'
         });
       }
@@ -386,7 +406,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     const dayStart = getBeijingDayStartIso();
     const row = sqlite.prepare(`
       SELECT COUNT(*) AS cnt FROM ai_usage_logs
-      WHERE user_id = ? AND is_managed = 1 AND status = 'ok' AND created_at >= ?
+      WHERE user_id = ? AND is_managed = 1 AND created_at >= ?
     `).get(ownerId, dayStart) as { cnt: number };
     const usedToday = Number(row.cnt || 0);
     const dailyLimit = role === 'admin' ? 0 : policy.dailyLimitPerUser;
@@ -444,7 +464,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     action: String(row.action || 'interpret') as AiUsageLogRecord['action'],
     provider: String(row.provider || ''),
     model: String(row.model || ''),
-    status: row.status === 'error' ? 'error' : 'ok',
+    status: row.status === 'error' ? 'error' : (row.status === 'aborted' ? 'aborted' : 'ok'),
     latencyMs: Number(row.latency_ms || 0),
     promptTokens: row.prompt_tokens === null ? null : Number(row.prompt_tokens),
     completionTokens: row.completion_tokens === null ? null : Number(row.completion_tokens),
@@ -486,31 +506,51 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     return rows.map(formatUsageRow);
   };
 
-  const enrichManagedConfig = (row: Record<string, unknown>): AdminManagedAiConfigRecord => {
-    const base = formatAiConfigRow(row, false, masterKey)!;
+  const buildManagedRecords = (rows: Array<Record<string, unknown>>): AdminManagedAiConfigRecord[] => {
+    if (rows.length === 0) return [];
+    const baseList = rows.map((row) => formatAiConfigRow(row, false, masterKey)!);
+    const ids = baseList.map((base) => base.id);
+    const placeholders = ids.map(() => '?').join(',');
     const dayStart = getBeijingDayStartIso();
     const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString();
-    const usageToday = Number((sqlite.prepare("SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE config_id = ? AND status = 'ok' AND created_at >= ?").get(base.id, dayStart) as { cnt: number }).cnt);
-    const usage7d = Number((sqlite.prepare('SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE config_id = ? AND created_at >= ?').get(base.id, sevenDaysAgo) as { cnt: number }).cnt);
-    const targetUsers = base.targetUserIds.length > 0
-      ? (sqlite.prepare(`SELECT id, username, display_name FROM users WHERE id IN (${base.targetUserIds.map(() => '?').join(',')})`).all(...base.targetUserIds) as Array<{ id: string; username: string; display_name: string }>)
-          .map((u) => ({ id: u.id, username: u.username, displayName: u.display_name }))
-      : [];
-    return {
-      ...base,
-      isGlobal: true,
-      isManaged: true,
-      isDefaultManaged: base.isActive,
-      targetUsers,
-      usageToday,
-      usage7d
-    };
+    const usageRows = sqlite.prepare(`
+      SELECT config_id,
+        SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS today,
+        SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS d7
+      FROM ai_usage_logs
+      WHERE config_id IN (${placeholders}) AND created_at >= ?
+      GROUP BY config_id
+    `).all(dayStart, sevenDaysAgo, sevenDaysAgo, ...ids) as Array<{ config_id: number; today: number; d7: number }>;
+    const usageMap = new Map<number, { today: number; d7: number }>();
+    for (const row of usageRows) usageMap.set(Number(row.config_id), { today: Number(row.today || 0), d7: Number(row.d7 || 0) });
+    const targetIds = [...new Set(baseList.flatMap((base) => base.targetUserIds))];
+    const userMap = new Map<string, { id: string; username: string; displayName: string }>();
+    if (targetIds.length > 0) {
+      const userRows = sqlite.prepare(`
+        SELECT id, username, display_name FROM users WHERE id IN (${targetIds.map(() => '?').join(',')})
+      `).all(...targetIds) as Array<{ id: string; username: string; display_name: string }>;
+      for (const u of userRows) userMap.set(u.id, { id: u.id, username: u.username, displayName: u.display_name });
+    }
+    return baseList.map((base) => {
+      const usage = usageMap.get(base.id);
+      return {
+        ...base,
+        isGlobal: true,
+        isManaged: true,
+        isDefaultManaged: base.isActive,
+        targetUsers: base.targetUserIds.map((id) => userMap.get(id)).filter((u): u is { id: string; username: string; displayName: string } => Boolean(u)),
+        usageToday: usage?.today ?? 0,
+        usage7d: usage?.d7 ?? 0
+      };
+    });
   };
+
+  const enrichManagedConfig = (row: Record<string, unknown>): AdminManagedAiConfigRecord => buildManagedRecords([row])[0]!;
 
   const listGlobalAiConfigs = (): AdminManagedAiConfigRecord[] => {
     const rows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL ORDER BY is_active DESC, id ASC')
       .all(GLOBAL_AI_OWNER) as Array<Record<string, unknown>>;
-    return rows.map(enrichManagedConfig);
+    return buildManagedRecords(rows);
   };
 
   const getGlobalAiConfigById = (id: number, includeSecret = false): (AiConfigRecord & { apiKey: string }) | null => {
@@ -529,8 +569,18 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
         | Record<string, unknown>
         | undefined;
       const incomingKey = String(input.apiKey ?? '').trim();
-      const keepStored = (!incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey)) && Boolean(existing);
-      const finalApiKey = keepStored ? String(existing!.api_key || '') : encrypt(incomingKey);
+      const isEncryptedKey = incomingKey.startsWith('enc:v1:');
+      if (isEncryptedKey) {
+        throw new HttpStatusError(400, 'API Key 不能为密文格式，请填写明文密钥');
+      }
+      const hasPlainIncomingKey = Boolean(incomingKey) && !incomingKey.includes('****') && !/^\*+$/.test(incomingKey);
+      const nextBaseUrl = input.baseUrl || preset.baseUrl;
+      const sameEndpoint = Boolean(existing)
+        && String(existing!.base_url || '') === nextBaseUrl
+        && String(existing!.provider || '') === input.provider;
+      const finalApiKey = hasPlainIncomingKey
+        ? encrypt(incomingKey)
+        : (sameEndpoint ? String(existing!.api_key || '') : '');
       const now = nextTimestamp();
       const enabled = input.enabled !== undefined ? input.enabled : (existing ? Boolean(existing.enabled) : true);
       const scope = input.distributionScope ?? (String(existing?.distribution_scope || 'all_users') as AiConfigRecord['distributionScope']);
@@ -554,7 +604,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
         `).run(
           input.name,
           input.provider,
-          input.baseUrl || preset.baseUrl,
+          nextBaseUrl,
           finalApiKey,
           input.model || preset.defaultModel,
           input.contextWindow ?? Number(existing.context_window || preset.defaultContextWindow),
@@ -579,7 +629,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
           GLOBAL_AI_OWNER,
           input.name,
           input.provider,
-          input.baseUrl || preset.baseUrl,
+          nextBaseUrl,
           finalApiKey,
           input.model || preset.defaultModel,
           legacyTempNotNull ? 0.4 : null,
@@ -664,23 +714,63 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     return { items: rows.map(formatUsageRow), total, limit, offset };
   };
 
-  const computeUserAiAccess = (userId: string, role: UserRole) => {
+  /**
+   * Batch-compute managed/personal AI access summaries for many users with a fixed number of SQL queries,
+   * replacing per-user N+1 queries in admin overview and user directory listing.
+   *
+   * @param users Target user id/role pairs.
+   * @returns Map keyed by user id.
+   */
+  const computeUsersAiAccessBatch: AiRepo['computeUsersAiAccessBatch'] = (users) => {
+    const result = new Map<string, { aiAccessMode: 'personal' | 'managed_targeted' | 'managed_global' | 'none'; aiEffectiveLabel: string }>();
+    if (users.length === 0) return result;
     const policy = getAiPolicy();
-    if (role === 'admin' || policy.allowUserCustomAi) {
-      const hasPersonal = sqlite.prepare('SELECT 1 FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1 LIMIT 1').get(userId);
-      if (hasPersonal) return { aiAccessMode: 'personal' as const, aiEffectiveLabel: '个人自配 AI' };
+    const personalOwners = new Set<string>();
+    if (policy.allowUserCustomAi || users.some((u) => u.role === 'admin')) {
+      const rows = sqlite.prepare('SELECT DISTINCT owner_id FROM ai_configs WHERE deleted_at IS NULL AND is_active = 1')
+        .all() as Array<{ owner_id: string }>;
+      for (const row of rows) personalOwners.add(row.owner_id);
     }
-    const eligible = listEligibleGlobalRows(userId, role);
-    if (eligible.length > 0) {
-      const targeted = eligible.find((r) => String(r.distribution_scope) === 'selected_users');
-      const chosen = targeted ?? eligible.find((r) => Boolean(r.is_active)) ?? eligible[0]!;
-      return {
-        aiAccessMode: targeted ? ('managed_targeted' as const) : ('managed_global' as const),
-        aiEffectiveLabel: `托管：${String(chosen.name)}`
-      };
+    const globalRows = policy.enabled
+      ? sqlite.prepare(`
+          SELECT * FROM ai_configs
+          WHERE owner_id = ? AND deleted_at IS NULL AND enabled = 1
+          ORDER BY is_active DESC, id ASC
+        `).all(GLOBAL_AI_OWNER) as Array<Record<string, unknown>>
+      : [];
+    const parsedGlobals = globalRows.map((row) => {
+      const scope = String(row.distribution_scope || 'all_users');
+      const targets = scope === 'selected_users' && row.target_user_ids_json
+        ? (JSON.parse(String(row.target_user_ids_json)) as string[])
+        : [];
+      return { row, scope, targets };
+    });
+    for (const user of users) {
+      if ((user.role === 'admin' || policy.allowUserCustomAi) && personalOwners.has(user.id)) {
+        result.set(user.id, { aiAccessMode: 'personal', aiEffectiveLabel: '个人自配 AI' });
+        continue;
+      }
+      const eligible = parsedGlobals.filter((g) => {
+        if (g.scope === 'admins_only') return user.role === 'admin';
+        if (g.scope === 'selected_users') return g.targets.includes(user.id);
+        return true;
+      });
+      if (eligible.length > 0) {
+        const targeted = eligible.find((g) => g.scope === 'selected_users');
+        const chosen = targeted ?? eligible.find((g) => Boolean(g.row.is_active)) ?? eligible[0]!;
+        result.set(user.id, {
+          aiAccessMode: targeted ? 'managed_targeted' : 'managed_global',
+          aiEffectiveLabel: `托管：${String(chosen.row.name)}`
+        });
+      } else {
+        result.set(user.id, { aiAccessMode: 'none', aiEffectiveLabel: '未配置（离线规则）' });
+      }
     }
-    return { aiAccessMode: 'none' as const, aiEffectiveLabel: '未配置（离线规则）' };
+    return result;
   };
+
+  const computeUserAiAccess: AiRepo['computeUserAiAccess'] = (userId, role) =>
+    computeUsersAiAccessBatch([{ id: userId, role }]).get(userId)!;
 
   const getManagedAiStats = (): AdminManagedAiStats => {
     const globalRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL').all(GLOBAL_AI_OWNER) as Array<Record<string, unknown>>;
@@ -688,11 +778,12 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     const healthyRows = enabledRows.filter((r) => r.last_test_ok !== 0);
 
     const activeUsers = sqlite.prepare("SELECT id, role FROM users WHERE status = 'active'").all() as Array<{ id: string; role: UserRole }>;
+    const accessMap = computeUsersAiAccessBatch(activeUsers);
     let coveredByManaged = 0;
     let usingPersonal = 0;
     let uncovered = 0;
     for (const u of activeUsers) {
-      const access = computeUserAiAccess(u.id, u.role);
+      const access = accessMap.get(u.id)!;
       if (access.aiAccessMode === 'personal') usingPersonal += 1;
       else if (access.aiAccessMode === 'none') uncovered += 1;
       else coveredByManaged += 1;
@@ -703,7 +794,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     const callsToday = Number((sqlite.prepare('SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE is_managed = 1 AND created_at >= ?').get(dayStart) as { cnt: number }).cnt);
     const activeUsersToday = Number((sqlite.prepare('SELECT COUNT(DISTINCT user_id) AS cnt FROM ai_usage_logs WHERE is_managed = 1 AND created_at >= ?').get(dayStart) as { cnt: number }).cnt);
     const stats7d = sqlite.prepare(`
-      SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errs, AVG(latency_ms) AS avg_lat
+      SELECT COUNT(*) AS total, SUM(CASE WHEN status <> 'ok' THEN 1 ELSE 0 END) AS errs, AVG(latency_ms) AS avg_lat
       FROM ai_usage_logs WHERE is_managed = 1 AND created_at >= ?
     `).get(sevenDaysAgo) as { total: number; errs: number | null; avg_lat: number | null };
     const calls7d = Number(stats7d.total || 0);
@@ -747,6 +838,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     recordGlobalAiTestResult,
     listAdminAiUsageLogs,
     getManagedAiStats,
-    computeUserAiAccess
+    computeUserAiAccess,
+    computeUsersAiAccessBatch
   };
 }

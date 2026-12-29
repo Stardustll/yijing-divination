@@ -205,22 +205,22 @@ describe('SSRF address classification and validateAiUpstreamUrl', () => {
 });
 
 describe('auth-crypto hardening checks', () => {
-  it('hashes with scrypt$<16-byte salt hex>$<64-byte derived hex> and verifies in constant time path', () => {
-    const hash = hashPassword('CorrectHorseBatteryStaple');
+  it('hashes with scrypt$<16-byte salt hex>$<64-byte derived hex> and verifies in constant time path', async () => {
+    const hash = await hashPassword('CorrectHorseBatteryStaple');
     const parts = hash.split('$');
     expect(parts).toHaveLength(3);
     expect(parts[0]).toBe('scrypt');
     expect(parts[1]).toMatch(/^[0-9a-f]{32}$/);
     expect(parts[2]).toMatch(/^[0-9a-f]{128}$/);
-    expect(verifyPassword('CorrectHorseBatteryStaple', hash)).toBe(true);
-    expect(verifyPassword('WrongPassword', hash)).toBe(false);
-    expect(verifyPassword('', hash)).toBe(false);
-    expect(verifyPassword('anything', DUMMY_PASSWORD_HASH)).toBe(false);
-    expect(hashPassword('CorrectHorseBatteryStaple')).not.toBe(hash);
+    expect(await verifyPassword('CorrectHorseBatteryStaple', hash)).toBe(true);
+    expect(await verifyPassword('WrongPassword', hash)).toBe(false);
+    expect(await verifyPassword('', hash)).toBe(false);
+    expect(await verifyPassword('anything', DUMMY_PASSWORD_HASH)).toBe(false);
+    expect(await hashPassword('CorrectHorseBatteryStaple')).not.toBe(hash);
   });
 
-  it('rejects malformed stored hashes without throwing', () => {
-    const valid = hashPassword('Password123');
+  it('rejects malformed stored hashes without throwing', async () => {
+    const valid = await hashPassword('Password123');
     const [, salt, derived] = valid.split('$');
     for (const bad of [
       null,
@@ -233,7 +233,7 @@ describe('auth-crypto hardening checks', () => {
       `scrypt$${salt}$${derived}0`,
       'scrypt$$'
     ]) {
-      expect(verifyPassword('Password123', bad as string | null | undefined)).toBe(false);
+      expect(await verifyPassword('Password123', bad as string | null | undefined)).toBe(false);
     }
   });
 

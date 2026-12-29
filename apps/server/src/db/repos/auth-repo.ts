@@ -17,11 +17,11 @@ import type {
   UserStatus
 } from '@yijing/contracts';
 import {
-  generateSessionToken,
-  hashPassword,
-  hashToken,
-  resolveDeviceLabel
-} from '../../security/auth-crypto.js';
+   generateSessionToken,
+   hashPasswordSync,
+   hashToken,
+   resolveDeviceLabel
+ } from '../../security/auth-crypto.js';
 import { HttpStatusError } from '../../security/ssrf.js';
 import type { DatabaseClient } from '../client.js';
 import {
@@ -38,6 +38,7 @@ import type { StrategyRepo } from './strategy-repo.js';
 
 const MAX_SESSIONS_PER_USER = 20;
 const SESSION_TTL_MS = 30 * 86400 * 1000;
+const LAST_SEEN_REFRESH_INTERVAL_MS = 60_000;
 
 const USER_WITH_REFS_SQL = `
   SELECT u.*,
@@ -47,6 +48,38 @@ const USER_WITH_REFS_SQL = `
   LEFT JOIN users inv ON inv.id = u.invited_by
   LEFT JOIN users rev ON rev.id = u.reviewed_by
 `;
+
+/**
+ * Build a SQL predicate mirroring `formatInvitationRow` / `formatAccessCodeRow` effectiveStatus logic
+ * so list filters execute in SQLite instead of loading every row into memory.
+ *
+ * @param status Requested effective status (or 'all'/undefined).
+ * @param nowIso Current ISO timestamp.
+ * @param params Parameter accumulator for timestamp placeholders.
+ * @param alias Table alias used in the surrounding query.
+ * @returns SQL predicate or null when no status filter applies.
+ */
+function buildEffectiveStatusPredicate(
+  status: string | undefined,
+  nowIso: string,
+  params: string[],
+  alias: string
+): string | null {
+  if (!status || status === 'all') return null;
+  const col = (name: string) => `${alias}.${name}`;
+  const notRevoked = `${col('status')} <> 'revoked'`;
+  const notExpired = `(${col('expires_at')} IS NULL OR ${col('expires_at')} > ?)`;
+  if (status === 'revoked') return `${col('status')} = 'revoked'`;
+  if (status === 'expired') {
+    params.push(nowIso);
+    return `${notRevoked} AND ${col('expires_at')} IS NOT NULL AND ${col('expires_at')} <= ?`;
+  }
+  params.push(nowIso);
+  const live = `${notRevoked} AND ${notExpired}`;
+  const exhausted = `${col('max_uses')} > 0 AND ${col('used_count')} >= ${col('max_uses')}`;
+  if (status === 'exhausted') return `${live} AND ${exhausted}`;
+  return `${live} AND (${col('max_uses')} = 0 OR ${col('used_count')} < ${col('max_uses')})`;
+}
 
 export interface InvitePreview {
   code: string;
@@ -85,7 +118,7 @@ export interface AuthRepo {
     username: string;
     email?: string | null;
     displayName?: string;
-    password: string;
+    passwordHash: string;
     inviteCode?: string;
     registerNote?: string;
   }): { user: UserRecord; policy: AuthPolicy };
@@ -148,7 +181,7 @@ export interface AuthRepo {
  * @param readingsRepo Readings repository for account statistics.
  * @returns AuthRepo instance.
  */
-export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRepo, readingsRepo: ReadingsRepo): AuthRepo {
+export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRepo, _readingsRepo: ReadingsRepo): AuthRepo {
   const { sqlite, runInTransaction, nextTimestamp, nextSyncSeq } = client;
 
   const ensureDefaultAuthPolicy = (): void => {
@@ -207,7 +240,7 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
       sqlite.prepare(`
         INSERT INTO users (id, username, email, display_name, password_hash, role, status, created_at, updated_at)
         VALUES (?, ?, NULL, ?, ?, 'admin', 'active', ?, ?)
-      `).run(id, username, displayName, hashPassword(password), now, now);
+      `).run(id, username, displayName, hashPasswordSync(password), now, now);
       strategyRepo.ensureOwnerBaselineStrategy(id);
       return { created: true, admin: getUserByIdInternal(id) };
     });
@@ -456,7 +489,7 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
         username,
         email,
         (input.displayName || username).trim().slice(0, 64),
-        hashPassword(input.password),
+         input.passwordHash,
         role,
         status,
         invRow ? String(invRow.created_by) : null,
@@ -535,8 +568,8 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
     if (!rawToken) return null;
     const tokenHash = hashToken(rawToken);
     const nowIso = new Date().toISOString();
-    const sess = sqlite.prepare('SELECT user_id, expires_at FROM sessions WHERE token_hash = ?').get(tokenHash) as
-      | { user_id: string; expires_at: string }
+    const sess = sqlite.prepare('SELECT user_id, expires_at, last_seen_at FROM sessions WHERE token_hash = ?').get(tokenHash) as
+      | { user_id: string; expires_at: string; last_seen_at: string | null }
       | undefined;
     if (!sess) return null;
     if (sess.expires_at <= nowIso) {
@@ -545,7 +578,10 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
     }
     const user = getUserByIdInternal(sess.user_id);
     if (!user || user.status !== 'active') return null;
-    sqlite.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(nowIso, tokenHash);
+    const lastSeenMs = sess.last_seen_at ? Date.parse(sess.last_seen_at) : Number.NaN;
+    if (!Number.isFinite(lastSeenMs) || Date.parse(nowIso) - lastSeenMs > LAST_SEEN_REFRESH_INTERVAL_MS) {
+      sqlite.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(nowIso, tokenHash);
+    }
     return user;
   };
 
@@ -614,16 +650,24 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
     });
 
   const getUserAccountStats = (userId: string, role: UserRole): UserAccountStats => {
-    const analytics = readingsRepo.getVerificationAnalytics(userId);
+    const agg = sqlite.prepare(`
+      SELECT COUNT(*) AS readings_count,
+        COALESCE(SUM(CASE WHEN v.outcome IN ('accurate','partial','inaccurate') THEN 1 ELSE 0 END), 0) AS verified_count,
+        COALESCE(SUM(CASE WHEN v.outcome = 'accurate' THEN 1.0 WHEN v.outcome = 'partial' THEN 0.5 ELSE 0 END), 0) AS weighted_ok
+      FROM readings r
+      LEFT JOIN verifications v ON v.owner_id = r.owner_id AND v.chart_id = r.chart_id AND v.deleted_at IS NULL
+      WHERE r.owner_id = ? AND r.deleted_at IS NULL
+    `).get(userId) as { readings_count: number; verified_count: number; weighted_ok: number };
+    const verifiedCount = Number(agg.verified_count || 0);
     const activeStrategy = strategyRepo.getActiveStrategy(userId);
     const sessionsCount = listUserSessions(userId).length;
     const invRow = sqlite.prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(used_count), 0) AS used_sum FROM invitations WHERE created_by = ?').get(userId) as { cnt: number; used_sum: number };
     const policy = getAuthPolicy();
     const createdCount = Number(invRow.cnt || 0);
     return {
-      readingsCount: analytics.totalReadings,
-      verifiedCount: analytics.verifiedCount,
-      accuracyRate: analytics.accuracyRate,
+      readingsCount: Number(agg.readings_count || 0),
+      verifiedCount,
+      accuracyRate: verifiedCount > 0 ? Math.round((Number(agg.weighted_ok || 0) / verifiedCount) * 10000) / 10000 : 0,
       activeStrategyVersion: activeStrategy.version,
       activeSessionsCount: sessionsCount,
       inviteCreatedCount: createdCount,
@@ -853,7 +897,11 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
       sqlite.prepare('DELETE FROM access_code_sessions WHERE token_hash = ?').run(tokenHash);
       return null;
     }
-    sqlite.prepare('UPDATE access_code_sessions SET last_seen_at = ? WHERE token_hash = ?').run(nowIso, tokenHash);
+    const lastSeenMs = row.last_seen_at ? Date.parse(String(row.last_seen_at)) : Number.NaN;
+    const shouldRefresh = !Number.isFinite(lastSeenMs) || Date.parse(nowIso) - lastSeenMs > LAST_SEEN_REFRESH_INTERVAL_MS;
+    if (shouldRefresh) {
+      sqlite.prepare('UPDATE access_code_sessions SET last_seen_at = ? WHERE token_hash = ?').run(nowIso, tokenHash);
+    }
     const maxUses = Number(row.max_uses ?? 1);
     const usedCount = Number(row.used_count ?? 0);
     return {
@@ -867,7 +915,7 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
       sessionHours: Number(row.session_hours ?? 24),
       ip: row.ip ? String(row.ip) : null,
       userAgent: String(row.user_agent || ''),
-      lastSeenAt: nowIso,
+      lastSeenAt: shouldRefresh ? nowIso : String(row.last_seen_at || nowIso),
       expiresAt: String(row.expires_at),
       createdAt: String(row.created_at)
     };
@@ -923,19 +971,29 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
   };
 
   const listInvitationsAdmin: AuthRepo['listInvitationsAdmin'] = (filters = {}) => {
+    const nowIso = new Date().toISOString();
+    const where: string[] = [];
+    const params: string[] = [];
+    if (filters.createdBy) {
+      where.push('i.created_by = ?');
+      params.push(filters.createdBy);
+    }
+    const statusPred = buildEffectiveStatusPredicate(filters.status, nowIso, params, 'i');
+    if (statusPred) where.push(statusPred);
+    if (filters.search?.trim()) {
+      const kw = `%${escapeSqlLike(filters.search.trim())}%`;
+      where.push("(i.code LIKE ? ESCAPE '\\' OR i.note LIKE ? ESCAPE '\\' OR COALESCE(i.bound_email, '') LIKE ? ESCAPE '\\')");
+      params.push(kw, kw, kw);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const rows = sqlite.prepare(`
       SELECT i.*, COALESCE(u.display_name, u.username) AS created_by_name
       FROM invitations i LEFT JOIN users u ON u.id = i.created_by
+      ${whereSql}
       ORDER BY i.created_at DESC
-    `).all() as Array<Record<string, unknown>>;
+    `).all(...params) as Array<Record<string, unknown>>;
     const usagesMap = loadInviteUsagesMap(rows.map((r) => String(r.id)));
-    let items = rows.map((r) => formatInvitationRow(r, usagesMap.get(String(r.id)) || [])!);
-    if (filters.status && filters.status !== 'all') items = items.filter((i) => i.effectiveStatus === filters.status);
-    if (filters.createdBy) items = items.filter((i) => i.createdBy === filters.createdBy);
-    if (filters.search?.trim()) {
-      const kw = filters.search.trim().toLowerCase();
-      items = items.filter((i) => i.code.toLowerCase().includes(kw) || i.note.toLowerCase().includes(kw) || (i.boundEmail || '').toLowerCase().includes(kw));
-    }
+    const items = rows.map((r) => formatInvitationRow(r, usagesMap.get(String(r.id)) || [])!);
     return { items, total: items.length };
   };
 
@@ -999,29 +1057,40 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
   };
 
   const listAccessCodesAdmin: AuthRepo['listAccessCodesAdmin'] = (filters = {}) => {
+    const nowIso = new Date().toISOString();
+    const where: string[] = [];
+    const params: string[] = [];
+    const statusPred = buildEffectiveStatusPredicate(filters.status, nowIso, params, 'a');
+    if (statusPred) where.push(statusPred);
+    if (filters.search?.trim()) {
+      const kw = `%${escapeSqlLike(filters.search.trim())}%`;
+      where.push("(a.code LIKE ? ESCAPE '\\' OR a.note LIKE ? ESCAPE '\\')");
+      params.push(kw, kw);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = Number((sqlite.prepare(`SELECT COUNT(*) AS cnt FROM access_codes a ${whereSql}`).get(...params) as { cnt: number }).cnt);
+    const offset = Math.max(0, Number(filters.offset) || 0);
+    const limit = Math.min(200, Math.max(1, Number(filters.limit) || 100));
     const rows = sqlite.prepare(`
       SELECT a.*, COALESCE(u.display_name, u.username) AS created_by_name
       FROM access_codes a LEFT JOIN users u ON u.id = a.created_by
+      ${whereSql}
       ORDER BY a.created_at DESC
-    `).all() as Array<Record<string, unknown>>;
+      LIMIT ? OFFSET ?
+    `).all(...params, limit, offset) as Array<Record<string, unknown>>;
     const ids = rows.map((r) => String(r.id));
     const usagesMap = loadAccessCodeUsages(ids);
-    const nowIso = new Date().toISOString();
     const sessCounts = new Map<string, number>();
     if (ids.length > 0) {
-      const sRows = sqlite.prepare(`SELECT access_code_id, COUNT(*) AS cnt FROM access_code_sessions WHERE expires_at > ? GROUP BY access_code_id`).all(nowIso) as Array<{ access_code_id: string; cnt: number }>;
+      const sRows = sqlite.prepare(`
+        SELECT access_code_id, COUNT(*) AS cnt FROM access_code_sessions
+        WHERE expires_at > ? AND access_code_id IN (${ids.map(() => '?').join(',')})
+        GROUP BY access_code_id
+      `).all(nowIso, ...ids) as Array<{ access_code_id: string; cnt: number }>;
       for (const s of sRows) sessCounts.set(s.access_code_id, Number(s.cnt));
     }
-    let items = rows.map((r) => formatAccessCodeRow(r, usagesMap.get(String(r.id)) || [], sessCounts.get(String(r.id)) || 0)!);
-    if (filters.status && filters.status !== 'all') items = items.filter((a) => a.effectiveStatus === filters.status);
-    if (filters.search?.trim()) {
-      const kw = filters.search.trim().toLowerCase();
-      items = items.filter((a) => a.code.toLowerCase().includes(kw) || a.note.toLowerCase().includes(kw));
-    }
-    const total = items.length;
-    const offset = Math.max(0, Number(filters.offset) || 0);
-    const limit = Math.min(200, Math.max(1, Number(filters.limit) || 100));
-    return { items: items.slice(offset, offset + limit), total };
+    const items = rows.map((r) => formatAccessCodeRow(r, usagesMap.get(String(r.id)) || [], sessCounts.get(String(r.id)) || 0)!);
+    return { items, total };
   };
 
   const createAccessCodesAdmin: AuthRepo['createAccessCodesAdmin'] = (input) =>

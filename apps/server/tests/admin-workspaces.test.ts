@@ -102,6 +102,8 @@ describe('5 Consolidated Admin Workspaces & Audit requestId Traceability', () =>
       headers: adminHeaders
     });
     expect(rolled.status).toBe(200);
+    expect(rolled.body.restoredVersion).toBe(1);
+    expect((rolled.body.restoredVersions as Array<Record<string, unknown>>).length).toBe(1);
     const memberStratAfter = await reqJson(app, '/api/v1/strategies/current', { headers: memberHeaders });
     expect((((memberStratAfter.body.strategy as Record<string, unknown>).config as Record<string, Record<string, unknown>>).liuyaoWeights).xunkongPenalty).toBe(1.0);
 

@@ -2,6 +2,7 @@
  * Shared Hono application environment types, route context helpers, and security/CORS/auth middleware.
  */
 import { randomUUID } from 'node:crypto';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { HttpTransport } from '@yijing/ai';
 import type { AccessCodeSessionRecord, SystemRuntimeMode, UserRecord } from '@yijing/contracts';
@@ -67,6 +68,28 @@ function normalizeClientIp(raw: string): string {
 }
 
 /**
+ * Determine whether a normalized client IP belongs to a loopback address.
+ *
+ * @param ip Normalized client IP.
+ * @returns True for IPv4 127.0.0.0/8 and IPv6 ::1 loopback addresses.
+ */
+function isLoopbackClientIp(ip: string): boolean {
+  return ip === '::1' || ip === 'localhost' || ip.startsWith('127.');
+}
+
+/**
+ * Read the direct socket peer IP for Node.js requests, returning empty string when no socket exists (app.request tests).
+ *
+ * @param c Hono request context.
+ * @returns Socket remote address or empty string.
+ */
+function resolveSocketIp(c: Context<AppEnv>): string {
+  const env = c.env as { incoming?: { socket?: { remoteAddress?: string | null } } } | undefined;
+  if (!env?.incoming?.socket) return '';
+  return String(getConnInfo(c).remote.address || '');
+}
+
+/**
  * Determine whether an Origin header is the same host as the request `Host` header,
  * tolerating case differences and default-port omission while preserving
  * `https://localhost` + `Host: localhost` mobile/desktop same-origin behavior.
@@ -94,6 +117,8 @@ function isSameHostOrigin(origin: string, reqHost: string): boolean {
     : trimmedHost;
   return strippedHost === originHost;
 }
+
+const PERSONAL_ROUTE_PREFIXES = ['/api/v1/readings', '/api/v1/strategies', '/api/v1/ai'];
 
 const GATE_EXEMPT_PREFIXES = [
   '/openapi.json',
@@ -184,6 +209,19 @@ export async function assertAllowedManagedAiUpstreamUrl(
 }
 
 /**
+ * Downgrade connectivity probe results that claim success without any non-empty reply text.
+ *
+ * @param result Connectivity probe result from `testAiConnection`.
+ * @returns Original result, or a failed copy with a diagnostic error when reply is blank.
+ */
+export function withNonEmptyProbeResult<T extends { ok: boolean; reply?: string; error?: string }>(result: T): T {
+  if (result.ok && !String(result.reply || '').trim()) {
+    return { ...result, ok: false, error: result.error || 'AI 服务返回空回复，无法确认连通性' } as T;
+  }
+  return result;
+}
+
+/**
  * Create request-ID, security headers, CORS, and sliding-window rate-limit middleware.
  *
  * @param deps Shared server runtime dependencies.
@@ -193,12 +231,14 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
   return async (c, next) => {
     const incomingId = String(c.req.header('x-request-id') || '').trim();
     const requestId = /^[a-zA-Z0-9._-]{4,64}$/.test(incomingId) ? incomingId : randomUUID();
-    // Only trust forwarding headers when explicitly behind a trusted reverse proxy.
+    // Direct socket peer first; forwarding headers are only trusted behind an explicit reverse proxy (X-Real-IP takes precedence).
+    const socketIp = resolveSocketIp(c);
     const forwardedIp = deps.trustProxy
       ? String(c.req.header('x-forwarded-for') || '').split(',')[0]?.trim()
       : '';
     const realIp = deps.trustProxy ? String(c.req.header('x-real-ip') || '').trim() : '';
-    const clientIp = normalizeClientIp(forwardedIp || realIp || '127.0.0.1');
+    const proxyIp = deps.trustProxy ? (realIp || forwardedIp) : '';
+    const clientIp = normalizeClientIp(proxyIp || socketIp || '127.0.0.1');
     const userAgent = String(c.req.header('user-agent') || '').slice(0, 240);
     const forwardedProto = deps.trustProxy
       ? String(c.req.header('x-forwarded-proto') || '').split(',')[0]?.trim().toLowerCase()
@@ -253,7 +293,8 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
         || path === '/api/v1/auth/register'
         || path === '/api/v1/auth/access-code/verify'
         || path === '/api/v1/auth/clear-data'
-      )) || (c.req.method === 'DELETE' && path === '/api/v1/auth/account');
+      )) || (c.req.method === 'DELETE' && path === '/api/v1/auth/account')
+        || (c.req.method === 'PUT' && path === '/api/v1/auth/profile');
       const limiter = isAuthSensitive ? deps.authLimiter : deps.apiLimiter;
       if (limiter) {
         const check = limiter.check(`${isAuthSensitive ? 'auth' : 'api'}:${clientIp}`);
@@ -290,6 +331,12 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
  */
 export function createAuthGateMiddleware(deps: AppRuntimeDeps): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
+    const path = c.req.path;
+    // Static assets, SPA shells, and OpenAPI never read auth context; skip session refresh and DB writes entirely.
+    if (!path.startsWith('/api/')) {
+      await next();
+      return;
+    }
     const authToken = extractAuthToken(c.req.header('authorization'), c.req.header('cookie'));
     const authUser = authToken ? deps.db.auth.getSessionUser(authToken) : null;
     const authPolicy = deps.db.auth.getAuthPolicy();
@@ -308,7 +355,6 @@ export function createAuthGateMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
     c.set('hasSiteAccess', hasSiteAccess);
     c.set('ownerId', ownerId);
 
-    const path = c.req.path;
     const isExempt = GATE_EXEMPT_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
     if (!hasSiteAccess && path.startsWith('/api/v1/') && !isExempt) {
       return c.json(
@@ -321,6 +367,23 @@ export function createAuthGateMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
         },
         401
       );
+    }
+
+    const isPersonalRoute = PERSONAL_ROUTE_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+    if (isPersonalRoute && !authUser && !accessPass) {
+      const allowLoopbackLocal = deps.runtimeMode !== 'cloud-server' && isLoopbackClientIp(c.get('clientIp'));
+      if (!allowLoopbackLocal) {
+        return c.json(
+          {
+            error: authPolicy.allowAccessCode
+              ? '个人数据与 AI 服务需要登录账号或有效访问码'
+              : '个人数据与 AI 服务需要登录账号',
+            code: 'UNAUTHORIZED',
+            requestId: c.get('requestId')
+          },
+          401
+        );
+      }
     }
 
     await next();

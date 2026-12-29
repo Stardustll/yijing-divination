@@ -69,13 +69,14 @@ export function createAuthRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         200: { description: 'Registration result', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
       }
     }),
-    (c) => {
+   async (c) => {
       const body = c.req.valid('json');
+      const passwordHash = await hashPassword(body.password);
       const { user, policy } = deps.db.auth.registerUserWithPolicy({
         username: body.username,
         email: body.email ?? null,
         displayName: body.displayName || body.username,
-        password: body.password,
+        passwordHash,
         inviteCode: body.inviteCode || '',
         registerNote: body.registerNote || ''
       });
@@ -139,7 +140,7 @@ export function createAuthRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         429: { description: 'Account temporarily locked', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
       }
     }),
-    (c) => {
+   async (c) => {
       const body = c.req.valid('json');
       const clientIp = c.get('clientIp');
       const found = deps.db.auth.findUserByAccount(body.account);
@@ -168,7 +169,7 @@ export function createAuthRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       }
 
       // Always execute scrypt verification to prevent username-enumeration timing oracle.
-      const matched = verifyPassword(body.password, found ? found.passwordHash : DUMMY_PASSWORD_HASH);
+      const matched = await verifyPassword(body.password, found ? found.passwordHash : DUMMY_PASSWORD_HASH);
       if (!found || !matched) {
         deps.loginLock.recordFailure(lockKeys, clientIp);
         writeRequestAudit(c, deps.db, {
@@ -296,17 +297,20 @@ export function createAuthRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         200: { description: 'Updated profile', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
       }
     }),
-    (c) => {
+   async (c) => {
       const authUser = c.get('authUser');
       if (!authUser) throw new HttpStatusError(401, '请先登录账号', 'UNAUTHORIZED');
       const body = c.req.valid('json');
       let passwordHash: string | undefined;
       if (body.newPassword) {
+        if (body.newPassword === body.currentPassword) {
+          throw new HttpStatusError(400, '新密码不能与当前密码相同', 'PASSWORD_UNCHANGED');
+        }
         const full = deps.db.auth.getUserById(authUser.id, true);
-        if (!full || !verifyPassword(body.currentPassword || '', full.passwordHash)) {
+        if (!full || !(await verifyPassword(body.currentPassword || '', full.passwordHash))) {
           throw new HttpStatusError(400, '当前密码不正确', 'INVALID_PASSWORD');
         }
-        passwordHash = hashPassword(body.newPassword);
+        passwordHash = await hashPassword(body.newPassword);
       }
       const updated = deps.db.auth.updateUserProfile(authUser.id, {
         displayName: body.displayName,
@@ -581,12 +585,12 @@ export function createAuthRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         200: { description: 'Cleared summary', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
       }
     }),
-    (c) => {
+   async (c) => {
       const authUser = c.get('authUser');
       if (!authUser) throw new HttpStatusError(401, '请先登录账号', 'UNAUTHORIZED');
       const body = c.req.valid('json');
       const full = deps.db.auth.getUserById(authUser.id, true);
-      if (!full || !verifyPassword(body.password, full.passwordHash)) {
+      if (!full || !(await verifyPassword(body.password, full.passwordHash))) {
         throw new HttpStatusError(400, '当前密码不正确，无法清理数据');
       }
       const cleared = deps.db.auth.clearUserData(authUser.id, { includeStrategies: body.includeStrategies });
@@ -606,12 +610,12 @@ export function createAuthRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         200: { description: 'Account deleted', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
       }
     }),
-    (c) => {
+   async (c) => {
       const authUser = c.get('authUser');
       if (!authUser) throw new HttpStatusError(401, '请先登录账号', 'UNAUTHORIZED');
       const body = c.req.valid('json');
       const full = deps.db.auth.getUserById(authUser.id, true);
-      if (!full || !verifyPassword(body.password, full.passwordHash)) {
+      if (!full || !(await verifyPassword(body.password, full.passwordHash))) {
         throw new HttpStatusError(400, '当前密码不正确，无法注销账号');
       }
       const res = deps.db.auth.selfDeleteUser(authUser.id);

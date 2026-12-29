@@ -37,7 +37,7 @@ export function createSyncRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       tags: ['Sync'],
       summary: 'Fetch cloud entity keys, updatedAt, contentHash, and monotonic serverCursor (Sync v3)',
       request: {
-        query: z.object({ cursor: z.coerce.number().int().nonnegative().default(0) })
+        query: z.object({ cursor: z.string().regex(/^(?:0|[1-9]\d{0,14})$/).default('0') })
       },
       responses: {
         200: {
@@ -49,7 +49,7 @@ export function createSyncRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
     (c) => {
       const user = requireAuthenticatedUser(c.get('authUser'));
       const { cursor } = c.req.valid('query');
-      return c.json(deps.db.sync.getPreflight(user.id, { cursor }));
+      return c.json(deps.db.sync.getPreflight(user.id, { cursor: Number(cursor) }));
     }
   );
 

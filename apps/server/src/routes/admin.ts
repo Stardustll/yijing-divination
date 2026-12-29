@@ -53,10 +53,12 @@ import {
   assertAllowedAiUpstreamUrl,
   assertAllowedManagedAiUpstreamUrl,
   createAdminGuardMiddleware,
+  withNonEmptyProbeResult,
   writeRequestAudit,
   type AppEnv,
   type AppRuntimeDeps
 } from '../middleware/context.js';
+import { hashPassword } from '../security/auth-crypto.js';
 import { HttpStatusError } from '../security/ssrf.js';
 import { hasVaultKey } from '../security/vault.js';
 
@@ -98,9 +100,10 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       request: { body: { content: { 'application/json': { schema: AdminCreateUserRequestSchema } } } },
       responses: { 200: { description: 'Created user', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } } }
     }),
-    (c) => {
+    async (c) => {
       const body = c.req.valid('json');
-      const user = deps.db.admin.adminCreateUser(body);
+      const passwordHash = await hashPassword(body.password);
+      const user = deps.db.admin.adminCreateUser(body, passwordHash);
       writeRequestAudit(c, deps.db, {
         action: 'admin.user_create',
         targetType: 'user',
@@ -123,10 +126,11 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       },
       responses: { 200: { description: 'Updated user', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } } }
     }),
-    (c) => {
+    async (c) => {
       const { id } = c.req.valid('param');
       const body = c.req.valid('json');
-      const user = deps.db.admin.adminUpdateUser(id, body, c.get('authUser')!.id);
+      const resetPasswordHash = body.resetPassword ? await hashPassword(body.resetPassword) : undefined;
+      const user = deps.db.admin.adminUpdateUser(id, body, c.get('authUser')!.id, resetPasswordHash);
       if (body.resetPassword || body.status === 'active' || body.unlockLogin) {
         deps.loginLock.clear([user.id, user.username, user.email]);
       }
@@ -583,7 +587,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       if (stored.provider !== 'local-rule' && stored.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(stored.baseUrl, true);
       }
-      const result = await testAiConnection(stored, { transport: deps.aiTransport });
+      const result = withNonEmptyProbeResult(await testAiConnection(stored, { transport: deps.aiTransport, signal: c.req.raw.signal }));
       const config = deps.db.ai.recordGlobalAiTestResult(id, result);
       writeRequestAudit(c, deps.db, {
         action: 'admin.ai_config_test',
@@ -609,18 +613,26 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const body = c.req.valid('json');
       const stored = body.id ? deps.db.ai.getGlobalAiConfigById(body.id, true) : null;
       const incomingKey = String(body.apiKey || '').trim();
-      const useStoredKey = (!incomingKey || incomingKey.includes('****')) && Boolean(stored);
+      const maskedIncoming = !incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey);
+      const nextProvider = String(body.provider || stored?.provider || '');
+      const nextBaseUrl = String(body.baseUrl || stored?.baseUrl || '');
+      const sameEndpoint = Boolean(stored)
+        && nextProvider === String(stored!.provider || '')
+        && nextBaseUrl === String(stored!.baseUrl || '');
+      if (stored && maskedIncoming && !sameEndpoint) {
+        throw new HttpStatusError(400, '修改 Base URL 或服务商后必须重新填写 API Key');
+      }
       const draft = stored || body.provider || body.baseUrl
         ? {
             ...(stored || {}),
             ...body,
-            apiKey: useStoredKey ? stored!.apiKey : incomingKey
+            apiKey: maskedIncoming ? (sameEndpoint ? stored!.apiKey : '') : incomingKey
           }
         : null;
       if (draft && draft.provider !== 'local-rule' && draft.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(draft.baseUrl, true);
       }
-      const result = await testAiConnection(draft, { transport: deps.aiTransport });
+      const result = withNonEmptyProbeResult(await testAiConnection(draft, { transport: deps.aiTransport, signal: c.req.raw.signal }));
       return c.json(result);
     }
   );
@@ -638,14 +650,22 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const body = c.req.valid('json');
       const stored = body.id ? deps.db.ai.getGlobalAiConfigById(body.id, true) : null;
       const incomingKey = String(body.apiKey || '').trim();
-      const useStoredKey = (!incomingKey || incomingKey.includes('****')) && Boolean(stored);
+      const maskedIncoming = !incomingKey || incomingKey.includes('****') || /^\*+$/.test(incomingKey);
+      const nextProvider = String(body.provider || stored?.provider || '');
+      const nextBaseUrl = String(body.baseUrl || stored?.baseUrl || '');
+      const sameEndpoint = Boolean(stored)
+        && nextProvider === String(stored!.provider || '')
+        && nextBaseUrl === String(stored!.baseUrl || '');
+      if (stored && maskedIncoming && !sameEndpoint) {
+        throw new HttpStatusError(400, '修改 Base URL 或服务商后必须重新填写 API Key');
+      }
       const draft = stored || body.provider || body.baseUrl
-        ? { ...(stored || {}), ...body, apiKey: useStoredKey ? stored!.apiKey : incomingKey }
+        ? { ...(stored || {}), ...body, apiKey: maskedIncoming ? (sameEndpoint ? stored!.apiKey : '') : incomingKey }
         : null;
       if (draft && draft.provider !== 'local-rule' && draft.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(draft.baseUrl, true);
       }
-      return c.json(await fetchProviderModels(draft, { transport: deps.aiTransport }));
+      return c.json(await fetchProviderModels(draft, { transport: deps.aiTransport, signal: c.req.raw.signal }));
     }
   );
 
@@ -798,14 +818,17 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       tags: ['Admin: Strategy & Cohort'],
       summary: 'Run cohort strategy optimization across selected users/charts',
       request: { body: { content: { 'application/json': { schema: AdminStrategyOptimizeRequestSchema } } } },
-      responses: { 200: { description: 'Cohort optimization result', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } } }
+      responses: {
+        200: { description: 'Cohort optimization result', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } },
+        400: { description: 'No eligible verified samples (NO_ELIGIBLE_SAMPLES)', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
+      }
     }),
     async (c) => {
       const body = c.req.valid('json');
       const globalStrat = deps.db.strategies.getGlobalDefaultStrategy();
       const cohort = deps.db.strategies.getCohortAnalytics({ userIds: body.userIds, chartIds: body.chartIds });
       if (cohort.recentVerifiedCases.length === 0) {
-        return c.json({ ok: false, needsFeedback: true, message: '所选样本范围内尚无已验卦或反馈记录。', run: null });
+        throw new HttpStatusError(400, '所选样本范围内尚无已验卦或反馈记录。', 'NO_ELIGIBLE_SAMPLES');
       }
       const aiConfig = body.preferAi ? deps.db.ai.resolveActiveRuntimeConfig(c.get('authUser')!.id, 'admin', body.aiConfigId) : null;
       if (aiConfig && aiConfig.provider !== 'local-rule' && aiConfig.baseUrl) {
@@ -824,9 +847,11 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
             sampleCount: cohort.recentVerifiedCases.length,
             baseStrategyVersion: globalStrat.version
           },
-          transport: deps.aiTransport
+          transport: deps.aiTransport,
+          signal: c.req.raw.signal
         }
       );
+      const safeFallbackReason = aiFallbackReason ? sanitizeSecretText(aiFallbackReason).slice(0, 500) : aiFallbackReason;
       const run = deps.db.strategies.createOptimizationRun({
         ownerId: c.get('authUser')!.id,
         triggerType: 'admin_cohort',
@@ -836,7 +861,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         selectedUserIds: body.userIds || [],
         selectedChartIds: body.chartIds || [],
         sampleCount: cohort.recentVerifiedCases.length,
-        metrics: { changeSummary: finalProposal.changeSummary, warnings: finalProposal.warnings, aiFallbackReason },
+        metrics: { changeSummary: finalProposal.changeSummary, warnings: finalProposal.warnings, aiFallbackReason: safeFallbackReason },
         diagnosisMarkdown: finalProposal.diagnosisMarkdown,
         proposedConfig: finalProposal.proposedConfig,
         diff: finalProposal.diff,

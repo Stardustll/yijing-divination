@@ -132,6 +132,7 @@ describe('Automatic Zero-CLI v1.4.3 Schema v5 -> v2.0 Lossless Migrator (Real Le
             confirm: 'IMPORT_LEGACY_V1_CONFIRMED',
             sourceType: 'sqlite_v1_4_3',
             sourcePath: v2.db.client.v1Migration.backupPath,
+            payload: { sourceMasterKey: sharedMasterKey },
             dryRun: false
           })
         });

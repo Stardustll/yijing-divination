@@ -6,6 +6,7 @@
 import { copyFileSync, existsSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { HttpStatusError } from '../security/ssrf.js';
 import { decryptSecret, encryptSecret, hasVaultKey, isEncryptedSecret } from '../security/vault.js';
 
 export const V2_SCHEMA_VERSION = 200;
@@ -654,6 +655,7 @@ export function importLegacyV1SqliteFile(
     nextSyncSeq: (ownerId: string) => number;
     targetMasterKey?: string;
     sourceMasterKey?: string;
+    fallbackOwnerId?: string;
     dryRun?: boolean;
   }
 ): {
@@ -716,24 +718,64 @@ export function importLegacyV1SqliteFile(
     };
 
     options.runInTransaction(() => {
+      // Map legacy source user ids to target ids: keep same id, merge same username/email, otherwise insert.
+      const userMap = new Map<string, string>();
+      const findTargetById = targetSqlite.prepare('SELECT id FROM users WHERE id = ?');
+      const findTargetByName = targetSqlite.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1');
+      const findTargetByEmail = targetSqlite.prepare('SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1');
+      for (const u of usersRows) {
+        const sourceId = String(u.id);
+        const byId = findTargetById.get(sourceId) as { id: string } | undefined;
+        if (byId) {
+          userMap.set(sourceId, byId.id);
+          continue;
+        }
+        const byName = findTargetByName.get(String(u.username)) as { id: string } | undefined;
+        if (byName) {
+          userMap.set(sourceId, byName.id);
+          continue;
+        }
+        const email = u.email ? String(u.email) : '';
+        const byEmail = email ? (findTargetByEmail.get(email) as { id: string } | undefined) : undefined;
+        if (byEmail) {
+          userMap.set(sourceId, byEmail.id);
+          continue;
+        }
+        userMap.set(sourceId, sourceId);
+      }
+      const fallbackOwnerId = options.fallbackOwnerId?.trim() || '';
+      const resolveOwner = (rawOwner: string): string => {
+        const mapped = userMap.get(rawOwner);
+        if (mapped) return mapped;
+        if (rawOwner === 'local') return fallbackOwnerId || 'local';
+        if (rawOwner === '__global_default__' || rawOwner.startsWith('guest_')) return rawOwner;
+        if (fallbackOwnerId) return fallbackOwnerId;
+        throw new HttpStatusError(400, `源库业务记录归属用户不存在或无法映射: ${rawOwner}`, 'UNMAPPED_LEGACY_OWNER');
+      };
+
       const insUser = targetSqlite.prepare(`
-        INSERT OR IGNORE INTO users (
+        INSERT INTO users (
           id, username, email, display_name, password_hash, role, status, bio, avatar_url,
           invited_by, invite_code, register_note, reviewed_by, reviewed_at, review_note,
           last_login_at, login_count, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const u of usersRows) {
-        const res = insUser.run(
-          String(u.id), String(u.username), u.email ? String(u.email) : null, String(u.display_name || u.username),
+        const sourceId = String(u.id);
+        const targetId = userMap.get(sourceId) || sourceId;
+        if (targetId !== sourceId || findTargetById.get(sourceId)) continue;
+        insUser.run(
+          targetId, String(u.username), u.email ? String(u.email) : null, String(u.display_name || u.username),
           String(u.password_hash), String(u.role || 'user'), String(u.status || 'active'), String(u.bio || ''),
-          u.avatar_url ? String(u.avatar_url) : null, u.invited_by ? String(u.invited_by) : null,
+          u.avatar_url ? String(u.avatar_url) : null,
+          u.invited_by ? (userMap.get(String(u.invited_by)) ?? String(u.invited_by)) : null,
           u.invite_code ? String(u.invite_code) : null, String(u.register_note || ''),
-          u.reviewed_by ? String(u.reviewed_by) : null, u.reviewed_at ? String(u.reviewed_at) : null,
+          u.reviewed_by ? (userMap.get(String(u.reviewed_by)) ?? String(u.reviewed_by)) : null,
+          u.reviewed_at ? String(u.reviewed_at) : null,
           String(u.review_note || ''), u.last_login_at ? String(u.last_login_at) : null,
           Number(u.login_count || 0), String(u.created_at), String(u.updated_at || u.created_at)
         );
-        if (Number(res.changes) > 0) counts.users += 1;
+        counts.users += 1;
       }
 
       const insStrat = targetSqlite.prepare(`
@@ -743,7 +785,7 @@ export function importLegacyV1SqliteFile(
         ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const s of stratRows) {
-        const owner = String(s.owner_id || 'local');
+        const owner = resolveOwner(String(s.owner_id || 'local'));
         const res = insStrat.run(
           owner, Number(s.version), String(s.name), Number(s.is_active || 0), String(s.config_json),
           String(s.change_summary || ''), String(s.rationale || ''), String(s.evidence_chart_ids_json || '[]'),
@@ -760,7 +802,7 @@ export function importLegacyV1SqliteFile(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
       `);
       for (const r of readingRows) {
-        const owner = String(r.owner_id || 'local');
+        const owner = resolveOwner(String(r.owner_id || 'local'));
         const res = insReading.run(
           String(r.chart_id), owner, String(r.created_at), String(r.updated_at || r.created_at),
           r.deleted_at ? String(r.deleted_at) : null, options.nextSyncSeq(owner), String(r.mode || 'liuyao'),
@@ -778,7 +820,7 @@ export function importLegacyV1SqliteFile(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const v of verRows) {
-        const owner = String(v.owner_id || 'local');
+        const owner = resolveOwner(String(v.owner_id || 'local'));
         const hasParent = targetSqlite.prepare('SELECT 1 FROM readings WHERE owner_id = ? AND chart_id = ?').get(owner, String(v.chart_id));
         if (!hasParent) continue;
         const res = insVer.run(
@@ -798,7 +840,7 @@ export function importLegacyV1SqliteFile(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
       `);
       for (const a of interpRows) {
-        const owner = String(a.owner_id || 'local');
+        const owner = resolveOwner(String(a.owner_id || 'local'));
         const hasParent = targetSqlite.prepare('SELECT 1 FROM readings WHERE owner_id = ? AND chart_id = ?').get(owner, String(a.chart_id));
         if (!hasParent) continue;
         const uid = a.client_uid ? String(a.client_uid) : `${String(a.chart_id)}:${String(a.role)}:${String(a.created_at)}`;
@@ -822,14 +864,28 @@ export function importLegacyV1SqliteFile(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       for (const c of aiRows) {
-        const owner = String(c.owner_id || 'local');
+        const owner = resolveOwner(String(c.owner_id || 'local'));
         let rawKey = String(c.api_key || '');
-        if (rawKey && isEncryptedSecret(rawKey) && options.sourceMasterKey) {
-          rawKey = decryptSecret(rawKey, options.sourceMasterKey);
+        if (rawKey && isEncryptedSecret(rawKey)) {
+          const sourceMasterKey = options.sourceMasterKey?.trim() || '';
+          if (!sourceMasterKey) {
+            throw new HttpStatusError(
+              400,
+              '源库包含加密的 AI Key，请提供源实例的 YIJING_MASTER_KEY（导入请求 payload.sourceMasterKey）',
+              'SOURCE_MASTER_KEY_REQUIRED'
+            );
+          }
+          try {
+            rawKey = decryptSecret(rawKey, sourceMasterKey);
+          } catch {
+            throw new HttpStatusError(
+              400,
+              '源库 AI Key 解密失败：请核对源实例的 YIJING_MASTER_KEY',
+              'SOURCE_MASTER_KEY_INVALID'
+            );
+          }
         }
-        const storedKey = rawKey && !isEncryptedSecret(rawKey)
-          ? encryptSecret(rawKey, options.targetMasterKey)
-          : rawKey;
+        const storedKey = rawKey ? encryptSecret(rawKey, options.targetMasterKey) : '';
         const res = insAi.run(
           owner, String(c.name), String(c.provider), String(c.base_url || ''), storedKey,
           String(c.model || ''), Number(c.context_window || 1048576), String(c.reasoning_effort || 'auto'),

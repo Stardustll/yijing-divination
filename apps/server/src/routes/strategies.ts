@@ -8,6 +8,7 @@ import {
   computeStrategyDiff,
   DEFAULT_STRATEGY_CONFIG,
   IMMUTABLE_LAWS,
+  sanitizeSecretText,
   STRATEGY_BOUNDS,
   validateAndClampStrategyPatch
 } from '@yijing/ai';
@@ -284,9 +285,20 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
       };
 
       const aiPolicy = deps.db.ai.getAiPolicy();
-      if (isManagedCall && role !== 'admin' && aiPolicy.dailyLimitPerUser > 0) {
-        const quota = deps.db.ai.getManagedAiQuotaStatus(ownerId, role);
+      if (isManagedCall && role !== 'admin') {
         const inFlight = deps.inFlightManagedCalls.get(ownerId) || 0;
+        if (inFlight >= aiPolicy.maxConcurrentPerUser) {
+          c.header('Retry-After', '2');
+          return c.json(
+            {
+              error: `统一托管 AI 并发请求过多（最多 ${aiPolicy.maxConcurrentPerUser} 个并发），请稍后再试`,
+              code: 'MANAGED_AI_CONCURRENCY_EXCEEDED',
+              maxConcurrent: aiPolicy.maxConcurrentPerUser
+            },
+            429
+          );
+        }
+        const quota = deps.db.ai.getManagedAiQuotaStatus(ownerId, role);
         if (quota.dailyLimit > 0 && quota.usedToday + inFlight >= quota.dailyLimit) {
           return c.json(
             {
@@ -301,6 +313,13 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
         reservedSlot = true;
       }
 
+      let usageLogged = false;
+      const recordUsageOnce = (entry: Parameters<typeof deps.db.ai.recordAiUsageLog>[0]) => {
+        if (usageLogged) return;
+        usageLogged = true;
+        deps.db.ai.recordAiUsageLog(entry);
+      };
+
       let finalProposal: Awaited<ReturnType<typeof buildDualEngineProposal>>['finalProposal'];
       let analyzerMode: 'ai' | 'statistical';
       let aiFallbackReason: string | null;
@@ -310,11 +329,28 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
           { version: currentStrategy.version, config: currentStrategy.config },
           analytics,
           verifiedCases,
-          { focusNote: body.focusNote, transport: deps.aiTransport }
+          { focusNote: body.focusNote, transport: deps.aiTransport, signal: c.req.raw.signal }
         ));
+        if (c.req.raw.signal.aborted) {
+          if (aiConfig && aiConfig.provider !== 'local-rule') {
+            recordUsageOnce({
+              userId: ownerId,
+              configId: aiConfig.id,
+              configName: aiConfig.name,
+              isManaged: isManagedCall,
+              action: 'optimize',
+              provider: aiConfig.provider,
+              model: aiConfig.model,
+              status: 'aborted',
+              latencyMs: Date.now() - startedMs,
+              errorMessage: '客户端已断开，策略优化中止'
+            });
+          }
+          throw new HttpStatusError(499, '请求已取消', 'REQUEST_ABORTED');
+        }
         if (aiConfig && aiConfig.provider !== 'local-rule') {
           if (analyzerMode === 'ai') {
-            deps.db.ai.recordAiUsageLog({
+            recordUsageOnce({
               userId: ownerId,
               configId: aiConfig.id,
               configName: aiConfig.name,
@@ -326,7 +362,7 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
               latencyMs: Date.now() - startedMs
             });
           } else if (aiFallbackReason) {
-            deps.db.ai.recordAiUsageLog({
+            recordUsageOnce({
               userId: ownerId,
               configId: aiConfig.id,
               configName: aiConfig.name,
@@ -336,11 +372,25 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
               model: aiConfig.model,
               status: 'error',
               latencyMs: Date.now() - startedMs,
-              errorMessage: aiFallbackReason
+              errorMessage: sanitizeSecretText(aiFallbackReason).slice(0, 500)
             });
           }
         }
       } finally {
+        if (aiConfig && aiConfig.provider !== 'local-rule' && !usageLogged && isManagedCall) {
+          recordUsageOnce({
+            userId: ownerId,
+            configId: aiConfig.id,
+            configName: aiConfig.name,
+            isManaged: isManagedCall,
+            action: 'optimize',
+            provider: aiConfig.provider,
+            model: aiConfig.model,
+            status: 'error',
+            latencyMs: Date.now() - startedMs,
+            errorMessage: '策略优化调用未正常完成'
+          });
+        }
         releaseSlot();
       }
 
@@ -358,7 +408,7 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
           warnings: finalProposal.warnings,
           clampedFields: finalProposal.clampedFields,
           changeSummary: finalProposal.changeSummary,
-          aiFallbackReason
+          aiFallbackReason: aiFallbackReason ? sanitizeSecretText(aiFallbackReason).slice(0, 500) : aiFallbackReason
         },
         diagnosisMarkdown: finalProposal.diagnosisMarkdown,
         proposedConfig: finalProposal.proposedConfig,

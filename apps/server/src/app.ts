@@ -6,6 +6,8 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import type { HttpTransport } from '@yijing/ai';
 import type { SystemRuntimeMode } from '@yijing/contracts';
@@ -62,6 +64,25 @@ export interface ServerAppInstance {
 }
 
 const SESSION_PURGE_INTERVAL_MS = 15 * 60 * 1000;
+const DEFAULT_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
+const LARGE_BODY_LIMIT_BYTES = 32 * 1024 * 1024;
+const LARGE_BODY_ROUTE_PATHS = new Set([
+  '/api/v1/admin/system-data/restore',
+  '/api/v1/admin/system-data/import-legacy-v1'
+]);
+
+/**
+ * Build the structured 413 response for oversized request bodies.
+ *
+ * @param c Hono request context with requestId already populated by security middleware.
+ * @returns JSON 413 response.
+ */
+function payloadTooLargeResponse(c: Context<AppEnv>) {
+  return c.json(
+    { error: '请求体超过大小上限', code: 'PAYLOAD_TOO_LARGE', requestId: c.get('requestId') },
+    413
+  );
+}
 
 const STATIC_MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -190,6 +211,12 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
   });
 
   app.use('*', createSecurityMiddleware(deps));
+  const defaultBodyLimit = bodyLimit({ maxSize: DEFAULT_BODY_LIMIT_BYTES, onError: payloadTooLargeResponse });
+  const largeBodyLimit = bodyLimit({ maxSize: LARGE_BODY_LIMIT_BYTES, onError: payloadTooLargeResponse });
+  app.use('*', (c, next) => {
+    const limiter = LARGE_BODY_ROUTE_PATHS.has(c.req.path) ? largeBodyLimit : defaultBodyLimit;
+    return limiter(c, next);
+  });
   app.use('*', createAuthGateMiddleware(deps));
 
   app.onError((err, c) => {
