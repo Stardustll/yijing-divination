@@ -1,13 +1,12 @@
-import {
-  classifyQuestion,
-  divine,
-  getMeta,
-  inspectQuestionClarity,
-  type ChartResult,
-  type DayBoundary,
-  type DivinationMode,
-  type DivineOptions
+import type {
+  ChartResult,
+  DayBoundary,
+  DivinationMode,
+  DivineOptions
 } from '@yijing/core';
+import { randomInt } from '@yijing/core/crypto';
+import { getCastMeta } from '@yijing/core/meta';
+import { classifyQuestion, inspectQuestionClarity } from '@yijing/core/question-classifier';
 import type {
   CastingMethod,
   CategoryId,
@@ -61,7 +60,17 @@ export interface CastViewProps {
   onCastComplete: (chart: ChartResult) => void;
 }
 
-const META = getMeta();
+const META = getCastMeta();
+const EMPTY_LINES: (YaoValue | null)[] = [null, null, null, null, null, null];
+
+/**
+ * 起卦仪轨默认随机源：基于 @yijing/core 同构 CSPRNG 返回 [0, 1) 均匀随机数。
+ *
+ * @returns [0, 1) 区间均匀随机数
+ */
+function ritualCryptoRandom(): number {
+  return randomInt(0, 0x100000000) / 0x100000000;
+}
 
 function toLocalDatetimeInputValue(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -99,20 +108,28 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
   const [meihuaNumbersText, setMeihuaNumbersText] = useState('3, 8');
   const [meihuaTextInput, setMeihuaTextInput] = useState('');
   const [externalOmen, setExternalOmen] = useState('');
-  const [manualLines, setManualLines] = useState<(YaoValue | null)[]>([null, null, null, null, null, null]);
+  const [manualLines, setManualLines] = useState<(YaoValue | null)[]>([...EMPTY_LINES]);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const classification = useMemo(() => classifyQuestion(question), [question]);
-  const clarity = useMemo(() => inspectQuestionClarity(question), [question]);
+  const clarity = useMemo(() => inspectQuestionClarity(question, school), [question, school]);
   const effectiveCategoryId =
     categoryOverride === 'auto' ? (classification.categoryId as CategoryId) : categoryOverride;
 
   const handleSchoolChange = (next: DivinationMode) => {
+    if (next === school) return;
     setSchool(next);
+    setManualLines([...EMPTY_LINES]);
     if (next === 'zhouyi') setRitualMode('dayan');
     else if (next === 'liuyao') setRitualMode('coins');
+  };
+
+  const handleRitualModeChange = (next: CastingMode) => {
+    if (next === ritualMode) return;
+    setRitualMode(next);
+    setManualLines([...EMPTY_LINES]);
   };
 
   const executeDivineAndSave = async (extra: Partial<DivineOptions>, method: CastingMethod) => {
@@ -120,14 +137,18 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
     submittingRef.current = true;
     setSubmitting(true);
     try {
+      const { divine } = await import('@yijing/core/divine');
       const activeStrategy = await host.storage.getActiveStrategy();
       const parsedLon = Number(longitude);
-      const dtIso =
-        timeMode === 'now'
-          ? new Date().toISOString()
-          : datetimeLocal
-            ? new Date(datetimeLocal).toISOString()
-            : new Date().toISOString();
+      const now = new Date();
+      let castMoment = now;
+      let dtInput = now.toISOString();
+      if (timeMode === 'custom' && datetimeLocal) {
+        // 自定义 datetime-local 按该本地时刻对应的 Date 取偏移，避免跨夏令时日期差 1 小时。
+        castMoment = new Date(datetimeLocal);
+        dtInput = datetimeLocal;
+      }
+      const utcOffsetMinutes = -castMoment.getTimezoneOffset();
 
       const chart = divine({
         mode: school,
@@ -140,7 +161,8 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
         subjectRole: school === 'liuyao' ? subjectRole : undefined,
         illnessDuration:
           school === 'liuyao' && effectiveCategoryId === 'health' ? illnessDuration : undefined,
-        datetime: dtIso,
+        datetime: dtInput,
+        utcOffsetMinutes,
         useTrueSolarTime,
         longitude: useTrueSolarTime && Number.isFinite(parsedLon) ? parsedLon : undefined,
         dayBoundary,
@@ -173,9 +195,8 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
     }
   };
 
-  const handleRitualComplete = (lines: HexagramLineTuple, meta: { mode: CastingMode }) => {
-    const method: CastingMethod = meta.mode === 'manual' ? 'manual' : meta.mode;
-    void executeDivineAndSave({ lines: [...lines] }, method);
+  const handleRitualComplete = (lines: HexagramLineTuple) => {
+    void executeDivineAndSave({ lines: [...lines] }, 'manual');
   };
 
   const handleMeihuaSubmit = () => {
@@ -278,7 +299,11 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
             </div>
           </div>
           <CardDescription>
-            古礼「一事一问、一事不二占」，清晰交代事体、主体与时间范围有助精准取用神
+            {school === 'meihua'
+              ? '古礼「一事一问、一事不二占」，清晰交代事体、主体与时间范围有助体用参断'
+              : school === 'zhouyi'
+                ? '古礼「一事一问、一事不二占」，清晰交代事体、主体与时间范围有助审察卦爻辞意'
+                : '古礼「一事一问、一事不二占」，清晰交代事体、主体与时间范围有助精准取用神'}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -604,7 +629,12 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
           <CardContent className="flex flex-col gap-4">
             <Tabs
               value={meihuaMethod}
-              onValueChange={(v) => setMeihuaMethod(v as 'time' | 'numbers' | 'text' | 'manual')}
+              onValueChange={(v) => {
+                const next = v as 'time' | 'numbers' | 'text' | 'manual';
+                if (next === meihuaMethod) return;
+                setMeihuaMethod(next);
+                setManualLines([...EMPTY_LINES]);
+              }}
             >
               <TabsList className="w-full justify-start overflow-x-auto">
                 <TabsTrigger value="time" className="shrink-0 whitespace-nowrap">
@@ -657,7 +687,7 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
               <TabsContent value="text" className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="meihua-text" className="text-xs font-medium text-ink-secondary">
-                    输入所触汉字（1~16 字，按规范康熙/常用笔画拆分上下卦）
+                    输入所触汉字（1~16 字，按汉字笔画数拆分上下卦）
                   </label>
                   <Input
                     id="meihua-text"
@@ -700,9 +730,11 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
         </Card>
       ) : (
         <CastingRitual
+          key={`${school}-${ritualMode}`}
           mode={ritualMode}
+          random={ritualCryptoRandom}
           className="min-w-0 [&_[role=tablist]]:flex-nowrap [&_[role=tablist]]:overflow-x-auto [&_[role=tab]]:shrink-0 [&_[data-manual-line]]:min-w-0 [&_[data-manual-line]_button]:min-h-9"
-          onModeChange={setRitualMode}
+          onModeChange={handleRitualModeChange}
           value={manualLines}
           onChange={setManualLines}
           onComplete={handleRitualComplete}

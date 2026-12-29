@@ -1,10 +1,12 @@
-import type {
-  AdminManagedAiConfigRecord,
-  AdminManagedAiStats,
-  AiDistributionScope,
-  AiPolicy,
-  AiProvider,
-  AiUsageLogRecord
+import {
+  AdminManagedAiUpsertRequestSchema,
+  type AdminManagedAiConfigRecord,
+  type AdminManagedAiStats,
+  type AdminUserSummary,
+  type AiDistributionScope,
+  type AiPolicy,
+  type AiProvider,
+  type AiUsageLogRecord
 } from '@yijing/contracts';
 import {
   Badge,
@@ -24,9 +26,14 @@ import {
   useToast
 } from '@yijing/ui';
 import { Activity, Plus, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HostAdminApi } from '../host/types';
 import { AI_PROVIDER_PRESETS } from '../lib/aiPresets';
+
+const DEFAULT_AI_PROVIDER: AiProvider = 'deepseek';
+const DEFAULT_AI_PRESET = AI_PROVIDER_PRESETS.find(
+  (preset) => preset.provider === DEFAULT_AI_PROVIDER
+)!;
 
 /** ManagedAiWorkspace 管理工作区 2 属性。 */
 export interface ManagedAiWorkspaceProps {
@@ -47,12 +54,21 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
   const [usage, setUsage] = useState<AiUsageLogRecord[]>([]);
 
   const [name, setName] = useState('');
-  const [provider, setProvider] = useState<AiProvider>('deepseek');
-  const [baseUrl, setBaseUrl] = useState('https://api.deepseek.com/v1');
-  const [model, setModel] = useState('deepseek-reasoner');
+  const [provider, setProvider] = useState<AiProvider>(DEFAULT_AI_PROVIDER);
+  const [baseUrl, setBaseUrl] = useState(DEFAULT_AI_PRESET.defaultBaseUrl);
+  const [model, setModel] = useState(DEFAULT_AI_PRESET.defaultModel);
+  const currentProviderPreset = AI_PROVIDER_PRESETS.find(
+    (preset) => preset.provider === provider
+  )!;
   const [apiKey, setApiKey] = useState('');
   const [scope, setScope] = useState<AiDistributionScope>('all_users');
   const [dailyLimitInput, setDailyLimitInput] = useState('30');
+  const [targetUserIds, setTargetUserIds] = useState<string[]>([]);
+  const [targetUserSearch, setTargetUserSearch] = useState('');
+  const [candidateUsers, setCandidateUsers] = useState<AdminUserSummary[]>([]);
+  const [candidateTotal, setCandidateTotal] = useState(0);
+  const [formError, setFormError] = useState<string | null>(null);
+  const candidatesSeqRef = useRef(0);
 
   const load = useCallback(async () => {
     const [cfgs, pol, st, logs] = await Promise.all([
@@ -72,22 +88,77 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
     void load();
   }, [load]);
 
+  const fetchCandidates = useCallback(
+    async (keyword: string, offset: number, append: boolean) => {
+      const seq = ++candidatesSeqRef.current;
+      const res = await adminApi.listUsers({
+        search: keyword.trim() || undefined,
+        limit: 50,
+        offset
+      });
+      if (seq !== candidatesSeqRef.current) return;
+      setCandidateTotal(res.total);
+      setCandidateUsers((prev) => (append ? [...prev, ...res.items] : res.items));
+    },
+    [adminApi]
+  );
+
+  useEffect(() => {
+    if (scope !== 'selected_users') return;
+    const timer = setTimeout(() => {
+      void fetchCandidates(targetUserSearch, 0, false);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [fetchCandidates, scope, targetUserSearch]);
+
+  const toggleTargetUser = (id: string) => {
+    setTargetUserIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
   const handleCreate = async () => {
-    if (!name.trim()) return;
-    await adminApi.upsertManagedAiConfig({
+    if (!name.trim()) {
+      setFormError('请填写托管渠道名称');
+      toast({ title: '请填写托管渠道名称', tone: 'warn' });
+      return;
+    }
+    if (scope === 'selected_users' && targetUserIds.length === 0) {
+      const msg = '定向下发模式必须至少选择 1 位目标用户';
+      setFormError(msg);
+      toast({ title: msg, tone: 'warn' });
+      return;
+    }
+    const parsed = AdminManagedAiUpsertRequestSchema.safeParse({
       name: name.trim(),
       provider,
       baseUrl: baseUrl.trim(),
       apiKey: apiKey.trim() || undefined,
       model: model.trim(),
       distributionScope: scope,
+      targetUserIds: scope === 'selected_users' ? targetUserIds : undefined,
       enabled: true,
       isActive: configs.length === 0
     });
-    setName('');
-    setApiKey('');
-    toast({ title: '托管 AI 渠道已保存（密钥入密库）', tone: 'good' });
-    await load();
+    if (!parsed.success) {
+      const msg = parsed.error.issues[0]?.message ?? '托管渠道配置校验失败';
+      setFormError(msg);
+      toast({ title: msg, tone: 'warn' });
+      return;
+    }
+    setFormError(null);
+    try {
+      await adminApi.upsertManagedAiConfig(parsed.data);
+      setName('');
+      setApiKey('');
+      setTargetUserIds([]);
+      toast({ title: '托管 AI 渠道已保存（密钥入密库）', tone: 'good' });
+      await load();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFormError(msg);
+      toast({ title: '保存托管渠道失败', description: msg, tone: 'danger' });
+    }
   };
 
   const handleProbe = async (cfg: AdminManagedAiConfigRecord) => {
@@ -269,18 +340,23 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
               aria-label="托管 Base URL"
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="https://api.deepseek.com/v1"
+              placeholder={currentProviderPreset.defaultBaseUrl}
             />
             <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
               <Input
                 aria-label="托管模型名"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
-                placeholder="deepseek-reasoner"
+                placeholder={currentProviderPreset.defaultModel}
               />
               <Select
                 value={scope}
-                onValueChange={(v) => setScope(v as AiDistributionScope)}
+                onValueChange={(v) => {
+                  const next = v as AiDistributionScope;
+                  setScope(next);
+                  setFormError(null);
+                  if (next !== 'selected_users') setTargetUserIds([]);
+                }}
               >
                 <SelectTrigger aria-label="下发范围" className="h-9 text-xs">
                   <SelectValue />
@@ -292,6 +368,60 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
                 </SelectContent>
               </Select>
             </div>
+            {scope === 'selected_users' && (
+              <div className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-ink-primary">
+                    目标用户（已选 {targetUserIds.length} 人）
+                  </span>
+                  <Input
+                    aria-label="搜索目标用户"
+                    value={targetUserSearch}
+                    onChange={(e) => setTargetUserSearch(e.target.value)}
+                    placeholder="按用户名、昵称或邮箱检索"
+                    className="h-8 w-full min-w-0 max-w-full sm:max-w-xs"
+                  />
+                </div>
+                <div className="grid min-w-0 grid-cols-1 max-h-40 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+                  {candidateUsers.length === 0 ? (
+                    <span className="text-ink-muted">
+                      {targetUserSearch.trim() ? '未找到匹配用户' : '暂无可选用户'}
+                    </span>
+                  ) : (
+                    candidateUsers.map((u) => (
+                      <label
+                        key={u.id}
+                        className="flex items-center gap-2 rounded border border-border-subtle bg-surface-panel px-2.5 py-1.5 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`选择目标用户 ${u.username}`}
+                          checked={targetUserIds.includes(u.id)}
+                          onChange={() => toggleTargetUser(u.id)}
+                        />
+                        <span className="min-w-0 truncate text-ink-primary">
+                          {u.displayName || u.username}
+                        </span>
+                        <span className="ml-auto max-w-[45%] shrink-0 truncate font-mono text-[10px] text-ink-muted">
+                          {u.username}
+                        </span>
+                      </label>
+                    ))
+                  )}
+                </div>
+                {candidateUsers.length < candidateTotal && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="self-start"
+                    onClick={() => void fetchCandidates(targetUserSearch, candidateUsers.length, true)}
+                  >
+                    加载更多（已显示 {candidateUsers.length} / {candidateTotal}）
+                  </Button>
+                )}
+              </div>
+            )}
             <Input
               aria-label="托管 API Key"
               type="password"
@@ -299,6 +429,11 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
               onChange={(e) => setApiKey(e.target.value)}
               placeholder="sk-..."
             />
+            {formError && (
+              <p role="alert" data-testid="managed-ai-form-error" className="text-accent-ochre">
+                {formError}
+              </p>
+            )}
             <Button size="sm" className="self-start" onClick={handleCreate}>
               <Plus className="h-3.5 w-3.5" />
               <span>新增托管渠道</span>

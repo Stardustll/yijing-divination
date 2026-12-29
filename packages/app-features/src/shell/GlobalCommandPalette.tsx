@@ -1,4 +1,4 @@
-import { getMeta } from '@yijing/core';
+import { getMeta } from '@yijing/core/meta';
 import type { ReadingRecord } from '@yijing/contracts';
 import { CommandPalette, useTheme, type CommandItem, type ThemeId } from '@yijing/ui';
 import {

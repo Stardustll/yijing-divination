@@ -8,7 +8,7 @@ import { createMemoryHost } from '../src/host/memoryHost';
 
 describe('LibraryView & SettingsStrategyView', () => {
   it('renders all 64 hexagrams, filters by palace/search, and opens detail drawer with static Najia', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <ThemeProvider>
         <LibraryView />
@@ -32,7 +32,7 @@ describe('LibraryView & SettingsStrategyView', () => {
   });
 
   it('switches all 4 themes, supports sync config + conflict modal, and contains ZERO CLI or Skill installer UI', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost();
     const initialAuth = await host.apiClient.getAuthState();
 

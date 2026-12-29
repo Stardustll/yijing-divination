@@ -27,6 +27,7 @@ import {
   SheetFooter,
   SheetHeader,
   SheetTitle,
+  Switch,
   Tabs,
   TabsList,
   TabsTrigger,
@@ -46,7 +47,7 @@ import {
   Sparkles,
   Square
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
 import { coreChartToSvgProps } from '../lib/chartMapper';
 import { triggerBrowserDownload } from '../lib/archive';
@@ -93,9 +94,50 @@ export function WorkbenchView({
   const [streamingText, setStreamingText] = useState('');
   const [streamingReasoning, setStreamingReasoning] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
+  const [allowLocalFallback, setAllowLocalFallback] = useState(false);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [followUpInput, setFollowUpInput] = useState('');
   const abortRef = useRef<AbortController | null>(null);
+  const streamEpochRef = useRef(0);
   const lineRefs = useRef<Partial<Record<LinePosition, HTMLDivElement | null>>>({});
+  // 流式增量按帧合并刷新，避免每个 token 都触发整视图重渲染
+  const pendingTextRef = useRef('');
+  const pendingReasoningRef = useRef('');
+  const rafRef = useRef<number | null>(null);
+
+  const applyBufferedStream = () => {
+    const text = pendingTextRef.current;
+    const reasoning = pendingReasoningRef.current;
+    pendingTextRef.current = '';
+    pendingReasoningRef.current = '';
+    if (reasoning) setStreamingReasoning((prev) => prev + reasoning);
+    if (text) setStreamingText((prev) => prev + text);
+  };
+
+  const flushStreamBuffer = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    applyBufferedStream();
+  };
+
+  const cancelStreamBuffer = () => {
+    pendingTextRef.current = '';
+    pendingReasoningRef.current = '';
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  };
+
+  const scheduleStreamFlush = () => {
+    if (rafRef.current !== null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      applyBufferedStream();
+    });
+  };
 
   // 3 步验卦抽屉状态
   const [verifyOpen, setVerifyOpen] = useState(false);
@@ -109,21 +151,30 @@ export function WorkbenchView({
   const [savingVerify, setSavingVerify] = useState(false);
 
   const activeChartId = chart?.chartId ?? null;
+  const activeChartIdRef = useRef<string | null>(activeChartId);
+  activeChartIdRef.current = activeChartId;
 
   useEffect(() => {
+    streamEpochRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    cancelStreamBuffer();
     setSelectedLine(null);
     setActiveTextRefId(null);
+    setIsStreaming(false);
     setStreamingText('');
     setStreamingReasoning('');
+    setFallbackNotice(null);
     setFollowUpInput('');
     if (!activeChartId) {
       setInterpretations([]);
       setVerification(null);
       return;
     }
+    const epoch = streamEpochRef.current;
     let cancelled = false;
     void host.storage.getReadingDetail(activeChartId).then((detail) => {
-      if (cancelled || !detail) return;
+      if (cancelled || epoch !== streamEpochRef.current || activeChartIdRef.current !== activeChartId || !detail) return;
       setInterpretations(detail.interpretations);
       setVerification(detail.verification);
       if (detail.verification) {
@@ -150,10 +201,26 @@ export function WorkbenchView({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      cancelStreamBuffer();
     };
   }, []);
 
   const svgProps = useMemo(() => (chart ? coreChartToSvgProps(chart) : null), [chart]);
+  const handleLineSelect = useCallback((pos: LinePosition) => {
+    setSelectedLine(pos);
+    setActiveTextRefId(`yaoci-${pos}`);
+    const el = lineRefs.current[pos];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, []);
+  const handleTextRefSelect = useCallback(
+    (ref: TextRef) => {
+      setActiveTextRefId(ref.id);
+      if (ref.position) handleLineSelect(ref.position);
+    },
+    [handleLineSelect]
+  );
   const activeClassicHex = useMemo(() => {
     if (!chart) return null;
     if (classicTab === 'bian' && chart.hexagrams.bian) {
@@ -189,35 +256,55 @@ export function WorkbenchView({
         ? chart.meihua!.diagnosis
         : chart.zhouyi!.diagnosis;
 
-  const handleLineSelect = (pos: LinePosition) => {
-    setSelectedLine(pos);
-    setActiveTextRefId(`yaoci-${pos}`);
-    const el = lineRefs.current[pos];
-    if (el && typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }
-  };
-
-  const handleTextRefSelect = (ref: TextRef) => {
-    setActiveTextRefId(ref.id);
-    if (ref.position) {
-      handleLineSelect(ref.position);
-    }
-  };
-
-  const handleSseEvent = (event: AiSseEvent) => {
+  const handleSseEvent = (event: AiSseEvent, epoch: number, targetChartId: string) => {
+    if (epoch !== streamEpochRef.current || activeChartIdRef.current !== targetChartId) return;
+    if ('chartId' in event && event.chartId && event.chartId !== targetChartId) return;
     if (event.type === 'reasoning') {
-      setStreamingReasoning((prev) => prev + event.text);
+      pendingReasoningRef.current += event.text;
+      scheduleStreamFlush();
     } else if (event.type === 'delta') {
-      setStreamingText((prev) => prev + event.text);
+      pendingTextRef.current += event.text;
+      scheduleStreamFlush();
     } else if (event.type === 'done') {
+      flushStreamBuffer();
       setIsStreaming(false);
       setStreamingText('');
       setStreamingReasoning('');
-      void host.storage.getReadingDetail(chart.chartId).then((detail) => {
-        if (detail) setInterpretations(detail.interpretations);
+      setFallbackNotice(
+        event.usedFallback
+          ? `已回退为本地规则解读（${event.provider}${event.model ? ` · ${event.model}` : ''}），非外部模型输出`
+          : null
+      );
+      const record = event.interpretationRecord ?? null;
+      if (record) {
+        setInterpretations((prev) => {
+          const idx = prev.findIndex(
+            (turn) =>
+              turn.id === record.id ||
+              (record.clientUid !== null && turn.clientUid === record.clientUid)
+          );
+          if (idx === -1) return [...prev, record];
+          const next = [...prev];
+          next[idx] = record;
+          return next;
+        });
+      }
+      void host.storage.getReadingDetail(targetChartId).then((detail) => {
+        if (epoch !== streamEpochRef.current || activeChartIdRef.current !== targetChartId) return;
+        if (!detail) return;
+        setInterpretations(() => {
+          const base = detail.interpretations;
+          if (!record) return base;
+          const hasRecord = base.some(
+            (turn) =>
+              turn.id === record.id ||
+              (record.clientUid !== null && turn.clientUid === record.clientUid)
+          );
+          return hasRecord ? base : [...base, record];
+        });
       });
     } else if (event.type === 'error') {
+      flushStreamBuffer();
       setIsStreaming(false);
       toast({ title: 'AI 解卦中断', description: event.error, tone: 'danger' });
     }
@@ -228,21 +315,26 @@ export function WorkbenchView({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    const epoch = ++streamEpochRef.current;
+    const targetChartId = chart.chartId;
+    cancelStreamBuffer();
     setIsStreaming(true);
+    setFallbackNotice(null);
     setStreamingText('');
     setStreamingReasoning('');
     try {
       await host.apiClient.streamInterpret(
         {
-          chartId: chart.chartId,
+          chartId: targetChartId,
           chart: chart as unknown as Record<string, unknown>,
           stream: true,
-          allowLocalFallback: true
+          allowLocalFallback
         },
-        handleSseEvent,
+        (event) => handleSseEvent(event, epoch, targetChartId),
         controller.signal
       );
     } catch (err) {
+      if (epoch !== streamEpochRef.current || activeChartIdRef.current !== targetChartId) return;
       if ((err as Error)?.name !== 'AbortError') {
         toast({
           title: '解卦请求失败',
@@ -260,22 +352,27 @@ export function WorkbenchView({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    const epoch = ++streamEpochRef.current;
+    const targetChartId = chart.chartId;
     setFollowUpInput('');
+    cancelStreamBuffer();
     setIsStreaming(true);
+    setFallbackNotice(null);
     setStreamingText('');
     setStreamingReasoning('');
     try {
       await host.apiClient.streamFollowUp(
         {
-          chartId: chart.chartId,
+          chartId: targetChartId,
           question: q,
           stream: true,
-          allowLocalFallback: true
+          allowLocalFallback
         },
-        handleSseEvent,
+        (event) => handleSseEvent(event, epoch, targetChartId),
         controller.signal
       );
     } catch (err) {
+      if (epoch !== streamEpochRef.current || activeChartIdRef.current !== targetChartId) return;
       if ((err as Error)?.name !== 'AbortError') {
         toast({
           title: '同盘追问失败',
@@ -288,6 +385,8 @@ export function WorkbenchView({
   };
 
   const handleStopStreaming = () => {
+    streamEpochRef.current += 1;
+    flushStreamBuffer();
     abortRef.current?.abort();
     setIsStreaming(false);
   };
@@ -636,11 +735,31 @@ export function WorkbenchView({
         )}
       </div>
 
+      <label className="flex shrink-0 items-center gap-2 text-[11px] text-ink-muted">
+        <Switch
+          checked={allowLocalFallback}
+          onCheckedChange={setAllowLocalFallback}
+          disabled={isStreaming}
+          aria-label="允许外部模型失败时回退本地规则解读"
+        />
+        <span>外部模型失败时回退本地规则解读（默认关闭）</span>
+      </label>
+
       {/* 对话与解卦流区域 */}
       <div
         data-testid="ai-messages"
         className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1"
       >
+        {fallbackNotice && (
+          <div
+            data-testid="ai-fallback-notice"
+            role="status"
+            className="rounded-[var(--radius-control)] border border-accent-ochre-border bg-accent-ochre-soft px-2.5 py-1.5 text-[11px] text-accent-ochre"
+          >
+            {fallbackNotice}
+          </div>
+        )}
+
         {interpretations.length === 0 && !isStreaming && (
           <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-4 text-xs leading-relaxed text-ink-secondary">
             点击上方「开始 AI 解卦」启动流式解卦。所有推演严格基于当前确定性排盘证据与策略版本{' '}
@@ -892,7 +1011,13 @@ export function WorkbenchView({
                     id="verify-notes"
                     value={userNotes}
                     onChange={(e) => setUserNotes(e.target.value)}
-                    placeholder="记录哪些爻位/用神/应期信号最值得日后留意"
+                    placeholder={
+                      chart.mode === 'meihua'
+                        ? '记录体用生克、互变趋势与应期信号哪些最值得日后留意'
+                        : chart.mode === 'zhouyi'
+                          ? '记录卦爻辞取舍与应期信号哪些最值得日后留意'
+                          : '记录哪些爻位/用神/应期信号最值得日后留意'
+                    }
                   />
                 </div>
               </div>

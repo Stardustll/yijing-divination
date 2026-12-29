@@ -55,7 +55,7 @@ function ToastProbe() {
 
 describe('Mobile UI hardening', () => {
   it('MobileBottomNav distributes 6 items equally without sticky and handles safe area, truncation, badges and press feedback', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSelect = vi.fn();
     const items: MobileNavItem[] = [
       { id: 'a', label: '卦盘', icon: <span>一</span>, badge: 3 },
@@ -295,7 +295,7 @@ describe('Mobile UI hardening', () => {
   });
 
   it('Toast viewport sits above mobile bottom nav with safe area, restores desktop placement, and enlarges close target', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <ToastProvider>
         <ToastProbe />

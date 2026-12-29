@@ -76,7 +76,7 @@ function createMockAdminApi(): HostAdminApi {
     totalInviteUsages: 7,
     accessCodesActiveCount: 2,
     settings: policy,
-    aiPolicy: { enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30 },
+    aiPolicy: { enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30, maxConcurrentPerUser: 3 },
     managedAi: {
       totalConfigs: 1,
       enabledConfigs: 1,
@@ -119,8 +119,8 @@ function createMockAdminApi(): HostAdminApi {
     listManagedAiConfigs: vi.fn().mockResolvedValue([]),
     upsertManagedAiConfig: vi.fn().mockResolvedValue({}),
     deleteManagedAiConfig: vi.fn().mockResolvedValue(undefined),
-    getAiPolicy: vi.fn().mockResolvedValue({ enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30 }),
-    updateAiPolicy: vi.fn().mockResolvedValue({ enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30 }),
+    getAiPolicy: vi.fn().mockResolvedValue({ enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30, maxConcurrentPerUser: 3 }),
+    updateAiPolicy: vi.fn().mockResolvedValue({ enabled: true, allowUserCustomAi: true, dailyLimitPerUser: 30, maxConcurrentPerUser: 3 }),
     probeManagedAi: vi.fn().mockResolvedValue({ ok: true, provider: 'deepseek', model: 'deepseek-reasoner', latencyMs: 42 }),
     getManagedAiStats: vi.fn().mockResolvedValue({
       totalManagedConfigs: 1,
@@ -197,7 +197,7 @@ function createMockAdminApi(): HostAdminApi {
 
 describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () => {
   it('displays SiteAccessGate with Login, Register (mode banner + invite check), and Access Code tabs when gated', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost({
       initialAuth: {
         connected: true,
@@ -248,13 +248,13 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
   });
 
   it('opens CommandPalette on Ctrl+K to search 64 hexagrams and switch themes', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost();
 
     render(<YijingApp host={host} defaultTheme="xuanzhi" />);
 
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    const searchInput = await screen.findByLabelText('搜索命令');
+    const searchInput = await screen.findByLabelText('搜索命令', {}, { timeout: 5000 });
 
     await user.type(searchInput, '暗夜曜墨');
     await user.click(screen.getByRole('option', { name: /切换主题：暗夜曜墨/ }));
@@ -262,17 +262,20 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
 
     // 再次打开检索 64 卦「水雷屯」并直达典籍库详情
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    const input2 = await screen.findByLabelText('搜索命令');
+    const input2 = await screen.findByLabelText('搜索命令', {}, { timeout: 5000 });
     await user.type(input2, '水雷屯');
     await user.click(screen.getByRole('option', { name: /第3卦 水雷屯/ }));
 
-    await waitFor(() => {
-      expect(screen.getByText(/第 3 卦 · 水雷屯/)).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByText(/第 3 卦 · 水雷屯/)).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
   });
 
   it('hides Admin entry for non-admin/offline users and lazy-loads all 5 Admin Workspaces strictly for admin role', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     // 1. 普通用户不可见管理入口
     const userHost = createMemoryHost({
@@ -329,7 +332,7 @@ describe('SiteAccessGate, CommandPalette, and lazy-loaded Admin Workspaces', () 
   });
 
   it('shows online-unauthenticated state in sidebar when server is connected without gate and opens login modal', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost({
       initialAuth: {
         connected: true,

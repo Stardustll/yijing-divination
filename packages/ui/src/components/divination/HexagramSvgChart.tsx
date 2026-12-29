@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent } from 'react';
+import { memo, useMemo, useState, type KeyboardEvent } from 'react';
 import { cn } from '../../lib/cn';
 import { Badge, type BadgeTone } from '../primitives/Badge';
 import type {
@@ -242,7 +242,7 @@ className="h-[18px] w-[64px] shrink-0 overflow-visible @[540px]:h-[20px] @[540px
  * @param props 排盘视图属性（含派别、本/互/变卦、六爻数组与交互回调）
  * @returns 交互式 SVG 卦盘容器
  */
-export function HexagramSvgChart({
+export const HexagramSvgChart = memo(function HexagramSvgChart({
   school,
   ben,
   bian = null,
@@ -913,4 +913,4 @@ className="hidden shrink-0 items-center gap-2 rounded-[var(--radius-control)] bo
       </div>
     </section>
   );
-}
+});

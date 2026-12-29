@@ -11,7 +11,7 @@ import { YijingApp } from '../src/shell/YijingApp';
 
 describe('CastView & WorkbenchView core flows', () => {
   it('supports all 3 schools, auto-classifies 18 categories, shows clarity hint, and navigates to Workbench on cast', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost();
 
     render(<YijingApp host={host} initialSpace="cast" />);
@@ -41,16 +41,19 @@ describe('CastView & WorkbenchView core flows', () => {
     // 3. 点击即刻成六爻 -> 落盘保存并直达 WorkbenchView
     await user.click(screen.getByRole('button', { name: '即刻成六爻' }));
 
-    await waitFor(() => {
-      expect(screen.getByTestId('workbench-chart-id')).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('workbench-chart-id')).toBeInTheDocument();
+      },
+      { timeout: 5000 }
+    );
     const saved = await host.storage.listReadings();
     expect(saved.total).toBe(1);
     expect(saved.items[0].mode).toBe('liuyao');
   });
 
   it('enforces strict school isolation in WorkbenchView for Meihua (zero Liuyao terms) and supports line click linkage + locked-chartId follow-up', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const meihuaChart = divine({
       mode: 'meihua',
       method: 'numbers',
@@ -114,7 +117,7 @@ describe('CastView & WorkbenchView core flows', () => {
   });
 
   it('supports Meihua text casting in CastView', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const host = createMemoryHost();
     let castedChartId = '';
 

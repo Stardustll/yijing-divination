@@ -27,18 +27,30 @@ import {
 } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CastView } from '../core-views/CastView';
-import { LedgerView } from '../core-views/LedgerView';
-import { LibraryView } from '../core-views/LibraryView';
-import { SettingsStrategyView } from '../core-views/SettingsStrategyView';
-import { WorkbenchView } from '../core-views/WorkbenchView';
 import type { AppHostAdapter, HostAuthState, HostSyncStatus } from '../host/types';
 import { ANNOUNCEMENT_LEVEL_TONE } from '../lib/labels';
 import { AppSidebar, type AppSpaceId } from './AppSidebar';
-import { GlobalCommandPalette } from './GlobalCommandPalette';
 import { SiteAccessGate } from './SiteAccessGate';
 
 // 严格按需动态加载管理后台：Rollup / Vite 将其拆分为独立异步 chunk，普通用户或离线用户永不下载！
 const LazyAdminShell = lazy(() => import('../admin-views/AdminShell'));
+// 非首屏核心视图按空间按需分包，避免首屏同步下载卦录/典籍/设置策略/工作台代码
+const LazyLedgerView = lazy(() =>
+  import('../core-views/LedgerView').then((m) => ({ default: m.LedgerView }))
+);
+const LazyLibraryView = lazy(() =>
+  import('../core-views/LibraryView').then((m) => ({ default: m.LibraryView }))
+);
+const LazySettingsStrategyView = lazy(() =>
+  import('../core-views/SettingsStrategyView').then((m) => ({ default: m.SettingsStrategyView }))
+);
+const LazyWorkbenchView = lazy(() =>
+  import('../core-views/WorkbenchView').then((m) => ({ default: m.WorkbenchView }))
+);
+// 命令面板顶层读取 64 卦元数据且常驻挂载代价高，延迟到首次唤起时再加载并保持挂载
+const LazyGlobalCommandPalette = lazy(() =>
+  import('./GlobalCommandPalette').then((m) => ({ default: m.GlobalCommandPalette }))
+);
 
 /** YijingApp 跨平台应用总壳层属性。 */
 export interface YijingAppProps {
@@ -148,6 +160,7 @@ function YijingAppInner({
     initialHash?.settingsTab ?? 'strategy'
   );
   const [commandOpen, setCommandOpen] = useState(false);
+  const [paletteLoaded, setPaletteLoaded] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [recentReadings, setRecentReadings] = useState<ReadingRecord[]>([]);
   const [dismissedAnnIds, setDismissedAnnIds] = useState<Set<string>>(new Set());
@@ -176,6 +189,24 @@ function YijingAppInner({
     document.documentElement.dataset[YIJING_APP_CAN_GO_BACK_DATASET] =
       historyIndexRef.current > 0 ? 'true' : 'false';
   }, []);
+
+  const openCommandPalette = useCallback(() => {
+    setPaletteLoaded(true);
+    setCommandOpen(true);
+  }, []);
+
+  // 命令面板懒挂载前由壳层捕获 Cmd/Ctrl+K；挂载后由面板内置快捷键接管开关
+  useEffect(() => {
+    if (paletteLoaded) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        openCommandPalette();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [paletteLoaded, openCommandPalette]);
 
   const [authState, setAuthState] = useState<HostAuthState>({
     connected: false,
@@ -585,7 +616,7 @@ function YijingAppInner({
       <AppSidebar
         activeSpace={activeSpace}
         onSelectSpace={setActiveSpace}
-        onOpenCommandPalette={() => setCommandOpen(true)}
+        onOpenCommandPalette={openCommandPalette}
         authState={authState}
         syncStatus={syncStatus}
         onLogout={() => void handleLogout()}
@@ -644,7 +675,7 @@ function YijingAppInner({
               size="icon"
               variant="ghost"
               aria-label="打开快捷检索"
-              onClick={() => setCommandOpen(true)}
+              onClick={openCommandPalette}
               className="h-10 w-10"
             >
               <Search className="h-5 w-5" />
@@ -713,58 +744,69 @@ function YijingAppInner({
           data-app-main-scroll=""
           className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
         >
-          {activeSpace === 'cast' && <CastView host={host} onCastComplete={handleCastComplete} />}
-          {activeSpace === 'workbench' && (
-            <WorkbenchView
-              host={host}
-              chart={activeChart}
-              onGoCast={() => setActiveSpace('cast')}
-              onVerificationSaved={() => void refreshRecentReadings()}
-            />
-          )}
-          {activeSpace === 'ledger' && (
-            <LedgerView
-              host={host}
-              onOpenReading={handleOpenReading}
-              refreshKey={syncRevision}
-            />
-          )}
-          {activeSpace === 'library' && (
-            <LibraryView
-              initialHexagramNumber={libraryHexNumber}
-              onSelectHexagram={setLibraryHexNumber}
-            />
-          )}
-          {activeSpace === 'settings' && (
-            <SettingsStrategyView
-              host={host}
-              authState={authState}
-              onAuthChange={setAuthState}
-              onSyncStatusChange={setSyncStatus}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onOpenChart={(id) => void handleOpenReadingById(id)}
-              activeTab={settingsTab}
-              onTabChange={setSettingsTab}
-            />
-          )}
-          {activeSpace === 'admin' && isAdmin && (
-            <Suspense
-              fallback={
-                <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-6" aria-label="正在加载管理中心">
-                  <Skeleton className="h-8 w-56" />
-                  <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <Skeleton className="h-20 w-full" />
-                    <Skeleton className="h-20 w-full" />
-                    <Skeleton className="h-20 w-full" />
-                    <Skeleton className="h-20 w-full" />
+          <Suspense
+            fallback={
+              <div
+                role="status"
+                className="mx-auto flex w-full max-w-6xl items-center justify-center p-10 text-xs text-ink-muted"
+              >
+                载入中…
+              </div>
+            }
+          >
+            {activeSpace === 'cast' && <CastView host={host} onCastComplete={handleCastComplete} />}
+            {activeSpace === 'workbench' && (
+              <LazyWorkbenchView
+                host={host}
+                chart={activeChart}
+                onGoCast={() => setActiveSpace('cast')}
+                onVerificationSaved={() => void refreshRecentReadings()}
+              />
+            )}
+            {activeSpace === 'ledger' && (
+              <LazyLedgerView
+                host={host}
+                onOpenReading={handleOpenReading}
+                refreshKey={syncRevision}
+              />
+            )}
+            {activeSpace === 'library' && (
+              <LazyLibraryView
+                initialHexagramNumber={libraryHexNumber}
+                onSelectHexagram={setLibraryHexNumber}
+              />
+            )}
+            {activeSpace === 'settings' && (
+              <LazySettingsStrategyView
+                host={host}
+                authState={authState}
+                onAuthChange={setAuthState}
+                onSyncStatusChange={setSyncStatus}
+                onOpenAuth={() => setAuthModalOpen(true)}
+                onOpenChart={(id) => void handleOpenReadingById(id)}
+                activeTab={settingsTab}
+                onTabChange={setSettingsTab}
+              />
+            )}
+            {activeSpace === 'admin' && isAdmin && (
+              <Suspense
+                fallback={
+                  <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-6" aria-label="正在加载管理中心">
+                    <Skeleton className="h-8 w-56" />
+                    <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <Skeleton className="h-20 w-full" />
+                      <Skeleton className="h-20 w-full" />
+                      <Skeleton className="h-20 w-full" />
+                      <Skeleton className="h-20 w-full" />
+                    </div>
+                    <Skeleton className="h-64 w-full" />
                   </div>
-                  <Skeleton className="h-64 w-full" />
-                </div>
-              }
-            >
-              <LazyAdminShell adminApi={host.apiClient.admin} />
-            </Suspense>
-          )}
+                }
+              >
+                <LazyAdminShell adminApi={host.apiClient.admin} />
+              </Suspense>
+            )}
+          </Suspense>
         </main>
 
         {/* < 768px 移动端底部导航栏 */}
@@ -777,15 +819,19 @@ function YijingAppInner({
         </div>
       </div>
 
-      <GlobalCommandPalette
-        open={commandOpen}
-        onOpenChange={setCommandOpen}
-        readings={recentReadings}
-        isAdmin={isAdmin}
-        onNavigateSpace={setActiveSpace}
-        onOpenReadingById={(id) => void handleOpenReadingById(id)}
-        onOpenHexagram={handleOpenHexagram}
-      />
+      {paletteLoaded && (
+        <Suspense fallback={null}>
+          <LazyGlobalCommandPalette
+            open={commandOpen}
+            onOpenChange={setCommandOpen}
+            readings={recentReadings}
+            isAdmin={isAdmin}
+            onNavigateSpace={setActiveSpace}
+            onOpenReadingById={(id) => void handleOpenReadingById(id)}
+            onOpenHexagram={handleOpenHexagram}
+          />
+        </Suspense>
+      )}
 
       {authModalOpen && authState.connected && (
         <SiteAccessGate

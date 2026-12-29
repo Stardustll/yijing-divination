@@ -6,7 +6,7 @@ import { Skeleton } from '../src/components/primitives/Skeleton';
 
 describe('RangeSlider & Skeleton', () => {
   it('renders RangeSlider with tabular value display, updates on change, and resets to defaultValue', async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onChange = vi.fn();
 
     const { rerender } = render(

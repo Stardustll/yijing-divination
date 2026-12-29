@@ -92,6 +92,10 @@ export interface SettingsStrategyViewProps {
 }
 
 const META = getMeta();
+const DEFAULT_AI_PROVIDER: AiProvider = 'deepseek';
+const DEFAULT_AI_PRESET = AI_PROVIDER_PRESETS.find(
+  (preset) => preset.provider === DEFAULT_AI_PROVIDER
+)!;
 const GITHUB_REPO_URL = 'https://github.com/Stardustll/yijing-divination';
 const GITHUB_DOCS_URL = 'https://github.com/Stardustll/yijing-divination#readme';
 const GITHUB_SKILLS_URL = 'https://github.com/Stardustll/yijing-divination-skill';
@@ -146,12 +150,17 @@ export function SettingsStrategyView({
   const [aiConfigs, setAiConfigs] = useState<AiConfigRecord[]>([]);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [aiName, setAiName] = useState('');
-  const [aiProvider, setAiProvider] = useState<AiProvider>('deepseek');
-  const [aiBaseUrl, setAiBaseUrl] = useState('https://api.deepseek.com/v1');
-  const [aiModel, setAiModel] = useState('deepseek-reasoner');
+  const [aiProvider, setAiProvider] = useState<AiProvider>(DEFAULT_AI_PROVIDER);
+  const [aiBaseUrl, setAiBaseUrl] = useState(DEFAULT_AI_PRESET.defaultBaseUrl);
+  const [aiModel, setAiModel] = useState(DEFAULT_AI_PRESET.defaultModel);
   const [aiApiKey, setAiApiKey] = useState('');
   const [aiReasoning, setAiReasoning] = useState<ReasoningEffort>('auto');
-  const [aiContextWindow, setAiContextWindow] = useState('131072');
+  const [aiContextWindow, setAiContextWindow] = useState(
+    String(DEFAULT_AI_PRESET.defaultContextWindow)
+  );
+  const currentAiPreset = AI_PROVIDER_PRESETS.find(
+    (preset) => preset.provider === aiProvider
+  )!;
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [fetchedModelsSource, setFetchedModelsSource] = useState<'remote' | 'preset' | null>(null);
   const [fetchingModels, setFetchingModels] = useState(false);
@@ -381,7 +390,7 @@ export function SettingsStrategyView({
       baseUrl: aiBaseUrl.trim(),
       apiKey: aiApiKey.trim() || undefined,
       model: aiModel.trim(),
-      contextWindow: Number(aiContextWindow) || 65536,
+      contextWindow: Number(aiContextWindow) || currentAiPreset.defaultContextWindow,
       reasoningEffort: aiReasoning,
       isActive: true
     });
@@ -1430,7 +1439,7 @@ export function SettingsStrategyView({
                   id="ai-baseurl"
                   value={aiBaseUrl}
                   onChange={(e) => setAiBaseUrl(e.target.value)}
-                  placeholder="https://api.deepseek.com/v1"
+                  placeholder={currentAiPreset.defaultBaseUrl}
                 />
               </div>
 
@@ -1455,7 +1464,7 @@ export function SettingsStrategyView({
                     id="ai-model"
                     value={aiModel}
                     onChange={(e) => setAiModel(e.target.value)}
-                    placeholder="deepseek-reasoner"
+                    placeholder={currentAiPreset.defaultModel}
                   />
                   {fetchedModels.length > 0 && (
                     <div className="flex flex-col gap-1 pt-1">

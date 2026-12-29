@@ -38,6 +38,8 @@ import type {
   HostWindowControls
 } from './types';
 
+const LOCAL_RULE_PRESET = AI_PROVIDER_PRESETS.find((preset) => preset.provider === 'local-rule')!;
+
 /** 创建内存宿主时的可选初始化配置。 */
 export interface MemoryHostOptions {
   platform?: HostPlatform;
@@ -109,8 +111,8 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       baseUrl: '',
       apiKey: '',
       hasApiKey: false,
-      model: 'yijing-classical-engine-v2',
-      contextWindow: 32768,
+      model: LOCAL_RULE_PRESET.defaultModel,
+      contextWindow: LOCAL_RULE_PRESET.defaultContextWindow,
       reasoningEffort: 'auto',
       isActive: true,
       enabled: true,
@@ -499,11 +501,11 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       return {
         configured: Boolean(active),
         provider: active?.provider ?? 'local-rule',
-        model: active?.model ?? 'yijing-classical-engine-v2',
+        model: active?.model ?? LOCAL_RULE_PRESET.defaultModel,
         name: active?.name ?? '本地古典理法引擎',
         id: active?.id ?? null,
         isLocalRule: !active || active.provider === 'local-rule',
-        contextWindow: active?.contextWindow ?? 32768,
+        contextWindow: active?.contextWindow ?? LOCAL_RULE_PRESET.defaultContextWindow,
         reasoningEffort: active?.reasoningEffort ?? 'auto',
         source: active?.isManaged ? 'managed' : 'personal',
         isManaged: Boolean(active?.isManaged),
@@ -778,7 +780,7 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       return {
         ok: true,
         provider: cfg.provider ?? 'local-rule',
-        model: cfg.model ?? 'yijing-classical-engine-v2',
+        model: cfg.model ?? LOCAL_RULE_PRESET.defaultModel,
         latencyMs: 12
       };
     },
@@ -788,7 +790,7 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
         return {
           ok: true,
           provider,
-          models: ['yijing-classical-engine-v2'],
+          models: [LOCAL_RULE_PRESET.defaultModel],
           source: 'preset'
         };
       }

@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { memo, useMemo, type ReactNode } from 'react';
 import { cn } from '../../lib/cn';
 
 /** MarkdownProse 组件属性。 */
@@ -215,8 +215,11 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
  * @param props Markdown 原文与附加类名
  * @returns 结构化语义排版节点
  */
-export function MarkdownProse({ content, className }: MarkdownProseProps) {
-  const blocks = parseMarkdownBlocks(content);
+export const MarkdownProse = memo(function MarkdownProse({
+  content,
+  className
+}: MarkdownProseProps) {
+  const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
 
   return (
     <div className={cn('flex flex-col gap-2 text-xs leading-relaxed text-ink-primary', className)}>
@@ -335,4 +338,4 @@ export function MarkdownProse({ content, className }: MarkdownProseProps) {
       })}
     </div>
   );
-}
+});

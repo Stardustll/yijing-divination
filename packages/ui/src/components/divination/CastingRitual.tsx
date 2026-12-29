@@ -56,6 +56,18 @@ const YAO_OPTIONS: readonly { value: YaoValue; name: string; symbol: string; sho
 ];
 
 const VISUAL_POSITIONS_TOP_TO_BOTTOM: readonly LinePosition[] = [6, 5, 4, 3, 2, 1];
+const UINT32_SPAN = 0x100000000;
+
+/**
+ * 默认同构密码学安全随机源，使用 Web Crypto CSPRNG 返回 [0, 1) 区间均匀随机数。
+ *
+ * @returns [0, 1) 区间均匀随机数
+ */
+function secureRandomUnit(): number {
+  const buf = new Uint32Array(1);
+  globalThis.crypto.getRandomValues(buf);
+  return buf[0] / UINT32_SPAN;
+}
 
 /**
  * 执行一次正统三钱摇卦（背=3阳、字=2阴，三钱之和 ∈ {6, 7, 8, 9}）。
@@ -68,17 +80,21 @@ function tossThreeCoins(rng: () => number): { faces: [CoinFace, CoinFace, CoinFa
 
 /**
  * 执行一次正统大衍筮法三变（五十策去一用四十九，分二、挂一、揲四、归奇，三变后余策除以四得 6/7/8/9）。
+ * 分二区间长度严格取 4 的整数倍，使三变概率与 core 一致：6:1/16, 7:5/16, 8:7/16, 9:3/16。
+ *
+ * @param rng 返回 [0, 1) 区间均匀随机数的随机源
+ * @returns 该爻三变明细
  */
-function castDayanLine(rng: () => number): DayanTrace {
+export function castDayanLine(rng: () => number): DayanTrace {
   let stalks = 49;
   const changes: number[] = [];
   for (let step = 0; step < 3; step += 1) {
     const minLeft = 4;
-    const maxLeft = stalks - 4;
-    const left = minLeft + Math.floor(rng() * (maxLeft - minLeft + 1));
-    const right = stalks - left - 1;
-    const leftRem = left % 4 === 0 ? 4 : left % 4;
-    const rightRem = right % 4 === 0 ? 4 : right % 4;
+    const span = Math.floor((stalks - 8) / 4) * 4;
+    const left = minLeft + Math.floor(rng() * span);
+    const rightAfterHang = stalks - left - 1;
+    const leftRem = ((left - 1) % 4) + 1;
+    const rightRem = ((rightAfterHang - 1) % 4) + 1;
     const removed = 1 + leftRem + rightRem;
     stalks -= removed;
     changes.push(removed);
@@ -234,9 +250,10 @@ export function CastingRitual({
   onChange,
   onComplete,
   defaultAnimated = true,
-  random = Math.random,
+  random,
   className
 }: CastingRitualProps) {
+  const rng = random ?? secureRandomUnit;
   const [internalMode, setInternalMode] = useState<CastingMode>(defaultMode);
   const [internalLines, setInternalLines] = useState<(YaoValue | null)[]>(EMPTY_LINES);
   const [animated, setAnimated] = useState(defaultAnimated);
@@ -247,6 +264,8 @@ export function CastingRitual({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeMode = mode ?? internalMode;
+  // 受控传入单一 mode 且未提供 onModeChange 时（如梅花手动选爻页）不渲染无法切换的仪轨模式 Tab。
+  const showModeTabs = mode === undefined || Boolean(onModeChange);
   const lines = value ?? internalLines;
   const filledCount = lines.filter((item) => item !== null).length;
   const isComplete = filledCount === 6;
@@ -272,6 +291,11 @@ export function CastingRitual({
 
   const handleModeChange = (next: string) => {
     const castMode = next as CastingMode;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    setIsCasting(false);
+    setCoinFaces(['待', '待', '待']);
+    setLastDayan(null);
+    updateLines([...EMPTY_LINES], false);
     if (mode === undefined) {
       setInternalMode(castMode);
     }
@@ -290,7 +314,7 @@ export function CastingRitual({
     if (isCasting) return;
     const nextIdx = lines.findIndex((item) => item === null);
     if (nextIdx === -1) return;
-    const outcome = tossThreeCoins(random);
+    const outcome = tossThreeCoins(rng);
     setPulseTick((prev) => prev + 1);
     const applyOutcome = () => {
       setIsCasting(false);
@@ -314,11 +338,11 @@ export function CastingRitual({
     let finalDayan: DayanTrace | null = null;
     for (let i = 0; i < 6; i += 1) {
       if (targetMode === 'coins') {
-        const res = tossThreeCoins(random);
+        const res = tossThreeCoins(rng);
         generated.push(res.value);
         finalFaces = res.faces;
       } else {
-        const res = castDayanLine(random);
+        const res = castDayanLine(rng);
         generated.push(res.yaoValue);
         finalDayan = res;
       }
@@ -333,7 +357,7 @@ export function CastingRitual({
     if (isCasting) return;
     const nextIdx = lines.findIndex((item) => item === null);
     if (nextIdx === -1) return;
-    const trace = castDayanLine(random);
+    const trace = castDayanLine(rng);
     setPulseTick((prev) => prev + 1);
     const applyTrace = () => {
       setIsCasting(false);
@@ -399,11 +423,13 @@ export function CastingRitual({
       </div>
 
       <Tabs value={activeMode} onValueChange={handleModeChange}>
-        <TabsList className="w-full justify-start">
-          <TabsTrigger value="coins">三钱摇卦</TabsTrigger>
-          <TabsTrigger value="dayan">大衍筮法</TabsTrigger>
-          <TabsTrigger value="manual">手动选爻（自下而上）</TabsTrigger>
-        </TabsList>
+        {showModeTabs && (
+          <TabsList className="w-full justify-start">
+            <TabsTrigger value="coins">三钱摇卦</TabsTrigger>
+            <TabsTrigger value="dayan">大衍筮法</TabsTrigger>
+            <TabsTrigger value="manual">手动选爻（自下而上）</TabsTrigger>
+          </TabsList>
+        )}
 
         {/* 三钱摇卦 */}
         <TabsContent value="coins" className="flex flex-col gap-4">
