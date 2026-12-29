@@ -17,8 +17,9 @@
  *   node scripts/verify-release.mjs --expect=2.1.1      # 同上
  *   EXPECTED_VERSION=2.1.1 node scripts/verify-release.mjs
  *   node scripts/verify-release.mjs --skip-dist         # 跳过 dist 产物检查（未构建时使用）
+ *   node scripts/verify-release.mjs --github-output     # 校验通过后写入 GITHUB_OUTPUT（version / version_code / tag / commit / build_time）
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -73,15 +74,18 @@ function readText(rel) {
 }
 
 /**
- * 解析命令行参数：位置参数或 --expect=<v> 或 EXPECTED_VERSION 作为期望版本，--skip-dist 跳过产物检查。
- * @returns {{ expected: string | null, skipDist: boolean }} 解析结果
+ * 解析命令行参数：位置参数或 --expect=<v> 或 EXPECTED_VERSION 作为期望版本，--skip-dist 跳过产物检查，--github-output 输出元信息。
+ * @returns {{ expected: string | null, skipDist: boolean, githubOutput: boolean }} 解析结果
  */
 function parseArgs() {
   let expected = process.env.EXPECTED_VERSION ? process.env.EXPECTED_VERSION.trim() : null;
   let skipDist = false;
+  let githubOutput = false;
   for (const arg of process.argv.slice(2)) {
     if (arg === '--skip-dist') {
       skipDist = true;
+    } else if (arg === '--github-output') {
+      githubOutput = true;
     } else if (arg.startsWith('--expect=')) {
       expected = arg.slice('--expect='.length).trim();
     } else if (!arg.startsWith('-')) {
@@ -91,7 +95,7 @@ function parseArgs() {
     }
   }
   if (expected) expected = expected.replace(/^v/, '');
-  return { expected, skipDist };
+  return { expected, skipDist, githubOutput };
 }
 
 /**
@@ -132,7 +136,7 @@ function scanHostDefaults(dir) {
   return found;
 }
 
-const { expected, skipDist } = parseArgs();
+const { expected, skipDist, githubOutput } = parseArgs();
 
 // 1. 根 package.json 作为版本基准
 const rootPkg = JSON.parse(readText('package.json'));
@@ -151,6 +155,15 @@ if (formatOk) {
 
 if (expected) {
   record(version === expected, '期望版本比对', `期望 ${expected}，实际 ${version}`);
+}
+
+const tag = `v${version}`;
+if (process.env.GITHUB_REF_TYPE === 'tag') {
+  record(
+    process.env.GITHUB_REF_NAME === tag,
+    'Git 标签版本比对',
+    `标签 ${process.env.GITHUB_REF_NAME}，期望 ${tag}`,
+  );
 }
 
 // 2. 11 个 package.json
@@ -296,3 +309,12 @@ if (failed.length > 0) {
   process.exit(1);
 }
 console.log(`发布校验通过：版本 ${version}（versionCode ${versionCode}）。`);
+if (githubOutput && process.env.GITHUB_OUTPUT) {
+  const commit = process.env.GITHUB_SHA ?? '';
+  const buildTime = new Date().toISOString();
+  appendFileSync(
+    process.env.GITHUB_OUTPUT,
+    `version=${version}\nversion_code=${versionCode}\ntag=${tag}\ncommit=${commit}\nbuild_time=${buildTime}\n`,
+  );
+  console.log('已写入 GITHUB_OUTPUT：', { version, versionCode, tag, commit, buildTime });
+}

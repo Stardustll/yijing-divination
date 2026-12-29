@@ -9,9 +9,11 @@ on:
         required: false
         default: false
   push:
-    branches: [main, master]
+    branches: [main, master, dev]
   pull_request:
-    branches: [main, master]
+    branches: [main, master, dev]
+  schedule:
+    - cron: '0 3 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -22,15 +24,193 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  monorepo:
-    name: Monorepo Build, Typecheck & Tests (${{ matrix.os }})
+  changes:
+    name: Detect Changed Areas
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.filter.outputs.docs_only }}
+      ts: ${{ steps.filter.outputs.ts }}
+      rust: ${{ steps.filter.outputs.rust }}
+      docker: ${{ steps.filter.outputs.docker }}
+      android: ${{ steps.filter.outputs.android }}
+      full_matrix: ${{ steps.filter.outputs.full_matrix }}
+      rust_matrix: ${{ steps.filter.outputs.rust_matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          full_matrix=false
+          docs_only=false
+          ts=false
+          rust=false
+          docker=false
+          android=false
+          rust_matrix='["ubuntu-24.04"]'
+
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_call" \
+            || "$GITHUB_EVENT_NAME" == "workflow_dispatch" \
+            || "$GITHUB_EVENT_NAME" == "schedule" \
+            || ( "$GITHUB_EVENT_NAME" == "push" && ( "$GITHUB_REF" == "refs/heads/main" || "$GITHUB_REF" == "refs/heads/master" ) ) ]]; then
+            full_matrix=true
+            ts=true
+            rust=true
+            docker=true
+            android=true
+            rust_matrix='["ubuntu-24.04","windows-2025","macos-15"]'
+          else
+            if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+              base="$PR_BASE_SHA"
+              head="$PR_HEAD_SHA"
+            else
+              base="$PUSH_BEFORE"
+              head="$GITHUB_SHA"
+            fi
+
+            if [[ -z "$base" || "$base" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              changed="$(git diff-tree --no-commit-id --name-only -r "$head")"
+            elif [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+              if ! changed="$(git diff --name-only "${base}...${head}" 2>/dev/null)"; then
+                changed="$(git diff --name-only "$base" "$head")"
+              fi
+            else
+              changed="$(git diff --name-only "$base" "$head")"
+            fi
+
+            if [[ -z "$changed" ]]; then
+              docs_only=true
+            else
+              all_docs=true
+              while IFS= read -r f; do
+                [[ -z "$f" ]] && continue
+                case "$f" in
+                  docs/*|research/*|*.md|LICENSE|.gitignore)
+                    ;;
+                  *)
+                    all_docs=false
+                    ts=true
+                    case "$f" in
+                      apps/desktop/src-tauri/*|.github/workflows/ci.yml)
+                        rust=true
+                        ;;
+                    esac
+                    case "$f" in
+                      Dockerfile|.dockerignore|apps/server/*|apps/web/*|packages/*|package.json|pnpm-lock.yaml|turbo.json|tsconfig.base.json)
+                        docker=true
+                        ;;
+                    esac
+                    case "$f" in
+                      apps/mobile/*|packages/*|package.json|pnpm-lock.yaml|turbo.json|tsconfig.base.json)
+                        android=true
+                        ;;
+                    esac
+                    ;;
+                esac
+              done <<< "$changed"
+              if [[ "$all_docs" == "true" ]]; then
+                docs_only=true
+              fi
+            fi
+          fi
+
+          echo "Changes -> docs_only=$docs_only ts=$ts rust=$rust docker=$docker android=$android full_matrix=$full_matrix rust_matrix=$rust_matrix"
+          {
+            echo "docs_only=$docs_only"
+            echo "ts=$ts"
+            echo "rust=$rust"
+            echo "docker=$docker"
+            echo "android=$android"
+            echo "full_matrix=$full_matrix"
+            echo "rust_matrix=$rust_matrix"
+          } >> "$GITHUB_OUTPUT"
+
+  docs-check:
+    name: Docs & Version Consistency Check
+    needs: changes
+    if: ${{ needs.changes.outputs.docs_only == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.22.2'
+
+      - name: Verify release version consistency (skip dist)
+        run: node scripts/verify-release.mjs --skip-dist
+
+  monorepo-linux:
+    name: Monorepo Build, Typecheck, Lint & Tests (ubuntu-24.04)
+    needs: changes
+    if: ${{ needs.changes.outputs.ts == 'true' || needs.changes.outputs.full_matrix == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Enable pnpm 11 via Corepack
+        shell: bash
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.24.0 --activate
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.22.2'
+          cache: 'pnpm'
+
+      - name: Cache Turborepo outputs
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: .turbo
+          key: turbo-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build all packages and apps
+        run: pnpm run build
+
+      - name: Verify release version consistency & dist entry targets
+        run: node scripts/verify-release.mjs
+
+      - name: Typecheck all packages and apps
+        run: pnpm run typecheck
+
+      - name: Lint all packages and apps
+        run: pnpm run lint
+
+      - name: Run full unit & cross-client E2E tests
+        run: pnpm exec turbo run test --concurrency=4
+
+  monorepo-cross-os:
+    name: Monorepo Build & Tests (${{ matrix.os }})
+    needs: changes
+    if: ${{ needs.changes.outputs.full_matrix == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
-
+        os: [windows-2025, macos-15]
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -53,26 +233,19 @@ jobs:
       - name: Build all packages and apps
         run: pnpm run build
 
-      - name: Verify release version consistency & dist entry targets
-        run: node scripts/verify-release.mjs
-
-      - name: Typecheck all packages and apps
-        run: pnpm run typecheck
-
-      - name: Lint all packages and apps
-        run: pnpm run lint
-
       - name: Run full unit & cross-client E2E tests
         run: pnpm exec turbo run test --concurrency=2
 
   desktop-rust:
     name: Tauri 2 Desktop Rust Tests (${{ matrix.os }})
+    needs: changes
+    if: ${{ needs.changes.outputs.rust == 'true' || needs.changes.outputs.full_matrix == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: ${{ fromJSON(needs.changes.outputs.rust_matrix) }}
 
     steps:
       - name: Checkout repository
@@ -95,7 +268,11 @@ jobs:
             patchelf
 
       - name: Setup Rust stable toolchain
-        run: rustup toolchain install stable --profile minimal
+        shell: bash
+        run: |
+          if ! command -v rustc >/dev/null 2>&1; then
+            rustup toolchain install stable --profile minimal
+          fi
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -107,6 +284,8 @@ jobs:
 
   docker:
     name: Docker Build & Server+Web Smoke Check
+    needs: changes
+    if: ${{ needs.changes.outputs.docker == 'true' || needs.changes.outputs.full_matrix == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -114,8 +293,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
       - name: Build root Dockerfile image
-        run: docker build -f Dockerfile -t yijing-divination:ci .
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          load: true
+          tags: yijing-divination:ci
+          cache-from: type=gha,ignore-error=true
+          cache-to: type=gha,mode=max,ignore-error=true
 
       - name: Smoke-test /api/v1/system/health, /openapi.json, and / Web SPA HTML
         shell: bash
@@ -144,7 +332,8 @@ jobs:
 
   android-apk:
     name: Android APK Smoke Build (Capacitor 7)
-    if: ${{ inputs.skip_android != true }}
+    needs: changes
+    if: ${{ inputs.skip_android != true && (needs.changes.outputs.android == 'true' || needs.changes.outputs.full_matrix == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
 
@@ -174,7 +363,7 @@ jobs:
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --filter @yijing/mobile...
 
       - name: Build mobile web bundle & prepare Capacitor 7 Android project
         run: |
@@ -195,6 +384,7 @@ jobs:
           unzip -Z1 "$apk" | grep -qx 'assets/public/index.html'
 
       - name: Upload Android debug APK artifact
+        if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: yijing-divination-android-debug

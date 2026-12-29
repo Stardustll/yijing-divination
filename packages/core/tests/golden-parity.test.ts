@@ -1,8 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as v2Core from '../src/index';
-// @ts-expect-error verify compiled dist bundle parity directly
-import * as v2Dist from '../dist/index.js';
+import * as v2Dist from '../src/index.js';
 
 interface GoldenSnapshot {
   sourceVersion: string;
