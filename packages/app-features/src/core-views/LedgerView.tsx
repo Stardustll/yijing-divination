@@ -96,6 +96,7 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
   const [viewMode, setViewMode] = useState<'cards' | 'timeline'>('cards');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), 250);
@@ -104,6 +105,7 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
 
   const loadReadings = useCallback(
     async (append = false, currentOffset = 0) => {
+      const seq = ++reqIdRef.current;
       if (append) setLoadingMore(true);
       else setLoading(true);
       try {
@@ -117,11 +119,14 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
           limit: PAGE_SIZE,
           offset: currentOffset
         });
+        if (seq !== reqIdRef.current) return;
         setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         setTotal(res.total);
       } finally {
-        if (append) setLoadingMore(false);
-        else setLoading(false);
+        if (seq === reqIdRef.current) {
+          if (append) setLoadingMore(false);
+          else setLoading(false);
+        }
       }
     },
     [category, debouncedSearch, followUp, host.storage, mode, outcome, sort]

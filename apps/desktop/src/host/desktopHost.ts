@@ -18,8 +18,10 @@ import {
 } from '@yijing/ai';
 import {
   computeVerificationAnalytics,
+  cloudTargetIdentity,
   createHostAdminApi,
   createSingleFlight,
+  fetchAuthStateFromServer,
   isServerFallbackStatus,
   persistOnlineSseDone,
   resolveUpdatedApiKey,
@@ -38,7 +40,6 @@ import {
   type AiInterpretationRecord,
   type AiSseEvent,
   type AiStatus,
-  type AnnouncementRecord,
   type CategoryId,
   type CloudSyncTargetConfig,
   type ListReadingsQuery,
@@ -171,13 +172,6 @@ function isServerFallbackError(err: unknown): boolean {
  * @param target 个人云同步目标
  * @returns 目标标识字符串
  */
-function cloudTargetIdentity(target: CloudSyncTargetConfig): string {
-  if (target.provider === 'webdav') {
-    return `webdav|${target.endpointUrl}|${target.basePath}|${target.username}`;
-  }
-  return `s3|${target.endpointUrl}|${target.region}|${target.bucket}|${target.prefix}|${target.accessKeyId}`;
-}
-
 function getChartRuleSummary(chart: ChartResult): string {
   if (chart.mode === 'liuyao' && chart.liuyao) return chart.liuyao.diagnosis.summary;
   if (chart.mode === 'meihua' && chart.meihua) return chart.meihua.diagnosis.summary;
@@ -357,7 +351,10 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
           );
         }
         await migrateLegacyAiVaultKeys();
-      })();
+      })().catch((err) => {
+        initPromise = null;
+        throw err;
+      });
     }
     await initPromise;
   };
@@ -390,25 +387,81 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     }
   };
 
-  const hydrateAiKeysForSync = async (includeAiKeys: boolean): Promise<void> => {
-    if (!includeAiKeys) return;
-    const all = await repo.listAiConfigs({ includeDeleted: false });
-    for (const cfg of all) {
-      const secret = await readAiVaultSecret(cfg.name);
-      if (secret) {
-        await repo.upsertAiConfig({ ...cfg, apiKey: secret, hasApiKey: true }, { markDirty: false });
-      }
-    }
+  const attachVaultKey = async (cfg: SyncAiConfigPayload): Promise<SyncAiConfigPayload> => {
+    const secret = await readAiVaultSecret(cfg.name);
+    return secret ? { ...cfg, apiKey: secret, hasApiKey: true } : cfg;
   };
 
-  const scrubSqliteAiKeys = async (): Promise<void> => {
-    const all = await repo.listAiConfigs({ includeDeleted: true });
-    for (const cfg of all) {
-      if (cfg.apiKey !== undefined) {
-        await repo.upsertAiConfig({ ...cfg, apiKey: undefined }, { markDirty: false });
-      }
-    }
+  const persistAndStripVaultKey = async (cfg: SyncAiConfigPayload): Promise<SyncAiConfigPayload> => {
+    const { apiKey, ...rest } = cfg;
+    const trimmed = typeof apiKey === 'string' ? apiKey.trim() : '';
+    if (!trimmed) return { ...rest, hasApiKey: cfg.hasApiKey };
+    await bridge.vaultSet(await aiVaultKey(cfg.name), trimmed);
+    await bridge.vaultDelete(legacyAiVaultKey(cfg.name));
+    return { ...rest, hasApiKey: true };
   };
+
+  const attachSnapshotVaultKeys = async (
+    snapshot: Awaited<ReturnType<SqlLocalRepository['exportSnapshot']>>,
+    includeAiKeys?: boolean
+  ) => {
+    if (!includeAiKeys) return snapshot;
+    const aiConfigs = await Promise.all(snapshot.changes.aiConfigs.map(attachVaultKey));
+    return { ...snapshot, changes: { ...snapshot.changes, aiConfigs } };
+  };
+
+  // 内存态仓储代理：同步与导出期间仅在内存中注入密库密钥，绝不将明文 API Key 写回 SQLite WAL。
+  const wrapSyncRepo = (inner: SqlLocalRepository): SqlLocalRepository =>
+    new Proxy(inner, {
+      get(target, prop, receiver) {
+        if (prop === 'getAiConfig') {
+          return async (name: string) => {
+            const cfg = await inner.getAiConfig(name);
+            return cfg ? attachVaultKey(cfg) : null;
+          };
+        }
+        if (prop === 'listAiConfigs') {
+          return async (opts?: Parameters<SqlLocalRepository['listAiConfigs']>[0]) => {
+            const items = await inner.listAiConfigs(opts);
+            return Promise.all(items.map(attachVaultKey));
+          };
+        }
+        if (prop === 'upsertAiConfig') {
+          return async (
+            cfg: SyncAiConfigPayload,
+            opts?: Parameters<SqlLocalRepository['upsertAiConfig']>[1]
+          ) => inner.upsertAiConfig(await persistAndStripVaultKey(cfg), opts);
+        }
+        if (prop === 'exportSnapshot') {
+          return async (opts?: Parameters<SqlLocalRepository['exportSnapshot']>[0]) =>
+            attachSnapshotVaultKeys(await inner.exportSnapshot(opts), opts?.includeAiKeys);
+        }
+        if (prop === 'exportDirtyChanges') {
+          return async (opts?: Parameters<SqlLocalRepository['exportDirtyChanges']>[0]) =>
+            attachSnapshotVaultKeys(await inner.exportDirtyChanges(opts), opts?.includeAiKeys);
+        }
+        if (prop === 'deleteAiConfig') {
+          return async (
+            name: string,
+            deletedAt?: string,
+            opts?: Parameters<SqlLocalRepository['deleteAiConfig']>[2]
+          ) => {
+            const deleted = await inner.deleteAiConfig(name, deletedAt, opts);
+            await bridge.vaultDelete(await aiVaultKey(name));
+            await bridge.vaultDelete(legacyAiVaultKey(name));
+            return deleted;
+          };
+        }
+        if (prop === 'transaction') {
+          return <T>(fn: (txRepo: SqlLocalRepository) => Promise<T>) =>
+            inner.transaction((txRepo) => fn(wrapSyncRepo(txRepo as SqlLocalRepository)));
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+
+  const syncRepo: SqlLocalRepository = wrapSyncRepo(repo);
 
   const mapVerification = (v: SyncVerificationPayload): VerificationRecord => ({
     chartId: v.chartId,
@@ -1157,7 +1210,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
 
       if (input.isActive) {
         for (const item of all) {
-          if (item.isActive && item.name !== input.name) {
+          if (item.isActive && item.name !== input.name && item.name !== existing?.name) {
             await repo.upsertAiConfig({ ...item, isActive: false, updatedAt: ts });
           }
         }
@@ -1178,6 +1231,11 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       }
 
       const secret = await readAiVaultSecret(input.name);
+      if (existing && existing.name !== input.name) {
+        await repo.deleteAiConfig(existing.name, ts, { markDirty: true });
+        await bridge.vaultDelete(await aiVaultKey(existing.name));
+        await bridge.vaultDelete(legacyAiVaultKey(existing.name));
+      }
       const saved = await repo.upsertAiConfig({
         name: input.name,
         provider: input.provider,
@@ -1191,6 +1249,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         updatedAt: ts,
         deletedAt: null
       });
+      scheduleAutoSync();
       return toAiConfigRecord(saved);
     },
 
@@ -1207,6 +1266,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       if (remaining.length > 0 && !remaining.some((c) => c.isActive)) {
         await repo.upsertAiConfig({ ...remaining[0]!, isActive: true, updatedAt: nowIso() });
       }
+      scheduleAutoSync();
     },
 
     async activateAiConfig(id: number): Promise<AiConfigRecord> {
@@ -1222,6 +1282,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
           await repo.upsertAiConfig({ ...item, isActive: shouldBeActive, updatedAt: ts });
         }
       }
+      scheduleAutoSync();
       return toAiConfigRecord({ ...target, isActive: true, updatedAt: ts });
     },
 
@@ -1462,36 +1523,10 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     getServerUrl: () => cachedServerUrl,
     async getAuthState(): Promise<HostAuthState> {
       await ensureInitialized();
-      if (!cachedServerUrl) {
-        return {
-          connected: false,
-          serverUrl: null,
-          policy: null,
-          user: null,
-          accessSession: null,
-          announcements: []
-        };
-      }
-      const [meRes, annRes] = await Promise.all([
-        apiRequest<{
-          user?: HostAuthState['user'];
-          accessPass?: HostAuthState['accessSession'];
-          policy?: HostAuthState['policy'];
-        }>('/api/v1/auth/me').catch(() => ({ user: null, accessPass: null, policy: null })),
-        apiRequest<{ items?: AnnouncementRecord[] }>('/api/v1/system/announcements').catch(() => ({
-          items: []
-        }))
-      ]);
-      authenticated = Boolean(meRes.user);
+      const state = await fetchAuthStateFromServer(cachedServerUrl, apiRequest);
+      authenticated = Boolean(state.user);
       if (!authenticated) remoteOptimizationIds.clear();
-      return {
-        connected: true,
-        serverUrl: cachedServerUrl,
-        policy: meRes.policy ?? null,
-        user: meRes.user ?? null,
-        accessSession: meRes.accessPass ?? null,
-        announcements: annRes.items ?? []
-      };
+      return state;
     },
     async verifyInviteCode(code: string) {
       const res = await apiRequest<{
@@ -1719,9 +1754,8 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       runtimeSyncState = 'syncing';
       runtimeSyncError = null;
       try {
-        await hydrateAiKeysForSync(true);
         const engine = new ServerSyncEngine({
-          repository: repo,
+          repository: syncRepo,
           serverUrl: cachedServerUrl,
           getAuthToken,
           fetch: tauriFetch,
@@ -1753,7 +1787,6 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         throw safeError;
       } finally {
         autoSyncInFlight = false;
-        await scrubSqliteAiKeys();
       }
     },
     { shouldQueue: (decisions) => decisions.length > 0 }
@@ -1820,19 +1853,14 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     async preflightServerSync(): Promise<SyncPreflightResponse> {
       await ensureInitialized();
       if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
-      try {
-        await hydrateAiKeysForSync(true);
-        const engine = new ServerSyncEngine({
-          repository: repo,
-          serverUrl: cachedServerUrl,
-          getAuthToken,
-          fetch: tauriFetch,
-          includeAiKeys: true
-        });
-        return await engine.preflight();
-      } finally {
-        await scrubSqliteAiKeys();
-      }
+      const engine = new ServerSyncEngine({
+        repository: syncRepo,
+        serverUrl: cachedServerUrl,
+        getAuthToken,
+        fetch: tauriFetch,
+        includeAiKeys: true
+      });
+      return await engine.preflight();
     },
 
     async runServerSync(decisions: SyncConflictResolutionItem[] = []): Promise<SyncPushPullResponse> {
@@ -1864,8 +1892,8 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
 
       const sanitizedTarget: CloudSyncTargetConfig =
         target.provider === 'webdav'
-          ? { ...target, password: undefined }
-          : { ...target, secretAccessKey: undefined };
+          ? { ...target, password: undefined, hasCredential: Boolean(secret || target.hasCredential) }
+          : { ...target, secretAccessKey: undefined, hasCredential: Boolean(secret || target.hasCredential) };
       const previousCloud = currentState.targetConfig;
       const targetChanged =
         !previousCloud ||
@@ -1904,57 +1932,47 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
               fetch: tauriFetch
             });
 
-      try {
-        await hydrateAiKeysForSync(true);
-        const engine = new CloudSyncEngine({
-          repository: repo,
-          store,
-          passphrase: resolvedPass,
-          deviceLabel: 'Yijing Desktop (Tauri 2)',
-          includeAiKeys: true
-        });
-        const res = await engine.sync();
-        await absorbPulledAiKeysIntoVault();
-        return {
-          ok: true,
-          summary: `${target.provider.toUpperCase()} E2EE 同步完成（上传 ${res.mergeReport.pushed} 项，拉取 ${res.mergeReport.pulled} 项）`,
-          syncedAt: res.manifest.updatedAt
-        };
-      } finally {
-        await scrubSqliteAiKeys();
-      }
+      const engine = new CloudSyncEngine({
+        repository: syncRepo,
+        store,
+        passphrase: resolvedPass,
+        deviceLabel: 'Yijing Desktop (Tauri 2)',
+        includeAiKeys: true
+      });
+      const res = await engine.sync();
+      await absorbPulledAiKeysIntoVault();
+      return {
+        ok: true,
+        summary: `${target.provider.toUpperCase()} E2EE 同步完成（上传 ${res.mergeReport.pushed} 项，拉取 ${res.mergeReport.pulled} 项）`,
+        syncedAt: res.manifest.updatedAt
+      };
     },
 
     async exportArchive(opts = {}) {
       await ensureInitialized();
       const includeAiKeys = Boolean(opts.includeAiKeys);
-      try {
-        await hydrateAiKeysForSync(includeAiKeys);
-        return await exportYijingArchive(repo, {
-          scope: opts.scope ?? 'full',
-          includeAiKeys,
-          passphrase: opts.passphrase,
-          appVersion
-        });
-      } finally {
-        await scrubSqliteAiKeys();
-      }
+      return await exportYijingArchive(syncRepo, {
+        scope: opts.scope ?? 'full',
+        includeAiKeys,
+        passphrase: opts.passphrase,
+        appVersion
+      });
     },
 
     async importArchive(raw: unknown, passphrase?: string): Promise<ArchiveImportSummary> {
       await ensureInitialized();
-      const { archive } = await importYijingArchive(repo, raw, {
+      const result = await importYijingArchive(syncRepo, raw, {
         passphrase,
         persistApiKeys: true,
         markDirty: true
       });
       await absorbPulledAiKeysIntoVault();
       return {
-        readings: archive.data.readings.length,
-        verifications: archive.data.verifications.length,
-        interpretations: archive.data.interpretations.length,
-        strategies: archive.data.strategies.length,
-        aiConfigs: archive.data.aiConfigs.filter((c) => !c.deletedAt).length
+        readings: result.archive.data.readings.length,
+        verifications: result.archive.data.verifications.length,
+        interpretations: result.mergeResult.report.byEntity.interpretations.accepted,
+        strategies: result.archive.data.strategies.length,
+        aiConfigs: result.archive.data.aiConfigs.filter((c) => !c.deletedAt).length
       };
     }
   };
@@ -1965,6 +1983,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     storage,
     apiClient,
     syncBridge,
+    openExternalUrl: (url) => bridge.openExternalUrl(url),
     windowControls: {
       minimize: () => bridge.windowMinimize(),
       toggleMaximize: async () => {

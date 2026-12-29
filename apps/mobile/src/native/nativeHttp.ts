@@ -44,11 +44,19 @@ function normalizeHeaders(input?: HeadersInit): Record<string, string> {
   return out;
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i] as number);
+  }
+  return globalThis.btoa(binary);
+}
+
 function serializeRequestBody(body: BodyInit | null | undefined): string | undefined {
   if (body === undefined || body === null) return undefined;
   if (typeof body === 'string') return body;
-  if (body instanceof Uint8Array) return new TextDecoder().decode(body);
-  if (body instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(body));
+  if (body instanceof Uint8Array) return bytesToBase64(body);
+  if (body instanceof ArrayBuffer) return bytesToBase64(new Uint8Array(body));
   if (body instanceof URLSearchParams) return body.toString();
   return String(body);
 }
@@ -114,12 +122,16 @@ export function createMobileFetch(options: CreateMobileHttpOptions = {}): typeof
       throw new DOMException('请求已取消', 'AbortError');
     }
 
+    const timeoutMs = (init as { timeoutMs?: number } | undefined)?.timeoutMs;
     const reqOptions: HttpOptions = {
       url,
       method,
       headers,
       responseType: 'text',
       disableRedirects: init?.redirect === 'error',
+      ...(timeoutMs && timeoutMs > 0
+        ? { connectTimeout: timeoutMs, readTimeout: timeoutMs }
+        : {}),
       ...(serializedBody !== undefined ? { data: serializedBody } : {})
     };
     const nativeResponse = await capHttp.request(reqOptions);
@@ -278,12 +290,16 @@ async function performNativeStream(
 
   try {
     throwIfAborted();
+    const timeoutMs = request.timeoutMs;
     const reqOptions: HttpOptions = {
       url: request.url,
       method: request.method ?? 'POST',
       headers: request.headers,
       responseType: 'text',
       disableRedirects: true,
+      ...(timeoutMs && timeoutMs > 0
+        ? { connectTimeout: timeoutMs, readTimeout: timeoutMs }
+        : {}),
       ...(request.body !== undefined ? { data: request.body } : {})
     };
     const nativeResponse = await raceWithAbort(capHttp.request(reqOptions), signal);

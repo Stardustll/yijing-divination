@@ -15,7 +15,9 @@ use tokio::sync::oneshot;
 use url::Url;
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 15_000;
 const DEFAULT_STREAM_TIMEOUT_MS: u64 = 120_000;
+const MAX_RESPONSE_BODY_BYTES: usize = 32 * 1024 * 1024;
 const BLOCKED_METADATA_HOSTS: &[&str] = &[
     "169.254.169.254",
     "metadata.google.internal",
@@ -49,6 +51,8 @@ pub struct HttpProxyRequest {
     pub body: Option<String>,
     pub body_base64: Option<String>,
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub response_mode: Option<String>,
     #[serde(default)]
     pub vault_headers: Vec<VaultHeaderInjection>,
 }
@@ -187,6 +191,7 @@ impl HttpProxyState {
     pub fn new() -> Result<Self, String> {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_millis(DEFAULT_CONNECT_TIMEOUT_MS))
             .pool_idle_timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| format!("初始化 HTTP 代理客户端失败: {e}"))?;
@@ -194,6 +199,21 @@ impl HttpProxyState {
             client,
             registry: Arc::new(StreamRegistry::new()),
         })
+    }
+}
+
+fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local() || BLOCKED_METADATA_IPV4.contains(&v4),
+        std::net::IpAddr::V6(v6) => {
+            if v6.is_unicast_link_local() || BLOCKED_METADATA_IPV6.contains(&v6) {
+                return true;
+            }
+            if let Some(mapped) = v6.to_ipv4() {
+                return mapped.is_link_local() || BLOCKED_METADATA_IPV4.contains(&mapped);
+            }
+            false
+        }
     }
 }
 
@@ -206,19 +226,52 @@ fn is_blocked_metadata_host(raw_host: &str) -> bool {
         return true;
     }
     if let Ok(ip) = normalized.parse::<std::net::IpAddr>() {
-        match ip {
-            std::net::IpAddr::V4(v4) => return BLOCKED_METADATA_IPV4.contains(&v4),
-            std::net::IpAddr::V6(v6) => {
-                if BLOCKED_METADATA_IPV6.contains(&v6) {
-                    return true;
-                }
-                if let Some(mapped) = v6.to_ipv4() {
-                    return BLOCKED_METADATA_IPV4.contains(&mapped);
-                }
+        return is_blocked_ip(ip);
+    }
+    false
+}
+
+/// Validates outbound URL syntax, scheme, embedded credentials, literal metadata/link-local IPs,
+/// and DNS-resolved addresses before issuing an HTTP request.
+pub async fn validate_outbound_url_with_dns(raw: &str) -> Result<Url, String> {
+    let parsed = validate_outbound_url(raw)?;
+    let Some(host) = parsed.host_str() else {
+        return Err("目标 URL 缺少主机名".to_string());
+    };
+    let clean_host = host.trim_matches(|c| c == '[' || c == ']');
+    if clean_host.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(parsed);
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    if let Ok(addrs) = tokio::net::lookup_host((clean_host, port)).await {
+        for addr in addrs {
+            if is_blocked_ip(addr.ip()) {
+                return Err("禁止访问云元数据或链路本地地址".to_string());
             }
         }
     }
-    false
+    Ok(parsed)
+}
+
+async fn read_response_bytes_capped(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = response.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!("响应体大小超过上限 ({max_bytes} 字节)"));
+        }
+    }
+    let mut stream = response.bytes_stream();
+    let mut out = Vec::new();
+    while let Some(item) = stream.next().await {
+        let chunk = item.map_err(|e| format_reqwest_error("读取响应体失败", e))?;
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("响应体大小超过上限 ({max_bytes} 字节)"));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
 }
 
 pub fn validate_outbound_url(raw: &str) -> Result<Url, String> {
@@ -327,7 +380,7 @@ pub async fn http_request(
     vault: tauri::State<'_, VaultStore>,
     req: HttpProxyRequest,
 ) -> Result<HttpProxyResponse, String> {
-    let parsed_url = validate_outbound_url(&req.url)?;
+    let parsed_url = validate_outbound_url_with_dns(&req.url).await?;
     let method = Method::from_bytes(req.method.trim().to_ascii_uppercase().as_bytes())
         .map_err(|e| format!("不支持的 HTTP 方法 {}: {e}", req.method))?;
     let headers = build_headers(&req.headers, &req.vault_headers, &vault)?;
@@ -350,17 +403,26 @@ pub async fn http_request(
     let status = response.status().as_u16();
     let ok = response.status().is_success();
     let res_headers = response_headers_to_map(response.headers());
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format_reqwest_error("读取响应体失败", e))?;
+    let bytes = read_response_bytes_capped(response, MAX_RESPONSE_BODY_BYTES).await?;
+    let is_base64_mode = matches!(
+        req.response_mode.as_deref().map(str::trim),
+        Some("base64") | Some("binary")
+    );
 
     Ok(HttpProxyResponse {
         status,
         ok,
         headers: res_headers,
-        body: String::from_utf8_lossy(&bytes).into_owned(),
-        body_base64: BASE64.encode(&bytes),
+        body: if is_base64_mode {
+            String::new()
+        } else {
+            String::from_utf8_lossy(&bytes).into_owned()
+        },
+        body_base64: if is_base64_mode {
+            BASE64.encode(&bytes)
+        } else {
+            String::new()
+        },
     })
 }
 
@@ -371,11 +433,11 @@ pub async fn http_stream_start(
     req: HttpStreamRequest,
     on_event: Channel<StreamChunk>,
 ) -> Result<StreamStartAck, String> {
-    let parsed_url = validate_outbound_url(&req.url)?;
+    let parsed_url = validate_outbound_url_with_dns(&req.url).await?;
     let method = Method::from_bytes(req.method.trim().to_ascii_uppercase().as_bytes())
         .map_err(|e| format!("不支持的 HTTP 流式方法 {}: {e}", req.method))?;
     let headers = build_headers(&req.headers, &req.vault_headers, &vault)?;
-    let timeout = Duration::from_millis(
+    let idle_timeout = Duration::from_millis(
         req.timeout_ms
             .unwrap_or(DEFAULT_STREAM_TIMEOUT_MS)
             .clamp(1_000, 600_000),
@@ -392,7 +454,7 @@ pub async fn http_stream_start(
     let body = req.body;
 
     tauri::async_runtime::spawn(async move {
-        let mut builder = client.request(method, parsed_url).headers(headers).timeout(timeout);
+        let mut builder = client.request(method, parsed_url).headers(headers);
         if let Some(text) = body {
             builder = builder.body(text);
         }
@@ -403,12 +465,20 @@ pub async fn http_stream_start(
                 registry.remove(&task_stream_id);
                 return;
             }
-            res = builder.send() => match res {
-                Ok(resp) => resp,
-                Err(err) => {
+            res = tokio::time::timeout(idle_timeout, builder.send()) => match res {
+                Ok(Ok(resp)) => resp,
+                Ok(Err(err)) => {
                     let _ = on_event.send(StreamChunk::Error {
                         stream_id: task_stream_id.clone(),
                         error: format_reqwest_error("流式连接失败", err),
+                    });
+                    registry.remove(&task_stream_id);
+                    return;
+                }
+                Err(_) => {
+                    let _ = on_event.send(StreamChunk::Error {
+                        stream_id: task_stream_id.clone(),
+                        error: "流式连接超时".to_string(),
                     });
                     registry.remove(&task_stream_id);
                     return;
@@ -436,8 +506,8 @@ pub async fn http_stream_start(
                     registry.remove(&task_stream_id);
                     return;
                 }
-                next_item = byte_stream.next() => match next_item {
-                    Some(Ok(bytes)) => {
+                next_item = tokio::time::timeout(idle_timeout, byte_stream.next()) => match next_item {
+                    Ok(Some(Ok(bytes))) => {
                         let chunk = decode_utf8_streaming(&mut utf8_pending, &bytes);
                         if !chunk.is_empty() {
                             let _ = on_event.send(StreamChunk::Data {
@@ -446,7 +516,7 @@ pub async fn http_stream_start(
                             });
                         }
                     }
-                    Some(Err(err)) => {
+                    Ok(Some(Err(err))) => {
                         let _ = on_event.send(StreamChunk::Error {
                             stream_id: task_stream_id.clone(),
                             error: format_reqwest_error("读取流式分片失败", err),
@@ -454,7 +524,15 @@ pub async fn http_stream_start(
                         registry.remove(&task_stream_id);
                         return;
                     }
-                    None => {
+                    Err(_) => {
+                        let _ = on_event.send(StreamChunk::Error {
+                            stream_id: task_stream_id.clone(),
+                            error: "读取流式分片空闲超时".to_string(),
+                        });
+                        registry.remove(&task_stream_id);
+                        return;
+                    }
+                    Ok(None) => {
                         if !utf8_pending.is_empty() {
                             let tail = String::from_utf8_lossy(&utf8_pending).into_owned();
                             let _ = on_event.send(StreamChunk::Data {
@@ -492,13 +570,50 @@ mod tests {
         assert!(validate_outbound_url("http://127.0.0.1:11434/v1/chat/completions").is_ok());
         assert!(validate_outbound_url("http://user:pass@example.com/v1").is_err());
         assert!(validate_outbound_url("http://169.254.169.254/latest/meta-data/").is_err());
+        assert!(validate_outbound_url("http://169.254.1.2/internal").is_err());
+        assert!(validate_outbound_url("http://[fe80::1]/internal").is_err());
         assert!(validate_outbound_url("http://metadata.google.internal/computeMetadata/v1/").is_err());
         assert!(validate_outbound_url("http://metadata.google.internal./computeMetadata/v1/").is_err());
         assert!(validate_outbound_url("http://100.100.100.200/latest/meta-data/").is_err());
         assert!(validate_outbound_url("http://[::ffff:169.254.169.254]/latest/meta-data/").is_err());
+        assert!(validate_outbound_url("http://[::ffff:169.254.0.1]/internal").is_err());
         assert!(validate_outbound_url("http://[fd00:ec2::254]/latest/meta-data/").is_err());
         assert!(validate_outbound_url("file:///etc/passwd").is_err());
         assert!(validate_outbound_url("https://api.example.com/v1\nX-Injected: 1").is_err());
+    }
+
+    #[tokio::test]
+    async fn response_body_cap_rejects_oversized_payloads() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut req_buf = [0u8; 1024];
+            let _ = sock.read(&mut req_buf).await;
+            let body = vec![b'x'; 2048];
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            sock.write_all(header.as_bytes()).await.expect("hdr");
+            sock.write_all(&body).await.expect("body");
+            let _ = sock.shutdown().await;
+        });
+
+        let client = Client::builder().no_proxy().build().expect("client");
+        let resp = client
+            .get(format!("http://{addr}/big"))
+            .send()
+            .await
+            .expect("send");
+        let err = read_response_bytes_capped(resp, 1024)
+            .await
+            .expect_err("must reject oversized response");
+        assert!(err.contains("超过上限"), "unexpected error: {err}");
+        server.await.expect("server join");
     }
 
     #[tokio::test]

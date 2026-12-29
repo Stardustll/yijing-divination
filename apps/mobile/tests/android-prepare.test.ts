@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 // @ts-expect-error Node ESM helper script without generated TypeScript declarations
-import { hardenMainAndroidManifest, writeDebugCleartextManifest, writeSecureStoragePlugin } from '../scripts/prepare-android.mjs';
+import { hardenMainAndroidManifest, updateGradleVersion, writeDebugCleartextManifest, writeSecureStoragePlugin } from '../scripts/prepare-android.mjs';
 
 // Capacitor 7 `android-template.tar.gz` 的 app/src/main/AndroidManifest.xml 原始结构
 const CAPACITOR_TEMPLATE_MANIFEST = `<?xml version="1.0" encoding="utf-8"?>
@@ -162,5 +162,23 @@ describe('Android prepare script manifest handling', () => {
     writeSecureStoragePlugin(androidDir);
     expect(readFileSync(first.pluginPath, 'utf8')).toBe(pluginSource);
     expect(readFileSync(mainActivityPath, 'utf8')).toBe(mainSource);
+  });
+
+  it('幂等更新已有 app/build.gradle 的 versionCode 与 versionName（即使已包含标记）', () => {
+    const existing = [
+      'android {',
+      '    defaultConfig {',
+      "        versionCode((project.findProperty('versionCode') ?: '20100').toInteger())",
+      "        versionName(project.findProperty('versionName')?.toString() ?: '2.1.0')",
+      '    }',
+      '    // yijing-android-config',
+      '}'
+    ].join('\n');
+
+    const bumped = updateGradleVersion(existing, '2.2.3', 20203);
+    expect(bumped).toContain("versionCode((project.findProperty('versionCode') ?: '20203').toInteger())");
+    expect(bumped).toContain("versionName(project.findProperty('versionName')?.toString() ?: '2.2.3')");
+    expect(bumped).toContain('// yijing-android-config');
+    expect(updateGradleVersion(bumped, '2.2.3', 20203)).toBe(bumped);
   });
 });

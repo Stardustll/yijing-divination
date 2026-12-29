@@ -333,6 +333,8 @@ export function CastingRitual({
   };
 
   const handleInstantCast = (targetMode: 'coins' | 'dayan') => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    setIsCasting(false);
     const generated: YaoValue[] = [];
     let finalFaces: [CoinFace, CoinFace, CoinFace] = ['待', '待', '待'];
     let finalDayan: DayanTrace | null = null;

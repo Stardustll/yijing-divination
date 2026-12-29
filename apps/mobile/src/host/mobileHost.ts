@@ -17,6 +17,7 @@ import {
   computeVerificationAnalytics,
   createHostAdminApi,
   createSingleFlight,
+  fetchAuthStateFromServer,
   isServerFallbackStatus,
   persistOnlineSseDone,
   resolveUpdatedApiKey,
@@ -97,7 +98,6 @@ const VAULT_KEYS = {
   cloudPassphrase: 'sync.cloudPassphrase',
   cloudCredential: 'sync.cloudCredential',
   autoSyncEnabled: 'sync.autoSyncEnabled',
-  optimizations: 'meta.optimizations',
   dbEncryptionSecret: 'db.encryptionSecret',
   aiKeyPrefix: 'ai.apiKey.'
 } as const;
@@ -561,6 +561,8 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
   let runtimeSyncError: string | null = null;
   let readyPromise: Promise<void> | null = null;
   const aiIdByName = new Map<string, number>();
+  const remoteOptimizationIds = new Set<number>();
+  const memoryOptimizations: OptimizationRunRecord[] = [];
   let nextAiId = 1;
 
   const clearAutoSyncTimer = () => {
@@ -657,6 +659,11 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     if (!readyPromise) {
       readyPromise = (async () => {
         await repo.init();
+        if (options.sqlExecutor) {
+          await options.sqlExecutor.execute(
+            'CREATE TABLE IF NOT EXISTS mobile_optimizations (id INTEGER PRIMARY KEY AUTOINCREMENT, payload_json TEXT NOT NULL, created_at TEXT NOT NULL)'
+          );
+        }
         await ensureBaselineSeeds();
         const [savedUrl, savedToken, savedPass, savedAutoSync] = await Promise.all([
           vault.get(VAULT_KEYS.serverUrl),
@@ -675,7 +682,10 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         }
         cachedBearerToken = savedToken;
         cachedAccessPassToken = savedPass;
-      })();
+      })().catch((err) => {
+        readyPromise = null;
+        throw err;
+      });
     }
     await readyPromise;
   };
@@ -792,9 +802,42 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
   };
 
   const readOptimizations = async (): Promise<OptimizationRunRecord[]> => {
-    const raw = await vault.get(VAULT_KEYS.optimizations);
-    if (!raw) return [];
-    return JSON.parse(raw) as OptimizationRunRecord[];
+    if (options.sqlExecutor) {
+      const rows = await options.sqlExecutor.query<{ id: number; payload_json: string }>(
+        'SELECT id, payload_json FROM mobile_optimizations ORDER BY id DESC'
+      );
+      return rows.map((row) => ({ ...(JSON.parse(row.payload_json) as OptimizationRunRecord), id: row.id }));
+    }
+    return [...memoryOptimizations].sort((a, b) => b.id - a.id);
+  };
+
+  const insertLocalOptimization = async (run: OptimizationRunRecord): Promise<OptimizationRunRecord> => {
+    if (options.sqlExecutor) {
+      await options.sqlExecutor.execute(
+        'INSERT INTO mobile_optimizations (payload_json, created_at) VALUES (?, ?)',
+        [JSON.stringify(run), run.createdAt]
+      );
+      const rows = await options.sqlExecutor.query<{ id: number }>(
+        'SELECT id FROM mobile_optimizations ORDER BY id DESC LIMIT 1'
+      );
+      return { ...run, id: rows[0]?.id ?? run.id };
+    }
+    const nextId = memoryOptimizations.reduce((max, r) => Math.max(max, r.id), 0) + 1;
+    const saved = { ...run, id: nextId };
+    memoryOptimizations.unshift(saved);
+    return saved;
+  };
+
+  const updateLocalOptimization = async (run: OptimizationRunRecord): Promise<void> => {
+    if (options.sqlExecutor) {
+      await options.sqlExecutor.execute(
+        'UPDATE mobile_optimizations SET payload_json = ? WHERE id = ?',
+        [JSON.stringify(run), run.id]
+      );
+      return;
+    }
+    const idx = memoryOptimizations.findIndex((r) => r.id === run.id);
+    if (idx >= 0) memoryOptimizations[idx] = run;
   };
 
   const storage: HostLocalStorage = {
@@ -1140,17 +1183,43 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async listOptimizations(): Promise<OptimizationRunRecord[]> {
       await ensureReady();
+      if (cachedServerUrl && authenticated) {
+        try {
+          const res = await apiRequest<{ items: OptimizationRunRecord[] }>(
+            '/api/v1/strategies/optimizations?limit=200'
+          );
+          remoteOptimizationIds.clear();
+          for (const item of res.items) remoteOptimizationIds.add(item.id);
+          return res.items;
+        } catch (err) {
+          if (!isAuthRequiredError(err)) throw err;
+        }
+      }
       const items = await readOptimizations();
       return items.sort((a, b) => b.id - a.id);
     },
 
     async runOptimization(input: RunOptimizationRequest): Promise<OptimizationRunRecord> {
       await ensureReady();
-      const [active, analytics, readingsRes, existingRuns] = await Promise.all([
+      if (cachedServerUrl && authenticated) {
+        try {
+          const res = await apiRequest<{ run: OptimizationRunRecord }>(
+            '/api/v1/strategies/optimize',
+            {
+              method: 'POST',
+              body: JSON.stringify(input)
+            }
+          );
+          remoteOptimizationIds.add(res.run.id);
+          return res.run;
+        } catch (err) {
+          if (!isAuthRequiredError(err)) throw err;
+        }
+      }
+      const [active, analytics, readingsRes] = await Promise.all([
         storage.getActiveStrategy(),
         storage.getAnalytics(),
-        storage.listReadings({ limit: 200, sort: 'verified_desc' }),
-        readOptimizations()
+        storage.listReadings({ limit: 200, sort: 'verified_desc' })
       ]);
 
       const verifiedCases = readingsRes.items
@@ -1204,9 +1273,8 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       }
 
       const ts = new Date().toISOString();
-      const nextId = existingRuns.reduce((max, r) => Math.max(max, r.id), 0) + 1;
-      const run: OptimizationRunRecord = {
-        id: nextId,
+      const draft: OptimizationRunRecord = {
+        id: 0,
         ownerId: repo.ownerId,
         triggerType: input.triggerType,
         analyzerMode,
@@ -1231,49 +1299,69 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         resolvedAt: appliedStrategyId ? ts : null
       };
 
-      const nextRuns = [run, ...existingRuns].slice(0, 50);
-      await vault.set(VAULT_KEYS.optimizations, JSON.stringify(nextRuns));
-      return run;
+      return insertLocalOptimization(draft);
     },
 
     async applyOptimization(
       runId: number
     ): Promise<{ run: OptimizationRunRecord; strategy: StrategyProfileRecord }> {
       await ensureReady();
-      // Mobile optimization proposals are created and stored locally; their ids never match
-      // server-side /strategies/optimizations/:id records, so adoption stays on the local path
-      // and lets strategy sync propagate the new version.
       const existingRuns = await readOptimizations();
-      const target = existingRuns.find((item) => item.id === runId);
-      if (!target) throw new Error('未找到指定优化提案');
-      if (target.status !== 'proposed') {
+      const localMatch = existingRuns.find((item) => item.id === runId);
+      const isLocalOnly = Boolean(localMatch) && !remoteOptimizationIds.has(runId);
+      if (cachedServerUrl && authenticated && !isLocalOnly) {
+        try {
+          const res = await apiRequest<{
+            run: OptimizationRunRecord;
+            strategy: StrategyProfileRecord;
+          }>(`/api/v1/strategies/optimizations/${runId}/apply`, { method: 'POST' });
+          remoteOptimizationIds.add(res.run.id);
+          return res;
+        } catch (err) {
+          if (!isAuthRequiredError(err) || !localMatch) throw err;
+        }
+      }
+      if (!localMatch) throw new Error('未找到指定优化提案');
+      if (localMatch.status !== 'proposed') {
         const active = await storage.getActiveStrategy();
-        return { run: target, strategy: active };
+        return { run: localMatch, strategy: active };
       }
       const strategy = await storage.saveStrategy({
-        config: target.proposedConfig,
-        changeSummary: `采纳优化提案 #${target.id}`,
-        rationale: target.rationale || '采纳策略优化建议',
-        evidenceChartIds: target.evidenceChartIds,
+        config: localMatch.proposedConfig,
+        changeSummary: `采纳优化提案 #${localMatch.id}`,
+        rationale: localMatch.rationale || '采纳策略优化建议',
+        evidenceChartIds: localMatch.evidenceChartIds,
         recordProposal: false
       });
-      target.status = 'applied';
-      target.appliedStrategyId = strategy.id;
-      target.resolvedAt = new Date().toISOString();
-      await vault.set(VAULT_KEYS.optimizations, JSON.stringify(existingRuns));
-      return { run: { ...target }, strategy };
+      localMatch.status = 'applied';
+      localMatch.appliedStrategyId = strategy.id;
+      localMatch.resolvedAt = new Date().toISOString();
+      await updateLocalOptimization(localMatch);
+      return { run: { ...localMatch }, strategy };
     },
 
     async rejectOptimization(runId: number): Promise<OptimizationRunRecord> {
       await ensureReady();
-      // Local proposal ids are never sent to the remote apply/reject endpoints (see applyOptimization).
       const existingRuns = await readOptimizations();
-      const target = existingRuns.find((item) => item.id === runId);
-      if (!target) throw new Error('未找到指定优化提案');
-      target.status = 'rejected';
-      target.resolvedAt = new Date().toISOString();
-      await vault.set(VAULT_KEYS.optimizations, JSON.stringify(existingRuns));
-      return { ...target };
+      const localMatch = existingRuns.find((item) => item.id === runId);
+      const isLocalOnly = Boolean(localMatch) && !remoteOptimizationIds.has(runId);
+      if (cachedServerUrl && authenticated && !isLocalOnly) {
+        try {
+          const res = await apiRequest<{ run: OptimizationRunRecord }>(
+            `/api/v1/strategies/optimizations/${runId}/reject`,
+            { method: 'POST' }
+          );
+          remoteOptimizationIds.add(res.run.id);
+          return res.run;
+        } catch (err) {
+          if (!isAuthRequiredError(err) || !localMatch) throw err;
+        }
+      }
+      if (!localMatch) throw new Error('未找到指定优化提案');
+      localMatch.status = 'rejected';
+      localMatch.resolvedAt = new Date().toISOString();
+      await updateLocalOptimization(localMatch);
+      return { ...localMatch };
     },
 
     async listAiConfigs(): Promise<AiConfigRecord[]> {
@@ -1302,9 +1390,13 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
       const willActivate = input.isActive ?? existing?.isActive ?? false;
       await repo.transaction(async (txRepo) => {
+        if (existing && existing.name !== input.name) {
+          await txRepo.deleteAiConfig(existing.name, ts, { markDirty: true });
+          await vault.remove(`${VAULT_KEYS.aiKeyPrefix}${existing.name}`);
+        }
         if (willActivate) {
           for (const item of existingList) {
-            if (item.isActive && item.name !== input.name) {
+            if (item.isActive && item.name !== input.name && item.name !== existing?.name) {
               await txRepo.upsertAiConfig({ ...item, isActive: false, updatedAt: ts });
             }
           }
@@ -1325,6 +1417,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       });
 
       const saved = await repo.getAiConfig(input.name);
+      scheduleAutoSync();
       return mapAiConfig(saved!);
     },
 
@@ -1344,6 +1437,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           updatedAt: new Date().toISOString()
         });
       }
+      scheduleAutoSync();
     },
 
     async activateAiConfig(id: number): Promise<AiConfigRecord> {
@@ -1360,6 +1454,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           }
         }
       });
+      scheduleAutoSync();
       return mapAiConfig({ ...target, isActive: true, updatedAt: ts });
     },
 
@@ -1401,35 +1496,10 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async getAuthState(): Promise<HostAuthState> {
       await ensureReady();
-      if (!cachedServerUrl) {
-        return {
-          connected: false,
-          serverUrl: null,
-          policy: null,
-          user: null,
-          accessSession: null,
-          announcements: []
-        };
-      }
-      const [meRes, annRes] = await Promise.all([
-        apiRequest<{
-          user?: HostAuthState['user'];
-          accessPass?: HostAuthState['accessSession'];
-          policy?: HostAuthState['policy'];
-        }>('/api/v1/auth/me').catch(() => ({ user: null, accessPass: null, policy: null })),
-        apiRequest<{ items?: HostAuthState['announcements'] }>('/api/v1/system/announcements').catch(
-          () => ({ items: [] })
-        )
-      ]);
-      authenticated = Boolean(meRes.user);
-      return {
-        connected: true,
-        serverUrl: cachedServerUrl,
-        policy: meRes.policy ?? null,
-        user: meRes.user ?? null,
-        accessSession: meRes.accessPass ?? null,
-        announcements: annRes.items ?? []
-      };
+      const state = await fetchAuthStateFromServer(cachedServerUrl, apiRequest);
+      authenticated = Boolean(state.user);
+      if (!authenticated) remoteOptimizationIds.clear();
+      return state;
     },
 
     async verifyInviteCode(code: string) {
@@ -1882,15 +1952,15 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async importArchive(raw: unknown, passphrase?: string): Promise<ArchiveImportSummary> {
       await ensureReady();
-      const { archive } = await importYijingArchive(syncRepository, raw, { passphrase });
+      const result = await importYijingArchive(syncRepository, raw, { passphrase });
       await migrateAiKeysFromDatabase();
       await ensureBaselineSeeds();
       return {
-        readings: archive.data.readings.length,
-        verifications: archive.data.verifications.length,
-        interpretations: archive.data.interpretations.length,
-        strategies: archive.data.strategies.length,
-        aiConfigs: archive.data.aiConfigs.filter((c) => !c.deletedAt).length
+        readings: result.archive.data.readings.length,
+        verifications: result.archive.data.verifications.length,
+        interpretations: result.mergeResult.report.byEntity.interpretations.accepted,
+        strategies: result.archive.data.strategies.length,
+        aiConfigs: result.archive.data.aiConfigs.filter((c) => !c.deletedAt).length
       };
     }
   };

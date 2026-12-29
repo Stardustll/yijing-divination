@@ -298,4 +298,5 @@ export interface AppHostAdapter {
   readonly apiClient: HostApiClient;
   readonly syncBridge: HostSyncBridge;
   readonly windowControls?: HostWindowControls;
+  readonly openExternalUrl?: (url: string) => Promise<void>;
 }

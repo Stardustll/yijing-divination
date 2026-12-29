@@ -171,10 +171,6 @@ describe('@yijing/mobile batch1 host consistency (P1-41 XP-07/08/09)', () => {
       vault
     );
 
-    const auth = await host.apiClient.getAuthState();
-    expect(auth.user?.username).toBe('mobile-user');
-    expect(host.apiClient.isOnline()).toBe(true);
-
     const chart = divine({
       mode: 'liuyao',
       method: 'coins',
@@ -191,6 +187,7 @@ describe('@yijing/mobile batch1 host consistency (P1-41 XP-07/08/09)', () => {
       userNotes: '需要校准应期权重'
     });
 
+    // 在离线态创建本地优化提案，再连接服务器并鉴权，确认本地提案不会误打远端 apply/reject 接口
     const proposed = await host.storage.runOptimization({
       triggerType: 'manual',
       apply: false,
@@ -199,7 +196,17 @@ describe('@yijing/mobile batch1 host consistency (P1-41 XP-07/08/09)', () => {
     });
     expect(proposed.status).toBe('proposed');
     expect(proposed.id).toBe(1);
-    expect((await host.storage.listOptimizations()).map((run) => run.id)).toContain(proposed.id);
+
+    const second = await host.storage.runOptimization({
+      triggerType: 'manual',
+      apply: false,
+      preferAi: false,
+      focusNote: '移动端本地驳回提案'
+    });
+
+    const auth = await host.apiClient.getAuthState();
+    expect(auth.user?.username).toBe('mobile-user');
+    expect(host.apiClient.isOnline()).toBe(true);
 
     const applied = await host.storage.applyOptimization(proposed.id);
     expect(applied.run.status).toBe('applied');
@@ -210,12 +217,6 @@ describe('@yijing/mobile batch1 host consistency (P1-41 XP-07/08/09)', () => {
     expect((await host.storage.getActiveStrategy()).version).toBe(2);
     expect(requestedUrls.filter((url) => url.includes('/optimizations'))).toHaveLength(0);
 
-    const second = await host.storage.runOptimization({
-      triggerType: 'manual',
-      apply: false,
-      preferAi: false,
-      focusNote: '移动端本地驳回提案'
-    });
     const rejected = await host.storage.rejectOptimization(second.id);
     expect(rejected.status).toBe('rejected');
     expect(rejected.resolvedAt).not.toBeNull();

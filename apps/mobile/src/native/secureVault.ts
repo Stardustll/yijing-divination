@@ -102,7 +102,10 @@ export function createMobileSecureVault(
             }
             await prefs.remove({ key });
           }
-        })();
+        })().catch((err) => {
+          legacyMigration = null;
+          throw err;
+        });
       }
       return legacyMigration;
     };

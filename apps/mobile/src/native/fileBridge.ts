@@ -148,7 +148,36 @@ export async function importMobileArchiveFile(
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.yijing,.json,application/json';
+    let settled = false;
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      input.removeEventListener('cancel', onCancel);
+      window.removeEventListener('focus', onWindowFocus);
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer);
+        focusTimer = null;
+      }
+    };
+    const rejectCancel = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('已取消选择备份文件'));
+    };
+    const onCancel = () => rejectCancel();
+    const onWindowFocus = () => {
+      focusTimer = setTimeout(() => {
+        if (!settled && (!input.files || input.files.length === 0)) {
+          rejectCancel();
+        }
+      }, 300);
+    };
+    input.addEventListener('cancel', onCancel, { once: true });
+    window.addEventListener('focus', onWindowFocus, { once: true });
     input.onchange = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       const file = input.files?.[0];
       if (!file) {
         reject(new Error('未选择任何备份文件'));

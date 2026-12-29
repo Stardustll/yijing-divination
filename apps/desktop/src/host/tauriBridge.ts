@@ -36,6 +36,7 @@ export interface RustHttpRequest {
   body?: string;
   bodyBase64?: string;
   timeoutMs?: number;
+  responseMode?: 'text' | 'base64';
   vaultHeaders?: VaultHeaderInjection[];
 }
 
@@ -139,6 +140,15 @@ function bytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(bytes[i]!);
   }
   return globalThis.btoa(binary);
+}
+
+function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
+  const binary = globalThis.atob(encoded);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
 function normalizeHeaders(headers?: HeadersInit): Record<string, string> {
@@ -445,7 +455,15 @@ export function createTauriFetch(bridge: TauriBridge): typeof globalThis.fetch {
     } catch (err) {
       throw toSanitizedBridgeError(err);
     }
-    const responseBody = res.status === 204 || res.status === 205 || res.status === 304 ? null : res.body;
+    if (init?.signal?.aborted) {
+      throw new DOMException('请求已中止', 'AbortError');
+    }
+    const emptyStatus = res.status === 204 || res.status === 205 || res.status === 304;
+    const responseBody = emptyStatus
+      ? null
+      : res.bodyBase64
+        ? base64ToBytes(res.bodyBase64)
+        : res.body;
     return new Response(responseBody, { status: res.status, headers: res.headers });
   }) as typeof globalThis.fetch;
 }
@@ -513,6 +531,8 @@ export function createTauriAiTransport(
           rejectMeta = reject;
         }
       );
+      // Prevent unhandled rejection if signal aborts before `await metaPromise`.
+      metaPromise.catch(() => {});
 
       const notify = () => {
         if (waiter) {
@@ -627,6 +647,9 @@ export function createTauriAiTransport(
           }
         } finally {
           signal?.removeEventListener('abort', onAbort);
+          if (!finished) {
+            void bridge.httpStreamAbort(ack.streamId).catch(() => {});
+          }
         }
       };
 

@@ -166,6 +166,7 @@ export function WorkbenchView({
     setStreamingReasoning('');
     setFallbackNotice(null);
     setFollowUpInput('');
+    setClassicTab('ben');
     if (!activeChartId) {
       setInterpretations([]);
       setVerification(null);
@@ -374,6 +375,7 @@ export function WorkbenchView({
     } catch (err) {
       if (epoch !== streamEpochRef.current || activeChartIdRef.current !== targetChartId) return;
       if ((err as Error)?.name !== 'AbortError') {
+        setFollowUpInput(q);
         toast({
           title: '同盘追问失败',
           description: err instanceof Error ? err.message : String(err),
@@ -442,6 +444,12 @@ export function WorkbenchView({
       onVerificationSaved?.(saved);
       setVerifyOpen(false);
       toast({ title: '验卦复盘已保存', description: `原盘 ${chart.chartId}`, tone: 'good' });
+    } catch (err) {
+      toast({
+        title: '保存验卦失败',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'danger'
+      });
     } finally {
       setSavingVerify(false);
     }

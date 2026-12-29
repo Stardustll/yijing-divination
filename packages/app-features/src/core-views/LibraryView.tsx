@@ -94,7 +94,7 @@ export function LibraryView({
       key={hex.number}
       type="button"
       data-hex-number={hex.number}
-      onClick={() => setSelectedNumber(hex.number)}
+      onClick={() => selectHex(hex.number)}
       className="flex w-full min-w-0 flex-col gap-1.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-2.5 text-left transition-colors hover:border-accent-primary-border hover:bg-surface-elevated sm:p-3 cursor-pointer"
     >
       <div className="flex min-w-0 items-center justify-between gap-2">

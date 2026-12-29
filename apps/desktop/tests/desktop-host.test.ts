@@ -292,6 +292,11 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
     expect(encrypted.format).toBe('yijing-archive-encrypted');
     expect(encrypted.encrypted).toBe(true);
     expect(JSON.stringify(encrypted)).not.toContain('sk-archive-secret-554433');
+    // Source SQLite column must never store plaintext API key even during export
+    const srcSqliteAi = srcMock.db
+      .prepare('SELECT api_key FROM sync_ai_configs WHERE name = ?')
+      .get('归档携带密钥通道') as { api_key: string | null };
+    expect(srcSqliteAi.api_key).toBeNull();
 
     const dstMock = createMockTauriBackend();
     const dstHost = createDesktopHost({ bridge: dstMock.bridge, deviceId: 'dev-desktop-dst' });
@@ -335,6 +340,21 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
     });
     expect([...mock.vault.values()]).toContain('sk-real-desktop-secret-9988');
     expect([...mock.vault.values()].some((v) => v.includes('****'))).toBe(false);
+
+    // Renaming tombstones the old config name and removes the old vault key
+    await host.storage.upsertAiConfig({
+      id: created.id,
+      name: '掩码保护渠道-重命名',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: created.apiKey,
+      model: 'gpt-5-mini',
+      isActive: true
+    });
+    const activeNames = (await host.storage.listAiConfigs()).map((c) => c.name);
+    expect(activeNames).toContain('掩码保护渠道-重命名');
+    expect(activeNames).not.toContain('掩码保护渠道');
+    expect([...mock.vault.values()]).toContain('sk-real-desktop-secret-9988');
   });
 
   it('syncs via self-hosted Server Sync v3 with dynamic server binding and vault-stored Bearer token', async () => {

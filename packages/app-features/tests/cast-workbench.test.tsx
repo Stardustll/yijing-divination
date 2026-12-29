@@ -143,4 +143,46 @@ describe('CastView & WorkbenchView core flows', () => {
       expect(castedChartId).toMatch(/^YJ-/);
     });
   });
+
+  it('resets classicTab to ben when switching from moving hexagram to static hexagram', async () => {
+    const user = userEvent.setup({ delay: null });
+    const host = createMemoryHost();
+    const movingChart = divine({
+      mode: 'liuyao',
+      method: 'manual',
+      lines: [9, 7, 7, 7, 7, 7],
+      question: '动爻卦例'
+    });
+    const staticChart = divine({
+      mode: 'liuyao',
+      method: 'manual',
+      lines: [7, 7, 7, 7, 7, 7],
+      question: '静卦卦例'
+    });
+    await host.storage.saveReading(movingChart);
+    await host.storage.saveReading(staticChart);
+
+    const { rerender } = render(
+      <ThemeProvider>
+        <ToastProvider>
+          <WorkbenchView host={host} chart={movingChart} onGoCast={() => {}} />
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    await user.click(screen.getByRole('tab', { name: /变卦/ }));
+    expect(screen.getByRole('tab', { name: /变卦/ })).toHaveAttribute('aria-selected', 'true');
+
+    rerender(
+      <ThemeProvider>
+        <ToastProvider>
+          <WorkbenchView host={host} chart={staticChart} onGoCast={() => {}} />
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: /本卦/ })).toHaveAttribute('aria-selected', 'true');
+    });
+  });
 });

@@ -22,6 +22,7 @@ import type {
   AnnouncementRecord,
   AuditLogRecord,
   AuthPolicy,
+  CloudSyncTargetConfig,
   InvitationRecord,
   OptimizationRunRecord,
   ReasoningEffort,
@@ -31,7 +32,7 @@ import type {
   SystemReadyStatus,
   UserRecord
 } from '@yijing/contracts';
-import type { HostAdminApi, HostLocalStorage } from './types';
+import type { HostAdminApi, HostAuthState, HostLocalStorage } from './types';
 
 /**
  * 解析 AI 配置更新或测活时的 API Key：空值或包含脱敏掩码 `****` 时保留既有密钥。
@@ -59,6 +60,65 @@ export function resolveUpdatedApiKey(
  */
 export function isServerFallbackStatus(status: number | undefined, code?: string): boolean {
   return status === 401 || code === 'UNAUTHORIZED' || code === 'ACCESS_REQUIRED';
+}
+
+/**
+ * 提取云同步目标中用于判断是否切换目标的稳定标识（忽略凭据字段）。
+ *
+ * @param target 个人云同步目标配置
+ * @returns 目标标识字符串
+ */
+export function cloudTargetIdentity(target: CloudSyncTargetConfig): string {
+  if (target.provider === 'webdav') {
+    return `webdav|${target.endpointUrl}|${target.basePath}|${target.username}`;
+  }
+  return `s3|${target.endpointUrl}|${target.region}|${target.bucket}|${target.prefix}|${target.accessKeyId}`;
+}
+
+/**
+ * 统一拉取自建服务器的鉴权态与站点公告；`/api/v1/auth/me` 失败或省略 `policy` 时回退 `/api/v1/auth/policy`。
+ *
+ * @param serverUrl 当前绑定的服务器 URL（为空时返回离线态）
+ * @param apiRequest 宿主侧 API 请求函数
+ * @returns 完整 `HostAuthState`
+ */
+export async function fetchAuthStateFromServer(
+  serverUrl: string | null,
+  apiRequest: HostApiRequester
+): Promise<HostAuthState> {
+  if (!serverUrl) {
+    return {
+      connected: false,
+      serverUrl: null,
+      policy: null,
+      user: null,
+      accessSession: null,
+      announcements: []
+    };
+  }
+  const [meRes, annRes] = await Promise.all([
+    apiRequest<{
+      user?: UserRecord | null;
+      accessPass?: AccessCodeSessionRecord | null;
+      policy?: AuthPolicy | null;
+    }>('/api/v1/auth/me').catch(() => ({ user: null, accessPass: null, policy: null })),
+    apiRequest<{ items?: AnnouncementRecord[] }>('/api/v1/system/announcements').catch(() => ({
+      items: []
+    }))
+  ]);
+  const policy =
+    meRes.policy ??
+    (await apiRequest<{ policy?: AuthPolicy | null }>('/api/v1/auth/policy')
+      .then((r) => r.policy ?? null)
+      .catch(() => null));
+  return {
+    connected: true,
+    serverUrl,
+    policy,
+    user: meRes.user ?? null,
+    accessSession: meRes.accessPass ?? null,
+    announcements: annRes.items ?? []
+  };
 }
 
 /**

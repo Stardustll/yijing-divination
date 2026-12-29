@@ -15,8 +15,10 @@ import {
 } from '@yijing/ai';
 import {
   computeVerificationAnalytics,
+  cloudTargetIdentity,
   createHostAdminApi,
   createSingleFlight,
+  fetchAuthStateFromServer,
   isServerFallbackStatus,
   persistOnlineSseDone,
   resolveUpdatedApiKey,
@@ -31,14 +33,11 @@ import {
   DEFAULT_STRATEGY_CONFIG,
   SYNC_PROTOCOL_VERSION,
   isSafeEndpointUrl,
-  type AccessCodeSessionRecord,
   type AiConfigRecord,
   type AiConfigUpsertRequest,
   type AiInterpretationRecord,
   type AiSseEvent,
   type AiStatus,
-  type AnnouncementRecord,
-  type AuthPolicy,
   type CategoryId,
   type CloudSyncTargetConfig,
   type ListReadingsQuery,
@@ -108,13 +107,6 @@ function stripCloudTargetSecrets(target: CloudSyncTargetConfig): CloudSyncTarget
  * @param target 个人云同步目标
  * @returns 目标标识字符串
  */
-function cloudTargetIdentity(target: CloudSyncTargetConfig): string {
-  if (target.provider === 'webdav') {
-    return `webdav|${target.endpointUrl}|${target.basePath}|${target.username}`;
-  }
-  return `s3|${target.endpointUrl}|${target.region}|${target.bucket}|${target.prefix}|${target.accessKeyId}`;
-}
-
 /**
  * 判断服务端错误是否属于认证失效（仅 401 或 ACCESS_REQUIRED/UNAUTHORIZED），可按 allowLocalFallback 回退本地；403 等策略拒绝不得回退。
  *
@@ -291,7 +283,10 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
             // Static CDN / offline hosting without backend silently stays in offline mode.
           }
         }
-      })();
+      })().catch((err) => {
+        initPromise = null;
+        throw err;
+      });
     }
     await initPromise;
   };
@@ -1046,6 +1041,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         deletedAt: null
       };
       await repo.upsertAiConfig(payload, { markDirty: true });
+      scheduleAutoSync();
       return toAiConfigRecord(payload);
     },
 
@@ -1058,6 +1054,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       if (remaining.length > 0 && !remaining.some((c) => c.isActive)) {
         await repo.upsertAiConfig({ ...remaining[0]!, isActive: true }, { markDirty: true });
       }
+      scheduleAutoSync();
     },
 
     async activateAiConfig(id: number): Promise<AiConfigRecord> {
@@ -1077,6 +1074,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
           { markDirty: true }
         );
       }
+      scheduleAutoSync();
       return toAiConfigRecord({ ...target, isActive: true, updatedAt: ts });
     },
 
@@ -1220,42 +1218,11 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async getAuthState(): Promise<HostAuthState> {
       await ensureReady();
-      if (!serverUrl) {
-        return {
-          connected: false,
-          serverUrl: null,
-          policy: null,
-          user: null,
-          accessSession: null,
-          announcements: []
-        };
-      }
-      const [meRes, annRes] = await Promise.all([
-        apiRequest<{
-          user?: UserRecord | null;
-          accessPass?: AccessCodeSessionRecord | null;
-          policy?: AuthPolicy | null;
-        }>('/api/v1/auth/me').catch(() => ({ user: null, accessPass: null, policy: null })),
-        apiRequest<{ items?: AnnouncementRecord[] }>('/api/v1/system/announcements').catch(() => ({
-          items: []
-        }))
-      ]);
-      const policy =
-        meRes.policy ??
-        (await apiRequest<{ policy?: AuthPolicy | null }>('/api/v1/auth/policy')
-          .then((r) => r.policy ?? null)
-          .catch(() => null));
-      authenticated = Boolean(meRes.user);
+      const state = await fetchAuthStateFromServer(serverUrl, apiRequest);
+      authenticated = Boolean(state.user);
       if (!authenticated) remoteOptimizationIds.clear();
-      cookieSessionActive = Boolean(meRes.user || meRes.accessPass);
-      return {
-        connected: true,
-        serverUrl,
-        policy,
-        user: meRes.user ?? null,
-        accessSession: meRes.accessPass ?? null,
-        announcements: annRes.items ?? []
-      };
+      cookieSessionActive = Boolean(state.user || state.accessSession);
+      return state;
     },
 
     async verifyInviteCode(code: string) {

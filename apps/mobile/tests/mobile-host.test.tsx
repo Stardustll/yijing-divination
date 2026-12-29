@@ -847,6 +847,22 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     const sseReq = capturedRequests.find((r) => r.url.includes('/api/v1/ai/interpret'));
     expect(sseReq?.headers?.Authorization).toBe('Bearer tok-native-sse');
 
+    // Renaming AI channel deletes old config name and old vault key
+    await host.storage.upsertAiConfig({
+      id: created.id,
+      name: '移动掩码渠道-重命名',
+      provider: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: created.apiKey,
+      model: 'gpt-5-mini',
+      isActive: true
+    });
+    const names = (await host.storage.listAiConfigs()).map((c) => c.name);
+    expect(names).toContain('移动掩码渠道-重命名');
+    expect(names).not.toContain('移动掩码渠道');
+    expect(await vault.get('ai.apiKey.移动掩码渠道')).toBeNull();
+    expect(await vault.get('ai.apiKey.移动掩码渠道-重命名')).toBe('sk-real-mobile-secret-7766');
+
     sqlExecutor.close();
   });
 

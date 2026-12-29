@@ -184,7 +184,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
           <Card>
             <CardContent className="p-3.5">
               <div className="text-xs text-ink-muted">启用 / 健康渠道</div>
-              <div className="mt-1 font-mono text-xl font-bold text-ink-primary">
+              <div className="mt-1 font-mono tabular-nums text-xl font-bold text-ink-primary">
                 {stats.enabledManagedConfigs} / {stats.healthyManagedConfigs}
               </div>
             </CardContent>
@@ -192,7 +192,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
           <Card>
             <CardContent className="p-3.5">
               <div className="text-xs text-ink-muted">托管覆盖用户</div>
-              <div className="mt-1 font-mono text-xl font-bold text-accent-secondary">
+              <div className="mt-1 font-mono tabular-nums text-xl font-bold text-accent-secondary">
                 {stats.coveredByManagedUsers} / {stats.activeUsersTotal}
               </div>
             </CardContent>
@@ -200,7 +200,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
           <Card>
             <CardContent className="p-3.5">
               <div className="text-xs text-ink-muted">今日 / 7 日调用</div>
-              <div className="mt-1 font-mono text-xl font-bold text-ink-primary">
+              <div className="mt-1 font-mono tabular-nums text-xl font-bold text-ink-primary">
                 {stats.callsToday} / {stats.calls7d}
               </div>
             </CardContent>
@@ -208,7 +208,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
           <Card>
             <CardContent className="p-3.5">
               <div className="text-xs text-ink-muted">7 日平均延迟</div>
-              <div className="mt-1 font-mono text-xl font-bold text-accent-jade">
+              <div className="mt-1 font-mono tabular-nums text-xl font-bold text-accent-jade">
                 {stats.avgLatencyMs7d} ms
               </div>
             </CardContent>

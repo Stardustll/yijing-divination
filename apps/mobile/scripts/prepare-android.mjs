@@ -440,6 +440,27 @@ export function writeSecureStoragePlugin(androidDir) {
 }
 
 /**
+ * Idempotently update `versionCode` and `versionName` inside an Android `app/build.gradle`
+ * string regardless of whether the Yijing marker block is already present.
+ *
+ * @param {string} gradleContent Current `app/build.gradle` contents.
+ * @param {string} defaultVersion Semantic version string (e.g. `2.1.1`).
+ * @param {number} defaultVersionCode Numeric Android `versionCode`.
+ * @returns {string} Updated Gradle script contents.
+ */
+export function updateGradleVersion(gradleContent, defaultVersion, defaultVersionCode) {
+  return gradleContent
+    .replace(
+      /^\s*versionCode\b.*$/m,
+      `        versionCode((project.findProperty('versionCode') ?: '${defaultVersionCode}').toInteger())`
+    )
+    .replace(
+      /^\s*versionName\b.*$/m,
+      `        versionName(project.findProperty('versionName')?.toString() ?: '${defaultVersion}')`
+    );
+}
+
+/**
  * Generate or sync the Capacitor 7 Android native project and idempotently apply
  * Yijing signing, JDK 21, packaging, backup-exclusion, and adaptive icon config.
  */
@@ -458,12 +479,13 @@ export function prepareAndroidProject() {
   execSync(capCommand, { cwd: MOBILE_ROOT, stdio: 'inherit' });
 
   const appGradlePath = join(androidDir, 'app', 'build.gradle');
-  let gradleContent = readFileSync(appGradlePath, 'utf8');
-  if (!gradleContent.includes(GRADLE_MARKER)) {
-    gradleContent = gradleContent
-      .replace(/^\s*versionCode\s+\d+\s*$/m, `        versionCode((project.findProperty('versionCode') ?: '${defaultVersionCode}').toInteger())`)
-      .replace(/^\s*versionName\s+"[^"]+"\s*$/m, `        versionName(project.findProperty('versionName')?.toString() ?: '${defaultVersion}')`);
+  let gradleContent = updateGradleVersion(
+    readFileSync(appGradlePath, 'utf8'),
+    defaultVersion,
+    defaultVersionCode
+  );
 
+  if (!gradleContent.includes(GRADLE_MARKER)) {
     const androidBlockExtra = `
     ${GRADLE_MARKER}
     compileOptions {
@@ -491,8 +513,8 @@ export function prepareAndroidProject() {
       `$1\n            if (System.getenv('ANDROID_KEYSTORE_PATH')) {\n                signingConfig signingConfigs.release\n            }`
     );
     gradleContent = gradleContent.replace(/\n\s*buildTypes\s*\{/, `${androidBlockExtra}\n\n    buildTypes {`);
-    writeFileSync(appGradlePath, gradleContent, 'utf8');
   }
+  writeFileSync(appGradlePath, gradleContent, 'utf8');
 
   const resDir = join(androidDir, 'app', 'src', 'main', 'res');
   const xmlDir = join(resDir, 'xml');
