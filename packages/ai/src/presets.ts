@@ -2,14 +2,16 @@
  * Modern AI provider presets, context-window budget scaling, reasoning-effort profiles, and secret sanitizers.
  */
 import {
-  AI_CONTEXT_WINDOW_MAX,
-  AI_CONTEXT_WINDOW_MIN,
-  type AiProvider,
-  type AiSource,
-  type ReasoningEffort
+ AI_CONTEXT_WINDOW_MAX,
+ AI_CONTEXT_WINDOW_MIN,
+ AI_PROVIDER_PRESET_DEFINITIONS,
+ type AiProvider,
+ type AiProviderProtocol,
+ type AiSource,
+ type ReasoningEffort
 } from '@yijing/contracts';
 
-export type AiProtocol = 'openai' | 'anthropic' | 'gemini' | 'local-rule';
+export type AiProtocol = AiProviderProtocol;
 
 export interface ProviderPreset {
   id: AiProvider;
@@ -95,128 +97,26 @@ export const REASONING_EFFORT_PRESETS: readonly ReasoningEffortPreset[] = [
   { id: 'max', label: 'max', note: '最深度思考（DeepSeek 原样透传；Gemini 用最高预算；其余 OpenAI 兼容端点降为 high）' }
 ];
 
-export const PROVIDER_PRESETS: Record<AiProvider, ProviderPreset> = {
-  deepseek: {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    protocol: 'openai',
-    baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-flash',
-    recommendedModels: ['deepseek-flash', 'deepseek-v4-pro'],
-    defaultContextWindow: 1048576,
-    defaultReasoningEffort: 'auto',
-    requiresApiKey: true,
-    description: 'DeepSeek 官方 API（OpenAI 兼容协议，deepseek-flash / deepseek-v4-pro，1M 上下文，思考默认开启）'
-  },
-  openai: {
-    id: 'openai',
-    name: 'OpenAI',
-    protocol: 'openai',
-    baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-5',
-    recommendedModels: ['gpt-5', 'gpt-4.1', 'o4-mini'],
-    defaultContextWindow: 1048576,
-    defaultReasoningEffort: 'medium',
-    requiresApiKey: true,
-    description: 'OpenAI Chat Completions 官方接口（1M 上下文与原生推理控制）'
-  },
-  gemini: {
-    id: 'gemini',
-    name: 'Google Gemini',
-    protocol: 'gemini',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    defaultModel: 'gemini-2.5-pro',
-    recommendedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
-    defaultContextWindow: 1048576,
-    defaultReasoningEffort: 'medium',
-    requiresApiKey: true,
-    description: 'Google Gemini generateContent API（原生 1M 上下文与思考预算）'
-  },
-  anthropic: {
-    id: 'anthropic',
-    name: 'Anthropic Claude',
-    protocol: 'anthropic',
-    baseUrl: 'https://api.anthropic.com',
-    defaultModel: 'claude-sonnet-4-5',
-    recommendedModels: ['claude-sonnet-4-5', 'claude-opus-4-1'],
-    defaultContextWindow: 1048576,
-    defaultReasoningEffort: 'auto',
-    requiresApiKey: true,
-    description: 'Anthropic Messages API (/v1/messages，200K/1M 长上下文)'
-  },
-  qwen: {
-    id: 'qwen',
-    name: '通义千问 (DashScope)',
-    protocol: 'openai',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen3-max',
-    recommendedModels: ['qwen3-max', 'qwen-long'],
-    defaultContextWindow: 1048576,
-    defaultReasoningEffort: 'auto',
-    requiresApiKey: true,
-    description: '阿里云百炼通义千问 OpenAI 兼容接口（最高 1M 上下文）'
-  },
-  zhipu: {
-    id: 'zhipu',
-    name: '智谱 GLM',
-    protocol: 'openai',
-    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4.5',
-    recommendedModels: ['glm-4.5', 'glm-4-plus'],
-    defaultContextWindow: 131072,
-    defaultReasoningEffort: 'auto',
-    requiresApiKey: true,
-    description: '智谱开放平台 GLM 系列接口（128K 主流档位）'
-  },
-  kimi: {
-    id: 'kimi',
-    name: 'Kimi (Moonshot)',
-    protocol: 'openai',
-    baseUrl: 'https://api.moonshot.cn/v1',
-    defaultModel: 'kimi-k2',
-    recommendedModels: ['kimi-k2', 'moonshot-v1-128k'],
-    defaultContextWindow: 262144,
-    defaultReasoningEffort: 'auto',
-    requiresApiKey: true,
-    description: '月之暗面 Kimi OpenAI 兼容接口（256K 高容量上下文）'
-  },
-  ollama: {
-    id: 'ollama',
-    name: 'Ollama 本地模型',
-    protocol: 'openai',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    defaultModel: 'qwen3:14b',
-    recommendedModels: ['qwen3:14b', 'deepseek-r1:14b'],
-    defaultContextWindow: 65536,
-    defaultReasoningEffort: 'auto',
-    requiresApiKey: false,
-    description: '本机 Ollama 服务（无需 API Key，支持 /v1/models 与 /api/tags）'
-  },
-  custom: {
-    id: 'custom',
-    name: '自定义 OpenAI 兼容',
-    protocol: 'openai',
-    baseUrl: 'http://127.0.0.1:8000/v1',
-    defaultModel: 'default',
-    recommendedModels: [],
-    defaultContextWindow: 1048576,
-    defaultReasoningEffort: 'auto',
-    requiresApiKey: false,
-    description: '任意 OpenAI Chat Completions 兼容端点（OneAPI / vLLM / 私有网关）'
-  },
-  'local-rule': {
-    id: 'local-rule',
-    name: '本地正统规则引擎（离线）',
-    protocol: 'local-rule',
-    baseUrl: '',
-    defaultModel: 'classical-rule-engine',
-    recommendedModels: ['classical-rule-engine'],
-    defaultContextWindow: 1048576,
-    defaultReasoningEffort: 'off',
-    requiresApiKey: false,
-    description: '离线零依赖模式，基于当前激活策略权重与古籍规则生成深度解卦'
-  }
-};
+/**
+ * Provider 预设由 `@yijing/contracts` 单一事实源映射而来，保留 `@yijing/ai` 公开字段形状。
+ */
+export const PROVIDER_PRESETS: Record<AiProvider, ProviderPreset> = Object.fromEntries(
+  AI_PROVIDER_PRESET_DEFINITIONS.map((def) => [
+    def.id,
+    {
+      id: def.id,
+      name: def.name,
+      protocol: def.protocol,
+      baseUrl: def.baseUrl,
+      defaultModel: def.defaultModel,
+      recommendedModels: [...def.recommendedModels],
+      defaultContextWindow: def.defaultContextWindow,
+      defaultReasoningEffort: def.defaultReasoningEffort,
+      requiresApiKey: def.requiresApiKey,
+      description: def.description
+    }
+  ])
+) as Record<AiProvider, ProviderPreset>;
 
 const VALID_PROVIDERS = new Set<string>(Object.keys(PROVIDER_PRESETS));
 const VALID_REASONING_EFFORTS = new Set<string>(['auto', 'off', 'low', 'medium', 'high', 'max']);
@@ -235,7 +135,8 @@ export function maskApiKey(key: string | null | undefined): string {
 }
 
 /**
- * Redact secrets (Bearer tokens, query `key=`/`api_key=`, `x-api-key`, `sk-*`, `AIza*`) from error and log text.
+ * Redact secrets (Bearer tokens, `key=`/`token=`/`api_key=` assignments, headers, `sk-*`, `AIza*`)
+ * from error and log text.
  *
  * @param text Raw message text.
  * @returns Sanitized text safe for client responses and audit logs.
@@ -244,6 +145,8 @@ export function sanitizeSecretText(text: unknown): string {
   return String(text || '')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, 'Bearer ***')
     .replace(/([?&](?:api_?key|key|token)=)[^&\s"'<>]+/gi, '$1***')
+    .replace(/(\b(?:api[_-]?key|access[_-]?token|token|key)\s*=\s*)["']?[^\s"'&;,<>]+/gi, '$1***')
+    .replace(/((?:["']?(?:api[_-]?key|access[_-]?token|token|key)["']?|x-goog-api-key)\s*:\s*)["']?[^\s"',;}<>]+/gi, '$1***')
     .replace(/(x-api-key\s*[:=]\s*)[^\s"',;]+/gi, '$1***')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-***')
     .replace(/\bAIza[A-Za-z0-9_-]{12,}\b/g, 'AIza***');

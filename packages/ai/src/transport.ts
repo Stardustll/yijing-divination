@@ -10,6 +10,8 @@ export interface HttpRequestOptions {
   body?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** Response body byte cap; defaults to `DEFAULT_HTTP_RESPONSE_MAX_BYTES` (32 MiB). */
+  maxBytes?: number;
 }
 
 export interface HttpResponse {
@@ -118,6 +120,73 @@ function headersToRecord(headers: Headers): Record<string, string> {
   return out;
 }
 
+/** Default hard cap for buffered non-streaming/error upstream response bodies. */
+export const DEFAULT_HTTP_RESPONSE_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Resolve the effective response byte cap, falling back to the default hard limit for absent/invalid values.
+ *
+ * @param maxBytes Optional caller-provided byte cap.
+ * @returns Positive integer byte cap.
+ */
+function resolveResponseMaxBytes(maxBytes?: number): number {
+  if (typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes > 0) {
+    return Math.floor(maxBytes);
+  }
+  return DEFAULT_HTTP_RESPONSE_MAX_BYTES;
+}
+
+/**
+ * Create the sanitized error thrown when an upstream response exceeds its byte cap.
+ *
+ * @param maxBytes Effective byte cap.
+ * @returns Error without response body content.
+ */
+function responseLimitError(maxBytes: number): Error {
+  const mb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+  return new Error(`AI 上游响应体超过大小上限（上限约 ${mb}MB）`);
+}
+
+/**
+ * Read a Fetch Response body incrementally with a hard byte cap, cancelling the reader immediately on overflow.
+ *
+ * @param res Fetch Response whose body is fully buffered.
+ * @param maxBytes Maximum allowed response body bytes.
+ * @returns Decoded UTF-8 response text.
+ */
+async function readResponseTextWithLimit(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) return '';
+  const declaredLength = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    await res.body.cancel().catch(() => {});
+    throw responseLimitError(maxBytes);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let totalBytes = 0;
+  let text = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw responseLimitError(maxBytes);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // 仍有未决读取请求时 releaseLock 会抛错，此时底层流已取消或读完，忽略锁释放失败
+    }
+  }
+}
+
 /**
  * Create a default isomorphic `HttpTransport` backed by standard Fetch API (`globalThis.fetch`).
  * Enforces `redirect: 'error'` to block open-redirect SSRF tricks and wires `AbortSignal` into chunk reading.
@@ -130,6 +199,7 @@ export function createFetchTransport(customFetch: typeof globalThis.fetch = glob
     async request(options: HttpRequestOptions): Promise<HttpResponse> {
       const combined = combineSignals(options.signal, options.timeoutMs);
       const signal = combined.signal;
+      const maxBytes = resolveResponseMaxBytes(options.maxBytes);
       let res: Response;
       try {
         res = await customFetch(options.url, {
@@ -147,7 +217,7 @@ export function createFetchTransport(customFetch: typeof globalThis.fetch = glob
       let cachedText: string | null = null;
       const readText = async (): Promise<string> => {
         try {
-          if (cachedText === null) cachedText = await res.text();
+          if (cachedText === null) cachedText = await readResponseTextWithLimit(res, maxBytes);
           return cachedText;
         } finally {
           combined.cleanup();
@@ -167,6 +237,7 @@ export function createFetchTransport(customFetch: typeof globalThis.fetch = glob
     async stream(options: HttpRequestOptions): Promise<HttpStreamResponse> {
       const combined = combineSignals(options.signal, options.timeoutMs);
       const signal = combined.signal;
+      const maxBytes = resolveResponseMaxBytes(options.maxBytes);
       let res: Response;
       try {
         res = await customFetch(options.url, {
@@ -187,7 +258,7 @@ export function createFetchTransport(customFetch: typeof globalThis.fetch = glob
         headers,
         text: async () => {
           try {
-            return await res.text();
+            return await readResponseTextWithLimit(res, maxBytes);
           } finally {
             combined.cleanup();
           }
@@ -224,6 +295,12 @@ export function createFetchTransport(customFetch: typeof globalThis.fetch = glob
               if (trailing) yield trailing;
             } finally {
               signal?.removeEventListener('abort', onAbort);
+              await reader.cancel().catch(() => {});
+              try {
+                reader.releaseLock();
+              } catch {
+                // 仍有未决读取请求时 releaseLock 会抛错，此时底层流已取消，忽略锁释放失败
+              }
             }
           } finally {
             combined.cleanup();

@@ -15,7 +15,7 @@ import {
 } from '@yijing/core';
 import type { VerificationAnalytics } from '@yijing/contracts';
 import { callAiCompletion } from './adapter.js';
-import { computeContextBudget, PROVIDER_PRESETS, type AiRuntimeConfigInput } from './presets.js';
+import { computeContextBudget, PROVIDER_PRESETS, sanitizeSecretText, type AiRuntimeConfigInput } from './presets.js';
 import type { HttpTransport } from './transport.js';
 
 export {
@@ -142,19 +142,19 @@ export function computeStatisticalProposal(
   const collectBy = (pred: (c: VerifiedCaseSummary) => boolean): string[] => [
     ...new Set(verifiedCases.filter(pred).map((c) => c.chartId))
   ];
-  const lateCharts = collectBy((c) => c.timingMatch === 'late' || Boolean(c.feedbackTags?.includes('应期偏晚')));
-  const earlyCharts = collectBy((c) => c.timingMatch === 'early' || Boolean(c.feedbackTags?.includes('应期偏早')));
-  const kongpoCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('忽视空破')));
-  const jintuiCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('忽视进退神')));
-  const feifuCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('忽视飞伏')));
-  const yongshenCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('用神偏差')));
+  const lateCharts = collectBy((c) => c.mode === 'liuyao' && (c.timingMatch === 'late' || Boolean(c.feedbackTags?.includes('应期偏晚'))));
+  const earlyCharts = collectBy((c) => c.mode === 'liuyao' && (c.timingMatch === 'early' || Boolean(c.feedbackTags?.includes('应期偏早'))));
+  const kongpoCharts = collectBy((c) => c.mode === 'liuyao' && Boolean(c.feedbackTags?.includes('忽视空破')));
+  const jintuiCharts = collectBy((c) => c.mode === 'liuyao' && Boolean(c.feedbackTags?.includes('忽视进退神')));
+  const feifuCharts = collectBy((c) => c.mode === 'liuyao' && Boolean(c.feedbackTags?.includes('忽视飞伏')));
+  const yongshenCharts = collectBy((c) => c.mode === 'liuyao' && Boolean(c.feedbackTags?.includes('用神偏差')));
   const vagueCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('断语含糊')));
   const optimisticCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('过于乐观')));
   const pessimisticCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('过于悲观')));
   const mismatchCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('流派不合')));
-  const meihuaQiCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('忽视旺衰')));
-  const meihuaPartyCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('忽视体党用党')));
-  const zhouyiPosCharts = collectBy((c) => Boolean(c.feedbackTags?.includes('忽视当位承乘')));
+  const meihuaQiCharts = collectBy((c) => c.mode === 'meihua' && Boolean(c.feedbackTags?.includes('忽视旺衰')));
+  const meihuaPartyCharts = collectBy((c) => c.mode === 'meihua' && Boolean(c.feedbackTags?.includes('忽视体党用党')));
+  const zhouyiPosCharts = collectBy((c) => c.mode === 'zhouyi' && Boolean(c.feedbackTags?.includes('忽视当位承乘')));
 
   const totalCases = verifiedCases.length;
   const isSignificant = (arr: string[]) =>
@@ -171,10 +171,9 @@ export function computeStatisticalProposal(
   // 1. Timing bias calibration
   if (lateCharts.length > earlyCharts.length && isSignificant(lateCharts)) {
     liuyaoPatch.yingqiBias = 'conservative';
-    emphasisSet.add('应期延迟与出空实破周期校准');
     upsertGuideline(
       'stat-yingqi-late',
-      'all',
+      'liuyao',
       '历史多例验卦应期偏晚：须优先评估用神出空填实、出月实破、逢冲解合等中后期节点，慎断即日速应。',
       lateCharts
     );
@@ -182,10 +181,9 @@ export function computeStatisticalProposal(
     rationaleParts.push(`应期偏晚 ${lateCharts.length} 例明显多于偏早 ${earlyCharts.length} 例，下调激进速断倾向并设为 conservative 应期偏好`);
   } else if (earlyCharts.length > lateCharts.length && isSignificant(earlyCharts)) {
     liuyaoPatch.yingqiBias = 'near_term';
-    emphasisSet.add('近期应期与暗动速应信号');
     upsertGuideline(
       'stat-yingqi-early',
-      'all',
+      'liuyao',
       '历史多例验卦应期偏早：凡用神旺相发动、暗动或日辰直扶，须优先提示近期应期窗口。',
       earlyCharts
     );
@@ -199,7 +197,6 @@ export function computeStatisticalProposal(
     const pStep = adaptStep(kongpoCharts, 0.14, 0.2);
     liuyaoPatch.xunkongPenalty = Math.min(2.0, round2(curLy.xunkongPenalty + kStep));
     liuyaoPatch.yuepoPenalty = Math.min(2.0, round2(curLy.yuepoPenalty + pStep));
-    emphasisSet.add('旬空真假与月破折损核验');
     upsertGuideline(
       'stat-kongpo',
       'liuyao',
@@ -214,7 +211,6 @@ export function computeStatisticalProposal(
   if (isSignificant(jintuiCharts)) {
     const mStep = adaptStep(jintuiCharts, 0.15, 0.2);
     liuyaoPatch.movingLineWeight = Math.min(2.2, round2(curLy.movingLineWeight + mStep));
-    emphasisSet.add('化进神/化退神与回头生克辨析');
     upsertGuideline(
       'stat-jintui',
       'liuyao',
@@ -228,7 +224,6 @@ export function computeStatisticalProposal(
   // 4. Fei-Fu Shen
   if (isSignificant(feifuCharts)) {
     liuyaoPatch.strictClassicPriority = curLy.strictClassicPriority === 'zengshan' ? 'bushi' : 'balanced';
-    emphasisSet.add('本宫飞伏神与冲飞提伏核查');
     upsertGuideline(
       'stat-feifu',
       'liuyao',
@@ -244,7 +239,6 @@ export function computeStatisticalProposal(
     const sStep = adaptStep(yongshenCharts, 0.15, 0.2);
     liuyaoPatch.shiYingWeight = Math.min(2.0, round2(curLy.shiYingWeight + sStep));
     castingPatch.requireQuestionClarification = true;
-    emphasisSet.add('主用神与世应双重核验');
     upsertGuideline(
       'stat-yongshen',
       'liuyao',
@@ -274,7 +268,7 @@ export function computeStatisticalProposal(
     upsertGuideline(
       'stat-risk-guard',
       'all',
-      '存在忌神发动、空破、用克体或凶爻辞时，必须单独详述风险与阻碍条件，避免过度乐观许吉。',
+      '存在明显克泄阻力、不利动变或凶象时，必须单独详述风险与阻碍条件，避免过度乐观许吉。',
       optimisticCharts
     );
     targetedIssues.push(`高频反馈「过于乐观」（${optimisticCharts.length} 例），强化风险揭示约束`);
@@ -284,7 +278,7 @@ export function computeStatisticalProposal(
     upsertGuideline(
       'stat-rescue-check',
       'all',
-      '断凶前须完整核查贪生忘克、日辰生扶、通关化解与出空填实等救应条件，避免片面悲观。',
+      '断凶前须完整核查克泄之间是否存在救应、通关化解与转机条件，避免片面悲观。',
       pessimisticCharts
     );
     targetedIssues.push(`高频反馈「过于悲观」（${pessimisticCharts.length} 例），补充救应通关核查`);
@@ -334,7 +328,6 @@ export function computeStatisticalProposal(
     const step = adaptStep(meihuaQiCharts, 0.15, 0.25);
     const baseVal = Number(meihuaPatch.seasonalQiWeight ?? curMh.seasonalQiWeight);
     meihuaPatch.seasonalQiWeight = Math.min(2.0, round2(baseVal + step));
-    emphasisSet.add('梅花体卦与变用四季卦气校验');
     upsertGuideline(
       'stat-meihua-seasonal',
       'meihua',
@@ -346,7 +339,6 @@ export function computeStatisticalProposal(
   if (isSignificant(meihuaPartyCharts)) {
     const step = adaptStep(meihuaPartyCharts, 0.15, 0.25);
     meihuaPatch.processWeight = Math.min(2.0, round2(curMh.processWeight + step));
-    emphasisSet.add('梅花体党/用党众寡合力核验');
     upsertGuideline(
       'stat-meihua-party',
       'meihua',
@@ -358,7 +350,6 @@ export function computeStatisticalProposal(
   if (isSignificant(zhouyiPosCharts)) {
     zhouyiPatch.emphasizeXiangzhuan = true;
     zhouyiPatch.includeMutualAndOpposite = true;
-    emphasisSet.add('周易主占爻当位得中与正应承乘');
     upsertGuideline(
       'stat-zhouyi-position',
       'zhouyi',
@@ -622,7 +613,7 @@ export async function buildDualEngineProposal(
         aiFallbackReason = 'AI 输出未包含合法 JSON 策略补丁，已自动回退至确定性统计优化器';
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = sanitizeSecretText(err instanceof Error ? err.message : String(err)).slice(0, 300);
       aiFallbackReason = `AI 优化调用失败（${msg}），已自动回退至确定性统计优化器`;
     }
   }

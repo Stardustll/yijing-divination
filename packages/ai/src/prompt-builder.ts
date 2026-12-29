@@ -46,6 +46,34 @@ export interface DirectReadingMessagesResult {
   appliedGuidelines: CustomGuideline[];
 }
 
+const LIUYAO_TERMS_RE = /(纳甲|世应|六亲|六神|用神|忌神|三合|伏神|旬空|月破)/;
+
+/**
+ * Filter legacy/contaminated guidelines so non-liuyao schools never receive Liuyao-only terms.
+ *
+ * @param mode Target chart mode.
+ * @param guidelines Guidelines already filtered by scope.
+ * @returns Guidelines safe for the target school.
+ */
+function filterSchoolSafeGuidelines(mode: string, guidelines: CustomGuideline[]): CustomGuideline[] {
+  if (mode === 'liuyao') return guidelines;
+  return guidelines.filter((g) => g && !LIUYAO_TERMS_RE.test(g.rule));
+}
+
+/**
+ * Filter structure emphasis items so legacy Liuyao-only entries never reach non-liuyao prompts.
+ *
+ * @param mode Target chart mode.
+ * @param emphasis Raw structure emphasis list.
+ * @returns Cleaned emphasis list for the target school.
+ */
+function filterSchoolSafeEmphasis(mode: string, emphasis: string[] | undefined): string[] {
+  if (!Array.isArray(emphasis)) return [];
+  const nonEmpty = emphasis.filter((item) => Boolean(item && item.trim()));
+  if (mode === 'liuyao') return nonEmpty;
+  return nonEmpty.filter((item) => !LIUYAO_TERMS_RE.test(item));
+}
+
 const DIRECTNESS_GUIDE: Record<string, string> = {
   decisive: '断语必须旗帜鲜明、先亮明核心定性结论与成败关键条件，杜绝模棱两可与“既有挑战又有机遇”式套话。',
   balanced: '断语须客观中正、主线鲜明，兼顾有利契机与阻力条件，结论清晰可操作。',
@@ -223,6 +251,14 @@ export function buildCompactChartFacts(
       yingqi: chart.meihua.yingqi,
       externalOmen: chart.meihua.externalOmen,
       diagnosis: chart.meihua.diagnosis
+        ? {
+            ...chart.meihua.diagnosis,
+            appliedGuidelines: filterSchoolSafeGuidelines(
+              chart.mode,
+              chart.meihua.diagnosis.appliedGuidelines || []
+            )
+          }
+        : chart.meihua.diagnosis
     };
   } else if (chart.mode === 'zhouyi' && chart.zhouyi) {
     baseFacts.zhouyi = {
@@ -234,6 +270,14 @@ export function buildCompactChartFacts(
       secondaryTexts: chart.zhouyi.secondaryTexts,
       positionAnalysis: chart.zhouyi.positionAnalysis,
       diagnosis: chart.zhouyi.diagnosis
+        ? {
+            ...chart.zhouyi.diagnosis,
+            appliedGuidelines: filterSchoolSafeGuidelines(
+              chart.mode,
+              chart.zhouyi.diagnosis.appliedGuidelines || []
+            )
+          }
+        : chart.zhouyi.diagnosis
     };
   }
 
@@ -262,8 +306,11 @@ export function buildDirectReadingMessages(
   const { history = [], followUpQuestion = '', relatedCases = [], contextWindow = 131072 } = options;
   const cfg = strategyProfile?.config || DEFAULT_STRATEGY_CONFIG;
   const style = cfg.aiReadingStyle || DEFAULT_STRATEGY_CONFIG.aiReadingStyle;
-  const appliedGuidelines = (style.customGuidelines || []).filter(
-    (g) => g && (g.scope === 'all' || g.scope === chart.mode)
+  const appliedGuidelines = filterSchoolSafeGuidelines(
+    chart.mode,
+    (style.customGuidelines || []).filter(
+      (g) => g && (g.scope === 'all' || g.scope === chart.mode)
+    )
   );
   const budget = computeContextBudget(contextWindow);
 
@@ -296,7 +343,7 @@ export function buildDirectReadingMessages(
     const w = cfg.meihuaWeights || DEFAULT_STRATEGY_CONFIG.meihuaWeights;
     modeRules.push(
       '1. 严格遵循《梅花易数》先天体用、本/互/变三段生克、四季月令卦气与八卦万物类象立论。',
-      '2. 【绝对红线】严禁在梅花解卦中出现六亲、六神、世应、纳甲地支、旬空、月破等六爻术语！',
+      '2. 【流派纯粹】全程只使用梅花易数体用、生克、卦气与万物类象语言立论，不借用其他任何流派的术语与分析框架。',
       `3. 当前权衡侧重：变卦结局权重 ${w.outcomeWeight}（最高）、互卦过程权重 ${w.processWeight}、四季卦气权重 ${w.seasonalQiWeight}。`,
       w.useExternalOmen
         ? '4. 若盘面已录入真实外应，须纳入十应互参；若未提供现场外应，绝不可凭空杜撰外应。'
@@ -309,7 +356,7 @@ export function buildDirectReadingMessages(
     const z = cfg.zhouyiStrategy || DEFAULT_STRATEGY_CONFIG.zhouyiStrategy;
     modeRules.push(
       '1. 严格遵循《周易》本经与十翼、朱熹《易学启蒙》变占七法及《周易本义》义理象数立论。',
-      '2. 严禁编造或改动已提供的原典卦辞、爻辞、彖传与大小象原文；严禁强行混入纳甲六亲或梅花体用。',
+      '2. 严禁编造或改动已提供的原典卦辞、爻辞、彖传与大小象原文；仅以本经义理、象传与变占法度立论。',
       z.emphasizeXiangzhuan ? '3. 重点阐发本卦《大象》与主占爻《小象》的君子行止准则。' : '3. 以主占经文辞义为核心，简明附参象传。',
       z.includeMutualAndOpposite ? '4. 结合互卦、错卦、综卦展开局势演进与反面警示。' : '4. 紧扣本卦与变卦主占辞句展开，不作多余旁通。',
       z.gaodaoModernContext ? '5. 参照《高岛易断》切事古筮风格，将古典象辞精准落到具体人事进退策略。' : '5. 保持古典义理研读风格，侧重时位与修德之辨。'
@@ -331,8 +378,9 @@ export function buildDirectReadingMessages(
     `• 引证深度：${CITATION_DEPTH_GUIDE[style.classicalCitationDepth] || CITATION_DEPTH_GUIDE.standard}`
   ];
 
-  if (Array.isArray(style.structureEmphasis) && style.structureEmphasis.length > 0) {
-    systemLines.push(`• 本策略重点核查维度：${style.structureEmphasis.join('、')}（请在推演中单独点明并逐项核验）。`);
+  const safeEmphasis = filterSchoolSafeEmphasis(chart.mode, style.structureEmphasis);
+  if (safeEmphasis.length > 0) {
+    systemLines.push(`• 本策略重点核查维度：${safeEmphasis.join('、')}（请在推演中单独点明并逐项核验）。`);
   }
   if (appliedGuidelines.length > 0) {
     systemLines.push('', '【本地验卦复盘沉淀的经验准则（本次解卦务必贯彻）】');
@@ -340,6 +388,14 @@ export function buildDirectReadingMessages(
       const refs = g.evidenceChartIds?.length ? `（来源验卦：${g.evidenceChartIds.join(', ')}）` : '';
       systemLines.push(`${idx + 1}. ${g.rule}${refs}`);
     });
+  }
+  const systemHistory = history
+    .filter((item) => item.role === 'system')
+    .slice(-(budget.maxHistoryRounds))
+    .map((item) => String(item.content || '').trim())
+    .filter(Boolean);
+  if (systemHistory.length > 0) {
+    systemLines.push('', '【历史系统上下文】', ...systemHistory);
   }
 
   const compactFacts = buildCompactChartFacts(chart, cfg);
@@ -373,8 +429,11 @@ export function buildDirectReadingMessages(
     initialUserParts.push(...anchorParts);
   }
 
-  if (relatedCases.length > 0) {
-    const caseLines = relatedCases.slice(0, budget.maxRelatedCases).map((c) => {
+  const sameSchoolCases = relatedCases
+    .filter((c) => c.mode === chart.mode)
+    .slice(0, budget.maxRelatedCases);
+  if (sameSchoolCases.length > 0) {
+    const caseLines = sameSchoolCases.map((c) => {
       const badge = c.outcome === 'accurate'
         ? '✅ 应验参考'
         : (c.outcome === 'inaccurate' ? '⚠️ 偏差警示（避免重犯）' : '📌 复盘参考');
@@ -453,6 +512,7 @@ export function buildLocalRuleInterpretation(
   options: { followUpQuestion?: string; appliedGuidelines?: CustomGuideline[] } = {}
 ): string {
   const { followUpQuestion = '', appliedGuidelines = [] } = options;
+  const safeGuidelines = filterSchoolSafeGuidelines(chart.mode, appliedGuidelines);
   const cfg = strategyProfile?.config || DEFAULT_STRATEGY_CONFIG;
   const style = cfg.aiReadingStyle || DEFAULT_STRATEGY_CONFIG.aiReadingStyle;
   const diag = chart[chart.mode]?.diagnosis || {
@@ -478,7 +538,7 @@ export function buildLocalRuleInterpretation(
       `- **定性基准**：${diag.trend}。${diag.summary}`,
       '- **紧扣原盘的核心证据**：',
       ...topEv.map((line) => `  ${line}`),
-      appliedGuidelines.length ? `- **策略经验核查**：${appliedGuidelines.map((g) => g.rule).join('；')}` : '',
+      safeGuidelines.length ? `- **策略经验核查**：${safeGuidelines.map((g) => g.rule).join('；')}` : '',
       '',
       '**建议落地方向**：围绕上述主线顺势而为；若需进一步结合现实微调细节，可接入外部大模型以获得更细腻的语境化推演。',
       '',
@@ -490,7 +550,7 @@ export function buildLocalRuleInterpretation(
     '### 一、卦象总览与定性主线',
     '',
     `- **原盘编号**：\`${chart.chartId}\` ｜ **策略版本**：\`v${strategyProfile?.version ?? 1} · ${strategyProfile?.name || '正统基线策略 v1'}\`（本地正统规则引擎）`,
-    `- **卦象格局**：本卦 **${ben.unicode}《${ben.fullName}》**${bian ? ` 之 变卦 **${bian.unicode}《${bian.fullName}》**` : '（六爻静卦）'}`,
+    `- **卦象格局**：本卦 **${ben.unicode}《${ben.fullName}》**${bian ? ` 之 变卦 **${bian.unicode}《${bian.fullName}》**` : '（静卦）'}`,
     `- **核心定性**：**${diag.trend}**`,
     `- **断语口径**：${DIRECTNESS_GUIDE[style.directness] || DIRECTNESS_GUIDE.balanced}`,
     '',
@@ -554,12 +614,12 @@ export function buildLocalRuleInterpretation(
     );
   }
 
-  if (appliedGuidelines.length > 0) {
+  if (safeGuidelines.length > 0) {
     lines.push(
       '',
       '### 策略演进特别核查条目',
       '',
-      ...appliedGuidelines.map((g, i) => `${i + 1}. ${g.rule}${g.evidenceChartIds?.length ? ` *（依据：${g.evidenceChartIds.join(', ')}）*` : ''}`)
+      ...safeGuidelines.map((g, i) => `${i + 1}. ${g.rule}${g.evidenceChartIds?.length ? ` *（依据：${g.evidenceChartIds.join(', ')}）*` : ''}`)
     );
   }
 
