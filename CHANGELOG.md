@@ -8,6 +8,15 @@
 
 ---
 
+## [2.1.3] - 2026-12-29
+
+### 工程与发布
+
+- **版本号构建期注入**：服务端健康探针与 OpenAPI、四端宿主默认 `appVersion`、`.yijing` 归档、Web Service Worker 缓存名与 Tauri 配置统一从根 `package.json` 派生，并新增 `scripts/bump-version.mjs` 批量同步版本与文档。
+- **Docker 镜像构建修复**：构建阶段补齐复制 `scripts/version.mjs`，修复 2.1.2 镜像在 `@yijing/core` 构建时因缺少共享版本脚本失败的问题。
+
+---
+
 ## [2.1.2] - 2026-12-29
 
 ### 新增
