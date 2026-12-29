@@ -1,9 +1,10 @@
+// @vitest-environment node
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 // @ts-expect-error Node ESM helper script without generated TypeScript declarations
-import { hardenMainAndroidManifest, writeDebugCleartextManifest } from '../scripts/prepare-android.mjs';
+import { hardenMainAndroidManifest, writeDebugCleartextManifest, writeSecureStoragePlugin } from '../scripts/prepare-android.mjs';
 
 // Capacitor 7 `android-template.tar.gz` 的 app/src/main/AndroidManifest.xml 原始结构
 const CAPACITOR_TEMPLATE_MANIFEST = `<?xml version="1.0" encoding="utf-8"?>
@@ -103,5 +104,54 @@ describe('Android prepare script manifest handling', () => {
     // main manifest 不被 debug 写入影响
     expect(readFileSync(mainPath, 'utf8')).toBe(mainBefore);
     expect(mainBefore).toContain('android:usesCleartextTraffic="false"');
+  });
+
+  it('生成 Android Keystore AES-GCM SecureStoragePlugin 并在 MainActivity 注册且幂等', () => {
+    const androidDir = createTempAndroidProject();
+    const packageDir = join(
+      androidDir,
+      'app',
+      'src',
+      'main',
+      'java',
+      'com',
+      'yijing',
+      'divination'
+    );
+    mkdirSync(packageDir, { recursive: true });
+    const mainActivityPath = join(packageDir, 'MainActivity.java');
+    writeFileSync(
+      mainActivityPath,
+      `package com.yijing.divination;\n\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {}\n`,
+      'utf8'
+    );
+
+    const first = writeSecureStoragePlugin(androidDir);
+    expect(first.pluginPath).toBe(join(packageDir, 'SecureStoragePlugin.java'));
+    expect(first.mainActivityPath).toBe(mainActivityPath);
+
+    const pluginSource = readFileSync(first.pluginPath, 'utf8');
+    expect(pluginSource).toContain('package com.yijing.divination;');
+    expect(pluginSource).toContain('@CapacitorPlugin(name = "SecureStoragePlugin")');
+    expect(pluginSource).toContain('"AndroidKeyStore"');
+    expect(pluginSource).toContain('"AES/GCM/NoPadding"');
+    expect(pluginSource).toContain('"yijing.vault."');
+    expect(pluginSource).toContain('public void get(PluginCall call)');
+    expect(pluginSource).toContain('public void set(PluginCall call)');
+    expect(pluginSource).toContain('public void remove(PluginCall call)');
+    expect(pluginSource).toContain('public void keys(PluginCall call)');
+    expect(pluginSource).toContain('result.put("value", JSONObject.NULL)');
+    expect(pluginSource).toContain('commit()');
+
+    const mainSource = readFileSync(mainActivityPath, 'utf8');
+    expect(mainSource).toContain('import android.os.Bundle;');
+    expect(mainSource).toContain('registerPlugin(SecureStoragePlugin.class);');
+    expect(mainSource.indexOf('registerPlugin(SecureStoragePlugin.class)')).toBeLessThan(
+      mainSource.indexOf('super.onCreate(savedInstanceState)')
+    );
+
+    writeSecureStoragePlugin(androidDir);
+    expect(readFileSync(first.pluginPath, 'utf8')).toBe(pluginSource);
+    expect(readFileSync(mainActivityPath, 'utf8')).toBe(mainSource);
   });
 });

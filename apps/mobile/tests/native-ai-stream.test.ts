@@ -1,3 +1,4 @@
+// @vitest-environment node
 import type { HttpOptions, HttpResponse as CapHttpResponse } from '@capacitor/core';
 import { describe, expect, it, vi } from 'vitest';
 import { streamAiCompletion } from '@yijing/ai';

@@ -756,8 +756,9 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
 
     const encoder = new TextEncoder();
     const rawOpenaiSse = encoder.encode(
-      'data: {"choices":[{"delta":{"reasoning_content":"先察世应"}}]}\n' +
-        'data: {"choices":[{"delta":{"content":"乾卦刚健，中正笃行。"}}]}\n'
+      'data: {"choices":[{"delta":{"reasoning_content":"先察世应"}}]}\n\n' +
+        'data: {"choices":[{"delta":{"content":"乾卦刚健，中正笃行。"}}]}\n\n' +
+        'data: [DONE]\n\n'
     );
     const openaiChunks = [
       rawOpenaiSse.slice(0, 35),
@@ -767,6 +768,60 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
 
     const mockStreamFetch: typeof globalThis.fetch = async (input) => {
       const url = String(input);
+      if (url.includes('/api/v1/auth/login')) {
+        return new Response(JSON.stringify({ ok: true, token: 'tok-online-ai' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/api/v1/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            user: {
+              id: 'u-online',
+              username: 'online-ai',
+              email: 'online-ai@example.com',
+              displayName: '在线测试用户',
+              role: 'user',
+              status: 'active',
+              bio: '',
+              avatarUrl: 'preset:taiji',
+              invitedBy: null,
+              inviterName: null,
+              inviteCode: null,
+              registerNote: '',
+              reviewedBy: null,
+              reviewerName: null,
+              reviewedAt: null,
+              reviewNote: '',
+              lastLoginAt: new Date().toISOString(),
+              loginCount: 1,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString()
+            },
+            accessPass: null,
+            policy: {
+              registrationMode: 'open',
+              allowUserInvite: true,
+              userInviteQuota: 5,
+              userInviteAutoApprove: true,
+              requireEmailOnRegister: false,
+              requireReasonOnApproval: false,
+              requireLoginToAccess: true,
+              allowAccessCode: true,
+              accessCodeSessionHours: 24
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/v1/system/announcements')) {
+        return new Response(JSON.stringify({ ok: true, items: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
       if (url.includes('/api/v1/ai/interpret')) {
         const sse = [
           'event: meta\ndata: {"type":"meta","chartId":"YJ-SRV","strategy":{"id":1,"version":1,"name":"v1"},"isManaged":true,"provider":"deepseek","model":"deepseek-flash","contextWindow":1048576,"reasoningEffort":"auto"}\n\n',
@@ -840,8 +895,9 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
       '乾卦刚健，中正笃行。'
     );
 
-    // 3. Online connected server SSE
+    // 3. Online connected server SSE (authenticated session required)
     await host.syncBridge.setServerUrl('https://ai.yijing.example');
+    await host.apiClient.login({ account: 'online-ai', password: 'test-pass' });
     const serverEvents: AiSseEvent[] = [];
     await host.apiClient.streamInterpret(
       { chartId: chart.chartId, stream: true, allowLocalFallback: true },

@@ -278,6 +278,11 @@ fn response_headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
     out
 }
 
+/// Format a reqwest error without echoing the request URL (query tokens like `?key=` must never leak).
+fn format_reqwest_error(context: &str, err: reqwest::Error) -> String {
+    format!("{context}: {}", err.without_url())
+}
+
 pub fn decode_utf8_streaming(pending: &mut Vec<u8>, incoming: &[u8]) -> String {
     pending.extend_from_slice(incoming);
     match std::str::from_utf8(pending) {
@@ -329,14 +334,14 @@ pub async fn http_request(
     let response = builder
         .send()
         .await
-        .map_err(|e| format!("HTTP 代理请求失败: {e}"))?;
+        .map_err(|e| format_reqwest_error("HTTP 代理请求失败", e))?;
     let status = response.status().as_u16();
     let ok = response.status().is_success();
     let res_headers = response_headers_to_map(response.headers());
     let bytes = response
         .bytes()
         .await
-        .map_err(|e| format!("读取响应体失败: {e}"))?;
+        .map_err(|e| format_reqwest_error("读取响应体失败", e))?;
 
     Ok(HttpProxyResponse {
         status,
@@ -391,7 +396,7 @@ pub async fn http_stream_start(
                 Err(err) => {
                     let _ = on_event.send(StreamChunk::Error {
                         stream_id: task_stream_id.clone(),
-                        error: format!("流式连接失败: {err}"),
+                        error: format_reqwest_error("流式连接失败", err),
                     });
                     registry.remove(&task_stream_id);
                     return;
@@ -432,7 +437,7 @@ pub async fn http_stream_start(
                     Some(Err(err)) => {
                         let _ = on_event.send(StreamChunk::Error {
                             stream_id: task_stream_id.clone(),
-                            error: format!("读取流式分片失败: {err}"),
+                            error: format_reqwest_error("读取流式分片失败", err),
                         });
                         registry.remove(&task_stream_id);
                         return;
@@ -505,6 +510,26 @@ mod tests {
         assert_eq!(reg.active_count(), 1);
         reg.remove(&id2);
         assert_eq!(reg.active_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn reqwest_error_formatting_strips_url_query_secrets() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        drop(listener);
+        let client = Client::builder()
+            .timeout(Duration::from_millis(500))
+            .build()
+            .expect("client");
+        let secret = "AIzaSyRustProxySecretKey_123456";
+        let url = format!("http://{addr}/v1beta/models:streamGenerateContent?alt=sse&key={secret}");
+        let err = client.get(&url).send().await.expect_err("connection refused");
+        let raw = err.to_string();
+        assert!(raw.contains(secret), "reqwest raw error should include URL: {raw}");
+        let safe = format_reqwest_error("流式连接失败", err);
+        assert!(safe.starts_with("流式连接失败: "));
+        assert!(!safe.contains(secret));
+        assert!(!safe.contains("alt=sse"));
     }
 
     #[test]

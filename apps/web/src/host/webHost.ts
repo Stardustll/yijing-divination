@@ -127,6 +127,35 @@ function stripCloudTargetSecrets(target: CloudSyncTargetConfig): CloudSyncTarget
   return { ...rest, hasCredential: Boolean(secretAccessKey || target.hasCredential) };
 }
 
+/**
+ * 提取云同步目标中用于判断是否切换目标的稳定标识（忽略凭据字段）。
+ *
+ * @param target 个人云同步目标
+ * @returns 目标标识字符串
+ */
+function cloudTargetIdentity(target: CloudSyncTargetConfig): string {
+  if (target.provider === 'webdav') {
+    return `webdav|${target.endpointUrl}|${target.basePath}|${target.username}`;
+  }
+  return `s3|${target.endpointUrl}|${target.region}|${target.bucket}|${target.prefix}|${target.accessKeyId}`;
+}
+
+/**
+ * 判断服务端错误是否属于认证失效（仅 401 或 ACCESS_REQUIRED/UNAUTHORIZED），可按 allowLocalFallback 回退本地；403 等策略拒绝不得回退。
+ *
+ * @param err 服务端错误
+ * @returns 是否允许本地回退
+ */
+function isServerFallbackError(err: unknown): boolean {
+  const detail = err as { status?: number; code?: string } | null;
+  if (!detail) return false;
+  return (
+    detail.status === 401 ||
+    detail.code === 'ACCESS_REQUIRED' ||
+    detail.code === 'UNAUTHORIZED'
+  );
+}
+
 function buildDefaultBaselineStrategy(ts: string): StrategyProfileRecord {
   return {
     id: 1,
@@ -160,9 +189,15 @@ function buildDefaultLocalRuleAiConfig(ts: string): SyncAiConfigPayload {
   };
 }
 
+/**
+ * 逐帧解析服务端 SSE 响应并异步回调事件，等待每次回调完成后再继续读取。
+ *
+ * @param response 服务端 SSE 响应
+ * @param onEvent 事件回调（可异步，用于先落库再转发 done）
+ */
 async function consumeServerSseStream(
   response: Response,
-  onEvent: (event: AiSseEvent) => void
+  onEvent: (event: AiSseEvent) => void | Promise<void>
 ): Promise<void> {
   if (!response.body) {
     throw new Error('服务端未返回可读 SSE 流');
@@ -171,7 +206,7 @@ async function consumeServerSseStream(
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
 
-  const emitFrame = (frame: string) => {
+  const emitFrame = async (frame: string) => {
     const dataLines = frame
       .split(/\r?\n/)
       .filter((line) => line.startsWith('data:'))
@@ -179,7 +214,7 @@ async function consumeServerSseStream(
     if (dataLines.length === 0) return;
     const payload = dataLines.join('\n');
     if (payload === '[DONE]') return;
-    onEvent(JSON.parse(payload) as AiSseEvent);
+    await onEvent(JSON.parse(payload) as AiSseEvent);
   };
 
   while (true) {
@@ -188,11 +223,11 @@ async function consumeServerSseStream(
     buffer += decoder.decode(value, { stream: true });
     const frames = buffer.split(/\r?\n\r?\n/);
     buffer = frames.pop() ?? '';
-    for (const frame of frames) emitFrame(frame);
+    for (const frame of frames) await emitFrame(frame);
   }
   buffer += decoder.decode();
   if (buffer.trim()) {
-    for (const frame of buffer.split(/\r?\n\r?\n/)) emitFrame(frame);
+    for (const frame of buffer.split(/\r?\n\r?\n/)) await emitFrame(frame);
   }
 }
 
@@ -230,6 +265,10 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
   let bearerToken: string | null = null;
   let accessPassToken: string | null = null;
   let authenticated = false;
+  let cookieSessionActive = false;
+  /** 判断是否持有服务端有效凭据（含仅 HttpOnly Cookie 的登录/访问码会话）。 */
+  const hasServerCredentials = (): boolean =>
+    Boolean(authenticated || cookieSessionActive || bearerToken || accessPassToken);
   let runtimeCloudTarget: CloudSyncTargetConfig | null = null;
   let runtimeCloudPassphrase: string | null = null;
   let autoSyncEnabled = (() => {
@@ -248,6 +287,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
   let runtimeSyncState: HostSyncStatus['state'] | null = null;
   let runtimeSyncError: string | null = null;
   const optimizations: OptimizationRunRecord[] = [];
+  const remoteOptimizationIds = new Set<number>();
   const aiNameToId = new Map<string, number>();
   let nextAiConfigId = 1;
 
@@ -380,6 +420,87 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     syncSeq: item.syncSeq
   });
 
+  /**
+   * 将在线 SSE done 事件中的 assistant 记录与本地 user 追问轮次落入本地仓库（markDirty:false），
+   * 返回携带本地持久化记录的新 done 事件，保证回调收到 done 时本地历史已完整可读。
+   *
+   * @param ev 服务端 done 事件
+   * @param chartId 请求上下文中的卦录 ID（事件未携带时使用）
+   * @param followUpQuestion 本次追问文本（若有）
+   * @param metaStrategyVersion 本次 SSE meta 事件携带的真实策略版本号
+   * @returns 补齐 interpretationRecord 的 done 事件
+   */
+  const persistOnlineSseDone = async (
+    ev: Extract<AiSseEvent, { type: 'done' }>,
+    chartId: string | null | undefined,
+    followUpQuestion?: string,
+    metaStrategyVersion?: number | null
+  ): Promise<AiSseEvent> => {
+    const onlineDone = ev as Extract<AiSseEvent, { type: 'done' }> & {
+      userInterpretationRecord?: AiInterpretationRecord | null;
+    };
+    const serverRecord = onlineDone.interpretationRecord ?? null;
+    const serverUserRecord = onlineDone.userInterpretationRecord ?? null;
+    const resolvedChartId = serverRecord?.chartId || serverUserRecord?.chartId || ev.chartId || chartId || '';
+    const content = serverRecord?.content || ev.interpretation || '';
+    if (!resolvedChartId || !content.trim()) return ev;
+    const assistantCreatedAt = serverRecord?.createdAt || nowIso();
+    let strategyVersion: number | null =
+      serverRecord?.strategyVersion ?? serverUserRecord?.strategyVersion ?? metaStrategyVersion ?? null;
+    if (strategyVersion === null) {
+      const active = await storage.getActiveStrategy();
+      strategyVersion = active?.version ?? null;
+    }
+    const providerName = serverRecord?.providerName || ev.provider || '';
+    const model = serverRecord?.model || ev.model || '';
+
+    const userText = serverUserRecord?.content?.trim() || followUpQuestion?.trim() || '';
+    if (userText) {
+      const parsedMs = Date.parse(assistantCreatedAt);
+      const fallbackUserCreatedAt = Number.isFinite(parsedMs)
+        ? new Date(parsedMs - 1).toISOString()
+        : nowIso();
+      await repo.upsertInterpretation(
+        {
+          clientUid:
+            serverUserRecord?.clientUid || `web-u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          chartId: serverUserRecord?.chartId || resolvedChartId,
+          role: 'user',
+          content: userText,
+          providerName: serverUserRecord?.providerName || providerName,
+          model: serverUserRecord?.model || model,
+          strategyVersion: serverUserRecord?.strategyVersion ?? strategyVersion,
+          promptSnapshot: serverUserRecord?.promptSnapshot ?? null,
+          usage: serverUserRecord?.usage ?? null,
+          createdAt: serverUserRecord?.createdAt || fallbackUserCreatedAt
+        },
+        { markDirty: false }
+      );
+    }
+
+    const assistantUid = serverRecord?.clientUid || `${resolvedChartId}:assistant:${assistantCreatedAt}`;
+    const assistantPayload: SyncInterpretationPayload = {
+      clientUid: assistantUid,
+      chartId: resolvedChartId,
+      role: 'assistant',
+      content,
+      providerName,
+      model,
+      strategyVersion,
+      promptSnapshot: serverRecord?.promptSnapshot ?? null,
+      usage: serverRecord?.usage ?? ev.usage ?? null,
+      createdAt: assistantCreatedAt
+    };
+    await repo.upsertInterpretation(assistantPayload, { markDirty: false });
+    const turns = await repo.listInterpretations(resolvedChartId);
+    const idx = Math.max(0, turns.findIndex((turn) => turn.clientUid === assistantUid));
+    return {
+      ...ev,
+      chartId: resolvedChartId,
+      interpretationRecord: toInterpretationRecord(assistantPayload, idx)
+    };
+  };
+
   const toAiConfigRecord = (cfg: SyncAiConfigPayload): AiConfigRecord => ({
     id: getAiConfigId(cfg.name),
     name: cfg.name,
@@ -434,8 +555,14 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       credentials: 'include'
     });
     if (!res.ok) {
-      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-      throw new Error(errBody?.error || `服务端请求失败（HTTP ${res.status}）`);
+      const errBody = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+      const error = new Error(errBody?.error || `服务端请求失败（HTTP ${res.status}）`) as Error & {
+        status?: number;
+        code?: string;
+      };
+      error.status = res.status;
+      error.code = errBody?.code;
+      throw error;
     }
     if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
@@ -444,60 +571,106 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
   const storage: AppHostAdapter['storage'] = {
     async listReadings(query: Partial<ListReadingsQuery> = {}): Promise<ListReadingsResponse> {
       await ensureReady();
-      const [rawReadings, rawVerifications, rawInterps] = await Promise.all([
-        repo.listReadings({ includeDeleted: false }),
-        repo.listVerifications({ includeDeleted: false }),
-        repo.listInterpretations()
+      type TurnStats = { total: number; hasAssistant: boolean; userCount: number };
+      const [rawReadings, rawVerifications] = await Promise.all([
+        repo.listReadings({
+          includeDeleted: false,
+          mode: query.mode,
+          categoryId: query.category,
+          search: query.search
+        }),
+        repo.listVerifications({ includeDeleted: false })
       ]);
       const verMap = new Map<string, VerificationRecord>(
         rawVerifications.map((v) => [v.chartId, { ...v, deletedAt: v.deletedAt ?? null }])
       );
 
-      let items: ReadingRecord[] = rawReadings.map((r) => {
-        const turns = rawInterps.filter((t) => t.chartId === r.chartId);
-        return {
-          ...toReadingRecord(r),
-          verification: verMap.get(r.chartId) ?? null,
-          interpretationCount: turns.length,
-          hasAiInterpretation: turns.some((t) => t.role === 'assistant'),
-          followUpCount: turns.filter((t) => t.role === 'user').length
-        };
-      });
-
-      if (query.mode) items = items.filter((r) => r.mode === query.mode);
-      if (query.category) items = items.filter((r) => r.categoryId === query.category);
-      if (query.outcome) {
-        items = items.filter((r) => (r.verification?.outcome ?? 'pending') === query.outcome);
-      }
-      if (query.followUp === 'with_ai') items = items.filter((r) => r.hasAiInterpretation);
-      else if (query.followUp === 'without_ai') items = items.filter((r) => !r.hasAiInterpretation);
-      else if (query.followUp === 'with_followup') items = items.filter((r) => (r.followUpCount ?? 0) > 0);
-      else if (query.followUp === 'needs_verification') {
-        items = items.filter((r) => !r.verification || r.verification.outcome === 'pending');
-      }
+      let readings = rawReadings;
       if (query.search?.trim()) {
         const kw = query.search.trim().toLowerCase();
-        items = items.filter((r) =>
-          [r.question, r.benName, r.bianName, r.chartId, r.categoryName, r.ruleSummary]
+        readings = readings.filter((r) =>
+          [r.chartId, r.question, r.benName, r.bianName, r.categoryName, r.ruleSummary]
             .join(' ')
             .toLowerCase()
             .includes(kw)
         );
       }
+      if (query.outcome) {
+        readings = readings.filter(
+          (r) => (verMap.get(r.chartId)?.outcome ?? 'pending') === query.outcome
+        );
+      }
+
+      // Only turn-based follow-up filters need stats for every candidate; other queries read turns for the current page.
+      const needsAllTurnStats =
+        query.followUp === 'with_ai' ||
+        query.followUp === 'without_ai' ||
+        query.followUp === 'with_followup';
+      const turnStatsByChart = new Map<string, TurnStats>();
+      if (needsAllTurnStats) {
+        for (const turn of await repo.listInterpretations()) {
+          let stats = turnStatsByChart.get(turn.chartId);
+          if (!stats) {
+            stats = { total: 0, hasAssistant: false, userCount: 0 };
+            turnStatsByChart.set(turn.chartId, stats);
+          }
+          stats.total += 1;
+          if (turn.role === 'assistant') stats.hasAssistant = true;
+          else if (turn.role === 'user') stats.userCount += 1;
+        }
+        readings = readings.filter((r) => {
+          const stats = turnStatsByChart.get(r.chartId);
+          if (query.followUp === 'with_ai') return Boolean(stats?.hasAssistant);
+          if (query.followUp === 'without_ai') return !stats?.hasAssistant;
+          return (stats?.userCount ?? 0) > 0;
+        });
+      } else if (query.followUp === 'needs_verification') {
+        readings = readings.filter((r) => {
+          const verification = verMap.get(r.chartId);
+          return !verification || verification.outcome === 'pending';
+        });
+      }
 
       const sort = query.sort ?? 'created_desc';
-      items.sort((a, b) => {
+      readings = [...readings].sort((a, b) => {
         if (sort === 'created_asc') return a.createdAt.localeCompare(b.createdAt);
         if (sort === 'updated_desc') return b.updatedAt.localeCompare(a.updatedAt);
         if (sort === 'verified_desc') {
-          return (b.verification?.updatedAt ?? '').localeCompare(a.verification?.updatedAt ?? '');
+          return (verMap.get(b.chartId)?.updatedAt ?? '').localeCompare(
+            verMap.get(a.chartId)?.updatedAt ?? ''
+          );
         }
         return b.createdAt.localeCompare(a.createdAt);
       });
 
       const limit = query.limit ?? 50;
       const offset = query.offset ?? 0;
-      return { items: items.slice(offset, offset + limit), total: items.length, limit, offset };
+      const page = readings.slice(offset, offset + limit);
+      if (!needsAllTurnStats) {
+        await Promise.all(
+          page.map(async (r) => {
+            const stats: TurnStats = { total: 0, hasAssistant: false, userCount: 0 };
+            for (const turn of await repo.listInterpretations(r.chartId)) {
+              stats.total += 1;
+              if (turn.role === 'assistant') stats.hasAssistant = true;
+              else if (turn.role === 'user') stats.userCount += 1;
+            }
+            turnStatsByChart.set(r.chartId, stats);
+          })
+        );
+      }
+
+      const items: ReadingRecord[] = page.map((r) => {
+        const stats = turnStatsByChart.get(r.chartId);
+        return {
+          ...toReadingRecord(r),
+          verification: verMap.get(r.chartId) ?? null,
+          interpretationCount: stats?.total ?? 0,
+          hasAiInterpretation: stats?.hasAssistant ?? false,
+          followUpCount: stats?.userCount ?? 0
+        };
+      });
+      return { items, total: readings.length, limit, offset };
     },
 
     async getReadingDetail(chartId: string): Promise<ReadingDetail | null> {
@@ -712,11 +885,61 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     },
 
     async listOptimizations(): Promise<OptimizationRunRecord[]> {
+      await ensureReady();
+      if (serverUrl && authenticated) {
+        try {
+          const res = await apiRequest<{ items: OptimizationRunRecord[] }>(
+            '/api/v1/strategies/optimizations?limit=200'
+          );
+          remoteOptimizationIds.clear();
+          for (const item of res.items) remoteOptimizationIds.add(item.id);
+          return res.items;
+        } catch (err) {
+          if (!isServerFallbackError(err)) throw err;
+        }
+      }
       return [...optimizations].sort((a, b) => b.id - a.id);
     },
 
     async runOptimization(input: RunOptimizationRequest): Promise<OptimizationRunRecord> {
       await ensureReady();
+      if (serverUrl && authenticated) {
+        try {
+          const res = await apiRequest<{
+            run?: OptimizationRunRecord | null;
+            appliedStrategy?: StrategyProfileRecord | null;
+            message?: string;
+          }>('/api/v1/strategies/optimize', {
+            method: 'POST',
+            body: JSON.stringify(input)
+          });
+          if (!res.run) {
+            throw new Error(res.message || '尚无已验卦或用户反馈记录，请先补充验卦后再运行策略优化。');
+          }
+          if (res.appliedStrategy) {
+            const s = res.appliedStrategy;
+            await repo.upsertStrategy(
+              {
+                version: s.version,
+                name: s.name,
+                isActive: true,
+                config: s.config,
+                changeSummary: s.changeSummary,
+                rationale: s.rationale,
+                evidenceChartIds: s.evidenceChartIds,
+                createdBy: s.createdBy,
+                createdAt: s.createdAt,
+                updatedAt: s.updatedAt
+              },
+              { markDirty: false }
+            );
+          }
+          remoteOptimizationIds.add(res.run.id);
+          return res.run;
+        } catch (err) {
+          if (!isServerFallbackError(err)) throw err;
+        }
+      }
       const [activeStrategy, analytics, rawReadings, rawVerifications, rawAiConfigs] = await Promise.all([
         storage.getActiveStrategy(),
         storage.getAnalytics(),
@@ -806,30 +1029,35 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       runId: number
     ): Promise<{ run: OptimizationRunRecord; strategy: StrategyProfileRecord }> {
       await ensureReady();
-      if (serverUrl && authenticated) {
-        const res = await apiRequest<{ run: OptimizationRunRecord; appliedStrategy: StrategyProfileRecord }>(
-          `/api/v1/strategies/optimizations/${runId}/apply`,
-          { method: 'POST' }
-        );
-        const s = res.appliedStrategy;
-        await repo.upsertStrategy(
-          {
-            version: s.version,
-            name: s.name,
-            isActive: true,
-            config: s.config,
-            changeSummary: s.changeSummary,
-            rationale: s.rationale,
-            evidenceChartIds: s.evidenceChartIds,
-            createdBy: s.createdBy,
-            createdAt: s.createdAt,
-            updatedAt: s.updatedAt
-          },
-          { markDirty: false }
-        );
-        const idx = optimizations.findIndex((o) => o.id === runId);
-        if (idx >= 0) optimizations[idx] = res.run;
-        return { run: res.run, strategy: s };
+      const isLocalOnlyRun = optimizations.some((item) => item.id === runId) && !remoteOptimizationIds.has(runId);
+      if (serverUrl && authenticated && !isLocalOnlyRun) {
+        try {
+          const res = await apiRequest<{ run: OptimizationRunRecord; appliedStrategy: StrategyProfileRecord }>(
+            `/api/v1/strategies/optimizations/${runId}/apply`,
+            { method: 'POST' }
+          );
+          const s = res.appliedStrategy;
+          await repo.upsertStrategy(
+            {
+              version: s.version,
+              name: s.name,
+              isActive: true,
+              config: s.config,
+              changeSummary: s.changeSummary,
+              rationale: s.rationale,
+              evidenceChartIds: s.evidenceChartIds,
+              createdBy: s.createdBy,
+              createdAt: s.createdAt,
+              updatedAt: s.updatedAt
+            },
+            { markDirty: false }
+          );
+          remoteOptimizationIds.add(res.run.id);
+          return { run: res.run, strategy: s };
+        } catch (err) {
+          if (!isServerFallbackError(err)) throw err;
+          if (!optimizations.some((item) => item.id === runId)) throw err;
+        }
       }
       const target = optimizations.find((item) => item.id === runId);
       if (!target) throw new Error('未找到指定优化提案');
@@ -852,14 +1080,19 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async rejectOptimization(runId: number): Promise<OptimizationRunRecord> {
       await ensureReady();
-      if (serverUrl && authenticated) {
-        const res = await apiRequest<{ run: OptimizationRunRecord }>(
-          `/api/v1/strategies/optimizations/${runId}/reject`,
-          { method: 'POST' }
-        );
-        const idx = optimizations.findIndex((o) => o.id === runId);
-        if (idx >= 0) optimizations[idx] = res.run;
-        return res.run;
+      const isLocalOnlyRun = optimizations.some((item) => item.id === runId) && !remoteOptimizationIds.has(runId);
+      if (serverUrl && authenticated && !isLocalOnlyRun) {
+        try {
+          const res = await apiRequest<{ run: OptimizationRunRecord }>(
+            `/api/v1/strategies/optimizations/${runId}/reject`,
+            { method: 'POST' }
+          );
+          remoteOptimizationIds.add(res.run.id);
+          return res.run;
+        } catch (err) {
+          if (!isServerFallbackError(err)) throw err;
+          if (!optimizations.some((item) => item.id === runId)) throw err;
+        }
       }
       const target = optimizations.find((item) => item.id === runId);
       if (!target) throw new Error('未找到指定优化提案');
@@ -984,6 +1217,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     optionsStream: {
       followUpQuestion?: string;
       allowLocalFallback?: boolean;
+      serverFallback?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<void> => {
@@ -1008,7 +1242,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     const relatedCases: RelatedVerifiedCase[] = [];
     for (const r of rawReadings) {
       if (relatedCases.length >= 5) break;
-      if (r.chartId === chart.chartId || (r.categoryId !== chart.category.id && r.mode !== chart.mode)) {
+      if (r.chartId === chart.chartId || r.mode !== chart.mode) {
         continue;
       }
       const v = verMap.get(r.chartId);
@@ -1071,6 +1305,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     let finalUsage: AiInterpretationRecord['usage'] = null;
     let finalModel = runtimeConfig.model;
     let usedFallback = false;
+    let emittedDelta = false;
 
     if (canCallExternal) {
       try {
@@ -1080,13 +1315,20 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
           reasoningEffort: runtimeConfig.reasoningEffort,
           signal: optionsStream.signal,
           transport: createFetchTransport(fetchFn),
-          onEvent
+          onEvent: (ev) => {
+            if (ev.type === 'delta') emittedDelta = true;
+            onEvent(ev);
+          }
         });
         finalText = res.text;
         finalUsage = res.usage;
         finalModel = res.model || runtimeConfig.model;
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError' || optionsStream.allowLocalFallback === false) {
+        if (
+          (err as Error)?.name === 'AbortError' ||
+          optionsStream.allowLocalFallback === false ||
+          emittedDelta
+        ) {
           throw err;
         }
         usedFallback = true;
@@ -1126,7 +1368,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       provider: usedFallback ? 'local-rule' : runtimeConfig.provider,
       model: usedFallback ? 'classical-rule-engine' : finalModel,
       latencyMs: Date.now() - startedMs,
-      usedFallback,
+      usedFallback: usedFallback || Boolean(optionsStream.serverFallback),
       isManaged: false,
       usage: finalUsage
     });
@@ -1327,11 +1569,15 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         )
       ).appliedResult,
     rollbackCohortProposal: async (runId) => {
-      const res = await apiRequest<{ ok: boolean; globalStrategy?: StrategyProfileRecord }>(
-        `/api/v1/admin/strategy-cohort/optimizations/${runId}/rollback`,
-        { method: 'POST' }
-      );
-      return { ok: Boolean(res.ok), restoredVersion: res.globalStrategy?.version ?? 1 };
+      const res = await apiRequest<{
+        ok?: boolean;
+        restoredVersion?: number;
+        globalStrategy?: StrategyProfileRecord | null;
+      }>(`/api/v1/admin/strategy-cohort/optimizations/${runId}/rollback`, { method: 'POST' });
+      return {
+        ok: Boolean(res.ok),
+        restoredVersion: res.restoredVersion ?? res.globalStrategy?.version ?? 1
+      };
     },
 
     // Workspace 4: announcements-audit
@@ -1435,6 +1681,8 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
           .then((r) => r.policy ?? null)
           .catch(() => null));
       authenticated = Boolean(meRes.user);
+      if (!authenticated) remoteOptimizationIds.clear();
+      cookieSessionActive = Boolean(meRes.user || meRes.accessPass);
       return {
         connected: true,
         serverUrl,
@@ -1498,6 +1746,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       bearerToken = null;
       accessPassToken = null;
       authenticated = false;
+      cookieSessionActive = false;
       clearAutoSyncTimer();
       return apiClient.getAuthState();
     },
@@ -1523,44 +1772,50 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async streamInterpret(req, onEvent, signal) {
       await ensureReady();
-      if (serverUrl) {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-        else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
+      const fallbackAllowed = req.allowLocalFallback !== false;
+      const credentialsReady = hasServerCredentials();
+      if (serverUrl && credentialsReady) {
+        let emittedDelta = false;
+        let onlineStrategyVersion: number | null = null;
+        try {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+          else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
 
-        const res = await fetchFn(`${serverUrl}/api/v1/ai/interpret`, {
-          method: 'POST',
-          headers,
-          credentials: 'include',
-          signal,
-          body: JSON.stringify(req)
-        });
-        if (!res.ok) {
-          const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-          throw new Error(errBody?.error || `流式解卦请求失败（HTTP ${res.status}）`);
-        }
-        await consumeServerSseStream(res, (ev) => {
-          if (ev.type === 'done' && ev.interpretationRecord) {
-            const rec = ev.interpretationRecord;
-            void repo.upsertInterpretation(
-              {
-                clientUid: rec.clientUid || `${rec.chartId}:${rec.role}:${rec.createdAt}`,
-                chartId: rec.chartId,
-                role: rec.role,
-                content: rec.content,
-                providerName: rec.providerName,
-                model: rec.model,
-                ...(rec.strategyVersion ? { strategyVersion: rec.strategyVersion } : {}),
-                promptSnapshot: rec.promptSnapshot ?? null,
-                usage: rec.usage ?? null,
-                createdAt: rec.createdAt
-              },
-              { markDirty: false }
-            );
+          const onlineQuestion = req.followUpQuestion;
+          const res = await fetchFn(`${serverUrl}/api/v1/ai/interpret`, {
+            method: 'POST',
+            headers,
+            credentials: 'include',
+            signal,
+            body: JSON.stringify(req)
+          });
+          if (!res.ok) {
+            const errBody = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+            const error = new Error(errBody?.error || `流式解卦请求失败（HTTP ${res.status}）`) as Error & {
+              status?: number;
+              code?: string;
+            };
+            error.status = res.status;
+            error.code = errBody?.code;
+            throw error;
           }
-          onEvent(ev);
-        });
-        return;
+          await consumeServerSseStream(res, async (ev) => {
+            if (ev.type === 'meta' && ev.strategy) onlineStrategyVersion = ev.strategy.version;
+            if (ev.type === 'delta') emittedDelta = true;
+            if (ev.type === 'done') {
+              onEvent(await persistOnlineSseDone(ev, req.chartId, onlineQuestion, onlineStrategyVersion));
+              return;
+            }
+            onEvent(ev);
+          });
+          return;
+        } catch (err) {
+          if ((err as Error)?.name === 'AbortError') throw err;
+          if (!fallbackAllowed || emittedDelta || !isServerFallbackError(err)) throw err;
+        }
+      } else if (serverUrl && !fallbackAllowed) {
+        throw new Error('尚未登录自建服务器或缺少有效访问凭据，无法使用服务端 AI 解卦；请先登录或使用有效访问码');
       }
 
       const detail = req.chartId ? await storage.getReadingDetail(req.chartId) : null;
@@ -1572,50 +1827,57 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       await runOfflineAiStream(chart, onEvent, {
         followUpQuestion: req.followUpQuestion,
         allowLocalFallback: req.allowLocalFallback,
+        serverFallback: Boolean(serverUrl),
         signal
       });
     },
 
     async streamFollowUp(req, onEvent, signal) {
       await ensureReady();
-      if (serverUrl) {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-        else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
+      const fallbackAllowed = req.allowLocalFallback !== false;
+      const credentialsReady = hasServerCredentials();
+      if (serverUrl && credentialsReady) {
+        let emittedDelta = false;
+        let onlineStrategyVersion: number | null = null;
+        try {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+          else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
 
-        const res = await fetchFn(`${serverUrl}/api/v1/ai/followup`, {
-          method: 'POST',
-          headers,
-          credentials: 'include',
-          signal,
-          body: JSON.stringify(req)
-        });
-        if (!res.ok) {
-          const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-          throw new Error(errBody?.error || `同盘追问请求失败（HTTP ${res.status}）`);
-        }
-        await consumeServerSseStream(res, (ev) => {
-          if (ev.type === 'done' && ev.interpretationRecord) {
-            const rec = ev.interpretationRecord;
-            void repo.upsertInterpretation(
-              {
-                clientUid: rec.clientUid || `${rec.chartId}:${rec.role}:${rec.createdAt}`,
-                chartId: rec.chartId,
-                role: rec.role,
-                content: rec.content,
-                providerName: rec.providerName,
-                model: rec.model,
-                ...(rec.strategyVersion ? { strategyVersion: rec.strategyVersion } : {}),
-                promptSnapshot: rec.promptSnapshot ?? null,
-                usage: rec.usage ?? null,
-                createdAt: rec.createdAt
-              },
-              { markDirty: false }
-            );
+          const onlineQuestion = req.question;
+          const res = await fetchFn(`${serverUrl}/api/v1/ai/followup`, {
+            method: 'POST',
+            headers,
+            credentials: 'include',
+            signal,
+            body: JSON.stringify(req)
+          });
+          if (!res.ok) {
+            const errBody = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+            const error = new Error(errBody?.error || `同盘追问请求失败（HTTP ${res.status}）`) as Error & {
+              status?: number;
+              code?: string;
+            };
+            error.status = res.status;
+            error.code = errBody?.code;
+            throw error;
           }
-          onEvent(ev);
-        });
-        return;
+          await consumeServerSseStream(res, async (ev) => {
+            if (ev.type === 'meta' && ev.strategy) onlineStrategyVersion = ev.strategy.version;
+            if (ev.type === 'delta') emittedDelta = true;
+            if (ev.type === 'done') {
+              onEvent(await persistOnlineSseDone(ev, req.chartId, onlineQuestion, onlineStrategyVersion));
+              return;
+            }
+            onEvent(ev);
+          });
+          return;
+        } catch (err) {
+          if ((err as Error)?.name === 'AbortError') throw err;
+          if (!fallbackAllowed || emittedDelta || !isServerFallbackError(err)) throw err;
+        }
+      } else if (serverUrl && !fallbackAllowed) {
+        throw new Error('尚未登录自建服务器或缺少有效访问凭据，无法使用服务端 AI 追问；请先登录或使用有效访问码');
       }
 
       const detail = await storage.getReadingDetail(req.chartId);
@@ -1626,14 +1888,19 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       await runOfflineAiStream(detail.chart as unknown as ChartResult, onEvent, {
         followUpQuestion: req.question,
         allowLocalFallback: req.allowLocalFallback,
+        serverFallback: Boolean(serverUrl),
         signal
       });
     },
 
     async testAiConnection(config) {
       await ensureReady();
-      if (serverUrl) {
-        return apiRequest('/api/v1/ai/test', { method: 'POST', body: JSON.stringify(config) });
+      if (serverUrl && hasServerCredentials()) {
+        try {
+          return await apiRequest('/api/v1/ai/test', { method: 'POST', body: JSON.stringify(config) });
+        } catch (err) {
+          if (!isServerFallbackError(err)) throw err;
+        }
       }
       const matchedName = config.id ? findAiNameById(config.id) : null;
       const stored = matchedName ? await repo.getAiConfig(matchedName) : null;
@@ -1649,8 +1916,12 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async fetchAiModels(config) {
       await ensureReady();
-      if (serverUrl) {
-        return apiRequest('/api/v1/ai/models', { method: 'POST', body: JSON.stringify(config) });
+      if (serverUrl && hasServerCredentials()) {
+        try {
+          return await apiRequest('/api/v1/ai/models', { method: 'POST', body: JSON.stringify(config) });
+        } catch (err) {
+          if (!isServerFallbackError(err)) throw err;
+        }
       }
       const matchedName = config.id ? findAiNameById(config.id) : null;
       const stored = matchedName ? await repo.getAiConfig(matchedName) : null;
@@ -1707,16 +1978,20 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       if (normalized && !isSafeEndpointUrl(normalized, true)) {
         throw new Error('服务器地址在公网须使用 HTTPS（本机/局域网允许 HTTP），且不能含内嵌凭据');
       }
-      if (normalized !== serverUrl) {
+      const changed = normalized !== serverUrl;
+      if (changed) {
         bearerToken = null;
         accessPassToken = null;
         authenticated = false;
+        cookieSessionActive = false;
+        remoteOptimizationIds.clear();
         clearAutoSyncTimer();
         runtimeSyncState = null;
         runtimeSyncError = null;
       }
       serverUrl = normalized;
       await repo.updateSyncState({
+        ...(changed ? { cursor: 0 } : {}),
         targetConfig: normalized
           ? { provider: 'server', serverUrl: normalized, includeAiKeys: true }
           : (runtimeCloudTarget ? stripCloudTargetSecrets(runtimeCloudTarget) : null)
@@ -1766,18 +2041,29 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async saveCloudTarget(target: CloudSyncTargetConfig | null, passphrase?: string) {
       await ensureReady();
+      const currentState = await repo.getSyncState();
+      const previousCloud =
+        runtimeCloudTarget ??
+        (currentState.targetConfig && currentState.targetConfig.provider !== 'server'
+          ? currentState.targetConfig
+          : null);
       if (!target) {
         runtimeCloudTarget = null;
         runtimeCloudPassphrase = null;
         await repo.updateSyncState({
+          ...(previousCloud || currentState.targetConfig ? { cloudWatermarks: {} } : {}),
           targetConfig: serverUrl ? { provider: 'server', serverUrl, includeAiKeys: true } : null
         });
         return syncBridge.getStatus();
       }
       const parsed = CloudSyncTargetConfigSchema.parse(target);
+      const targetChanged = !previousCloud || cloudTargetIdentity(previousCloud) !== cloudTargetIdentity(parsed);
       runtimeCloudTarget = parsed;
       if (passphrase) runtimeCloudPassphrase = passphrase;
-      await repo.updateSyncState({ targetConfig: stripCloudTargetSecrets(parsed) });
+      await repo.updateSyncState({
+        ...(targetChanged ? { cloudWatermarks: {} } : {}),
+        targetConfig: stripCloudTargetSecrets(parsed)
+      });
       return syncBridge.getStatus();
     },
 

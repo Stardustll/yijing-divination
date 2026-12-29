@@ -40,9 +40,12 @@ const SecureStoragePlugin = registerPlugin<NativeKeystorePlugin>('SecureStorageP
 
 /**
  * Create a mobile secret storage adapter backed by:
- * 1. Native Android Keystore / iOS Keychain (`SecureStoragePlugin` hook when available or injected);
+ * 1. Native Android Keystore AES-GCM / iOS Keychain (`SecureStoragePlugin` hook when available or injected);
  * 2. `@capacitor/preferences` (native SharedPreferences / NSUserDefaults or web localStorage);
  * 3. In-memory map when explicitly isolated in unit tests.
+ *
+ * Keystore-mode read/remove failures propagate to callers instead of being reported as
+ * missing keys or successful deletions.
  *
  * @param options Optional namespace prefix and plugin overrides.
  * @returns Mobile secret vault instance.
@@ -81,25 +84,45 @@ export function createMobileSecureVault(
       : Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('SecureStoragePlugin')
         ? SecureStoragePlugin
         : null;
+  const prefs: PreferencesPluginLike = options.preferencesPlugin ?? Preferences;
 
   if (keystore) {
+    let legacyMigration: Promise<void> | null = null;
+    const migrateLegacyPlaintext = (): Promise<void> => {
+      if (!legacyMigration) {
+        legacyMigration = (async () => {
+          const legacy = await prefs.keys();
+          for (const key of legacy.keys.filter((item) => item.startsWith(prefix))) {
+            const current = await keystore.get({ key });
+            if (!current.value) {
+              const plain = await prefs.get({ key });
+              if (plain.value !== null) {
+                await keystore.set({ key, value: plain.value });
+              }
+            }
+            await prefs.remove({ key });
+          }
+        })();
+      }
+      return legacyMigration;
+    };
     return {
       backend: 'keystore',
       async get(key) {
-        try {
-          const res = await keystore.get({ key: scopedKey(key) });
-          return res.value ?? null;
-        } catch {
-          return null;
-        }
+        await migrateLegacyPlaintext();
+        const res = await keystore.get({ key: scopedKey(key) });
+        return res.value ?? null;
       },
       async set(key, value) {
+        await migrateLegacyPlaintext();
         await keystore.set({ key: scopedKey(key), value });
       },
       async remove(key) {
-        await keystore.remove({ key: scopedKey(key) }).catch(() => undefined);
+        await migrateLegacyPlaintext();
+        await keystore.remove({ key: scopedKey(key) });
       },
       async keys() {
+        await migrateLegacyPlaintext();
         const res = await keystore.keys();
         return res.value.filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length));
       },
@@ -112,7 +135,6 @@ export function createMobileSecureVault(
     };
   }
 
-  const prefs: PreferencesPluginLike = options.preferencesPlugin ?? Preferences;
   return {
     backend: 'preferences',
     async get(key) {
