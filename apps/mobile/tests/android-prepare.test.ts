@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 // @ts-expect-error Node ESM helper script without generated TypeScript declarations
-import { hardenMainAndroidManifest, updateGradleVersion, writeDebugCleartextManifest, writeSecureStoragePlugin } from '../scripts/prepare-android.mjs';
+import { hardenMainAndroidManifest, updateGradleVersion, writeDebugCleartextManifest, writeSecureStoragePlugin, writeStreamingHttpPlugin } from '../scripts/prepare-android.mjs';
 
 // Capacitor 7 `android-template.tar.gz` 的 app/src/main/AndroidManifest.xml 原始结构
 const CAPACITOR_TEMPLATE_MANIFEST = `<?xml version="1.0" encoding="utf-8"?>
@@ -180,5 +180,51 @@ describe('Android prepare script manifest handling', () => {
     expect(bumped).toContain("versionName(project.findProperty('versionName')?.toString() ?: '2.2.3')");
     expect(bumped).toContain('// yijing-android-config');
     expect(updateGradleVersion(bumped, '2.2.3', 20203)).toBe(bumped);
+  });
+
+  it('生成 StreamingHttpPlugin 并在 MainActivity 与 SecureStoragePlugin 并列注册且幂等', () => {
+    const androidDir = createTempAndroidProject();
+    const packageDir = join(
+      androidDir,
+      'app',
+      'src',
+      'main',
+      'java',
+      'com',
+      'yijing',
+      'divination'
+    );
+    mkdirSync(packageDir, { recursive: true });
+    const mainActivityPath = join(packageDir, 'MainActivity.java');
+    writeFileSync(
+      mainActivityPath,
+      `package com.yijing.divination;\n\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {}\n`,
+      'utf8'
+    );
+
+    writeSecureStoragePlugin(androidDir);
+    const first = writeStreamingHttpPlugin(androidDir);
+    expect(first.pluginPath).toBe(join(packageDir, 'StreamingHttpPlugin.java'));
+    expect(first.mainActivityPath).toBe(mainActivityPath);
+
+    const pluginSource = readFileSync(first.pluginPath, 'utf8');
+    expect(pluginSource).toContain('package com.yijing.divination;');
+    expect(pluginSource).toContain('@CapacitorPlugin(name = "StreamingHttpPlugin")');
+    expect(pluginSource).toContain('public void startStream(PluginCall call)');
+    expect(pluginSource).toContain('public void abortStream(PluginCall call)');
+    expect(pluginSource).toContain('conn.setInstanceFollowRedirects(false);');
+    expect(pluginSource).toContain('private static final int MAX_STREAM_BYTES = 32 * 1024 * 1024;');
+    expect(pluginSource).toContain('protected void handleOnDestroy()');
+
+    const mainSource = readFileSync(mainActivityPath, 'utf8');
+    expect(mainSource).toContain('registerPlugin(SecureStoragePlugin.class);');
+    expect(mainSource).toContain('registerPlugin(StreamingHttpPlugin.class);');
+    expect(mainSource.indexOf('registerPlugin(StreamingHttpPlugin.class)')).toBeLessThan(
+      mainSource.indexOf('super.onCreate(savedInstanceState)')
+    );
+
+    writeStreamingHttpPlugin(androidDir);
+    expect(readFileSync(first.pluginPath, 'utf8')).toBe(pluginSource);
+    expect(readFileSync(mainActivityPath, 'utf8')).toBe(mainSource);
   });
 });

@@ -148,13 +148,27 @@ export const SyncPreflightRequestSchema = z.object({
 export type SyncPreflightRequest = z.infer<typeof SyncPreflightRequestSchema>;
 
 /**
+ * Human-readable non-secret preview fields attached to preflight conflicts (max 12 keys, 300 chars each).
+ */
+export const SyncConflictPreviewSchema = z.record(
+  z.string().min(1).max(40),
+  z.string().max(300)
+).refine(
+  (obj) => Object.keys(obj).length <= 12,
+  { message: '冲突预览字段数量超出上限（12）' }
+);
+export type SyncConflictPreview = z.infer<typeof SyncConflictPreviewSchema>;
+
+/**
  * Single conflicting entity pair surfaced by sync preflight.
  */
 export const SyncPreflightConflictSchema = z.object({
   entity: SyncEntityTypeSchema,
   key: z.string().min(1).max(128),
   local: SyncEntityKeySummarySchema,
-  cloud: SyncEntityKeySummarySchema
+  cloud: SyncEntityKeySummarySchema,
+  localPreview: SyncConflictPreviewSchema.optional(),
+  cloudPreview: SyncConflictPreviewSchema.optional()
 });
 export type SyncPreflightConflict = z.infer<typeof SyncPreflightConflictSchema>;
 

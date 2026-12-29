@@ -439,6 +439,368 @@ export function writeSecureStoragePlugin(androidDir) {
   return { pluginPath, mainActivityPath };
 }
 
+// 原生 HTTP 流式插件：基于 HttpURLConnection + 后台线程池 + 增量 UTF-8 CharsetDecoder 实现真 SSE 流式读取。
+const STREAMING_HTTP_PLUGIN_JAVA = `package __PACKAGE__;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CoderResult;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+
+@CapacitorPlugin(name = "StreamingHttpPlugin")
+public class StreamingHttpPlugin extends Plugin {
+
+    private static final int MAX_STREAM_BYTES = 32 * 1024 * 1024;
+    private static final int CHUNK_BUFFER_BYTES = 4096;
+    private static final int DEFAULT_CONNECT_TIMEOUT_MS = 15000;
+    private static final int DEFAULT_READ_TIMEOUT_MS = 120000;
+
+    private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final ConcurrentHashMap<String, HttpURLConnection> activeConnections = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AtomicBoolean> abortedFlags = new ConcurrentHashMap<>();
+    private final AtomicLong streamCounter = new AtomicLong(1);
+
+    @PluginMethod
+    public void startStream(PluginCall call) {
+        String rawUrl = call.getString("url");
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            call.reject("缺少流式请求 URL", "INVALID_URL");
+            return;
+        }
+        String trimmedUrl = rawUrl.trim();
+        URL targetUrl;
+        try {
+            targetUrl = new URL(trimmedUrl);
+            String protocol = targetUrl.getProtocol();
+            if (!"http".equalsIgnoreCase(protocol) && !"https".equalsIgnoreCase(protocol)) {
+                call.reject("仅支持 http/https 协议", "INVALID_SCHEME");
+                return;
+            }
+        } catch (IOException err) {
+            call.reject("流式请求 URL 格式无效", "INVALID_URL", err);
+            return;
+        }
+
+        String requestedId = call.getString("streamId");
+        final String streamId = (requestedId != null && !requestedId.trim().isEmpty())
+            ? requestedId.trim()
+            : "cap-stream-" + streamCounter.getAndIncrement();
+        final String method = call.getString("method", "POST");
+        final JSObject headersObj = call.getObject("headers", new JSObject());
+        final String body = call.getString("body");
+        final int connectTimeout = clampTimeout(call.getInt("connectTimeout"), DEFAULT_CONNECT_TIMEOUT_MS);
+        final int readTimeout = clampTimeout(call.getInt("readTimeout"), DEFAULT_READ_TIMEOUT_MS);
+        final AtomicBoolean aborted = new AtomicBoolean(false);
+        abortedFlags.put(streamId, aborted);
+
+        JSObject ack = new JSObject();
+        ack.put("streamId", streamId);
+        call.resolve(ack);
+
+        executor.execute(() -> runStream(streamId, targetUrl, method, headersObj, body, connectTimeout, readTimeout, aborted));
+    }
+
+    @PluginMethod
+    public void abortStream(PluginCall call) {
+        String streamId = call.getString("streamId");
+        if (streamId == null || streamId.trim().isEmpty()) {
+            JSObject res = new JSObject();
+            res.put("aborted", false);
+            call.resolve(res);
+            return;
+        }
+        String cleanId = streamId.trim();
+        AtomicBoolean flag = abortedFlags.remove(cleanId);
+        if (flag != null) {
+            flag.set(true);
+        }
+        HttpURLConnection conn = activeConnections.remove(cleanId);
+        if (conn != null) {
+            try {
+                conn.disconnect();
+            } catch (Exception ignored) {
+                // Ignore disconnect errors during abort teardown.
+            }
+        }
+        JSObject res = new JSObject();
+        res.put("aborted", conn != null || flag != null);
+        call.resolve(res);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        for (Map.Entry<String, AtomicBoolean> entry : abortedFlags.entrySet()) {
+            entry.getValue().set(true);
+        }
+        abortedFlags.clear();
+        for (Map.Entry<String, HttpURLConnection> entry : activeConnections.entrySet()) {
+            try {
+                entry.getValue().disconnect();
+            } catch (Exception ignored) {
+                // Ignore disconnect errors during plugin teardown.
+            }
+        }
+        activeConnections.clear();
+        executor.shutdownNow();
+        super.handleOnDestroy();
+    }
+
+    private static int clampTimeout(Integer raw, int fallback) {
+        if (raw == null || raw <= 0) {
+            return fallback;
+        }
+        return Math.max(1000, Math.min(raw, 600000));
+    }
+
+    private void runStream(
+        String streamId,
+        URL targetUrl,
+        String method,
+        JSObject headersObj,
+        String body,
+        int connectTimeout,
+        int readTimeout,
+        AtomicBoolean aborted
+    ) {
+        HttpURLConnection conn = null;
+        try {
+            if (aborted.get()) {
+                return;
+            }
+            conn = (HttpURLConnection) targetUrl.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(connectTimeout);
+            conn.setReadTimeout(readTimeout);
+            conn.setDoInput(true);
+
+            Iterator<String> headerKeys = headersObj.keys();
+            while (headerKeys.hasNext()) {
+                String key = headerKeys.next();
+                String val = headersObj.optString(key, null);
+                if (val != null) {
+                    conn.setRequestProperty(key, val);
+                }
+            }
+
+            activeConnections.put(streamId, conn);
+            if (aborted.get()) {
+                return;
+            }
+
+            if (body != null && !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(bodyBytes.length);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(bodyBytes);
+                    out.flush();
+                }
+            }
+
+            int status = conn.getResponseCode();
+            JSObject metaHeaders = new JSObject();
+            for (Map.Entry<String, List<String>> entry : conn.getHeaderFields().entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null || entry.getValue().isEmpty()) {
+                    continue;
+                }
+                metaHeaders.put(entry.getKey().toLowerCase(), String.join(", ", entry.getValue()));
+            }
+            JSObject meta = new JSObject();
+            meta.put("streamId", streamId);
+            meta.put("status", status);
+            meta.put("headers", metaHeaders);
+            notifyListeners("streamMeta", meta);
+
+            InputStream rawStream = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
+            if (rawStream != null) {
+                streamUtf8Chunks(streamId, rawStream, aborted);
+            }
+            if (!aborted.get()) {
+                JSObject end = new JSObject();
+                end.put("streamId", streamId);
+                notifyListeners("streamEnd", end);
+            }
+        } catch (IOException err) {
+            if (!aborted.get()) {
+                JSObject errPayload = new JSObject();
+                errPayload.put("streamId", streamId);
+                errPayload.put("message", err.getMessage() != null ? err.getMessage() : "流式连接异常");
+                notifyListeners("streamError", errPayload);
+            }
+        } finally {
+            abortedFlags.remove(streamId);
+            activeConnections.remove(streamId);
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                    // Ignore disconnect errors during cleanup.
+                }
+            }
+        }
+    }
+
+    private void streamUtf8Chunks(String streamId, InputStream input, AtomicBoolean aborted) throws IOException {
+        CharsetDecoder decoder = StandardCharsets.UTF_8
+            .newDecoder()
+            .onMalformedInput(CodingErrorAction.REPLACE)
+            .onUnmappableCharacter(CodingErrorAction.REPLACE);
+        byte[] readBuf = new byte[CHUNK_BUFFER_BYTES];
+        byte[] pendingBytes = new byte[0];
+        CharBuffer charBuf = CharBuffer.allocate(CHUNK_BUFFER_BYTES * 2);
+        long totalBytes = 0;
+
+        try (InputStream stream = input) {
+            int n;
+            while (!aborted.get() && (n = stream.read(readBuf)) != -1) {
+                totalBytes += n;
+                if (totalBytes > MAX_STREAM_BYTES) {
+                    throw new IOException("流式响应大小超过上限 (32 MiB)");
+                }
+                byte[] combined = new byte[pendingBytes.length + n];
+                System.arraycopy(pendingBytes, 0, combined, 0, pendingBytes.length);
+                System.arraycopy(readBuf, 0, combined, pendingBytes.length, n);
+                ByteBuffer byteBuf = ByteBuffer.wrap(combined);
+                StringBuilder chunkText = new StringBuilder();
+                while (true) {
+                    charBuf.clear();
+                    CoderResult result = decoder.decode(byteBuf, charBuf, false);
+                    charBuf.flip();
+                    if (charBuf.hasRemaining()) {
+                        chunkText.append(charBuf);
+                    }
+                    if (result.isOverflow()) {
+                        continue;
+                    }
+                    break;
+                }
+                int remaining = byteBuf.remaining();
+                pendingBytes = new byte[remaining];
+                if (remaining > 0) {
+                    byteBuf.get(pendingBytes);
+                }
+                if (chunkText.length() > 0 && !aborted.get()) {
+                    JSObject payload = new JSObject();
+                    payload.put("streamId", streamId);
+                    payload.put("data", chunkText.toString());
+                    notifyListeners("streamChunk", payload);
+                }
+            }
+
+            if (!aborted.get() && pendingBytes.length > 0) {
+                ByteBuffer tailBuf = ByteBuffer.wrap(pendingBytes);
+                charBuf.clear();
+                decoder.decode(tailBuf, charBuf, true);
+                decoder.flush(charBuf);
+                charBuf.flip();
+                if (charBuf.hasRemaining()) {
+                    JSObject payload = new JSObject();
+                    payload.put("streamId", streamId);
+                    payload.put("data", charBuf.toString());
+                    notifyListeners("streamChunk", payload);
+                }
+            }
+        }
+    }
+}
+`;
+
+/**
+ * Generate the Android `HttpURLConnection`-backed `StreamingHttpPlugin` for true incremental
+ * SSE streaming and register it in `MainActivity.java` alongside `SecureStoragePlugin`.
+ * Idempotent across repeated `android:prepare` runs.
+ *
+ * @param {string} androidDir Absolute path to the generated Android project.
+ * @returns {{ pluginPath: string, mainActivityPath: string }} Generated file paths.
+ */
+export function writeStreamingHttpPlugin(androidDir) {
+  const mainActivityPath = findMainActivityPath(androidDir);
+  const mainSource = readFileSync(mainActivityPath, 'utf8');
+  const packageMatch = mainSource.match(/^\s*package\s+([\w.]+)\s*;/m);
+  if (!packageMatch) {
+    throw new Error(`Missing package declaration in ${mainActivityPath}`);
+  }
+  const packageName = packageMatch[1];
+  const pluginDir = join(androidDir, 'app', 'src', 'main', 'java', ...packageName.split('.'));
+  mkdirSync(pluginDir, { recursive: true });
+  const pluginPath = join(pluginDir, 'StreamingHttpPlugin.java');
+  writeFileSync(
+    pluginPath,
+    STREAMING_HTTP_PLUGIN_JAVA.replace('__PACKAGE__', packageName),
+    'utf8'
+  );
+
+  if (mainSource.includes('registerPlugin(StreamingHttpPlugin.class)')) {
+    return { pluginPath, mainActivityPath };
+  }
+
+  let nextMain = mainSource;
+  if (nextMain.includes('registerPlugin(SecureStoragePlugin.class);')) {
+    nextMain = nextMain.replace(
+      'registerPlugin(SecureStoragePlugin.class);',
+      'registerPlugin(SecureStoragePlugin.class);\n        registerPlugin(StreamingHttpPlugin.class);'
+    );
+  } else {
+    if (!/import\s+android\.os\.Bundle\s*;/.test(nextMain)) {
+      nextMain = nextMain.replace(
+        /(package\s+[\w.]+\s*;\s*\r?\n)/,
+        '$1import android.os.Bundle;\n'
+      );
+    }
+    const emptyClassPattern = /public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{\s*\}\s*$/m;
+    const registrationBody = [
+      'public class MainActivity extends BridgeActivity {',
+      '',
+      '    @Override',
+      '    public void onCreate(Bundle savedInstanceState) {',
+      '        registerPlugin(StreamingHttpPlugin.class);',
+      '        super.onCreate(savedInstanceState);',
+      '    }',
+      '}',
+      ''
+    ].join('\n');
+    if (emptyClassPattern.test(nextMain)) {
+      nextMain = nextMain.replace(emptyClassPattern, registrationBody);
+    } else if (/public\s+class\s+MainActivity\s+extends\s+BridgeActivity/.test(nextMain)) {
+      const lastBrace = nextMain.lastIndexOf('}');
+      if (lastBrace < 0) {
+        throw new Error(`Unterminated MainActivity class in ${mainActivityPath}`);
+      }
+      const onCreateBlock =
+        '\n    @Override\n    public void onCreate(Bundle savedInstanceState) {\n' +
+        '        registerPlugin(StreamingHttpPlugin.class);\n' +
+        '        super.onCreate(savedInstanceState);\n' +
+        '    }\n';
+      nextMain = `${nextMain.slice(0, lastBrace)}${onCreateBlock}${nextMain.slice(lastBrace)}`;
+    } else {
+      throw new Error(`Unsupported MainActivity declaration in ${mainActivityPath}`);
+    }
+  }
+  writeFileSync(mainActivityPath, nextMain, 'utf8');
+  return { pluginPath, mainActivityPath };
+}
+
 /**
  * Idempotently update `versionCode` and `versionName` inside an Android `app/build.gradle`
  * string regardless of whether the Yijing marker block is already present.
@@ -525,6 +887,7 @@ export function prepareAndroidProject() {
   hardenMainAndroidManifest(manifestPath);
   writeDebugCleartextManifest(androidDir);
   writeSecureStoragePlugin(androidDir);
+  writeStreamingHttpPlugin(androidDir);
 
   mkdirSync(join(resDir, 'drawable'), { recursive: true });
   mkdirSync(join(resDir, 'mipmap-anydpi-v26'), { recursive: true });

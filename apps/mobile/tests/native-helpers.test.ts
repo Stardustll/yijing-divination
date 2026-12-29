@@ -2,7 +2,12 @@
 import type { HttpOptions, HttpResponse as CapHttpResponse } from '@capacitor/core';
 import { describe, expect, it } from 'vitest';
 import { exportMobileArchiveFile, exportMobileTextFile } from '../src/native/fileBridge.js';
-import { createMobileFetch, createMobileHttpTransport } from '../src/native/nativeHttp.js';
+import {
+  createMobileFetch,
+  createMobileHttpTransport,
+  type StreamingHttpPluginEvents,
+  type StreamingHttpPluginLike
+} from '../src/native/nativeHttp.js';
 import { createMobileSecureVault, type NativeKeystorePlugin, type PreferencesPluginLike } from '../src/native/secureVault.js';
 
 describe('Mobile native helpers hardening', () => {
@@ -139,5 +144,121 @@ describe('Mobile native helpers hardening', () => {
       'file:///cache/report.html',
       'file:///cache/backup.yijing'
     ]);
+  });
+
+  it('createMobileHttpTransport streams chunks incrementally before streamEnd and cleans up on early break', async () => {
+    const listeners = new Map<string, Array<(event: unknown) => void>>();
+    const removed: string[] = [];
+    const abortedIds: string[] = [];
+    let currentStreamId = '';
+
+    const emit = <K extends keyof StreamingHttpPluginEvents>(
+      eventName: K,
+      payload: StreamingHttpPluginEvents[K]
+    ) => {
+      for (const cb of listeners.get(eventName) ?? []) {
+        cb(payload);
+      }
+    };
+
+    const streamingPlugin: StreamingHttpPluginLike = {
+      async startStream(opts) {
+        currentStreamId = opts.streamId ?? 's1';
+        queueMicrotask(() => {
+          emit('streamMeta', {
+            streamId: currentStreamId,
+            status: 200,
+            headers: { 'content-type': 'text/event-stream' }
+          });
+          emit('streamChunk', { streamId: currentStreamId, data: 'data: chunk-1\n\n' });
+        });
+        return { streamId: currentStreamId };
+      },
+      async abortStream(opts) {
+        abortedIds.push(opts.streamId);
+        return { aborted: true };
+      },
+      async addListener(eventName, listenerFunc) {
+        const list = listeners.get(eventName) ?? [];
+        list.push(listenerFunc as (event: unknown) => void);
+        listeners.set(eventName, list);
+        return {
+          async remove() {
+            removed.push(eventName);
+          }
+        };
+      }
+    };
+
+    const transport = createMobileHttpTransport({ native: true, streamingPlugin });
+    const res = await transport.stream({
+      url: 'https://api.example.com/v1/chat/completions',
+      method: 'POST',
+      body: '{"stream":true}'
+    });
+
+    const iter = res.stream()[Symbol.asyncIterator]();
+    const first = await iter.next();
+    expect(first).toEqual({ value: 'data: chunk-1\n\n', done: false });
+
+    // Chunk 2 arrives ONLY AFTER chunk 1 was already consumed!
+    emit('streamChunk', { streamId: currentStreamId, data: 'data: chunk-2\n\n' });
+    const second = await iter.next();
+    expect(second).toEqual({ value: 'data: chunk-2\n\n', done: false });
+
+    // Early break/return must abort the native stream and remove all 4 listeners.
+    await iter.return?.();
+    expect(abortedIds).toEqual([currentStreamId]);
+    expect(removed.sort()).toEqual(['streamChunk', 'streamEnd', 'streamError', 'streamMeta']);
+  });
+
+  it('createMobileHttpTransport triggers abortStream when AbortSignal fires mid-stream', async () => {
+    const controller = new AbortController();
+    const abortedIds: string[] = [];
+    const removed: string[] = [];
+    let currentStreamId = '';
+    const listeners = new Map<string, Array<(event: unknown) => void>>();
+
+    const streamingPlugin: StreamingHttpPluginLike = {
+      async startStream(opts) {
+        currentStreamId = opts.streamId ?? 's2';
+        queueMicrotask(() => {
+          for (const cb of listeners.get('streamMeta') ?? []) {
+            cb({ streamId: currentStreamId, status: 200, headers: {} });
+          }
+        });
+        return { streamId: currentStreamId };
+      },
+      async abortStream(opts) {
+        abortedIds.push(opts.streamId);
+        return { aborted: true };
+      },
+      async addListener(eventName, listenerFunc) {
+        const list = listeners.get(eventName) ?? [];
+        list.push(listenerFunc as (event: unknown) => void);
+        listeners.set(eventName, list);
+        return {
+          async remove() {
+            removed.push(eventName);
+          }
+        };
+      }
+    };
+
+    const transport = createMobileHttpTransport({ native: true, streamingPlugin });
+    const res = await transport.stream({
+      url: 'https://api.example.com/v1/chat/completions',
+      method: 'POST',
+      body: '{"stream":true}',
+      signal: controller.signal
+    });
+
+    const iter = res.stream()[Symbol.asyncIterator]();
+    const pendingNext = iter.next();
+    controller.abort();
+
+    await expect(pendingNext).rejects.toThrow();
+    expect(abortedIds).toEqual([currentStreamId]);
+    expect(removed.sort()).toEqual(['streamChunk', 'streamEnd', 'streamError', 'streamMeta']);
   });
 });

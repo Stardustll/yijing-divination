@@ -36,6 +36,90 @@ export interface SyncTabProps {
   onReload: () => Promise<void>;
 }
 
+const ENTITY_LABELS: Record<string, string> = {
+  readings: '卦录',
+  verifications: '验卦',
+  strategies: '策略',
+  aiConfigs: 'AI 通道',
+  interpretations: '解卦'
+};
+
+type ConflictWithPreview = SyncPreflightResponse['conflicts'][number] & {
+  localPreview?: Record<string, string>;
+  cloudPreview?: Record<string, string>;
+};
+
+/**
+ * 从本地仓储构建冲突条目的非敏感可读字段预览（严禁包含任何 apiKey）。
+ *
+ * @param host 应用宿主适配器
+ * @param conflicts 预检返回的冲突列表
+ * @returns `entity:key` 到可读字段映射的字典
+ */
+async function loadLocalConflictPreviews(
+  host: AppHostAdapter,
+  conflicts: ConflictWithPreview[]
+): Promise<Record<string, Record<string, string>>> {
+  const result: Record<string, Record<string, string>> = {};
+  const needsStrategies = conflicts.some((c) => !c.localPreview && c.entity === 'strategies');
+  const needsAiConfigs = conflicts.some((c) => !c.localPreview && c.entity === 'aiConfigs');
+  const [strategies, aiConfigs] = await Promise.all([
+    needsStrategies ? host.storage.listStrategies().catch(() => []) : Promise.resolve([]),
+    needsAiConfigs ? host.storage.listAiConfigs().catch(() => []) : Promise.resolve([])
+  ]);
+
+  for (const conflict of conflicts) {
+    const mapKey = `${conflict.entity}:${conflict.key}`;
+    if (conflict.localPreview) {
+      result[mapKey] = conflict.localPreview;
+      continue;
+    }
+    if (conflict.entity === 'readings' || conflict.entity === 'verifications') {
+      const detail = await host.storage.getReadingDetail(conflict.key).catch(() => null);
+      if (!detail) continue;
+      if (conflict.entity === 'readings') {
+        const r = detail.reading;
+        result[mapKey] = {
+          占问: r.question || '（无）',
+          卦象: `${r.benName}${r.bianName ? ` → ${r.bianName}` : ''}`,
+          收藏: r.starred ? '是' : '否',
+          标签: (r.tags ?? []).join('、') || '—',
+          应期提醒: r.remindAt ?? '—'
+        };
+      } else if (detail.verification) {
+        const v = detail.verification;
+        result[mapKey] = {
+          验卦结果: v.outcome,
+          评分: v.accuracyScore !== null ? String(v.accuracyScore) : '—',
+          应期符合: v.timingMatch,
+          实际情况: v.actualEvent || '—',
+          复盘备注: v.userNotes || '—'
+        };
+      }
+    } else if (conflict.entity === 'strategies') {
+      const strat = strategies.find((s) => String(s.version) === conflict.key || s.name === conflict.key);
+      if (strat) {
+        result[mapKey] = {
+          策略名: strat.name,
+          版本: `v${strat.version}`,
+          启用状态: strat.isActive ? '启用中' : '未启用'
+        };
+      }
+    } else if (conflict.entity === 'aiConfigs') {
+      const cfg = aiConfigs.find((c) => c.name === conflict.key);
+      if (cfg) {
+        result[mapKey] = {
+          通道名: cfg.name,
+          服务商: cfg.provider,
+          模型: cfg.model,
+          启用状态: cfg.isActive ? '启用中' : '未启用'
+        };
+      }
+    }
+  }
+  return result;
+}
+
 /**
  * 设置页 Tab 5：多通道同步中心（自建服务器 Sync v3 + 冲突预览弹窗 / WebDAV & S3 E2EE / `.yijing` v2 档案）。
  *
@@ -54,6 +138,7 @@ export function SyncTab({
   const [preflight, setPreflight] = useState<SyncPreflightResponse | null>(null);
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
   const [conflictDecisions, setConflictDecisions] = useState<Record<string, SyncConflictDecision>>({});
+  const [localPreviews, setLocalPreviews] = useState<Record<string, Record<string, string>>>({});
 
   const [cloudProvider, setCloudProvider] = useState<'webdav' | 's3'>('webdav');
   const [cloudEndpoint, setCloudEndpoint] = useState('');
@@ -127,7 +212,13 @@ export function SyncTab({
       const defaults: Record<string, SyncConflictDecision> = {};
       for (const c of pf.conflicts) defaults[`${c.entity}:${c.key}`] = 'both';
       setConflictDecisions(defaults);
+      setLocalPreviews({});
       setConflictModalOpen(true);
+      if (pf.conflicts.length > 0) {
+        void loadLocalConflictPreviews(host, pf.conflicts as ConflictWithPreview[])
+          .then((previews) => setLocalPreviews(previews))
+          .catch(() => {});
+      }
     } catch (err) {
       toast({
         title: '同步预检失败',
@@ -395,47 +486,109 @@ export function SyncTab({
             </DialogDescription>
           </DialogHeader>
 
-          <div className="flex max-h-72 flex-col gap-2 overflow-y-auto text-xs">
+          <div className="flex max-h-96 flex-col gap-2.5 overflow-y-auto text-xs">
             {!preflight || preflight.conflicts.length === 0 ? (
               <p className="rounded-[var(--radius-control)] border border-accent-jade-border bg-accent-jade-soft p-3 text-accent-jade">
                 未发现数据冲突，可直接安全执行双向增量合并。
               </p>
             ) : (
-              preflight.conflicts.map((conflict) => {
-                const mapKey = `${conflict.entity}:${conflict.key}`;
-                const chosen = conflictDecisions[mapKey] ?? 'both';
-                return (
-                  <div
-                    key={mapKey}
-                    className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="min-w-0 break-all font-mono font-semibold text-ink-primary">
-                        [{conflict.entity}] {conflict.key}
-                      </span>
-                      <Badge tone="warn">冲突</Badge>
+              <>
+                <div className="flex flex-wrap items-center gap-1.5 pb-1">
+                  {(['local', 'cloud', 'both'] as SyncConflictDecision[]).map((dec) => (
+                    <Button
+                      key={dec}
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const next: Record<string, SyncConflictDecision> = {};
+                        for (const c of preflight.conflicts) {
+                          next[`${c.entity}:${c.key}`] = dec;
+                        }
+                        setConflictDecisions(next);
+                      }}
+                    >
+                      {dec === 'local'
+                        ? '全部保留本地'
+                        : dec === 'cloud'
+                          ? '全部采用云端'
+                          : '全部双份保留'}
+                    </Button>
+                  ))}
+                </div>
+                {(preflight.conflicts as ConflictWithPreview[]).map((conflict) => {
+                  const mapKey = `${conflict.entity}:${conflict.key}`;
+                  const chosen = conflictDecisions[mapKey] ?? 'both';
+                  const localMap = localPreviews[mapKey] ?? conflict.localPreview ?? {};
+                  const cloudMap = conflict.cloudPreview ?? {};
+                  const fieldKeys = [...new Set([...Object.keys(localMap), ...Object.keys(cloudMap)])];
+                  return (
+                    <div
+                      key={mapKey}
+                      className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="min-w-0 break-all font-mono font-semibold text-ink-primary">
+                          [{ENTITY_LABELS[conflict.entity] ?? conflict.entity}] {conflict.key}
+                        </span>
+                        <Badge tone="warn">冲突</Badge>
+                      </div>
+                      <div className="break-words text-[11px] text-ink-muted">
+                        本机更新：{conflict.local.updatedAt.slice(0, 19)} ｜ 云端更新：
+                        {conflict.cloud.updatedAt.slice(0, 19)}
+                      </div>
+                      {fieldKeys.length > 0 && (
+                        <div className="overflow-x-auto rounded border border-border-subtle bg-surface-panel">
+                          <table className="w-full text-left text-[11px]">
+                            <thead>
+                              <tr className="border-b border-border-subtle text-ink-muted">
+                                <th className="px-2 py-1 font-medium">字段</th>
+                                <th className="px-2 py-1 font-medium">本机</th>
+                                <th className="px-2 py-1 font-medium">云端</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {fieldKeys.map((field) => {
+                                const lv = localMap[field] ?? '—';
+                                const cv = cloudMap[field] ?? '—';
+                                const isDiff = lv !== cv;
+                                return (
+                                  <tr
+                                    key={field}
+                                    data-diff={isDiff ? 'true' : 'false'}
+                                    className={
+                                      isDiff
+                                        ? 'border-b border-accent-ochre-border bg-accent-ochre-soft text-accent-ochre last:border-b-0'
+                                        : 'border-b border-border-subtle text-ink-secondary last:border-b-0'
+                                    }
+                                  >
+                                    <td className="whitespace-nowrap px-2 py-1 font-medium">{field}</td>
+                                    <td className="break-words px-2 py-1">{lv}</td>
+                                    <td className="break-words px-2 py-1">{cv}</td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-1.5">
+                        {(['local', 'cloud', 'both'] as SyncConflictDecision[]).map((dec) => (
+                          <Button
+                            key={dec}
+                            size="sm"
+                            variant={chosen === dec ? 'primary' : 'outline'}
+                            onClick={() =>
+                              setConflictDecisions((prev) => ({ ...prev, [mapKey]: dec }))
+                            }
+                          >
+                            {dec === 'local' ? '保留本地' : dec === 'cloud' ? '采用云端' : '双份保留'}
+                          </Button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="break-words text-[11px] text-ink-muted">
-                      本地更新：{conflict.local.updatedAt.slice(0, 19)} ｜ 云端更新：
-                      {conflict.cloud.updatedAt.slice(0, 19)}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {(['local', 'cloud', 'both'] as SyncConflictDecision[]).map((dec) => (
-                        <Button
-                          key={dec}
-                          size="sm"
-                          variant={chosen === dec ? 'primary' : 'outline'}
-                          onClick={() =>
-                            setConflictDecisions((prev) => ({ ...prev, [mapKey]: dec }))
-                          }
-                        >
-                          {dec === 'local' ? '保留本地' : dec === 'cloud' ? '采用云端' : '双份保留'}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })
+                  );
+                })}
+              </>
             )}
           </div>
 

@@ -155,6 +155,97 @@ function selectRowsByKeys<T extends Record<string, unknown>>(
   return out;
 }
 
+function truncatePreviewValue(value: unknown): string {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 240);
+}
+
+/**
+ * Build a safe, non-secret human-readable preview map for a single conflicting cloud entity.
+ * Strictly excludes `api_key`/`apiKey` and caps values to 240 chars.
+ *
+ * @param sqlite Open SQLite connection.
+ * @param ownerId Conflict owner id.
+ * @param entity Sync entity type.
+ * @param key Entity key.
+ * @returns Preview map or `undefined` if row does not exist.
+ */
+function buildCloudConflictPreview(
+  sqlite: DatabaseSync,
+  ownerId: string,
+  entity: SyncEntityType,
+  key: string
+): Record<string, string> | undefined {
+  if (entity === 'readings') {
+    const row = sqlite.prepare(`
+      SELECT question, ben_name, bian_name, starred, tags_json, remind_at, deleted_at
+      FROM readings WHERE owner_id = ? AND chart_id = ?
+    `).get(ownerId, key) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    if (row.deleted_at) return { 状态: '已删除' };
+    const tags = row.tags_json ? (JSON.parse(String(row.tags_json)) as string[]) : [];
+    const ben = String(row.ben_name || '');
+    const bian = String(row.bian_name || '');
+    return {
+      占问: truncatePreviewValue(row.question || '（无占问）'),
+      卦象: truncatePreviewValue(bian && bian !== ben ? `${ben} → ${bian}` : ben),
+      收藏: row.starred ? '是' : '否',
+      标签: truncatePreviewValue(tags.join('、') || '无'),
+      应期提醒: truncatePreviewValue(row.remind_at || '无')
+    };
+  }
+  if (entity === 'verifications') {
+    const row = sqlite.prepare(`
+      SELECT outcome, accuracy_score, timing_match, actual_event, user_notes, deleted_at
+      FROM verifications WHERE owner_id = ? AND chart_id = ?
+    `).get(ownerId, key) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    if (row.deleted_at) return { 状态: '已删除' };
+    return {
+      验卦结果: truncatePreviewValue(row.outcome || 'pending'),
+      评分: row.accuracy_score === null || row.accuracy_score === undefined ? '未评' : truncatePreviewValue(row.accuracy_score),
+      应期符合: truncatePreviewValue(row.timing_match || 'na'),
+      实际情况: truncatePreviewValue(row.actual_event || '无'),
+      复盘备注: truncatePreviewValue(row.user_notes || '无')
+    };
+  }
+  if (entity === 'strategies') {
+    const row = sqlite.prepare(`
+      SELECT name, version, is_active FROM strategy_profiles WHERE owner_id = ? AND version = ?
+    `).get(ownerId, Number(key)) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    return {
+      策略名: truncatePreviewValue(row.name),
+      版本: `v${Number(row.version)}`,
+      启用状态: row.is_active ? '启用中' : '未启用'
+    };
+  }
+  if (entity === 'aiConfigs') {
+    const row = sqlite.prepare(`
+      SELECT name, provider, model, is_active, deleted_at FROM ai_configs WHERE owner_id = ? AND name = ?
+    `).get(ownerId, key) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    if (row.deleted_at) return { 状态: '已删除' };
+    return {
+      通道名: truncatePreviewValue(row.name),
+      服务商: truncatePreviewValue(row.provider),
+      模型: truncatePreviewValue(row.model),
+      启用状态: row.is_active ? '启用中' : '未启用'
+    };
+  }
+  if (entity === 'interpretations') {
+    const row = sqlite.prepare(`
+      SELECT role, model, content FROM ai_interpretations WHERE owner_id = ? AND client_uid = ?
+    `).get(ownerId, key) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    return {
+      角色: truncatePreviewValue(row.role),
+      模型: truncatePreviewValue(row.model || '本地规则'),
+      内容摘要: truncatePreviewValue(row.content)
+    };
+  }
+  return undefined;
+}
+
 /**
  * Create the Sync Protocol v3 repository.
  *
@@ -376,6 +467,13 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
     const serverCursor = getSyncHead(ownerId);
     const serverTime = nextTimestamp();
     const diff = computePreflightDiff(localKeys, cloudKeys, { baseCursor: cursor });
+    const conflicts = diff.conflicts.length > 0
+      ? diff.conflicts.map((conflict, idx) => {
+          if (idx >= 50) return conflict;
+          const cloudPreview = buildCloudConflictPreview(sqlite, ownerId, conflict.entity, conflict.key);
+          return cloudPreview ? { ...conflict, cloudPreview } : conflict;
+        })
+      : diff.conflicts;
 
     return {
       ok: true,
@@ -384,7 +482,7 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
       serverTime,
       toPushCount: diff.toPushCount,
       toPullCount: diff.toPullCount,
-      conflicts: diff.conflicts,
+      conflicts,
       cloudKeys
     };
   };

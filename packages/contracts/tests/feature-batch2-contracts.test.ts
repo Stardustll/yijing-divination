@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ListReadingsQuerySchema,
   ReadingRecordSchema,
+  SyncPreflightConflictSchema,
   SyncReadingPayloadSchema,
   UpdateReadingMetaRequestSchema
 } from '../src/index.js';
@@ -79,5 +80,41 @@ describe('Feature Batch 2 reading metadata contracts', () => {
       to: '2026-12-31'
     });
     expect(ListReadingsQuerySchema.safeParse({ from: 'invalid-date' }).success).toBe(false);
+  });
+
+  it('validates optional SyncPreflightConflictSchema localPreview/cloudPreview bounds', () => {
+    const summary = {
+      entity: 'readings' as const,
+      key: 'YJ-1',
+      syncSeq: 1,
+      updatedAt: '2026-12-29T00:00:00.000Z',
+      contentHash: 'a'.repeat(64),
+      deleted: false
+    };
+    expect(SyncPreflightConflictSchema.safeParse({
+      entity: 'readings',
+      key: 'YJ-1',
+      local: summary,
+      cloud: summary,
+      localPreview: { 占问: '本地占问' },
+      cloudPreview: { 占问: '云端占问' }
+    }).success).toBe(true);
+
+    const tooManyKeys = Object.fromEntries(Array.from({ length: 13 }, (_, i) => [`k${i}`, 'v']));
+    expect(SyncPreflightConflictSchema.safeParse({
+      entity: 'readings',
+      key: 'YJ-1',
+      local: summary,
+      cloud: summary,
+      cloudPreview: tooManyKeys
+    }).success).toBe(false);
+
+    expect(SyncPreflightConflictSchema.safeParse({
+      entity: 'readings',
+      key: 'YJ-1',
+      local: summary,
+      cloud: summary,
+      localPreview: { 占问: 'x'.repeat(301) }
+    }).success).toBe(false);
   });
 });
