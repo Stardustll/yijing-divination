@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { divine, DEFAULT_STRATEGY_CONFIG, type StrategyConfig } from '@yijing/core';
+import { divine, DEFAULT_STRATEGY_CONFIG, MEIHUA_FORBIDDEN_TERMS, type StrategyConfig } from '@yijing/core';
 import { AiSseEventSchema, type VerificationAnalytics } from '@yijing/contracts';
 import {
   buildCompactChartFacts,
@@ -28,7 +28,8 @@ import {
   type VerifiedCaseSummary
 } from '../src/index.js';
 
-const LIUYAO_FORBIDDEN_TERMS = ['纳甲', '世应', '六亲', '六神', '用神', '忌神', '三合', '伏神', '旬空', '月破'];
+// 单一事实源：10 词门禁列表直接取自 @yijing/core，并由下方合同用例锁死原始 10 词强度。
+const LIUYAO_FORBIDDEN_TERMS = [...MEIHUA_FORBIDDEN_TERMS];
 
 function createMockTransport(handlers: {
   request?: (opts: HttpRequestOptions) => Promise<Partial<HttpResponse> & { status: number; bodyText?: string }>;
@@ -738,6 +739,12 @@ describe('@yijing/ai HTTP 200 wrapped errors, empty replies & Gemini key hygiene
 });
 
 describe('@yijing/ai zero-hallucination prompt builder & strict school isolation', () => {
+  it('locks the single-source 10 forbidden terms gate to the canonical Liuyao list', () => {
+    expect([...MEIHUA_FORBIDDEN_TERMS]).toEqual([
+      '纳甲', '世应', '六亲', '六神', '用神', '忌神', '三合', '伏神', '旬空', '月破'
+    ]);
+  });
+
   it('enforces strict Meihua school isolation without leaking Liuyao fields', () => {
     const chart = divine({
       mode: 'meihua',

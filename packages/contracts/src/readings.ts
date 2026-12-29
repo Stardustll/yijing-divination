@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { EARTHLY_BRANCH_SET, SEXAGENARY_CYCLE_SET } from '@yijing/core/calendar';
 import {
   CastingMethodSchema,
   CategoryIdSchema,
@@ -253,19 +254,15 @@ function ganzhiPairSchema(label: string) {
   );
 }
 
-const HEAVENLY_STEMS = '甲乙丙丁戊己庚辛壬癸';
-const EARTHLY_BRANCHES = '子丑寅卯辰巳午未申酉戌亥';
-const SEXAGENARY_CYCLE_SET = new Set<string>(
-  Array.from({ length: 60 }, (_, i) => `${HEAVENLY_STEMS[i % 10]}${EARTHLY_BRANCHES[i % 12]}`)
-);
-const BRANCH_CHAR_RE = /^[子丑寅卯辰巳午未申酉戌亥]$/;
-
 /**
  * Classical Ganzhi override used when reproducing historical divination cases (matching calendar.mjs).
  */
 export const GanzhiOverrideSchema = z.object({
   yearGanZhi: ganzhiPairSchema('年').optional(),
-  monthBranch: z.string().trim().regex(BRANCH_CHAR_RE, '月建须为合法地支字符').optional(),
+  monthBranch: z.string().trim().refine(
+    (value) => EARTHLY_BRANCH_SET.has(value),
+    { message: '月建须为合法地支字符' }
+  ).optional(),
   monthGanZhi: ganzhiPairSchema('月').optional(),
   dayGanZhi: ganzhiPairSchema('日').optional(),
   hourGanZhi: ganzhiPairSchema('时').optional()

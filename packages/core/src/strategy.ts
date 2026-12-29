@@ -12,14 +12,14 @@ import type {
   StrategyValidationResult
 } from './types';
 
-export const IMMUTABLE_LAWS: readonly string[] = [
+export const IMMUTABLE_LAWS = [
   '《周易》六十四卦卦辞、三百八十四爻辞、彖传、大小象与乾用九/坤用六原典文本绝对不可篡改',
   '京房纳甲八宫世应、天干地支装卦、变爻依本卦本宫定六亲及六神起例绝对不可篡改',
   '大衍筮法（1/16, 5/16, 7/16, 3/16）与三钱摇卦（1/8, 3/8, 3/8, 1/8）正统概率分布绝对不可篡改',
   '二十四节气精确天文交节（立春换年、十二节换月建）、紫金山天文定朔与真太阳时公式绝对不可篡改',
   '六爻、梅花易数、周易古筮三派体系严格隔离红线（梅花绝不混入六亲/六神/世应/纳甲）绝对不可篡改',
   '古礼「一事不二占」原盘锁定原则与医疗、法律、金融审慎文化边界绝对不可篡改'
-];
+] as const;
 
 export const FEEDBACK_TAGS_BY_MODE: Record<DivinationMode, string[]> = {
   liuyao: [
@@ -232,7 +232,10 @@ const CATEGORY_LABELS: Record<string, string> = {
   custom: '其他/自定义'
 };
 
-const FORBIDDEN_GUIDELINE_RE = /(篡改|改写|虚构).*(卦辞|爻辞|纳甲|世应|概率|节气)|(梅花).*(混入|加入|使用).*(六亲|六神|世应|纳甲)/;
+/**
+ * 守卫本地准则不得触碰古法铁律或流派隔离红线的正则（core/contracts 共用单一来源）。
+ */
+export const FORBIDDEN_GUIDELINE_RE = /(篡改|改写|虚构).*(卦辞|爻辞|纳甲|世应|概率|节气)|(梅花).*(混入|加入|使用).*(六亲|六神|世应|纳甲)/;
 
 /**
  * 梅花/古筮严禁混入的 10 个六爻专用术语集合。

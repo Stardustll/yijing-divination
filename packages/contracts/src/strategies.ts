@@ -1,40 +1,28 @@
 import { z } from 'zod';
 import {
+  FORBIDDEN_GUIDELINE_RE,
+  IMMUTABLE_LAWS,
+  MEIHUA_FORBIDDEN_TERMS,
+  MEIHUA_FORBIDDEN_TERM_RE
+} from '@yijing/core/strategy';
+import {
   CategoryIdSchema,
   DayBoundarySchema,
   DivinationModeSchema,
   IsoDateTimeSchema
 } from './common.js';
 
-/**
- * Six immutable classical divination invariants that strategies and optimizers may never override.
- */
-export const IMMUTABLE_LAWS = [
-  '《周易》六十四卦卦辞、三百八十四爻辞、彖传、大小象与乾用九/坤用六原典文本绝对不可篡改',
-  '京房纳甲八宫世应、天干地支装卦、变爻依本卦本宫定六亲及六神起例绝对不可篡改',
-  '大衍筮法（1/16, 5/16, 7/16, 3/16）与三钱摇卦（1/8, 3/8, 3/8, 1/8）正统概率分布绝对不可篡改',
-  '二十四节气精确天文交节（立春换年、十二节换月建）、紫金山天文定朔与真太阳时公式绝对不可篡改',
-  '六爻、梅花易数、周易古筮三派体系严格隔离红线（梅花绝不混入六亲/六神/世应/纳甲）绝对不可篡改',
-  '古礼「一事不二占」原盘锁定原则与医疗、法律、金融审慎文化边界绝对不可篡改'
-] as const;
+export { IMMUTABLE_LAWS, MEIHUA_FORBIDDEN_TERMS };
 
 /**
- * Ten Liuyao-only terms strictly forbidden in Meihua (and Zhouyi) prompt/guideline output.
+ * Compiled pattern matching any forbidden cross-school term (same instance as `@yijing/core`).
  */
-export const MEIHUA_FORBIDDEN_TERMS = [
-  '纳甲', '世应', '六亲', '六神', '用神', '忌神', '三合', '伏神', '旬空', '月破'
-] as const;
-
-/**
- * Compiled pattern matching any forbidden cross-school term.
- */
-export const MEIHUA_FORBIDDEN_TERM_PATTERN = new RegExp(MEIHUA_FORBIDDEN_TERMS.join('|'));
+export const MEIHUA_FORBIDDEN_TERM_PATTERN = MEIHUA_FORBIDDEN_TERM_RE;
 
 /**
  * Pattern guarding custom guidelines against violating immutable classical laws or school isolation.
  */
-export const FORBIDDEN_GUIDELINE_PATTERN =
-  /(篡改|改写|虚构).*(卦辞|爻辞|纳甲|世应|概率|节气)|(梅花).*(混入|加入|使用).*(六亲|六神|世应|纳甲)/;
+export const FORBIDDEN_GUIDELINE_PATTERN = FORBIDDEN_GUIDELINE_RE;
 
 /**
  * Casting preference sub-strategy with exact bounds matching strategy-schema.mjs.

@@ -6,6 +6,7 @@ import {
   buildTimingCalendarAnchors,
   DEFAULT_STRATEGY_CONFIG,
   matchYingqiToAnchors,
+  MEIHUA_FORBIDDEN_TERM_RE,
   type ChartResult,
   type CustomGuideline,
   type StrategyConfig
@@ -46,8 +47,6 @@ export interface DirectReadingMessagesResult {
   appliedGuidelines: CustomGuideline[];
 }
 
-const LIUYAO_TERMS_RE = /(纳甲|世应|六亲|六神|用神|忌神|三合|伏神|旬空|月破)/;
-
 /**
  * Filter legacy/contaminated guidelines so non-liuyao schools never receive Liuyao-only terms.
  *
@@ -57,7 +56,7 @@ const LIUYAO_TERMS_RE = /(纳甲|世应|六亲|六神|用神|忌神|三合|伏�
  */
 function filterSchoolSafeGuidelines(mode: string, guidelines: CustomGuideline[]): CustomGuideline[] {
   if (mode === 'liuyao') return guidelines;
-  return guidelines.filter((g) => g && !LIUYAO_TERMS_RE.test(g.rule));
+  return guidelines.filter((g) => g && !MEIHUA_FORBIDDEN_TERM_RE.test(g.rule));
 }
 
 /**
@@ -71,7 +70,7 @@ function filterSchoolSafeEmphasis(mode: string, emphasis: string[] | undefined):
   if (!Array.isArray(emphasis)) return [];
   const nonEmpty = emphasis.filter((item) => Boolean(item && item.trim()));
   if (mode === 'liuyao') return nonEmpty;
-  return nonEmpty.filter((item) => !LIUYAO_TERMS_RE.test(item));
+  return nonEmpty.filter((item) => !MEIHUA_FORBIDDEN_TERM_RE.test(item));
 }
 
 const DIRECTNESS_GUIDE: Record<string, string> = {

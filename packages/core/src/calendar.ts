@@ -22,6 +22,16 @@ const STEMS = GANZHI_RULES.heavenlyStems.map((item) => item.name);
 const BRANCHES = GANZHI_RULES.earthlyBranches.map((item) => item.name);
 const BRANCH_MAP = new Map<string, BranchMeta>(GANZHI_RULES.earthlyBranches.map((item) => [item.name, item]));
 const CYCLE_MAP = new Map<string, SexagenaryCycleItem>(GANZHI_RULES.sexagenaryCycle.map((item) => [item.ganzhi, item]));
+
+/**
+ * 十二地支合法字符集合（由 ganzhi-rules.json 单一数据源派生）。
+ */
+export const EARTHLY_BRANCH_SET: ReadonlySet<string> = new Set(BRANCH_MAP.keys());
+
+/**
+ * 六十甲子合法干支集合（单一事实源：由 ganzhi-rules.json 派生，供 core 历法与 contracts 校验共用）。
+ */
+export const SEXAGENARY_CYCLE_SET: ReadonlySet<string> = new Set(CYCLE_MAP.keys());
 const SOLAR_TERMS_META = GANZHI_RULES.solarTerms;
 const LUNAR_MONTH_NAMES = ['正', '二', '三', '四', '五', '六', '七', '八', '九', '十', '冬', '腊'];
 const LUNAR_DAY_NAMES = [
