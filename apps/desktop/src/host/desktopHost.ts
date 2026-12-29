@@ -58,6 +58,7 @@ import {
   type SyncReadingPayload,
   type SyncStrategyPayload,
   type SyncVerificationPayload,
+  type UpdateReadingMetaRequest,
   type UpdateStrategyRequest,
   type UpsertVerificationRequest,
   type UserRecord,
@@ -560,6 +561,9 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       strategyVersionId: stratVer,
       strategyVersion: stratVer,
       strategyName: strat?.name ?? `策略 v${stratVer}`,
+      starred: Boolean(r.starred),
+      tags: r.tags ? [...r.tags] : [],
+      remindAt: r.remindAt ?? null,
       chart: r.chart,
       verification: verMap.get(r.chartId) ?? null,
       interpretationCount: stats?.total ?? 0,
@@ -648,7 +652,12 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
           includeDeleted: false,
           mode: query.mode,
           categoryId: query.category,
-          search: query.search
+          search: query.search,
+          starred: query.starred,
+          tag: query.tag,
+          from: query.from,
+          to: query.to,
+          dueRemindOnly: query.dueRemindOnly
         }),
         repo.listVerifications({ includeDeleted: false }),
         repo.listStrategies()
@@ -812,6 +821,29 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         strategyName: chart.strategy.name ?? '正统基线策略 v1',
         chart: payload.chart
       };
+    },
+
+    async updateReadingMeta(
+      chartId: string,
+      patch: UpdateReadingMetaRequest
+    ): Promise<ReadingRecord> {
+      await ensureInitialized();
+      const existing = await repo.getReading(chartId);
+      if (!existing || existing.deletedAt) throw new Error('未找到指定卦录');
+      const updated: SyncReadingPayload = {
+        ...existing,
+        ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
+        ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
+        ...(patch.remindAt !== undefined ? { remindAt: patch.remindAt } : {}),
+        updatedAt: nowIso()
+      };
+      await repo.upsertReading(updated, { markDirty: true });
+      scheduleAutoSync();
+      const ver = await repo.getVerification(chartId);
+      const verMap = new Map<string, VerificationRecord>(
+        ver && !ver.deletedAt ? [[chartId, mapVerification(ver)]] : []
+      );
+      return mapReading(updated, verMap, new Map(), new Map());
     },
 
     async deleteReading(chartId: string): Promise<void> {
@@ -1955,6 +1987,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         scope: opts.scope ?? 'full',
         includeAiKeys,
         passphrase: opts.passphrase,
+        chartIds: opts.chartIds,
         appVersion
       });
     },

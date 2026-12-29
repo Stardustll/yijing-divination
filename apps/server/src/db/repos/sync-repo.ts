@@ -103,6 +103,9 @@ function buildReadingPayload(r: Record<string, unknown>): SyncReadingPayload {
     ...(r.strategy_version !== null && r.strategy_version !== undefined
       ? { strategyVersion: Number(r.strategy_version) }
       : {}),
+    starred: Boolean(r.starred),
+    tags: r.tags_json ? (JSON.parse(String(r.tags_json)) as string[]) : [],
+    remindAt: r.remind_at ? String(r.remind_at) : null,
     chart: JSON.parse(String(r.chart_json))
   };
 }
@@ -201,7 +204,8 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
       ? sqlite.prepare(`
           SELECT r.chart_id, r.owner_id, r.created_at, r.updated_at, r.deleted_at, r.sync_seq,
             r.mode, r.method, r.question, r.category_id, r.category_name, r.ben_name, r.bian_name,
-            r.rule_summary, r.strategy_version_id, sp.version AS strategy_version, r.content_hash
+            r.rule_summary, r.strategy_version_id, r.starred, r.tags_json, r.remind_at,
+            sp.version AS strategy_version, r.content_hash
           FROM readings r
           LEFT JOIN strategy_profiles sp ON sp.id = r.strategy_version_id
           WHERE r.owner_id = ?
@@ -766,13 +770,15 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
       const insertReadingStmt = sqlite.prepare(`
         INSERT INTO readings (
           chart_id, owner_id, created_at, updated_at, deleted_at, sync_seq, mode, method,
-          question, category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          question, category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id,
+          starred, tags_json, remind_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       const updateReadingStmt = sqlite.prepare(`
         UPDATE readings SET updated_at = ?, deleted_at = ?, sync_seq = ?, mode = ?, method = ?,
           question = ?, category_id = ?, category_name = ?, ben_name = ?, bian_name = ?,
-          chart_json = ?, rule_summary = ?, strategy_version_id = ?, content_hash = NULL
+          chart_json = ?, rule_summary = ?, strategy_version_id = ?,
+          starred = ?, tags_json = ?, remind_at = ?, content_hash = NULL
         WHERE chart_id = ? AND owner_id = ?
       `);
       const updateReadingDeletedStmt = sqlite.prepare('UPDATE readings SET deleted_at = ?, updated_at = ?, sync_seq = ? WHERE chart_id = ? AND owner_id = ?');
@@ -844,10 +850,14 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
         if (!existing) {
           const chartJson = JSON.stringify(item.chart);
           const seq = nextSyncSeqInBatch();
+          const starredVal = item.starred ? 1 : 0;
+          const tagsJson = JSON.stringify(item.tags ?? []);
+          const remindAtVal = item.remindAt ?? null;
           insertReadingStmt.run(
             key, ownerId, item.createdAt, item.updatedAt, item.deletedAt ?? null, seq,
             item.mode, item.method, item.question, item.categoryId, item.categoryName,
-            item.benName, item.bianName, chartJson, item.ruleSummary, mappedSid
+            item.benName, item.bianName, chartJson, item.ruleSummary, mappedSid,
+            starredVal, tagsJson, remindAtVal
           );
           if (!item.deletedAt) deleteClearedReadingStmt.run(ownerId, key);
           readingMetaByKey.set(key, { deleted_at: item.deletedAt ?? null, updated_at: item.updatedAt });
@@ -856,7 +866,7 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
             deleted_at: item.deletedAt ?? null, sync_seq: seq, mode: item.mode, method: item.method,
             question: item.question, category_id: item.categoryId, category_name: item.categoryName,
             ben_name: item.benName, bian_name: item.bianName, chart_json: chartJson, rule_summary: item.ruleSummary,
-            strategy_version_id: mappedSid
+            strategy_version_id: mappedSid, starred: starredVal, tags_json: tagsJson, remind_at: remindAtVal
           });
           acceptedKeys.readings.add(key);
           continue;
@@ -879,7 +889,8 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
           insertReadingStmt.run(
             copyId, ownerId, copyPayload.createdAt, copyPayload.updatedAt, null, seq,
             copyPayload.mode, copyPayload.method, copyPayload.question, copyPayload.categoryId, copyPayload.categoryName,
-            copyPayload.benName, copyPayload.bianName, JSON.stringify(copyPayload.chart), copyPayload.ruleSummary, mappedSid
+            copyPayload.benName, copyPayload.bianName, JSON.stringify(copyPayload.chart), copyPayload.ruleSummary, mappedSid,
+            copyPayload.starred ? 1 : 0, JSON.stringify(copyPayload.tags ?? []), copyPayload.remindAt ?? null
           );
           duplicatedCount.readings += 1;
           duplicatedKeys.push({ entity: 'readings', originalKey: key, copyKey: copyId });
@@ -899,10 +910,13 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
             : item.updatedAt;
           const chartJson = JSON.stringify(item.chart);
           const seq = nextSyncSeqInBatch();
+          const starredVal = item.starred !== undefined ? (item.starred ? 1 : 0) : Number(existing.starred || 0);
+          const tagsJson = item.tags !== undefined ? JSON.stringify(item.tags) : String(existing.tags_json || '[]');
+          const remindAtVal = item.remindAt !== undefined ? item.remindAt : ((existing.remind_at as string | null) ?? null);
           updateReadingStmt.run(
             effUpdated, item.deletedAt ?? null, seq, item.mode, item.method,
             item.question, item.categoryId, item.categoryName, item.benName, item.bianName,
-            chartJson, item.ruleSummary, mappedSid, key, ownerId
+            chartJson, item.ruleSummary, mappedSid, starredVal, tagsJson, remindAtVal, key, ownerId
           );
           if (item.deletedAt) {
             updateVerifDeletedStmt.run(item.deletedAt, item.updatedAt, nextSyncSeqInBatch(), key, ownerId);
@@ -931,6 +945,9 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
             chart_json: chartJson,
             rule_summary: item.ruleSummary,
             strategy_version_id: mappedSid,
+            starred: starredVal,
+            tags_json: tagsJson,
+            remind_at: remindAtVal,
             sync_seq: seq
           });
           acceptedKeys.readings.add(key);

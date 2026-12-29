@@ -148,6 +148,9 @@ export function ensureV2SchemaTables(sqlite: DatabaseSync): void {
         rule_summary TEXT NOT NULL DEFAULT '',
         strategy_version_id INTEGER,
         content_hash TEXT,
+        starred INTEGER NOT NULL DEFAULT 0,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        remind_at TEXT,
         PRIMARY KEY (owner_id, chart_id)
       );
 

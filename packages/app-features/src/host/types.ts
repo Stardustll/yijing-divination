@@ -71,6 +71,7 @@ import type {
   SystemHealthStatus,
   SystemReadyStatus,
   UpdateProfileRequest,
+  UpdateReadingMetaRequest,
   UpdateStrategyRequest,
   UpsertVerificationRequest,
   UserRecord,
@@ -108,6 +109,7 @@ export interface HostLocalStorage {
   listReadings: (query?: Partial<ListReadingsQuery>) => Promise<ListReadingsResponse>;
   getReadingDetail: (chartId: string) => Promise<ReadingDetail | null>;
   saveReading: (chart: ChartResult) => Promise<ReadingRecord>;
+  updateReadingMeta: (chartId: string, patch: UpdateReadingMetaRequest) => Promise<ReadingRecord>;
   deleteReading: (chartId: string) => Promise<void>;
 
   upsertVerification: (chartId: string, input: UpsertVerificationRequest) => Promise<VerificationRecord>;
@@ -168,6 +170,7 @@ export interface HostSyncBridge {
     scope?: ArchiveScope;
     includeAiKeys?: boolean;
     passphrase?: string;
+    chartIds?: string[];
   }) => Promise<YijingArchivePlainV2 | YijingArchiveEncryptedV2>;
   importArchive: (raw: unknown, passphrase?: string) => Promise<ArchiveImportSummary>;
 }

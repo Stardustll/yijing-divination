@@ -64,6 +64,9 @@ export const SQL_SCHEMA_DDL: readonly string[] = [
     bian_name TEXT NOT NULL,
     rule_summary TEXT NOT NULL,
     strategy_version INTEGER,
+    starred INTEGER NOT NULL DEFAULT 0,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    remind_at TEXT,
     chart_json TEXT NOT NULL,
     PRIMARY KEY (owner_id, chart_id)
   )`,
@@ -180,6 +183,9 @@ interface ReadingRow {
   bian_name: string;
   rule_summary: string;
   strategy_version: number | null;
+  starred: number;
+  tags_json: string;
+  remind_at: string | null;
   chart_json: string;
 }
 
@@ -311,6 +317,17 @@ export class SqlLocalRepository implements LocalRepository {
     if (!columnNames.has('cursor_server_url')) {
       await this.executor.execute('ALTER TABLE sync_state ADD COLUMN cursor_server_url TEXT');
     }
+    const readingColumns = await this.executor.query<{ name: string }>('PRAGMA table_info(sync_readings)');
+    const readingColumnNames = new Set(readingColumns.map((col) => col.name));
+    if (!readingColumnNames.has('starred')) {
+      await this.executor.execute('ALTER TABLE sync_readings ADD COLUMN starred INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!readingColumnNames.has('tags_json')) {
+      await this.executor.execute("ALTER TABLE sync_readings ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!readingColumnNames.has('remind_at')) {
+      await this.executor.execute('ALTER TABLE sync_readings ADD COLUMN remind_at TEXT');
+    }
     const existing = await this.executor.query<SyncStateRow>(
       'SELECT cursor, device_id, last_synced_at, target_config_json, cloud_watermarks_json, cloud_target_key, cursor_server_url, applied_deployment_revision FROM sync_state WHERE owner_id = ?',
       [this.ownerId]
@@ -372,6 +389,9 @@ export class SqlLocalRepository implements LocalRepository {
       bianName: row.bian_name,
       ruleSummary: row.rule_summary,
       ...(row.strategy_version !== null ? { strategyVersion: row.strategy_version } : {}),
+      ...(row.starred ? { starred: true } : { starred: false }),
+      tags: row.tags_json && row.tags_json !== '[]' ? (JSON.parse(row.tags_json) as string[]) : [],
+      remindAt: row.remind_at ?? null,
       chart: JSON.parse(row.chart_json) as Record<string, unknown>
     };
   }
@@ -453,45 +473,72 @@ export class SqlLocalRepository implements LocalRepository {
    * @returns Matching reading payloads ordered by `createdAt DESC, chartId ASC`.
    */
   async listReadings(options: ListReadingsOptions = {}): Promise<SyncReadingPayload[]> {
-    const clauses = ['owner_id = ?'];
+    const clauses = ['r.owner_id = ?'];
     const params: SqlParam[] = [this.ownerId];
-    if (!options.includeDeleted) clauses.push('deleted_at IS NULL');
+    if (!options.includeDeleted) clauses.push('r.deleted_at IS NULL');
     if (options.mode) {
-      clauses.push('mode = ?');
+      clauses.push('r.mode = ?');
       params.push(options.mode);
     }
     if (options.categoryId) {
-      clauses.push('category_id = ?');
+      clauses.push('r.category_id = ?');
       params.push(options.categoryId);
     }
+    if (options.starred !== undefined) {
+      clauses.push('r.starred = ?');
+      params.push(options.starred ? 1 : 0);
+    }
+    if (options.from) {
+      clauses.push('substr(r.created_at, 1, 10) >= ?');
+      params.push(options.from);
+    }
+    if (options.to) {
+      clauses.push('substr(r.created_at, 1, 10) <= ?');
+      params.push(options.to);
+    }
+    let joinSql = '';
+    if (options.dueRemindOnly) {
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      joinSql = 'LEFT JOIN sync_verifications v ON v.owner_id = r.owner_id AND v.chart_id = r.chart_id AND v.deleted_at IS NULL';
+      clauses.push("r.remind_at IS NOT NULL AND r.remind_at <= ? AND (v.outcome IS NULL OR v.outcome = 'pending')");
+      params.push(today);
+    }
     const where = clauses.join(' AND ');
-    const orderBy = 'ORDER BY created_at DESC, chart_id ASC';
+    const orderBy = 'ORDER BY r.created_at DESC, r.chart_id ASC';
     const kw = options.search?.trim().toLowerCase() ?? '';
+    const tagFilter = options.tag?.trim() ?? '';
     const offset = Math.max(0, Math.floor(options.offset ?? 0));
     const limit = options.limit === undefined ? undefined : Math.max(0, Math.floor(options.limit));
 
-    if (!kw) {
+    if (!kw && !tagFilter) {
       const paged = limit !== undefined || offset > 0;
       const pageParams: SqlParam[] = [...params];
       if (paged) pageParams.push(limit ?? -1, offset);
       const rows = await this.executor.query<ReadingRow>(
-        `SELECT * FROM sync_readings WHERE ${where} ${orderBy}${paged ? ' LIMIT ? OFFSET ?' : ''}`,
+        `SELECT r.* FROM sync_readings r ${joinSql} WHERE ${where} ${orderBy}${paged ? ' LIMIT ? OFFSET ?' : ''}`,
         pageParams
       );
       return rows.map((row) => this.mapReading(row));
     }
 
-    // Search on lightweight columns first: the keyword may match rows outside the page, so the
-    // full-page fetch below happens only after offset/limit is applied to the matched keys.
-    const candidates = await this.executor.query<ReadingSearchRow>(
-      `SELECT chart_id, question, ben_name, bian_name, category_name, rule_summary
-       FROM sync_readings WHERE ${where} ${orderBy}`,
+    // Search/tag filtering runs on lightweight columns first so non-page rows never JSON.parse chart_json.
+    const candidates = await this.executor.query<ReadingSearchRow & { tags_json: string }>(
+      `SELECT r.chart_id, r.question, r.ben_name, r.bian_name, r.category_name, r.rule_summary, r.tags_json
+       FROM sync_readings r ${joinSql} WHERE ${where} ${orderBy}`,
       params
     );
     const matchedIds: string[] = [];
     for (const row of candidates) {
-      const hay = `${row.chart_id} ${row.question} ${row.ben_name} ${row.bian_name} ${row.category_name} ${row.rule_summary}`.toLowerCase();
-      if (hay.includes(kw)) matchedIds.push(row.chart_id);
+      if (tagFilter) {
+        const tags = row.tags_json && row.tags_json !== '[]' ? (JSON.parse(row.tags_json) as string[]) : [];
+        if (!tags.includes(tagFilter)) continue;
+      }
+      if (kw) {
+        const hay = `${row.chart_id} ${row.question} ${row.ben_name} ${row.bian_name} ${row.category_name} ${row.rule_summary}`.toLowerCase();
+        if (!hay.includes(kw)) continue;
+      }
+      matchedIds.push(row.chart_id);
     }
     const pageIds = matchedIds.slice(offset, limit === undefined ? undefined : offset + limit);
     if (pageIds.length === 0) return [];
@@ -527,8 +574,8 @@ export class SqlLocalRepository implements LocalRepository {
       `INSERT INTO sync_readings (
         owner_id, chart_id, created_at, updated_at, deleted_at, cleared, sync_seq,
         mode, method, question, category_id, category_name, ben_name, bian_name,
-        rule_summary, strategy_version, chart_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        rule_summary, strategy_version, starred, tags_json, remind_at, chart_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(owner_id, chart_id) DO UPDATE SET
         created_at = excluded.created_at,
         updated_at = excluded.updated_at,
@@ -544,6 +591,9 @@ export class SqlLocalRepository implements LocalRepository {
         bian_name = excluded.bian_name,
         rule_summary = excluded.rule_summary,
         strategy_version = excluded.strategy_version,
+        starred = excluded.starred,
+        tags_json = excluded.tags_json,
+        remind_at = excluded.remind_at,
         chart_json = excluded.chart_json`,
       [
         this.ownerId,
@@ -562,6 +612,9 @@ export class SqlLocalRepository implements LocalRepository {
         reading.bianName,
         reading.ruleSummary,
         reading.strategyVersion ?? null,
+        reading.starred ? 1 : 0,
+        JSON.stringify(reading.tags ?? []),
+        reading.remindAt ?? null,
         JSON.stringify(reading.chart)
       ]
     );

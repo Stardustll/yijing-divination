@@ -52,7 +52,7 @@ import {
   Sparkles,
   Type
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
 import { ILLNESS_DURATION_OPTIONS, SCHOOL_LABELS, SUBJECT_ROLE_OPTIONS } from '../lib/labels';
 
@@ -60,6 +60,8 @@ import { ILLNESS_DURATION_OPTIONS, SCHOOL_LABELS, SUBJECT_ROLE_OPTIONS } from '.
 export interface CastViewProps {
   host: AppHostAdapter;
   onCastComplete: (chart: ChartResult) => void;
+  presetLines?: { lines: HexagramLineTuple; label: string } | null;
+  onClearPresetLines?: () => void;
 }
 
 const META = getCastMeta();
@@ -134,7 +136,7 @@ function toLocalDatetimeInputValue(date: Date): string {
  * @param props 宿主适配器与起卦完成导航回调
  * @returns 起卦页面容器
  */
-export function CastView({ host, onCastComplete }: CastViewProps) {
+export function CastView({ host, onCastComplete, presetLines, onClearPresetLines }: CastViewProps) {
   const { toast } = useToast();
   const [school, setSchool] = useState<DivinationMode>('liuyao');
   const [question, setQuestion] = useState('');
@@ -167,6 +169,19 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  useEffect(() => {
+    if (!presetLines) return;
+    setManualLines([...presetLines.lines]);
+    setRitualMode('manual');
+    setMeihuaMethod('manual');
+    toast({
+      title: `已载入「${presetLines.label}」六爻`,
+      description: '可在手动选爻器中调整动爻或切换干支直排后排盘',
+      tone: 'neutral'
+    });
+    onClearPresetLines?.();
+  }, [onClearPresetLines, presetLines, toast]);
 
   const classification = useMemo(() => classifyQuestion(question), [question]);
   const clarity = useMemo(() => inspectQuestionClarity(question, school), [question, school]);

@@ -16,6 +16,7 @@ import {
   type RunOptimizationRequest,
   type StrategyProfileRecord,
   type SyncChangeSet,
+  type UpdateReadingMetaRequest,
   type UpdateStrategyRequest,
   type UpsertVerificationRequest,
   type VerificationRecord
@@ -199,6 +200,24 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       if (query.outcome) {
         items = items.filter((r) => (r.verification?.outcome ?? 'pending') === query.outcome);
       }
+      if (query.starred === true) items = items.filter((r) => Boolean(r.starred));
+      else if (query.starred === false) items = items.filter((r) => !r.starred);
+      if (query.tag?.trim()) {
+        const targetTag = query.tag.trim();
+        items = items.filter((r) => (r.tags ?? []).includes(targetTag));
+      }
+      if (query.from) items = items.filter((r) => r.createdAt.slice(0, 10) >= query.from!);
+      if (query.to) items = items.filter((r) => r.createdAt.slice(0, 10) <= query.to!);
+      if (query.dueRemindOnly === true) {
+        const d = new Date();
+        const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        items = items.filter(
+          (r) =>
+            Boolean(r.remindAt) &&
+            r.remindAt! <= today &&
+            (!r.verification || r.verification.outcome === 'pending')
+        );
+      }
       if (query.followUp === 'with_ai') items = items.filter((r) => r.hasAiInterpretation);
       else if (query.followUp === 'without_ai') items = items.filter((r) => !r.hasAiInterpretation);
       else if (query.followUp === 'with_followup') items = items.filter((r) => (r.followUpCount ?? 0) > 0);
@@ -253,6 +272,23 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
 
     async saveReading(chart: ChartResult): Promise<ReadingRecord> {
       return addChartRecord(chart);
+    },
+
+    async updateReadingMeta(
+      chartId: string,
+      patch: UpdateReadingMetaRequest
+    ): Promise<ReadingRecord> {
+      const rec = readingsMap.get(chartId);
+      if (!rec || rec.deletedAt) throw new Error('未找到指定卦录');
+      const next: ReadingRecord = {
+        ...rec,
+        ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
+        ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
+        ...(patch.remindAt !== undefined ? { remindAt: patch.remindAt } : {}),
+        updatedAt: nowIso()
+      };
+      readingsMap.set(chartId, next);
+      return enrichReading(next);
     },
 
     async deleteReading(chartId: string): Promise<void> {
@@ -854,7 +890,17 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       return { ok: true, summary: '端到端加密云端同步完成', syncedAt: ts };
     },
     async exportArchive(opts = {}) {
-      return buildPlainYijingArchiveV2(buildCurrentChangeSet(), {
+      const changeSet = buildCurrentChangeSet();
+      const idSet = opts.chartIds && opts.chartIds.length > 0 ? new Set(opts.chartIds) : null;
+      const filtered: SyncChangeSet = idSet
+        ? {
+            ...changeSet,
+            readings: changeSet.readings.filter((r) => idSet.has(r.chartId)),
+            verifications: changeSet.verifications.filter((v) => idSet.has(v.chartId)),
+            interpretations: changeSet.interpretations.filter((i) => idSet.has(i.chartId))
+          }
+        : changeSet;
+      return buildPlainYijingArchiveV2(filtered, {
         scope: opts.scope ?? 'full',
         includeAiKeys: opts.includeAiKeys ?? false,
         appVersion

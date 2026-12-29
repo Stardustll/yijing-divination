@@ -28,6 +28,7 @@ export interface ExportArchiveOptions {
   scope?: ArchiveScope;
   includeAiKeys?: boolean;
   includeDeleted?: boolean;
+  chartIds?: string[];
   passphrase?: string;
   kdfIterations?: number;
   appVersion?: string;
@@ -100,14 +101,20 @@ export async function exportYijingArchive(
   const rawChanges = isLocalRepository(source)
     ? (await source.exportSnapshot({ includeDeleted, includeAiKeys })).changes
     : source;
-  const scopedSource = includeDeleted
-    ? rawChanges
-    : {
-        ...rawChanges,
-        readings: rawChanges.readings.filter((reading) => !reading.deletedAt),
-        verifications: rawChanges.verifications.filter((verification) => !verification.deletedAt),
-        aiConfigs: rawChanges.aiConfigs.filter((config) => !config.deletedAt)
-      };
+  const chartIdFilter = options.chartIds && options.chartIds.length > 0 ? new Set(options.chartIds) : null;
+  const scopedSource = {
+    ...rawChanges,
+    readings: rawChanges.readings.filter((reading) => (
+      (includeDeleted || !reading.deletedAt) && (!chartIdFilter || chartIdFilter.has(reading.chartId))
+    )),
+    verifications: rawChanges.verifications.filter((verification) => (
+      (includeDeleted || !verification.deletedAt) && (!chartIdFilter || chartIdFilter.has(verification.chartId))
+    )),
+    interpretations: chartIdFilter
+      ? rawChanges.interpretations.filter((interp) => chartIdFilter.has(interp.chartId))
+      : rawChanges.interpretations,
+    aiConfigs: includeDeleted ? rawChanges.aiConfigs : rawChanges.aiConfigs.filter((config) => !config.deletedAt)
+  };
 
   const filtered = YijingArchivePayloadSchema.parse(
     filterPayloadByScope(scopedSource, scope, includeAiKeys)

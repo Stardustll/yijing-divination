@@ -170,6 +170,11 @@ function canonicalHashInput(entity: SyncEntityType, record: Record<string, unkno
   if (entity === 'aiConfigs' || entity === 'strategies') {
     delete stripped.isActive;
   }
+  if (entity === 'readings') {
+    stripped.starred = Boolean(stripped.starred);
+    stripped.tags = Array.isArray(stripped.tags) ? stripped.tags : [];
+    stripped.remindAt = stripped.remindAt ?? null;
+  }
   return canonicalJson(stripped);
 }
 

@@ -7,6 +7,7 @@ import { divine, exportChartHtml, type ChartResult } from '@yijing/core';
 import {
   CreateReadingRequestSchema,
   ListReadingsQuerySchema,
+  UpdateReadingMetaRequestSchema,
   UpsertVerificationRequestSchema
 } from '@yijing/contracts';
 import { HttpStatusError } from '../security/ssrf.js';
@@ -124,6 +125,30 @@ export function createReadingsRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> 
       const detail = deps.db.readings.getReading(c.get('ownerId'), chartId);
       if (!detail) throw new HttpStatusError(404, `未找到对应卦盘记录: ${chartId}`);
       return c.json({ ok: true, ...detail });
+    }
+  );
+
+  app.openapi(
+    createRoute({
+      method: 'patch',
+      path: '/{chartId}/meta',
+      tags: ['Readings'],
+      summary: 'Update personal metadata (starred, tags, remindAt) for a reading',
+      request: {
+        params: z.object({ chartId: z.string().min(1).max(64) }),
+        body: { content: { 'application/json': { schema: UpdateReadingMetaRequestSchema } } }
+      },
+      responses: {
+        200: { description: 'Updated reading record', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } },
+        404: { description: 'Reading not found', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
+      }
+    }),
+    (c) => {
+      const { chartId } = c.req.valid('param');
+      const body = c.req.valid('json');
+      const reading = deps.db.readings.updateReadingMeta(c.get('ownerId'), chartId, body);
+      if (!reading) throw new HttpStatusError(404, `未找到对应卦盘记录: ${chartId}`);
+      return c.json({ ok: true, reading });
     }
   );
 

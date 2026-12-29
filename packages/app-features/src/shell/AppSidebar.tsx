@@ -33,6 +33,7 @@ export interface AppSidebarProps {
   syncStatus: HostSyncStatus | null;
   onLogout: () => void;
   onOpenAuth?: () => void;
+  dueReminderCount?: number;
 }
 
 const CORE_NAV_ITEMS: readonly { id: AppSpaceId; label: string; icon: ReactNode }[] = [
@@ -57,7 +58,8 @@ export function AppSidebar({
   authState,
   syncStatus,
   onLogout,
-  onOpenAuth
+  onOpenAuth,
+  dueReminderCount = 0
 }: AppSidebarProps) {
   const { theme, cycleTheme, themes } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
@@ -170,6 +172,11 @@ export function AppSidebar({
             >
               <span className="shrink-0">{item.icon}</span>
               {!collapsed && <span className="truncate">{item.label}</span>}
+              {!collapsed && item.id === 'ledger' && dueReminderCount > 0 && (
+                <Badge tone="warn" className="ml-auto tabular-nums">
+                  {dueReminderCount}
+                </Badge>
+              )}
             </button>
           );
         })}

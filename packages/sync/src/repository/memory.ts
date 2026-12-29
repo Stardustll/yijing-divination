@@ -61,10 +61,23 @@ export class MemoryLocalRepository implements LocalRepository {
 
   async listReadings(options: ListReadingsOptions = {}): Promise<SyncReadingPayload[]> {
     const kw = options.search?.trim().toLowerCase() ?? '';
+    const tagFilter = options.tag?.trim() ?? '';
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     let rows = [...this.readings.values()]
       .filter((r) => options.includeDeleted || !r.deletedAt)
       .filter((r) => !options.mode || r.mode === options.mode)
       .filter((r) => !options.categoryId || r.categoryId === options.categoryId)
+      .filter((r) => options.starred === undefined || Boolean(r.starred) === options.starred)
+      .filter((r) => !tagFilter || Boolean(r.tags?.includes(tagFilter)))
+      .filter((r) => !options.from || r.createdAt.slice(0, 10) >= options.from)
+      .filter((r) => !options.to || r.createdAt.slice(0, 10) <= options.to)
+      .filter((r) => {
+        if (!options.dueRemindOnly) return true;
+        if (!r.remindAt || r.remindAt > today) return false;
+        const ver = this.verifications.get(r.chartId);
+        return !ver || Boolean(ver.deletedAt) || ver.outcome === 'pending';
+      })
       .filter((r) => {
         if (!kw) return true;
         const hay = `${r.chartId} ${r.question} ${r.benName} ${r.bianName} ${r.categoryName} ${r.ruleSummary}`.toLowerCase();

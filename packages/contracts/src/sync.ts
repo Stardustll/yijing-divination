@@ -220,6 +220,9 @@ export const SyncReadingPayloadSchema = z.object({
   bianName: z.string().max(64),
   ruleSummary: z.string().max(4000),
   strategyVersion: z.number().int().positive().nullable().optional(),
+  starred: z.boolean().optional(),
+  tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
+  remindAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   chart: z.record(z.unknown())
 });
 export type SyncReadingPayload = z.infer<typeof SyncReadingPayloadSchema>;

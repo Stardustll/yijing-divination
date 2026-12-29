@@ -72,9 +72,20 @@ function migrateOverlongSyncChartIds(sqlite: DatabaseSync, runInTransaction: <T>
  * @param sqlite Open SQLite database handle with server tables created.
  */
 function ensureServerPerformanceSchema(sqlite: DatabaseSync): void {
-  const readingCols = sqlite.prepare('PRAGMA table_info(readings)').all() as Array<{ name: string }>;
-  if (!readingCols.some((col) => col.name === 'content_hash')) {
+  const readingCols = new Set(
+    (sqlite.prepare('PRAGMA table_info(readings)').all() as Array<{ name: string }>).map((col) => col.name)
+  );
+  if (!readingCols.has('content_hash')) {
     sqlite.exec('ALTER TABLE readings ADD COLUMN content_hash TEXT');
+  }
+  if (!readingCols.has('starred')) {
+    sqlite.exec('ALTER TABLE readings ADD COLUMN starred INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!readingCols.has('tags_json')) {
+    sqlite.exec("ALTER TABLE readings ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!readingCols.has('remind_at')) {
+    sqlite.exec('ALTER TABLE readings ADD COLUMN remind_at TEXT');
   }
   sqlite.exec(`
     CREATE INDEX IF NOT EXISTS idx_ai_interp_owner_chart_role

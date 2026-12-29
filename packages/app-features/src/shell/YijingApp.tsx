@@ -9,6 +9,7 @@ import {
   ToastProvider,
   useTheme,
   useToast,
+  type HexagramLineTuple,
   type MobileNavItem,
   type ThemeId
 } from '@yijing/ui';
@@ -168,6 +169,8 @@ function YijingAppInner({
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [windowPinned, setWindowPinned] = useState(false);
   const [recentReadings, setRecentReadings] = useState<ReadingRecord[]>([]);
+  const [dueReminderCount, setDueReminderCount] = useState(0);
+  const [presetLines, setPresetLines] = useState<{ lines: HexagramLineTuple; label: string } | null>(null);
   const [dismissedAnnIds, setDismissedAnnIds] = useState<Set<string>>(new Set());
   const [syncRevision, setSyncRevision] = useState(0);
   const autoSyncedOnBootRef = useRef(false);
@@ -225,8 +228,12 @@ function YijingAppInner({
   const [authLoaded, setAuthLoaded] = useState(false);
 
   const refreshRecentReadings = useCallback(async () => {
-    const res = await host.storage.listReadings({ limit: 30, sort: 'created_desc' });
+    const [res, due] = await Promise.all([
+      host.storage.listReadings({ limit: 30, sort: 'created_desc' }),
+      host.storage.listReadings({ dueRemindOnly: true, limit: 1 })
+    ]);
     setRecentReadings(res.items);
+    setDueReminderCount(due.total);
   }, [host.storage]);
 
   const runAutoSyncAfterAuth = useCallback(
@@ -696,6 +703,7 @@ function YijingAppInner({
         syncStatus={syncStatus}
         onLogout={() => void handleLogout()}
         onOpenAuth={() => setAuthModalOpen(true)}
+        dueReminderCount={dueReminderCount}
       />
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -828,12 +836,20 @@ function YijingAppInner({
               </div>
             }
           >
-            {activeSpace === 'cast' && <CastView host={host} onCastComplete={handleCastComplete} />}
+            {activeSpace === 'cast' && (
+              <CastView
+                host={host}
+                onCastComplete={handleCastComplete}
+                presetLines={presetLines}
+                onClearPresetLines={() => setPresetLines(null)}
+              />
+            )}
             {activeSpace === 'workbench' && (
               <LazyWorkbenchView
                 host={host}
                 chart={activeChart}
                 onGoCast={() => setActiveSpace('cast')}
+                onOpenReading={handleOpenReading}
                 onVerificationSaved={() => void refreshRecentReadings()}
               />
             )}
@@ -848,6 +864,12 @@ function YijingAppInner({
               <LazyLibraryView
                 initialHexagramNumber={libraryHexNumber}
                 onSelectHexagram={setLibraryHexNumber}
+                host={host}
+                onOpenReading={handleOpenReading}
+                onCastFromHexagram={(lines, label) => {
+                  setPresetLines({ lines, label });
+                  setActiveSpace('cast');
+                }}
               />
             )}
             {activeSpace === 'settings' && (

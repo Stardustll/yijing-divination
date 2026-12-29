@@ -25,6 +25,7 @@ export interface ArchiveTransferDialogProps {
   host: AppHostAdapter;
   exportOpen: boolean;
   onExportOpenChange: (open: boolean) => void;
+  chartIds?: string[];
   onImported?: () => Promise<void> | void;
   renderImportTrigger?: (trigger: () => void) => React.ReactNode;
 }
@@ -41,6 +42,7 @@ export function ArchiveTransferDialog({
   host,
   exportOpen,
   onExportOpenChange,
+  chartIds,
   onImported,
   renderImportTrigger
 }: ArchiveTransferDialogProps) {
@@ -126,7 +128,8 @@ export function ArchiveTransferDialog({
       const archive = await host.syncBridge.exportArchive({
         scope,
         includeAiKeys,
-        passphrase: passphrase || undefined
+        passphrase: passphrase || undefined,
+        ...(chartIds && chartIds.length > 0 ? { chartIds } : {})
       });
       const filename = `yijing-backup-${new Date().toISOString().slice(0, 10)}.yijing`;
       const content = JSON.stringify(archive, null, 2);
@@ -175,7 +178,9 @@ export function ArchiveTransferDialog({
           <DialogHeader>
             <DialogTitle>导出便携离线档案（.yijing v2）</DialogTitle>
             <DialogDescription>
-              可按需选择导出范围、是否包含个人 AI 密钥，并可选设置 AES-256-GCM 口令加密
+              {chartIds && chartIds.length > 0
+                ? `当前已选中 ${chartIds.length} 份卦录进行子集导出，可选含密钥与 AES-256-GCM 口令加密`
+                : '可按需选择导出范围、是否包含个人 AI 密钥，并可选设置 AES-256-GCM 口令加密'}
             </DialogDescription>
           </DialogHeader>
 

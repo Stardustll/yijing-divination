@@ -77,6 +77,11 @@ export interface ListReadingsOptions {
   mode?: DivinationMode;
   categoryId?: string;
   search?: string;
+  starred?: boolean;
+  tag?: string;
+  from?: string;
+  to?: string;
+  dueRemindOnly?: boolean;
   limit?: number;
   offset?: number;
 }

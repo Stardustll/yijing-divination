@@ -56,6 +56,7 @@ import {
   type SyncPreflightResponse,
   type SyncPushPullResponse,
   type SyncReadingPayload,
+  type UpdateReadingMetaRequest,
   type UpdateStrategyRequest,
   type UpsertVerificationRequest,
   type VerificationRecord,
@@ -756,6 +757,9 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     ruleSummary: r.ruleSummary,
     strategyVersionId: r.strategyVersion ?? 1,
     strategyVersion: r.strategyVersion ?? 1,
+    starred: Boolean(r.starred),
+    tags: r.tags ? [...r.tags] : [],
+    remindAt: r.remindAt ?? null,
     chart: r.chart,
     verification,
     interpretationCount: stats?.total ?? 0,
@@ -849,7 +853,12 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           includeDeleted: false,
           mode: query.mode,
           categoryId: query.category,
-          search: query.search
+          search: query.search,
+          starred: query.starred,
+          tag: query.tag,
+          from: query.from,
+          to: query.to,
+          dueRemindOnly: query.dueRemindOnly
         }),
         repo.listVerifications({ includeDeleted: false })
       ]);
@@ -1041,6 +1050,29 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         strategyName: chart.strategy.name ?? '正统基线策略 v1',
         chart: saved.chart
       };
+    },
+
+    async updateReadingMeta(
+      chartId: string,
+      patch: UpdateReadingMetaRequest
+    ): Promise<ReadingRecord> {
+      await ensureReady();
+      const existing = await repo.getReading(chartId);
+      if (!existing || existing.deletedAt) throw new Error('未找到指定卦录');
+      const updated = {
+        ...existing,
+        ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
+        ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
+        ...(patch.remindAt !== undefined ? { remindAt: patch.remindAt } : {}),
+        updatedAt: new Date().toISOString()
+      };
+      await repo.upsertReading(updated, { markDirty: true });
+      scheduleAutoSync();
+      const ver = await repo.getVerification(chartId);
+      return mapReading(
+        updated,
+        ver && !ver.deletedAt ? { ...ver, deletedAt: ver.deletedAt ?? null } : null
+      );
     },
 
     async deleteReading(chartId: string): Promise<void> {
@@ -1947,6 +1979,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         scope: opts.scope ?? 'full',
         includeAiKeys: Boolean(opts.includeAiKeys),
         passphrase: opts.passphrase,
+        chartIds: opts.chartIds,
         appVersion
       });
     },

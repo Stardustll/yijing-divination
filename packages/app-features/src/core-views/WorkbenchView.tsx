@@ -1,7 +1,9 @@
 import { exportChartHtml, getHexagramDetail, getMeta, type ChartResult } from '@yijing/core';
 import type {
+  AiConfigRecord,
   AiInterpretationRecord,
   AiSseEvent,
+  ReadingRecord,
   TimingMatch,
   VerificationOutcome,
   VerificationRecord
@@ -42,15 +44,19 @@ import {
   ClipboardCheck,
   Copy,
   Download,
+  History,
+  Image as ImageIcon,
   Lock,
   Send,
   Sparkles,
-  Square
+  Square,
+  Star
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
 import { coreChartToSvgProps } from '../lib/chartMapper';
 import { triggerBrowserDownload } from '../lib/archive';
+import { buildChartShareCardSvg, renderChartCardPngBlob } from '../lib/chartCardExport';
 import {
   METHOD_LABELS,
   OUTCOME_META,
@@ -64,6 +70,7 @@ export interface WorkbenchViewProps {
   host: AppHostAdapter;
   chart: ChartResult | null;
   onGoCast: () => void;
+  onOpenReading?: (chart: ChartResult) => void;
   onVerificationSaved?: (record: VerificationRecord) => void;
 }
 
@@ -82,6 +89,7 @@ export function WorkbenchView({
   host,
   chart,
   onGoCast,
+  onOpenReading,
   onVerificationSaved
 }: WorkbenchViewProps) {
   const { toast } = useToast();
@@ -149,6 +157,13 @@ export function WorkbenchView({
   const [actualEvent, setActualEvent] = useState('');
   const [userNotes, setUserNotes] = useState('');
   const [savingVerify, setSavingVerify] = useState(false);
+  const [starred, setStarred] = useState(false);
+  const [readingTags, setReadingTags] = useState<string[]>([]);
+  const [tagDraft, setTagDraft] = useState('');
+  const [remindAt, setRemindAt] = useState('');
+  const [aiConfigs, setAiConfigs] = useState<AiConfigRecord[]>([]);
+  const [selectedAiConfigId, setSelectedAiConfigId] = useState<string>('__default__');
+  const [similarCases, setSimilarCases] = useState<ReadingRecord[]>([]);
 
   const activeChartId = chart?.chartId ?? null;
   const activeChartIdRef = useRef<string | null>(activeChartId);
@@ -178,6 +193,9 @@ export function WorkbenchView({
       if (cancelled || epoch !== streamEpochRef.current || activeChartIdRef.current !== activeChartId || !detail) return;
       setInterpretations(detail.interpretations);
       setVerification(detail.verification);
+      setStarred(Boolean(detail.reading.starred));
+      setReadingTags(detail.reading.tags ?? []);
+      setRemindAt(detail.reading.remindAt ?? '');
       if (detail.verification) {
         setOutcome(detail.verification.outcome);
         setAccuracyScore(detail.verification.accuracyScore ?? 4);
@@ -198,6 +216,49 @@ export function WorkbenchView({
       cancelled = true;
     };
   }, [activeChartId, host.storage]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void host.storage
+      .listAiConfigs()
+      .then((list) => {
+        if (!cancelled) setAiConfigs(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [host.storage]);
+
+  useEffect(() => {
+    if (!chart) {
+      setSimilarCases([]);
+      return;
+    }
+    let cancelled = false;
+    void host.storage
+      .listReadings({ mode: chart.mode, limit: 20 })
+      .then((res) => {
+        if (cancelled) return;
+        setSimilarCases(
+          res.items
+            .filter(
+              (r) =>
+                r.chartId !== chart.chartId &&
+                r.verification &&
+                r.verification.outcome !== 'pending' &&
+                (r.benName === chart.hexagrams.ben.fullName || r.categoryId === chart.category.id)
+            )
+            .slice(0, 5)
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setSimilarCases([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chart, host.storage]);
 
   useEffect(() => {
     return () => {
@@ -324,10 +385,15 @@ export function WorkbenchView({
     setStreamingText('');
     setStreamingReasoning('');
     try {
+      const explicitConfigId =
+        selectedAiConfigId !== '__default__' ? Number(selectedAiConfigId) : undefined;
       await host.apiClient.streamInterpret(
         {
           chartId: targetChartId,
           chart: chart as unknown as Record<string, unknown>,
+          ...(explicitConfigId && Number.isFinite(explicitConfigId)
+            ? { aiConfigId: explicitConfigId }
+            : {}),
           stream: true,
           allowLocalFallback
         },
@@ -421,6 +487,74 @@ export function WorkbenchView({
     toast({ title: '古典卷宗 HTML 已导出', tone: 'good' });
   };
 
+  const handleExportCard = async () => {
+    const svg = buildChartShareCardSvg(chart, verification);
+    const pngBlob = await renderChartCardPngBlob(svg);
+    if (pngBlob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const url = URL.createObjectURL(pngBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${chart.chartId}-card.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast({ title: '主题盘面 PNG 卡片已导出', tone: 'good' });
+      return;
+    }
+    const filename = `${chart.chartId}-card.svg`;
+    const mimeType = 'image/svg+xml;charset=utf-8';
+    const handled = host.exportFile ? await host.exportFile(filename, svg, mimeType) : false;
+    if (!handled) {
+      triggerBrowserDownload(filename, svg, mimeType);
+    }
+    toast({ title: '主题盘面 SVG 卡片已导出', tone: 'good' });
+  };
+
+  const handleToggleStar = async () => {
+    try {
+      const next = !starred;
+      const updated = await host.storage.updateReadingMeta(chart.chartId, { starred: next });
+      setStarred(Boolean(updated.starred));
+      onVerificationSaved?.(
+        verification ?? {
+          chartId: chart.chartId,
+          outcome: 'pending',
+          accuracyScore: null,
+          timingMatch: 'na',
+          actualEvent: '',
+          feedbackTags: [],
+          userNotes: '',
+          createdAt: updated.createdAt,
+          updatedAt: updated.updatedAt,
+          deletedAt: null
+        }
+      );
+      toast({ title: next ? '已收藏该卦录' : '已取消收藏', tone: 'good' });
+    } catch (err) {
+      toast({
+        title: '更新收藏状态失败',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'danger'
+      });
+    }
+  };
+
+  const handleSaveMeta = async (patch: { tags?: string[]; remindAt?: string | null }) => {
+    try {
+      const updated = await host.storage.updateReadingMeta(chart.chartId, patch);
+      setReadingTags(updated.tags ?? []);
+      setRemindAt(updated.remindAt ?? '');
+      toast({ title: '已更新标签与复盘提醒', tone: 'good' });
+    } catch (err) {
+      toast({
+        title: '更新元信息失败',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'danger'
+      });
+    }
+  };
+
   const handleCopyTextChart = async () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
       await navigator.clipboard.writeText(chart.textChart);
@@ -512,6 +646,28 @@ export function WorkbenchView({
         >
           <Copy className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">复制盘面</span>
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label={starred ? '取消收藏' : '收藏该卦'}
+          aria-pressed={starred}
+          title={starred ? '取消收藏' : '收藏该卦'}
+          className="h-9 w-9 shrink-0 sm:h-8 sm:w-8"
+          onClick={() => void handleToggleStar()}
+        >
+          <Star className={`h-3.5 w-3.5 ${starred ? 'fill-accent-ochre text-accent-ochre' : ''}`} />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="导出卡片"
+          title="导出主题盘面卡片"
+          className="h-9 w-9 shrink-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-3"
+          onClick={() => void handleExportCard()}
+        >
+          <ImageIcon className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">导出卡片</span>
         </Button>
         <Button
           size="icon"
@@ -736,6 +892,38 @@ export function WorkbenchView({
           );
         })}
       </div>
+
+      {similarCases.length > 0 && (
+        <details className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-2.5 text-xs">
+          <summary className="flex cursor-pointer items-center gap-1.5 font-serif font-semibold text-ink-primary">
+            <History className="h-3.5 w-3.5 text-accent-secondary" />
+            <span>同派旧案参照（{similarCases.length}）</span>
+          </summary>
+          <div className="mt-2 flex flex-col gap-1.5">
+            {similarCases.map((rec) => (
+              <button
+                key={rec.chartId}
+                type="button"
+                onClick={async () => {
+                  if (!onOpenReading) return;
+                  const full = await host.storage.getReadingDetail(rec.chartId);
+                  if (full) onOpenReading(full.chart as unknown as ChartResult);
+                }}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-border-subtle bg-surface-elevated px-2.5 py-1.5 text-left transition-colors hover:border-border-strong cursor-pointer"
+              >
+                <span className="min-w-0 truncate text-ink-primary">
+                  {rec.benName} · {rec.question || rec.chartId}
+                </span>
+                {rec.verification && (
+                  <Badge tone={OUTCOME_META[rec.verification.outcome].tone}>
+                    {OUTCOME_META[rec.verification.outcome].label}
+                  </Badge>
+                )}
+              </button>
+            ))}
+          </div>
+        </details>
+      )}
     </div>
   );
 
@@ -764,15 +952,35 @@ export function WorkbenchView({
         )}
       </div>
 
-      <label className="flex shrink-0 items-center gap-2 text-[11px] text-ink-muted">
-        <Switch
-          checked={allowLocalFallback}
-          onCheckedChange={setAllowLocalFallback}
-          disabled={isStreaming}
-          aria-label="允许外部模型失败时回退本地规则解读"
-        />
-        <span>外部模型失败时回退本地规则解读（默认关闭）</span>
-      </label>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[11px] text-ink-muted">
+          <Switch
+            id="wb-allow-fallback"
+            checked={allowLocalFallback}
+            onCheckedChange={setAllowLocalFallback}
+            disabled={isStreaming}
+            aria-label="允许外部模型失败时回退本地规则解读"
+          />
+          <label htmlFor="wb-allow-fallback" className="cursor-pointer">
+            外部模型失败回退本地规则
+          </label>
+        </div>
+        {aiConfigs.length > 0 && (
+          <Select value={selectedAiConfigId} onValueChange={setSelectedAiConfigId}>
+            <SelectTrigger aria-label="选择解卦 AI 渠道" className="h-7 w-44 text-[11px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__default__">当前默认激活渠道</SelectItem>
+              {aiConfigs.map((cfg) => (
+                <SelectItem key={cfg.id} value={String(cfg.id)}>
+                  {cfg.name}（{cfg.model}）
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+      </div>
 
       {/* 对话与解卦流区域 */}
       <div
@@ -1048,6 +1256,71 @@ export function WorkbenchView({
                           : '记录哪些爻位/用神/应期信号最值得日后留意'
                     }
                   />
+                </div>
+                <div className="flex flex-col gap-1.5 border-t border-border-subtle pt-3">
+                  <label htmlFor="verify-remind-at" className="text-xs font-medium text-ink-secondary">
+                    预期应期 / 复盘提醒日（可选）
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="verify-remind-at"
+                      type="date"
+                      value={remindAt}
+                      onChange={(e) => setRemindAt(e.target.value)}
+                      className="max-w-xs"
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleSaveMeta({ remindAt: remindAt || null })}
+                    >
+                      保存提醒日
+                    </Button>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="verify-custom-tag" className="text-xs font-medium text-ink-secondary">
+                    自定义标签（最多 12 个）
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {readingTags.map((tag) => (
+                      <Badge key={tag} tone="neutral">
+                        <span>{tag}</span>
+                        <button
+                          type="button"
+                          aria-label={`移除标签 ${tag}`}
+                          onClick={() =>
+                            void handleSaveMeta({ tags: readingTags.filter((t) => t !== tag) })
+                          }
+                          className="ml-1 cursor-pointer text-ink-muted hover:text-ink-primary"
+                        >
+                          ×
+                        </button>
+                      </Badge>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="verify-custom-tag"
+                      value={tagDraft}
+                      onChange={(e) => setTagDraft(e.target.value)}
+                      placeholder="输入标签后点击添加"
+                      className="max-w-xs"
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!tagDraft.trim() || readingTags.length >= 12}
+                      onClick={() => {
+                        const nextTag = tagDraft.trim().slice(0, 32);
+                        if (!nextTag || readingTags.includes(nextTag)) return;
+                        setTagDraft('');
+                        void handleSaveMeta({ tags: [...readingTags, nextTag] });
+                      }}
+                    >
+                      添加标签
+                    </Button>
+                  </div>
                 </div>
               </div>
             )}

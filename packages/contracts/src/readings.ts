@@ -172,10 +172,23 @@ export const ReadingRecordSchema = z.object({
   interpretationCount: z.number().int().nonnegative().optional(),
   hasAiInterpretation: z.boolean().optional(),
   followUpCount: z.number().int().nonnegative().optional(),
+  starred: z.boolean().optional(),
+  tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
+  remindAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   verification: VerificationRecordSchema.nullable().optional(),
   chart: z.record(z.unknown()).optional()
 });
 export type ReadingRecord = z.infer<typeof ReadingRecordSchema>;
+
+/**
+ * Partial metadata update payload for starring, tagging, or scheduling a reading review reminder.
+ */
+export const UpdateReadingMetaRequestSchema = z.object({
+  starred: z.boolean().optional(),
+  tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
+  remindAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional()
+});
+export type UpdateReadingMetaRequest = z.infer<typeof UpdateReadingMetaRequestSchema>;
 
 /**
  * 校验干支字段为六十甲子中真实存在的合法组合（拒绝仅单字存在但非六十甲子的伪干支）。
@@ -337,12 +350,22 @@ export type ReadingFollowUpFilter = z.infer<typeof ReadingFollowUpFilterSchema>;
 /**
  * Query parameters for listing readings with filtering, sorting, and pagination.
  */
+const OptionalBooleanQuerySchema = z.preprocess(
+  (v) => (v === '' || v === undefined ? undefined : v === true || v === 'true' || v === '1' ? true : v === false || v === 'false' || v === '0' ? false : v),
+  z.boolean().optional()
+);
+
 export const ListReadingsQuerySchema = z.object({
   mode: DivinationModeSchema.optional(),
   category: CategoryIdSchema.optional(),
   outcome: VerificationOutcomeSchema.optional(),
   search: z.string().trim().max(200).optional(),
   followUp: ReadingFollowUpFilterSchema.optional(),
+  starred: OptionalBooleanQuerySchema,
+  tag: z.string().trim().max(32).optional(),
+  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  dueRemindOnly: OptionalBooleanQuerySchema,
   sort: ReadingSortSchema.default('created_desc'),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0)

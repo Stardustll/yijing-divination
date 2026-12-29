@@ -55,6 +55,7 @@ import {
   type SyncPushPullResponse,
   type SyncReadingPayload,
   type SyncStrategyPayload,
+  type UpdateReadingMetaRequest,
   type UpdateStrategyRequest,
   type UpsertVerificationRequest,
   type UserRecord,
@@ -322,6 +323,9 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     ruleSummary: r.ruleSummary,
     strategyVersionId: r.strategyVersion ?? 1,
     strategyVersion: r.strategyVersion ?? 1,
+    starred: Boolean(r.starred),
+    tags: r.tags ? [...r.tags] : [],
+    remindAt: r.remindAt ?? null,
     chart: r.chart
   });
 
@@ -463,7 +467,12 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
           includeDeleted: false,
           mode: query.mode,
           categoryId: query.category,
-          search: query.search
+          search: query.search,
+          starred: query.starred,
+          tag: query.tag,
+          from: query.from,
+          to: query.to,
+          dueRemindOnly: query.dueRemindOnly
         }),
         repo.listVerifications({ includeDeleted: false })
       ]);
@@ -616,6 +625,25 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         ...toReadingRecord(payload),
         strategyName: chart.strategy.name ?? '正统基线策略 v1'
       };
+    },
+
+    async updateReadingMeta(
+      chartId: string,
+      patch: UpdateReadingMetaRequest
+    ): Promise<ReadingRecord> {
+      await ensureReady();
+      const existing = await repo.getReading(chartId);
+      if (!existing || existing.deletedAt) throw new Error('未找到指定卦录');
+      const updated: SyncReadingPayload = {
+        ...existing,
+        ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
+        ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
+        ...(patch.remindAt !== undefined ? { remindAt: patch.remindAt } : {}),
+        updatedAt: nowIso()
+      };
+      await repo.upsertReading(updated, { markDirty: true });
+      scheduleAutoSync();
+      return toReadingRecord(updated);
     },
 
     async deleteReading(chartId: string): Promise<void> {
@@ -1635,6 +1663,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         scope: opts.scope ?? 'full',
         includeAiKeys: Boolean(opts.includeAiKeys),
         passphrase: opts.passphrase,
+        chartIds: opts.chartIds,
         appVersion
       });
     },

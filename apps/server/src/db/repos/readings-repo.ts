@@ -10,6 +10,7 @@ import type {
   ListReadingsResponse,
   ReadingDetail,
   ReadingRecord,
+  UpdateReadingMetaRequest,
   UpsertVerificationRequest,
   VerificationRecord
 } from '@yijing/contracts';
@@ -29,6 +30,7 @@ export interface ReadingsRepo {
   saveReading(ownerId: string, chart: ChartResult, strategyVersionId?: number | null): ReadingRecord;
   listReadings(ownerId: string, query?: Partial<ListReadingsQuery>): ListReadingsResponse;
   getReading(ownerId: string, chartId: string): ReadingDetail | null;
+  updateReadingMeta(ownerId: string, chartId: string, patch: UpdateReadingMetaRequest): ReadingRecord | null;
   deleteReading(ownerId: string, chartId: string, options?: { soft?: boolean }): { deleted: boolean; chartId: string };
   upsertVerification(ownerId: string, chartId: string, input: UpsertVerificationRequest): VerificationRecord;
   listInterpretations(ownerId: string, chartId: string): AiInterpretationRecord[];
@@ -140,6 +142,9 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
         bianName,
         ruleSummary,
         strategyVersionId: sid,
+        starred: false,
+        tags: [],
+        remindAt: null,
         interpretationCount: 0,
         hasAiInterpretation: false,
         followUpCount: 0,
@@ -256,6 +261,28 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
         params.push(query.outcome);
       }
     }
+    if (query.starred !== undefined) {
+      where.push('r.starred = ?');
+      params.push(query.starred ? 1 : 0);
+    }
+    if (query.tag?.trim()) {
+      where.push('EXISTS (SELECT 1 FROM json_each(r.tags_json) WHERE value = ?)');
+      params.push(query.tag.trim());
+    }
+    if (query.from) {
+      where.push('substr(r.created_at, 1, 10) >= ?');
+      params.push(query.from);
+    }
+    if (query.to) {
+      where.push('substr(r.created_at, 1, 10) <= ?');
+      params.push(query.to);
+    }
+    if (query.dueRemindOnly) {
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      where.push("r.remind_at IS NOT NULL AND r.remind_at <= ? AND (v.outcome IS NULL OR v.outcome = 'pending')");
+      params.push(today);
+    }
     if (query.followUp === 'with_ai') {
       where.push("EXISTS (SELECT 1 FROM ai_interpretations ai WHERE ai.chart_id = r.chart_id AND ai.owner_id = r.owner_id AND ai.role = 'assistant')");
     } else if (query.followUp === 'without_ai') {
@@ -292,6 +319,7 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       SELECT
         r.chart_id, r.owner_id, r.created_at, r.updated_at, r.sync_seq, r.mode, r.method, r.question,
         r.category_id, r.category_name, r.ben_name, r.bian_name, r.rule_summary, r.strategy_version_id,
+        r.starred, r.tags_json, r.remind_at,
         sp.version AS strategy_version, sp.name AS strategy_name,
         v.outcome AS v_outcome, v.accuracy_score AS v_score, v.timing_match AS v_timing,
         v.actual_event AS v_actual_event, v.feedback_tags_json AS v_tags,
@@ -324,6 +352,9 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id),
       strategyVersion: row.strategy_version === null ? null : Number(row.strategy_version),
       strategyName: row.strategy_name ? String(row.strategy_name) : null,
+      starred: Boolean(row.starred),
+      tags: row.tags_json ? (JSON.parse(String(row.tags_json)) as string[]) : [],
+      remindAt: row.remind_at ? String(row.remind_at) : null,
       interpretationCount: Number(row.ai_count || 0),
       hasAiInterpretation: Number(row.ai_count || 0) > 0,
       followUpCount: Number(row.followup_count || 0),
@@ -374,6 +405,9 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       strategyVersionId: row.strategy_version_id === null ? null : Number(row.strategy_version_id),
       strategyVersion: strat?.version ?? null,
       strategyName: strat?.name ?? null,
+      starred: Boolean(row.starred),
+      tags: row.tags_json ? (JSON.parse(String(row.tags_json)) as string[]) : [],
+      remindAt: row.remind_at ? String(row.remind_at) : null,
       interpretationCount: interpretations.filter((i) => i.role === 'assistant').length,
       hasAiInterpretation: interpretations.some((i) => i.role === 'assistant'),
       followUpCount: interpretations.filter((i) => i.role === 'user').length
@@ -386,6 +420,28 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
       strategyVersion: strat ? (strat as unknown as Record<string, unknown>) : null
     };
   };
+
+  const updateReadingMeta: ReadingsRepo['updateReadingMeta'] = (ownerId, chartId, patch) =>
+    runInTransaction(() => {
+      const owner = ownerId || DEFAULT_OWNER;
+      const existing = sqlite.prepare(
+        'SELECT starred, tags_json, remind_at FROM readings WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL'
+      ).get(chartId, owner) as { starred: number; tags_json: string; remind_at: string | null } | undefined;
+      if (!existing) return null;
+      const nextStarred = patch.starred !== undefined ? (patch.starred ? 1 : 0) : Number(existing.starred || 0);
+      const nextTagsJson = patch.tags !== undefined
+        ? JSON.stringify([...new Set(patch.tags.map((t) => t.trim()).filter(Boolean))])
+        : String(existing.tags_json || '[]');
+      const nextRemindAt = patch.remindAt !== undefined ? patch.remindAt : existing.remind_at;
+      const now = nextTimestamp();
+      const syncSeq = nextSyncSeq(owner);
+      sqlite.prepare(`
+        UPDATE readings
+        SET starred = ?, tags_json = ?, remind_at = ?, updated_at = ?, sync_seq = ?, content_hash = NULL
+        WHERE chart_id = ? AND owner_id = ? AND deleted_at IS NULL
+      `).run(nextStarred, nextTagsJson, nextRemindAt ?? null, now, syncSeq, chartId, owner);
+      return getReading(owner, chartId)?.reading ?? null;
+    });
 
   const deleteReading: ReadingsRepo['deleteReading'] = (ownerId, chartId, options = { soft: true }) => {
     const owner = ownerId || DEFAULT_OWNER;
@@ -461,6 +517,7 @@ export function createReadingsRepo(client: DatabaseClient, strategyRepo: Strateg
     saveReading,
     listReadings,
     getReading,
+    updateReadingMeta,
     deleteReading,
     upsertVerification,
     listInterpretations,
