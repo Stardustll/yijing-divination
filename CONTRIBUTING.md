@@ -56,8 +56,9 @@
 在项目根目录按需运行定向检查，或在提交完整改动前执行全仓验证：
 
 ```sh
-# 全仓构建、类型检查、Lint 与测试
+# 全仓构建、版本一致性、类型检查、Lint 与测试
 pnpm build
+node scripts/verify-release.mjs
 pnpm typecheck
 pnpm lint
 pnpm exec turbo run test --concurrency=4

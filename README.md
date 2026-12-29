@@ -127,6 +127,7 @@ yijing-divination/
 | 命令 | 说明 |
 | :--- | :--- |
 | `pnpm build` | 通过 Turborepo 按依赖拓扑全量构建所有 packages 与 apps |
+| `node scripts/verify-release.mjs` | 校验发布版本清单与各包 `dist` 出口产物（`--skip-dist` 跳过产物检查） |
 | `pnpm typecheck` | 全仓 TypeScript 严格类型检查 |
 | `pnpm exec turbo run test --concurrency=4` | 运行全仓单元测试、黄金快照、迁移与跨端 E2E 回归 |
 | `pnpm test:rust` | 运行 Tauri 2 Rust 宿主单元测试（SQLite WAL / Keyring / SSRF Proxy） |

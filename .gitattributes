@@ -1,0 +1,33 @@
+# 换行符约束（保守设置，仅声明语义上要求 LF 的文本，避免在 Windows core.autocrlf=true 下
+# 产生大面积换行重写；仓库索引中的文本文件已全部是 LF）。
+#
+# 现状基线（git ls-files --eol）：索引内 340 个文本文件均为 LF，7 个二进制文件为 -text。
+# 下列条目只影响检出/提交时的换行归一化，不改变已入库内容。
+
+# Shell 脚本必须为 LF：apps/mobile/scripts/verify-android-release.sh 在 Linux CI 与
+# Release 流水线中由 bash 直接执行，CRLF 会导致解释器报错。
+*.sh text eol=lf
+
+# 源码、配置与文档统一 LF，保证 Windows / macOS / Linux 与 Docker 构建输入一致。
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.json text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.md text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.lock text eol=lf
+Dockerfile text eol=lf
+*.example text eol=lf
+
+# 二进制资产与数据库夹具不做换行归一化（避免 diff 噪音与内容损坏）。
+*.png binary
+*.ico binary
+*.icns binary
+*.db binary

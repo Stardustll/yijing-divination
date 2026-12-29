@@ -315,6 +315,7 @@ yijing-divination/
 ├── Dockerfile           # 唯一镜像构建来源（根目录）
 ├── deploy/              # docker-compose.yml（源码构建）与 nginx.conf.example
 ├── docs/                # 架构指南、使用部署、发布规则与验收清单
+├── scripts/             # 发布校验脚本 verify-release.mjs（零依赖）
 ├── .github/workflows/   # CI、Release 与 Docker 发布工作流
 └── research/            # 典籍考据与生态调研
 ```
@@ -323,8 +324,9 @@ yijing-divination/
 
 ```sh
 pnpm build                                   # 按依赖拓扑构建全部 packages 与 apps
+node scripts/verify-release.mjs              # 发布版本清单与 dist 出口产物一致性校验
 pnpm typecheck                               # 全仓 TypeScript 严格类型检查
-pnpm lint                                    # 全仓 Lint 检查
+pnpm lint                                    # 全仓 Lint 检查（Biome）
 pnpm exec turbo run test --concurrency=4     # 全部单元、契约与跨端回归测试
 pnpm test:rust                               # Tauri 2 Rust 宿主单元测试
 ```

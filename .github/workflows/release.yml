@@ -121,6 +121,12 @@ jobs:
           console.log('Verified release metadata:', { version, versionCode, tag, commit, buildTime });
           EOF
 
+      - name: Verify release version consistency (full checklist, dist checked in CI after build)
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
+        run: node scripts/verify-release.mjs --skip-dist
+
   ci:
     needs: verify
     uses: ./.github/workflows/ci.yml

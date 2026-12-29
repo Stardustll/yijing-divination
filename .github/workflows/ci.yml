@@ -53,8 +53,14 @@ jobs:
       - name: Build all packages and apps
         run: pnpm run build
 
+      - name: Verify release version consistency & dist entry targets
+        run: node scripts/verify-release.mjs
+
       - name: Typecheck all packages and apps
         run: pnpm run typecheck
+
+      - name: Lint all packages and apps
+        run: pnpm run lint
 
       - name: Run full unit & cross-client E2E tests
         run: pnpm exec turbo run test --concurrency=2

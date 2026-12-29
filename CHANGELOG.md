@@ -28,6 +28,7 @@
 - **起卦与界面**：仪轨显式爻值优先采用（记为手动录爻）、默认随机源改为 CSPRNG、大衍分二与核心引擎一致；切换流派/起卦方式会清空未成之爻并重挂载仪轨，梅花手动不再出现不可用的仪轨标签；工作台切换卦例会中止在途流并丢弃旧卦的迟到事件。
 - **群组优化与回滚**：空样本改为返回 `400` + `code: 'NO_ELIGIBLE_SAMPLES'`（不再返回 `200` 空结果）；回滚响应返回实际恢复的 `restoredVersion` 与逐目标 `restoredVersions`，界面提示使用实际版本号。
 - **时区**：显式 `utcOffsetMinutes` 与 `datetime-local` 输入按所选本地时刻排盘（跨夏令时正确），不再把本地时间转成 UTC 后丢偏移。
+- **工程与发布门禁**：新增零依赖 `scripts/verify-release.mjs`，把版本清单全部位置（11 个 `package.json`、Tauri/Cargo 元数据、服务端健康探针与 OpenAPI、Service Worker 缓存名、四端宿主默认 `appVersion`、`CHANGELOG.md`/`README.md`）与各包 `dist` 出口产物纳入 CI 与 Release 强制校验；`pnpm lint` 改由 Biome 执行真实静态检查并接入 CI；新增 `.gitattributes` 固定 `*.sh` 等文本为 LF 换行。
 
 ### 修复
 
