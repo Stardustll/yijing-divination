@@ -380,7 +380,7 @@ describe('Mobile UI hardening', () => {
       exports: Record<string, unknown>;
       files: string[];
     };
-    expect(pkg.version).toBe('2.1.1');
+    expect(pkg.version).toBe('2.1.2');
     expect(pkg.exports['./base.css']).toEqual({
       development: './src/styles/base.css',
       style: './dist/styles/base.css',

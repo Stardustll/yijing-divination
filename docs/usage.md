@@ -286,7 +286,7 @@ cd apps/mobile/android && ./gradlew --no-daemon assembleDebug
 # Linux / macOS
 sha256sum -c SHA256SUMS.txt --ignore-missing
 # Windows PowerShell
-Get-FileHash .\yijing-divination-v2.1.1-win-x64-setup.exe -Algorithm SHA256
+Get-FileHash .\yijing-divination-v2.1.2-win-x64-setup.exe -Algorithm SHA256
 ```
 
 ---

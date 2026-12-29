@@ -6,7 +6,7 @@
 
 ## 项目概览
 
-易道卷宗（Yijing Divination）是一套跨平台、本地优先的正统《易经》排盘、AI 解卦、验卦演进与自托管多端同步平台（当前版本 `v2.1.1`）：基于 **Node.js 22（`>=22.13.0`，CI/Docker 固定 `22.22.2`）+ pnpm 11 + Turborepo + TypeScript 5.9（lockfile 实装 `5.9.3`）** Monorepo，交付 Hono API 服务端、React 19 Web/PWA、Tauri 2 零 Sidecar Rust 桌面端与 Capacitor 7 移动端。面向外部贡献者的入口是 [`CONTRIBUTING.md`](CONTRIBUTING.md)，不要把本文件当成对外贡献指南。
+易道卷宗（Yijing Divination）是一套跨平台、本地优先的正统《易经》排盘、AI 解卦、验卦演进与自托管多端同步平台（当前版本 `v2.1.2`）：基于 **Node.js 22（`>=22.13.0`，CI/Docker 固定 `22.22.2`）+ pnpm 11 + Turborepo + TypeScript 5.9（lockfile 实装 `5.9.3`）** Monorepo，交付 Hono API 服务端、React 19 Web/PWA、Tauri 2 零 Sidecar Rust 桌面端与 Capacitor 7 移动端。面向外部贡献者的入口是 [`CONTRIBUTING.md`](CONTRIBUTING.md)，不要把本文件当成对外贡献指南。
 
 **双仓库解耦边界**：面向 AI Agent 的独立零依赖技能包与 CLI 排盘脚本已拆分至独立仓库 [`Stardustll/yijing-divination-skill`](https://github.com/Stardustll/yijing-divination-skill)。**本仓库严禁包含 CLI 命令行入口、本机 Agent Skill 安装器或宿主机 Harness 扫描代码**（设置关于页仅允许保留外部 GitHub 文档静态链接）。
 

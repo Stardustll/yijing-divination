@@ -180,7 +180,7 @@ async function consumeServerSseStream(
  */
 export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapter {
   const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const appVersion = options.appVersion ?? '2.1.1';
+  const appVersion = options.appVersion ?? '2.1.2';
   const nowIso = () => new Date().toISOString();
 
   const repo: LocalRepository =
