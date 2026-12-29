@@ -2,6 +2,7 @@ import {
   buildDirectReadingMessages,
   buildDualEngineProposal,
   buildLocalRuleInterpretation,
+  consumeSseStream,
   createFetchTransport,
   fetchProviderModels,
   maskApiKey,
@@ -14,8 +15,11 @@ import {
 } from '@yijing/ai';
 import {
   computeVerificationAnalytics,
+  createHostAdminApi,
+  createSingleFlight,
+  persistOnlineSseDone,
+  runOfflineAiStream as runSharedOfflineAiStream,
   type AppHostAdapter,
-  type HostAdminApi,
   type HostApiClient,
   type HostAuthState,
   type HostSyncStatus
@@ -25,30 +29,16 @@ import {
   DEFAULT_STRATEGY_CONFIG,
   SYNC_PROTOCOL_VERSION,
   isSafeEndpointUrl,
-  type AccessCodeRecord,
   type AccessCodeSessionRecord,
-  type AdminAiProbeResponse,
-  type AdminCohortAnalyticsResponse,
-  type AdminManagedAiConfigRecord,
-  type AdminManagedAiStats,
-  type AdminOverviewStats,
-  type AdminReconciliationStats,
-  type AdminSanitizedBackupExport,
-  type AdminStrategyDeploymentSummary,
-  type AdminUserSummary,
   type AiConfigRecord,
   type AiConfigUpsertRequest,
   type AiInterpretationRecord,
-  type AiPolicy,
   type AiSseEvent,
   type AiStatus,
-  type AiUsageLogRecord,
   type AnnouncementRecord,
-  type AuditLogRecord,
   type AuthPolicy,
   type CategoryId,
   type CloudSyncTargetConfig,
-  type InvitationRecord,
   type ListReadingsQuery,
   type ListReadingsResponse,
   type OptimizationRunRecord,
@@ -64,8 +54,6 @@ import {
   type SyncPushPullResponse,
   type SyncReadingPayload,
   type SyncStrategyPayload,
-  type SystemHealthStatus,
-  type SystemReadyStatus,
   type UpdateStrategyRequest,
   type UpsertVerificationRequest,
   type UserRecord,
@@ -101,21 +89,6 @@ function getSummary(chart: ChartResult): string {
   if (chart.mode === 'meihua' && chart.meihua) return chart.meihua.diagnosis.summary;
   if (chart.zhouyi) return chart.zhouyi.diagnosis.summary;
   return '';
-}
-
-function buildQueryString(params: Record<string, unknown> | undefined): string {
-  if (!params) return '';
-  const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v === undefined || v === null || v === '') continue;
-    if (Array.isArray(v)) {
-      for (const item of v) sp.append(k, String(item));
-    } else {
-      sp.set(k, String(v));
-    }
-  }
-  const str = sp.toString();
-  return str ? `?${str}` : '';
 }
 
 function stripCloudTargetSecrets(target: CloudSyncTargetConfig): CloudSyncTargetConfig {
@@ -202,33 +175,7 @@ async function consumeServerSseStream(
   if (!response.body) {
     throw new Error('服务端未返回可读 SSE 流');
   }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-
-  const emitFrame = async (frame: string) => {
-    const dataLines = frame
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trim());
-    if (dataLines.length === 0) return;
-    const payload = dataLines.join('\n');
-    if (payload === '[DONE]') return;
-    await onEvent(JSON.parse(payload) as AiSseEvent);
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const frames = buffer.split(/\r?\n\r?\n/);
-    buffer = frames.pop() ?? '';
-    for (const frame of frames) await emitFrame(frame);
-  }
-  buffer += decoder.decode();
-  if (buffer.trim()) {
-    for (const frame of buffer.split(/\r?\n\r?\n/)) await emitFrame(frame);
-  }
+  await consumeSseStream<AiSseEvent>(response.body, onEvent);
 }
 
 /**
@@ -430,76 +377,22 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
    * @param metaStrategyVersion 本次 SSE meta 事件携带的真实策略版本号
    * @returns 补齐 interpretationRecord 的 done 事件
    */
-  const persistOnlineSseDone = async (
+  const persistOnlineDone = (
     ev: Extract<AiSseEvent, { type: 'done' }>,
     chartId: string | null | undefined,
     followUpQuestion?: string,
     metaStrategyVersion?: number | null
-  ): Promise<AiSseEvent> => {
-    const onlineDone = ev as Extract<AiSseEvent, { type: 'done' }> & {
-      userInterpretationRecord?: AiInterpretationRecord | null;
-    };
-    const serverRecord = onlineDone.interpretationRecord ?? null;
-    const serverUserRecord = onlineDone.userInterpretationRecord ?? null;
-    const resolvedChartId = serverRecord?.chartId || serverUserRecord?.chartId || ev.chartId || chartId || '';
-    const content = serverRecord?.content || ev.interpretation || '';
-    if (!resolvedChartId || !content.trim()) return ev;
-    const assistantCreatedAt = serverRecord?.createdAt || nowIso();
-    let strategyVersion: number | null =
-      serverRecord?.strategyVersion ?? serverUserRecord?.strategyVersion ?? metaStrategyVersion ?? null;
-    if (strategyVersion === null) {
-      const active = await storage.getActiveStrategy();
-      strategyVersion = active?.version ?? null;
-    }
-    const providerName = serverRecord?.providerName || ev.provider || '';
-    const model = serverRecord?.model || ev.model || '';
-
-    const userText = serverUserRecord?.content?.trim() || followUpQuestion?.trim() || '';
-    if (userText) {
-      const parsedMs = Date.parse(assistantCreatedAt);
-      const fallbackUserCreatedAt = Number.isFinite(parsedMs)
-        ? new Date(parsedMs - 1).toISOString()
-        : nowIso();
-      await repo.upsertInterpretation(
-        {
-          clientUid:
-            serverUserRecord?.clientUid || `web-u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          chartId: serverUserRecord?.chartId || resolvedChartId,
-          role: 'user',
-          content: userText,
-          providerName: serverUserRecord?.providerName || providerName,
-          model: serverUserRecord?.model || model,
-          strategyVersion: serverUserRecord?.strategyVersion ?? strategyVersion,
-          promptSnapshot: serverUserRecord?.promptSnapshot ?? null,
-          usage: serverUserRecord?.usage ?? null,
-          createdAt: serverUserRecord?.createdAt || fallbackUserCreatedAt
-        },
-        { markDirty: false }
-      );
-    }
-
-    const assistantUid = serverRecord?.clientUid || `${resolvedChartId}:assistant:${assistantCreatedAt}`;
-    const assistantPayload: SyncInterpretationPayload = {
-      clientUid: assistantUid,
-      chartId: resolvedChartId,
-      role: 'assistant',
-      content,
-      providerName,
-      model,
-      strategyVersion,
-      promptSnapshot: serverRecord?.promptSnapshot ?? null,
-      usage: serverRecord?.usage ?? ev.usage ?? null,
-      createdAt: assistantCreatedAt
-    };
-    await repo.upsertInterpretation(assistantPayload, { markDirty: false });
-    const turns = await repo.listInterpretations(resolvedChartId);
-    const idx = Math.max(0, turns.findIndex((turn) => turn.clientUid === assistantUid));
-    return {
-      ...ev,
-      chartId: resolvedChartId,
-      interpretationRecord: toInterpretationRecord(assistantPayload, idx)
-    };
-  };
+  ): Promise<AiSseEvent> =>
+    persistOnlineSseDone({
+      event: ev,
+      store: repo,
+      chartId,
+      followUpQuestion,
+      metaStrategyVersion,
+      getActiveStrategyVersion: async () => (await storage.getActiveStrategy())?.version ?? null,
+      clientUidPrefix: 'web',
+      nowIso
+    });
 
   const toAiConfigRecord = (cfg: SyncAiConfigPayload): AiConfigRecord => ({
     id: getAiConfigId(cfg.name),
@@ -1269,385 +1162,61 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       contextWindow: runtimeConfig.contextWindow
     });
 
-    if (optionsStream.followUpQuestion?.trim()) {
-      await storage.appendInterpretation({
-        clientUid: `web-u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        chartId: chart.chartId,
-        role: 'user',
-        content: optionsStream.followUpQuestion.trim(),
-        providerName: runtimeConfig.name,
-        model: runtimeConfig.model,
-        strategyVersionId: activeStrategy.id,
-        strategyVersion: activeStrategy.version,
-        promptSnapshot: null,
-        usage: null,
-        createdAt: nowIso()
-      });
-    }
-
-    onEvent({
-      type: 'meta',
-      chartId: chart.chartId,
-      strategy: { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name },
-      isManaged: false,
-      provider: runtimeConfig.provider,
-      model: runtimeConfig.model,
-      contextWindow: runtimeConfig.contextWindow,
-      reasoningEffort: runtimeConfig.reasoningEffort
-    });
-
     const canCallExternal =
       runtimeConfig.protocol !== 'local-rule' &&
       Boolean(runtimeConfig.baseUrl) &&
       (!preset.requiresApiKey || Boolean(runtimeConfig.apiKey));
 
-    let finalText = '';
-    let finalUsage: AiInterpretationRecord['usage'] = null;
-    let finalModel = runtimeConfig.model;
-    let usedFallback = false;
-    let emittedDelta = false;
-
-    if (canCallExternal) {
-      try {
-        const res = await streamAiCompletion(runtimeConfig, {
-          systemPrompt: prompt.systemPrompt,
-          messages: prompt.messages,
-          reasoningEffort: runtimeConfig.reasoningEffort,
-          signal: optionsStream.signal,
-          transport: createFetchTransport(fetchFn),
-          onEvent: (ev) => {
-            if (ev.type === 'delta') emittedDelta = true;
-            onEvent(ev);
+    await runSharedOfflineAiStream({
+      chartId: chart.chartId,
+      strategy: { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name },
+      runtime: {
+        name: runtimeConfig.name,
+        provider: runtimeConfig.provider,
+        protocol: runtimeConfig.protocol,
+        model: runtimeConfig.model,
+        contextWindow: runtimeConfig.contextWindow,
+        reasoningEffort: runtimeConfig.reasoningEffort
+      },
+      followUpQuestion: optionsStream.followUpQuestion,
+      allowLocalFallback: optionsStream.allowLocalFallback,
+      serverFallback: optionsStream.serverFallback,
+      signal: optionsStream.signal,
+      startedMs,
+      clientUidPrefix: 'web',
+      nowIso,
+      onEvent,
+      storage,
+      streamExternal: canCallExternal
+        ? async (emit) => {
+            const res = await streamAiCompletion(runtimeConfig, {
+              systemPrompt: prompt.systemPrompt,
+              messages: prompt.messages,
+              reasoningEffort: runtimeConfig.reasoningEffort,
+              signal: optionsStream.signal,
+              transport: createFetchTransport(fetchFn),
+              onEvent: emit
+            });
+            return {
+              text: res.text,
+              usage: res.usage,
+              provider: runtimeConfig.provider,
+              model: res.model || runtimeConfig.model
+            };
           }
-        });
-        finalText = res.text;
-        finalUsage = res.usage;
-        finalModel = res.model || runtimeConfig.model;
-      } catch (err) {
-        if (
-          (err as Error)?.name === 'AbortError' ||
-          optionsStream.allowLocalFallback === false ||
-          emittedDelta
-        ) {
-          throw err;
-        }
-        usedFallback = true;
-      }
-    } else {
-      usedFallback = true;
-    }
-
-    if (usedFallback || !finalText) {
-      usedFallback = true;
-      finalText = buildLocalRuleInterpretation(chart, activeStrategy, {
-        followUpQuestion: optionsStream.followUpQuestion,
-        appliedGuidelines: prompt.appliedGuidelines
-      });
-      onEvent({ type: 'delta', text: finalText });
-    }
-
-    const saved = await storage.appendInterpretation({
-      clientUid: `web-a-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      chartId: chart.chartId,
-      role: 'assistant',
-      content: finalText,
-      providerName: usedFallback ? 'local-rule' : runtimeConfig.name,
-      model: usedFallback ? 'classical-rule-engine' : finalModel,
-      strategyVersionId: activeStrategy.id,
-      strategyVersion: activeStrategy.version,
-      promptSnapshot: null,
-      usage: finalUsage,
-      createdAt: nowIso()
-    });
-
-    onEvent({
-      type: 'done',
-      chartId: chart.chartId,
-      interpretation: finalText,
-      interpretationRecord: saved,
-      provider: usedFallback ? 'local-rule' : runtimeConfig.provider,
-      model: usedFallback ? 'classical-rule-engine' : finalModel,
-      latencyMs: Date.now() - startedMs,
-      usedFallback: usedFallback || Boolean(optionsStream.serverFallback),
-      isManaged: false,
-      usage: finalUsage
+        : undefined,
+      buildLocalRuleText: () =>
+        buildLocalRuleInterpretation(chart, activeStrategy, {
+          followUpQuestion: optionsStream.followUpQuestion,
+          appliedGuidelines: prompt.appliedGuidelines
+        })
     });
   };
 
   /* ==========================================================================
    * 5 Consolidated Admin Workspaces — 100% aligned with apps/server `/api/v1/admin/*`
    * ========================================================================== */
-  const adminApi: HostAdminApi = {
-    // Overview & Workspace 5: system-data
-    getOverview: async () =>
-      (await apiRequest<{ overview: AdminOverviewStats }>('/api/v1/admin/system-data/overview')).overview,
-
-    // Workspace 1: users-access
-    listUsers: async (q) => {
-      const res = await apiRequest<{ items: AdminUserSummary[]; total: number }>(
-        `/api/v1/admin/users-access/users${buildQueryString(q)}`
-      );
-      return { items: res.items, total: res.total };
-    },
-    createUser: async (req) =>
-      (
-        await apiRequest<{ user: UserRecord }>('/api/v1/admin/users-access/users', {
-          method: 'POST',
-          body: JSON.stringify(req)
-        })
-      ).user,
-    updateUser: async (id, req) =>
-      (
-        await apiRequest<{ user: UserRecord }>(`/api/v1/admin/users-access/users/${encodeURIComponent(id)}`, {
-          method: 'PUT',
-          body: JSON.stringify(req)
-        })
-      ).user,
-    batchUsers: async (req) => {
-      const res = await apiRequest<{ affectedCount: number }>('/api/v1/admin/users-access/users/batch-action', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return { affected: res.affectedCount };
-    },
-    getAuthPolicy: async () =>
-      (await apiRequest<{ policy: AuthPolicy }>('/api/v1/admin/users-access/policy')).policy,
-    updateAuthPolicy: async (req) =>
-      (
-        await apiRequest<{ policy: AuthPolicy }>('/api/v1/admin/users-access/policy', {
-          method: 'PUT',
-          body: JSON.stringify(req)
-        })
-      ).policy,
-    listReviews: async (q) =>
-      (await apiRequest<{ items: UserRecord[] }>(`/api/v1/admin/users-access/reviews${buildQueryString(q)}`)).items,
-    approveReview: async (id, req) =>
-      (
-        await apiRequest<{ user: UserRecord }>(
-          `/api/v1/admin/users-access/reviews/${encodeURIComponent(id)}/approve`,
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).user,
-    rejectReview: async (id, req) =>
-      (
-        await apiRequest<{ user: UserRecord }>(
-          `/api/v1/admin/users-access/reviews/${encodeURIComponent(id)}/reject`,
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).user,
-    listInvitations: async (q) =>
-      (
-        await apiRequest<{ items: InvitationRecord[] }>(
-          `/api/v1/admin/users-access/invites${buildQueryString(q)}`
-        )
-      ).items,
-    createInvitations: async (req) =>
-      (
-        await apiRequest<{ items: InvitationRecord[] }>('/api/v1/admin/users-access/invites', {
-          method: 'POST',
-          body: JSON.stringify(req)
-        })
-      ).items,
-    updateInvitation: async (id, req) =>
-      (
-        await apiRequest<{ invite: InvitationRecord }>(
-          `/api/v1/admin/users-access/invites/${encodeURIComponent(id)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).invite,
-    listAccessCodes: async (q) =>
-      (
-        await apiRequest<{ items: AccessCodeRecord[] }>(
-          `/api/v1/admin/users-access/access-codes${buildQueryString(q)}`
-        )
-      ).items,
-    createAccessCodes: async (req) =>
-      (
-        await apiRequest<{ items: AccessCodeRecord[] }>('/api/v1/admin/users-access/access-codes', {
-          method: 'POST',
-          body: JSON.stringify(req)
-        })
-      ).items,
-    updateAccessCode: async (id, req) =>
-      (
-        await apiRequest<{ accessCode: AccessCodeRecord }>(
-          `/api/v1/admin/users-access/access-codes/${encodeURIComponent(id)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).accessCode,
-    listAccessCodeSessions: async () =>
-      (await apiRequest<{ items: AccessCodeSessionRecord[] }>('/api/v1/admin/users-access/guest-sessions')).items,
-    revokeAccessCodeSession: async (id) => {
-      await apiRequest(`/api/v1/admin/users-access/guest-sessions/${encodeURIComponent(id)}`, {
-        method: 'DELETE'
-      });
-    },
-
-    // Workspace 2: managed-ai
-    listManagedAiConfigs: async () =>
-      (await apiRequest<{ items: AdminManagedAiConfigRecord[] }>('/api/v1/admin/managed-ai/configs')).items,
-    upsertManagedAiConfig: async (req) => {
-      const path = req.id ? `/api/v1/admin/managed-ai/configs/${req.id}` : '/api/v1/admin/managed-ai/configs';
-      const method = req.id ? 'PUT' : 'POST';
-      const res = await apiRequest<{ config: AdminManagedAiConfigRecord }>(path, {
-        method,
-        body: JSON.stringify(req)
-      });
-      return res.config;
-    },
-    deleteManagedAiConfig: async (id) => {
-      await apiRequest(`/api/v1/admin/managed-ai/configs/${id}`, { method: 'DELETE' });
-    },
-    getAiPolicy: async () =>
-      (await apiRequest<{ policy: AiPolicy }>('/api/v1/admin/managed-ai/policy')).policy,
-    updateAiPolicy: async (req) =>
-      (
-        await apiRequest<{ policy: AiPolicy }>('/api/v1/admin/managed-ai/policy', {
-          method: 'PUT',
-          body: JSON.stringify(req)
-        })
-      ).policy,
-    probeManagedAi: async (req) => {
-      if (req.id && !req.provider && !req.baseUrl && !req.apiKey && !req.model) {
-        const res = await apiRequest<{ result: AdminAiProbeResponse }>(
-          `/api/v1/admin/managed-ai/configs/${req.id}/test`,
-          { method: 'POST' }
-        );
-        return res.result;
-      }
-      return apiRequest<AdminAiProbeResponse>('/api/v1/admin/managed-ai/test', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-    },
-    getManagedAiStats: async () =>
-      (await apiRequest<{ stats: AdminManagedAiStats }>('/api/v1/admin/managed-ai/stats')).stats,
-    listManagedAiUsage: async (q) => {
-      const res = await apiRequest<{ items: AiUsageLogRecord[]; total: number }>(
-        `/api/v1/admin/managed-ai/usage${buildQueryString(q)}`
-      );
-      return { items: res.items, total: res.total };
-    },
-
-    // Workspace 3: strategy-cohort
-    getCohortAnalytics: (q) =>
-      apiRequest<AdminCohortAnalyticsResponse>('/api/v1/admin/strategy-cohort/analytics', {
-        method: 'POST',
-        body: JSON.stringify(q ?? {})
-      }),
-    listCohortOptimizations: async (q) => {
-      const res = await apiRequest<{ items: OptimizationRunRecord[]; total: number }>(
-        `/api/v1/admin/strategy-cohort/optimizations${buildQueryString(q)}`
-      );
-      return { items: res.items, total: res.total };
-    },
-    createManualStrategy: async (req) => {
-      const res = await apiRequest<{
-        run: OptimizationRunRecord;
-        appliedResult?: AdminStrategyDeploymentSummary | null;
-      }>('/api/v1/admin/strategy-cohort/manual', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return { run: res.run, deployment: res.appliedResult ?? null };
-    },
-    runCohortOptimization: async (req) => {
-      const res = await apiRequest<{
-        run: OptimizationRunRecord;
-        appliedResult?: AdminStrategyDeploymentSummary | null;
-      }>('/api/v1/admin/strategy-cohort/optimize', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return { run: res.run, deployment: res.appliedResult ?? null };
-    },
-    applyCohortProposal: async (runId, req) =>
-      (
-        await apiRequest<{ appliedResult: AdminStrategyDeploymentSummary }>(
-          `/api/v1/admin/strategy-cohort/optimizations/${runId}/apply`,
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).appliedResult,
-    rollbackCohortProposal: async (runId) => {
-      const res = await apiRequest<{
-        ok?: boolean;
-        restoredVersion?: number;
-        globalStrategy?: StrategyProfileRecord | null;
-      }>(`/api/v1/admin/strategy-cohort/optimizations/${runId}/rollback`, { method: 'POST' });
-      return {
-        ok: Boolean(res.ok),
-        restoredVersion: res.restoredVersion ?? res.globalStrategy?.version ?? 1
-      };
-    },
-
-    // Workspace 4: announcements-audit
-    listAnnouncements: async (q) =>
-      (
-        await apiRequest<{ items: AnnouncementRecord[] }>(
-          `/api/v1/admin/announcements-audit/announcements${buildQueryString(q)}`
-        )
-      ).items,
-    createAnnouncement: async (req) =>
-      (
-        await apiRequest<{ announcement: AnnouncementRecord }>(
-          '/api/v1/admin/announcements-audit/announcements',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).announcement,
-    updateAnnouncement: async (id, req) =>
-      (
-        await apiRequest<{ announcement: AnnouncementRecord }>(
-          `/api/v1/admin/announcements-audit/announcements/${encodeURIComponent(id)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).announcement,
-    deleteAnnouncement: async (id) => {
-      await apiRequest(`/api/v1/admin/announcements-audit/announcements/${encodeURIComponent(id)}`, {
-        method: 'DELETE'
-      });
-    },
-    listAuditLogs: async (q) => {
-      const res = await apiRequest<{ items: AuditLogRecord[]; total: number }>(
-        `/api/v1/admin/announcements-audit/audit-logs${buildQueryString(q)}`
-      );
-      return { items: res.items, total: res.total };
-    },
-
-    // Workspace 5: system-data + public system health/ready
-    getHealth: () => apiRequest<SystemHealthStatus>('/api/v1/system/health'),
-    getReady: () => apiRequest<SystemReadyStatus>('/api/v1/system/ready'),
-    getReconciliation: async () =>
-      (await apiRequest<{ reconciliation: AdminReconciliationStats }>('/api/v1/admin/system-data/reconciliation'))
-        .reconciliation,
-    exportSanitizedBackup: () => apiRequest<AdminSanitizedBackupExport>('/api/v1/admin/system-data/backup'),
-    restoreSanitizedBackup: async (req) => {
-      const res = await apiRequest<{
-        ok: boolean;
-        dryRun: boolean;
-        restored?: Record<string, number>;
-      }>('/api/v1/admin/system-data/restore', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      const counts = res.restored
-        ? Object.entries(res.restored)
-            .map(([k, v]) => `${k}=${v}`)
-            .join(', ')
-        : '完成';
-      return { ok: Boolean(res.ok), dryRun: Boolean(res.dryRun), summary: counts };
-    },
-    importLegacyV1: async (req) => {
-      const res = await apiRequest<Record<string, unknown>>('/api/v1/admin/system-data/import-legacy-v1', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return {
-        ok: Boolean(res.ok),
-        dryRun: Boolean(res.dryRun),
-        summary: JSON.stringify(res)
-      };
-    }
-  };
+  const adminApi = createHostAdminApi(apiRequest);
 
   const apiClient: HostApiClient = {
     isOnline: () => Boolean(serverUrl),
@@ -1772,7 +1341,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async streamInterpret(req, onEvent, signal) {
       await ensureReady();
-      const fallbackAllowed = req.allowLocalFallback !== false;
+      const fallbackAllowed = req.allowLocalFallback === true;
       const credentialsReady = hasServerCredentials();
       if (serverUrl && credentialsReady) {
         let emittedDelta = false;
@@ -1804,7 +1373,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
             if (ev.type === 'meta' && ev.strategy) onlineStrategyVersion = ev.strategy.version;
             if (ev.type === 'delta') emittedDelta = true;
             if (ev.type === 'done') {
-              onEvent(await persistOnlineSseDone(ev, req.chartId, onlineQuestion, onlineStrategyVersion));
+              onEvent(await persistOnlineDone(ev, req.chartId, onlineQuestion, onlineStrategyVersion));
               return;
             }
             onEvent(ev);
@@ -1834,7 +1403,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async streamFollowUp(req, onEvent, signal) {
       await ensureReady();
-      const fallbackAllowed = req.allowLocalFallback !== false;
+      const fallbackAllowed = req.allowLocalFallback === true;
       const credentialsReady = hasServerCredentials();
       if (serverUrl && credentialsReady) {
         let emittedDelta = false;
@@ -1866,7 +1435,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
             if (ev.type === 'meta' && ev.strategy) onlineStrategyVersion = ev.strategy.version;
             if (ev.type === 'delta') emittedDelta = true;
             if (ev.type === 'done') {
-              onEvent(await persistOnlineSseDone(ev, req.chartId, onlineQuestion, onlineStrategyVersion));
+              onEvent(await persistOnlineDone(ev, req.chartId, onlineQuestion, onlineStrategyVersion));
               return;
             }
             onEvent(ev);
@@ -1938,6 +1507,44 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     admin: adminApi
   };
 
+  const runServerSyncTask = createSingleFlight(
+    async (decisions: SyncConflictResolutionItem[]): Promise<SyncPushPullResponse> => {
+      clearAutoSyncTimer();
+      autoSyncInFlight = true;
+      runtimeSyncState = 'syncing';
+      runtimeSyncError = null;
+      try {
+        const engine = await createServerSyncEngine();
+        const result = await engine.sync({ conflictDecisions: decisions });
+        const hasConflicts = result.report.conflictCount > 0;
+        runtimeSyncState = hasConflicts ? 'conflict' : 'synced';
+        return {
+          ok: true,
+          protocolVersion: SYNC_PROTOCOL_VERSION,
+          nextCursor: result.cursor,
+          serverTime: result.serverTime,
+          changes: {
+            readings: [],
+            verifications: [],
+            interpretations: [],
+            strategies: [],
+            aiConfigs: []
+          },
+          tombstones: [],
+          report: result.report,
+          strategyDeployment: result.strategyDeployment
+        };
+      } catch (err) {
+        runtimeSyncState = 'error';
+        runtimeSyncError = err instanceof Error ? err.message : String(err);
+        throw err;
+      } finally {
+        autoSyncInFlight = false;
+      }
+    },
+    { shouldQueue: (decisions) => decisions.length > 0 }
+  );
+
   const syncBridge: AppHostAdapter['syncBridge'] = {
     async getStatus(): Promise<HostSyncStatus> {
       await ensureReady();
@@ -2004,40 +1611,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       return engine.preflight();
     },
 
-    async runServerSync(decisions: SyncConflictResolutionItem[] = []): Promise<SyncPushPullResponse> {
-      clearAutoSyncTimer();
-      autoSyncInFlight = true;
-      runtimeSyncState = 'syncing';
-      runtimeSyncError = null;
-      try {
-        const engine = await createServerSyncEngine();
-        const result = await engine.sync({ conflictDecisions: decisions });
-        const hasConflicts = result.report.conflictCount > 0;
-        runtimeSyncState = hasConflicts ? 'conflict' : 'synced';
-        return {
-          ok: true,
-          protocolVersion: SYNC_PROTOCOL_VERSION,
-          nextCursor: result.cursor,
-          serverTime: result.serverTime,
-          changes: {
-            readings: [],
-            verifications: [],
-            interpretations: [],
-            strategies: [],
-            aiConfigs: []
-          },
-          tombstones: [],
-          report: result.report,
-          strategyDeployment: result.strategyDeployment
-        };
-      } catch (err) {
-        runtimeSyncState = 'error';
-        runtimeSyncError = err instanceof Error ? err.message : String(err);
-        throw err;
-      } finally {
-        autoSyncInFlight = false;
-      }
-    },
+    runServerSync: (decisions: SyncConflictResolutionItem[] = []) => runServerSyncTask.run(decisions),
 
     async saveCloudTarget(target: CloudSyncTargetConfig | null, passphrase?: string) {
       await ensureReady();

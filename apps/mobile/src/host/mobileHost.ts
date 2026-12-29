@@ -3,6 +3,7 @@ import {
   buildDualEngineProposal,
   buildLocalRuleInterpretation,
   computeContextBudget,
+  consumeSseStream,
   fetchProviderModels,
   maskApiKey,
   normalizeAiRuntimeConfig,
@@ -14,14 +15,18 @@ import {
 } from '@yijing/ai';
 import {
   computeVerificationAnalytics,
+  createHostAdminApi,
+  createSingleFlight,
+  persistOnlineSseDone,
+  runOfflineAiStream,
   type AppHostAdapter,
   type ArchiveImportSummary,
-  type HostAdminApi,
   type HostApiClient,
   type HostAuthState,
   type HostLocalStorage,
   type HostSyncBridge,
-  type HostSyncStatus
+  type HostSyncStatus,
+  type OnlineSseTurnStore
 } from '@yijing/app-features';
 import {
   CloudSyncTargetConfigSchema,
@@ -73,7 +78,6 @@ import {
   type MobileFileBridgeOptions
 } from '../native/fileBridge';
 import {
-  consumeSseFrames,
   createMobileFetch,
   createMobileHttpTransport,
   type CapacitorHttpLike
@@ -148,11 +152,8 @@ export interface InterpretChartStreamParams {
   fetchFn: typeof globalThis.fetch;
   aiTransport: HttpTransport;
   onEvent: (event: AiSseEvent) => void;
-  /**
-   * Optional persistence hook for server-streamed AI turns. The mobile host stores online
-   * turns with `markDirty: false` so synced server data is not pushed back as local dirt.
-   */
-  persistServerTurn?: (record: Omit<AiInterpretationRecord, 'id'>) => Promise<AiInterpretationRecord>;
+  /** 在线 SSE 轮次落库仓库（markDirty:false，保持卦录 updatedAt 不变）。 */
+  onlineTurnStore: OnlineSseTurnStore;
   signal?: AbortSignal;
 }
 
@@ -161,21 +162,6 @@ function getChartSummary(chart: ChartResult): string {
   if (chart.mode === 'meihua' && chart.meihua) return chart.meihua.diagnosis.summary;
   if (chart.zhouyi) return chart.zhouyi.diagnosis.summary;
   return '';
-}
-
-function buildQueryString(params: Record<string, unknown> | undefined): string {
-  if (!params) return '';
-  const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v === undefined || v === null || v === '') continue;
-    if (Array.isArray(v)) {
-      for (const item of v) sp.append(k, String(item));
-    } else {
-      sp.set(k, String(v));
-    }
-  }
-  const str = sp.toString();
-  return str ? `?${str}` : '';
 }
 
 function sanitizeCloudTargetForState(target: CloudSyncTargetConfig): {
@@ -294,9 +280,9 @@ function withVaultAiKeys(repository: LocalRepository, vault: MobileSecureVault):
 
 /**
  * Stream a chart interpretation or locked-chartId follow-up via `@yijing/ai`:
- * - When connected to a self-hosted server, consumes `/api/v1/ai/interpret` or `/api/v1/ai/followup` SSE;
- * - When offline, builds zero-hallucination messages via `buildDirectReadingMessages`, streams external
- *   providers via `streamAiCompletion` over `HttpTransport`, or runs `buildLocalRuleInterpretation` offline.
+ * - When connected to a self-hosted server, consumes `/api/v1/ai/interpret` or `/api/v1/ai/followup` SSE
+ *   through the shared frame parser and persists user/assistant turns before forwarding `done`;
+ * - When offline, runs the shared offline AI state machine (external stream with explicit local-rule fallback).
  *
  * @param params Online/offline AI execution parameters, storage callbacks, and SSE event handler.
  */
@@ -327,13 +313,13 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
         body: JSON.stringify(params.requestBody)
       });
       if (res.ok) {
-        let metaStrategy: { id: number; version: number; name: string } | null = null;
-        let pendingDone: Promise<void> = Promise.resolve();
-        await consumeSseFrames(
-          res,
-          (event) => {
+        if (!res.body) throw new Error('服务端未返回可读 SSE 流');
+        let onlineStrategyVersion: number | null = null;
+        await consumeSseStream<AiSseEvent>(
+          res.body,
+          async (event) => {
             if (event.type === 'meta') {
-              metaStrategy = event.strategy;
+              if (event.strategy) onlineStrategyVersion = event.strategy.version;
               onEvent(event);
               return;
             }
@@ -341,57 +327,20 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
               onEvent(event);
               return;
             }
-            pendingDone = pendingDone.then(async () => {
-              const record = event.interpretationRecord;
-              const userRecord =
-                (event as typeof event & { userInterpretationRecord?: AiInterpretationRecord | null })
-                  .userInterpretationRecord ?? null;
-              const chartId =
-                event.chartId ?? record?.chartId ?? userRecord?.chartId ?? params.chart?.chartId ?? requestChartId ?? '';
-              const persistTurn =
-                params.persistServerTurn ??
-                ((turn: Omit<AiInterpretationRecord, 'id'>) =>
-                  params.storage.appendInterpretation(turn));
-              if (trimmedFollowUp || userRecord) {
-                await persistTurn({
-                  clientUid:
-                    userRecord?.clientUid ||
-                    `mob-u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                  chartId,
-                  role: 'user',
-                  content: userRecord?.content || trimmedFollowUp,
-                  providerName: userRecord?.providerName || event.provider,
-                  model: userRecord?.model || event.model,
-                  strategyVersionId:
-                    userRecord?.strategyVersionId ?? metaStrategy?.id ?? record?.strategyVersionId ?? null,
-                  strategyVersion:
-                    userRecord?.strategyVersion ?? metaStrategy?.version ?? record?.strategyVersion ?? null,
-                  promptSnapshot: userRecord?.promptSnapshot ?? null,
-                  usage: userRecord?.usage ?? null,
-                  createdAt: userRecord?.createdAt || new Date().toISOString()
-                });
-              }
-              const savedAssistant = await persistTurn({
-                clientUid:
-                  record?.clientUid ||
-                  `mob-a-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-                chartId,
-                role: record?.role ?? 'assistant',
-                content: event.interpretation,
-                providerName: record?.providerName || event.provider,
-                model: record?.model || event.model,
-                strategyVersionId: record?.strategyVersionId ?? metaStrategy?.id ?? null,
-                strategyVersion: record?.strategyVersion ?? metaStrategy?.version ?? null,
-                promptSnapshot: record?.promptSnapshot ?? null,
-                usage: event.usage ?? record?.usage ?? null,
-                createdAt: record?.createdAt || new Date().toISOString()
-              });
-              onEvent({ ...event, interpretationRecord: savedAssistant });
-            });
+            onEvent(
+              await persistOnlineSseDone({
+                event,
+                store: params.onlineTurnStore,
+                chartId: params.chart?.chartId ?? requestChartId ?? null,
+                followUpQuestion: trimmedFollowUp || undefined,
+                metaStrategyVersion: onlineStrategyVersion,
+                getActiveStrategyVersion: async () => (await params.storage.getActiveStrategy())?.version ?? null,
+                clientUidPrefix: 'mob'
+              })
+            );
           },
-          signal
+          { signal }
         );
-        await pendingDone;
         return;
       }
       const errBody = (await res.json().catch(() => null)) as {
@@ -441,41 +390,6 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
     !runtimeCfg.baseUrl ||
     (preset.requiresApiKey && !runtimeCfg.apiKey);
 
-  if (useLocalRule && runtimeCfg.protocol !== 'local-rule' && !params.allowLocalFallback) {
-    throw new Error(`当前激活 AI 渠道（${runtimeCfg.name}）缺少 API Key 或 Base URL`);
-  }
-
-  if (trimmedFollowUp) {
-    await params.storage.appendInterpretation({
-      clientUid: `mob-u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      chartId: chart.chartId,
-      role: 'user',
-      content: trimmedFollowUp,
-      providerName: runtimeCfg.name,
-      model: runtimeCfg.model,
-      strategyVersionId: activeStrategy.id,
-      strategyVersion: activeStrategy.version,
-      promptSnapshot: null,
-      usage: null,
-      createdAt: new Date().toISOString()
-    });
-  }
-
-  onEvent({
-    type: 'meta',
-    chartId: chart.chartId,
-    strategy: {
-      id: activeStrategy.id,
-      version: activeStrategy.version,
-      name: activeStrategy.name
-    },
-    isManaged: false,
-    provider: useLocalRule ? 'local-rule' : runtimeCfg.provider,
-    model: useLocalRule ? 'classical-rule-engine' : runtimeCfg.model,
-    contextWindow: runtimeCfg.contextWindow,
-    reasoningEffort: useLocalRule ? 'off' : runtimeCfg.reasoningEffort
-  });
-
   const budget = computeContextBudget(runtimeCfg.contextWindow);
   const allReadings = await params.storage.listReadings({ limit: 100, sort: 'verified_desc' });
   const relatedCases: RelatedVerifiedCase[] = allReadings.items
@@ -508,63 +422,48 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
     contextWindow: runtimeCfg.contextWindow
   });
 
-  let finalText = '';
-  let finalUsage: AiInterpretationRecord['usage'] = null;
-  let finalProvider: string = useLocalRule ? 'local-rule' : runtimeCfg.provider;
-  let finalModel: string = useLocalRule ? 'classical-rule-engine' : runtimeCfg.model;
-  let usedFallback = useLocalRule;
-
-  if (!useLocalRule) {
-    const result = await streamAiCompletion(runtimeCfg, {
-      systemPrompt: prompt.systemPrompt,
-      messages: prompt.messages,
-      reasoningEffort: runtimeCfg.reasoningEffort,
-      signal,
-      transport: params.aiTransport,
-      onEvent: (ev) => onEvent(ev)
-    });
-    finalText = result.text;
-    finalUsage = result.usage;
-    finalProvider = result.provider;
-    finalModel = result.model;
-  } else {
-    finalText = buildLocalRuleInterpretation(chart, activeStrategy, {
-      followUpQuestion: trimmedFollowUp,
-      appliedGuidelines: prompt.appliedGuidelines
-    });
-    for (let i = 0; i < finalText.length; i += 96) {
-      if (signal?.aborted) {
-        throw new DOMException('AI 流式生成已中止', 'AbortError');
-      }
-      onEvent({ type: 'delta', text: finalText.slice(i, i + 96) });
-    }
-  }
-
-  const savedAssistant = await params.storage.appendInterpretation({
-    clientUid: `mob-a-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  await runOfflineAiStream({
     chartId: chart.chartId,
-    role: 'assistant',
-    content: finalText,
-    providerName: usedFallback ? '本地古典理法引擎' : runtimeCfg.name,
-    model: finalModel,
-    strategyVersionId: activeStrategy.id,
-    strategyVersion: activeStrategy.version,
-    promptSnapshot: null,
-    usage: finalUsage,
-    createdAt: new Date().toISOString()
-  });
-
-  onEvent({
-    type: 'done',
-    chartId: chart.chartId,
-    interpretation: finalText,
-    interpretationRecord: savedAssistant,
-    provider: finalProvider,
-    model: finalModel,
-    latencyMs: Date.now() - startedAt,
-    usedFallback,
-    isManaged: false,
-    usage: finalUsage
+    strategy: { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name },
+    runtime: {
+      name: runtimeCfg.name,
+      provider: runtimeCfg.provider,
+      protocol: runtimeCfg.protocol,
+      model: runtimeCfg.model,
+      contextWindow: runtimeCfg.contextWindow,
+      reasoningEffort: runtimeCfg.reasoningEffort
+    },
+    followUpQuestion: trimmedFollowUp,
+    allowLocalFallback: params.allowLocalFallback,
+    signal,
+    startedMs: startedAt,
+    clientUidPrefix: 'mob',
+    onEvent,
+    storage: params.storage,
+    localDeltaChunkSize: 96,
+    streamExternal: useLocalRule
+      ? undefined
+      : async (emit) => {
+          const result = await streamAiCompletion(runtimeCfg, {
+            systemPrompt: prompt.systemPrompt,
+            messages: prompt.messages,
+            reasoningEffort: runtimeCfg.reasoningEffort,
+            signal,
+            transport: params.aiTransport,
+            onEvent: emit
+          });
+          return {
+            text: result.text,
+            usage: result.usage,
+            provider: result.provider,
+            model: result.model
+          };
+        },
+    buildLocalRuleText: () =>
+      buildLocalRuleInterpretation(chart, activeStrategy, {
+        followUpQuestion: trimmedFollowUp,
+        appliedGuidelines: prompt.appliedGuidelines
+      })
   });
 }
 
@@ -1092,10 +991,6 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         updatedAt: ts,
         deletedAt: null
       });
-      const reading = await repo.getReading(chartId);
-      if (reading && !reading.deletedAt) {
-        await repo.upsertReading({ ...reading, updatedAt: ts });
-      }
       scheduleAutoSync();
       return { ...saved, deletedAt: null };
     },
@@ -1455,45 +1350,6 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     }
   };
 
-  /**
-   * Persist an online server AI turn locally without marking it dirty or bumping the reading
-   * `updatedAt`, so a completed server stream is immediately visible to `getReadingDetail`
-   * and later sync pulls dedupe on the server-assigned `clientUid`.
-   *
-   * @param record Interpretation turn emitted by the server stream.
-   * @returns Saved interpretation record with its local ordinal id.
-   */
-  const persistServerTurn = async (
-    record: Omit<AiInterpretationRecord, 'id'>
-  ): Promise<AiInterpretationRecord> => {
-    await ensureReady();
-    const clientUid =
-      record.clientUid ||
-      `mob-${record.role === 'user' ? 'u' : 'a'}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const saved = await repo.upsertInterpretation(
-      {
-        clientUid,
-        chartId: record.chartId,
-        role: record.role,
-        content: record.content,
-        providerName: record.providerName,
-        model: record.model,
-        strategyVersion: record.strategyVersion ?? record.strategyVersionId ?? 1,
-        promptSnapshot: record.promptSnapshot ?? null,
-        usage: record.usage ?? null,
-        createdAt: record.createdAt
-      },
-      { markDirty: false }
-    );
-    const allForChart = await repo.listInterpretations(record.chartId);
-    const id = allForChart.findIndex((item) => item.clientUid === clientUid) + 1;
-    return {
-      ...record,
-      id: id > 0 ? id : allForChart.length,
-      clientUid: saved.clientUid
-    };
-  };
-
   const resolveActiveOfflineAiConfig = async (): Promise<{
     record: AiConfigRecord;
     rawApiKey: string;
@@ -1504,297 +1360,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     return { record: active, rawApiKey };
   };
 
-  const adminApi: HostAdminApi = {
-    getOverview: async () =>
-      (await apiRequest<{ overview: Awaited<ReturnType<HostAdminApi['getOverview']>> }>(
-        '/api/v1/admin/system-data/overview'
-      )).overview,
-
-    // Workspace 1: Users & Access Governance
-    listUsers: async (q) => {
-      const res = await apiRequest<{
-        items: Awaited<ReturnType<HostAdminApi['listUsers']>>['items'];
-        total: number;
-      }>(`/api/v1/admin/users-access/users${buildQueryString(q)}`);
-      return { items: res.items ?? [], total: res.total ?? 0 };
-    },
-    createUser: async (req) =>
-      (
-        await apiRequest<{ user: Awaited<ReturnType<HostAdminApi['createUser']>> }>(
-          '/api/v1/admin/users-access/users',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).user,
-    updateUser: async (userId, req) =>
-      (
-        await apiRequest<{ user: Awaited<ReturnType<HostAdminApi['updateUser']>> }>(
-          `/api/v1/admin/users-access/users/${encodeURIComponent(userId)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).user,
-    batchUsers: async (req) => {
-      const res = await apiRequest<{ affectedCount?: number; affected?: number }>(
-        '/api/v1/admin/users-access/users/batch-action',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return { affected: res.affectedCount ?? res.affected ?? 0 };
-    },
-    getAuthPolicy: async () =>
-      (
-        await apiRequest<{ policy: Awaited<ReturnType<HostAdminApi['getAuthPolicy']>> }>(
-          '/api/v1/admin/users-access/policy'
-        )
-      ).policy,
-    updateAuthPolicy: async (req) =>
-      (
-        await apiRequest<{ policy: Awaited<ReturnType<HostAdminApi['updateAuthPolicy']>> }>(
-          '/api/v1/admin/users-access/policy',
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).policy,
-    listReviews: async (q) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listReviews']>> }>(
-          `/api/v1/admin/users-access/reviews${buildQueryString(q)}`
-        )
-      ).items ?? [],
-    approveReview: async (userId, req) =>
-      (
-        await apiRequest<{ user: Awaited<ReturnType<HostAdminApi['approveReview']>> }>(
-          `/api/v1/admin/users-access/reviews/${encodeURIComponent(userId)}/approve`,
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).user,
-    rejectReview: async (userId, req) =>
-      (
-        await apiRequest<{ user: Awaited<ReturnType<HostAdminApi['rejectReview']>> }>(
-          `/api/v1/admin/users-access/reviews/${encodeURIComponent(userId)}/reject`,
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).user,
-    listInvitations: async (q) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listInvitations']>> }>(
-          `/api/v1/admin/users-access/invites${buildQueryString(q)}`
-        )
-      ).items ?? [],
-    createInvitations: async (req) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['createInvitations']>> }>(
-          '/api/v1/admin/users-access/invites',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).items ?? [],
-    updateInvitation: async (id, req) =>
-      (
-        await apiRequest<{ invite: Awaited<ReturnType<HostAdminApi['updateInvitation']>> }>(
-          `/api/v1/admin/users-access/invites/${encodeURIComponent(id)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).invite,
-    listAccessCodes: async (q) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listAccessCodes']>> }>(
-          `/api/v1/admin/users-access/access-codes${buildQueryString(q)}`
-        )
-      ).items ?? [],
-    createAccessCodes: async (req) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['createAccessCodes']>> }>(
-          '/api/v1/admin/users-access/access-codes',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).items ?? [],
-    updateAccessCode: async (id, req) =>
-      (
-        await apiRequest<{ accessCode: Awaited<ReturnType<HostAdminApi['updateAccessCode']>> }>(
-          `/api/v1/admin/users-access/access-codes/${encodeURIComponent(id)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).accessCode,
-    listAccessCodeSessions: async () =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listAccessCodeSessions']>> }>(
-          '/api/v1/admin/users-access/guest-sessions'
-        )
-      ).items ?? [],
-    revokeAccessCodeSession: async (sessionId) => {
-      await apiRequest(`/api/v1/admin/users-access/guest-sessions/${encodeURIComponent(sessionId)}`, {
-        method: 'DELETE'
-      });
-    },
-
-    // Workspace 2: Managed AI Hub
-    listManagedAiConfigs: async () =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listManagedAiConfigs']>> }>(
-          '/api/v1/admin/managed-ai/configs'
-        )
-      ).items ?? [],
-    upsertManagedAiConfig: async (req) =>
-      (
-        await apiRequest<{ config: Awaited<ReturnType<HostAdminApi['upsertManagedAiConfig']>> }>(
-          '/api/v1/admin/managed-ai/configs',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).config,
-    deleteManagedAiConfig: async (id) => {
-      await apiRequest(`/api/v1/admin/managed-ai/configs/${id}`, { method: 'DELETE' });
-    },
-    getAiPolicy: async () =>
-      (
-        await apiRequest<{ policy: Awaited<ReturnType<HostAdminApi['getAiPolicy']>> }>(
-          '/api/v1/admin/managed-ai/policy'
-        )
-      ).policy,
-    updateAiPolicy: async (req) =>
-      (
-        await apiRequest<{ policy: Awaited<ReturnType<HostAdminApi['updateAiPolicy']>> }>(
-          '/api/v1/admin/managed-ai/policy',
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).policy,
-    probeManagedAi: (req) =>
-      apiRequest('/api/v1/admin/managed-ai/test', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      }),
-    getManagedAiStats: async () =>
-      (
-        await apiRequest<{ stats: Awaited<ReturnType<HostAdminApi['getManagedAiStats']>> }>(
-          '/api/v1/admin/managed-ai/stats'
-        )
-      ).stats,
-    listManagedAiUsage: async (q) => {
-      const res = await apiRequest<{
-        items: Awaited<ReturnType<HostAdminApi['listManagedAiUsage']>>['items'];
-        total: number;
-      }>(`/api/v1/admin/managed-ai/usage${buildQueryString(q)}`);
-      return { items: res.items ?? [], total: res.total ?? 0 };
-    },
-
-    // Workspace 3: Strategy & Cohort Optimization
-    getCohortAnalytics: (q) =>
-      apiRequest('/api/v1/admin/strategy-cohort/analytics', {
-        method: 'POST',
-        body: JSON.stringify(q ?? {})
-      }),
-    listCohortOptimizations: async (q) => {
-      const res = await apiRequest<{
-        items: Awaited<ReturnType<HostAdminApi['listCohortOptimizations']>>['items'];
-        total: number;
-      }>(`/api/v1/admin/strategy-cohort/optimizations${buildQueryString(q)}`);
-      return { items: res.items ?? [], total: res.total ?? 0 };
-    },
-    createManualStrategy: async (req) => {
-      const res = await apiRequest<{
-        run: OptimizationRunRecord;
-        appliedResult?: Awaited<ReturnType<HostAdminApi['createManualStrategy']>>['deployment'];
-      }>('/api/v1/admin/strategy-cohort/manual', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return { run: res.run, deployment: res.appliedResult ?? null };
-    },
-    runCohortOptimization: async (req) => {
-      const res = await apiRequest<{
-        run: OptimizationRunRecord;
-        appliedResult?: Awaited<ReturnType<HostAdminApi['runCohortOptimization']>>['deployment'];
-      }>('/api/v1/admin/strategy-cohort/optimize', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return { run: res.run, deployment: res.appliedResult ?? null };
-    },
-    applyCohortProposal: async (runId, req) => {
-      const res = await apiRequest<{
-        appliedResult: Awaited<ReturnType<HostAdminApi['applyCohortProposal']>>;
-      }>(`/api/v1/admin/strategy-cohort/optimizations/${runId}/apply`, {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return res.appliedResult;
-    },
-    rollbackCohortProposal: async (runId) => {
-      const res = await apiRequest<{
-        restoredVersion?: number;
-        globalStrategy?: { version: number };
-      }>(`/api/v1/admin/strategy-cohort/optimizations/${runId}/rollback`, {
-        method: 'POST'
-      });
-      return {
-        ok: true,
-        restoredVersion: res.restoredVersion ?? res.globalStrategy?.version ?? 1
-      };
-    },
-
-    // Workspace 4: Announcements & Audit Logs
-    listAnnouncements: async (q) =>
-      (
-        await apiRequest<{ items: Awaited<ReturnType<HostAdminApi['listAnnouncements']>> }>(
-          `/api/v1/admin/announcements-audit/announcements${buildQueryString(q)}`
-        )
-      ).items ?? [],
-    createAnnouncement: async (req) =>
-      (
-        await apiRequest<{ announcement: Awaited<ReturnType<HostAdminApi['createAnnouncement']>> }>(
-          '/api/v1/admin/announcements-audit/announcements',
-          { method: 'POST', body: JSON.stringify(req) }
-        )
-      ).announcement,
-    updateAnnouncement: async (id, req) =>
-      (
-        await apiRequest<{ announcement: Awaited<ReturnType<HostAdminApi['updateAnnouncement']>> }>(
-          `/api/v1/admin/announcements-audit/announcements/${encodeURIComponent(id)}`,
-          { method: 'PUT', body: JSON.stringify(req) }
-        )
-      ).announcement,
-    deleteAnnouncement: async (id) => {
-      await apiRequest(`/api/v1/admin/announcements-audit/announcements/${encodeURIComponent(id)}`, {
-        method: 'DELETE'
-      });
-    },
-    listAuditLogs: async (q) => {
-      const res = await apiRequest<{
-        items: Awaited<ReturnType<HostAdminApi['listAuditLogs']>>['items'];
-        total: number;
-      }>(`/api/v1/admin/announcements-audit/audit-logs${buildQueryString(q)}`);
-      return { items: res.items ?? [], total: res.total ?? 0 };
-    },
-
-    // Workspace 5: System & Data Governance
-    getHealth: () => apiRequest('/api/v1/system/health'),
-    getReady: () => apiRequest('/api/v1/system/ready'),
-    getReconciliation: async () =>
-      (
-        await apiRequest<{
-          reconciliation: Awaited<ReturnType<HostAdminApi['getReconciliation']>>;
-        }>('/api/v1/admin/system-data/reconciliation')
-      ).reconciliation,
-    exportSanitizedBackup: () => apiRequest('/api/v1/admin/system-data/backup'),
-    restoreSanitizedBackup: async (req) => {
-      const res = await apiRequest<{ summary?: string; restored?: Record<string, unknown> }>(
-        '/api/v1/admin/system-data/restore',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return {
-        ok: true,
-        dryRun: Boolean(req.dryRun),
-        summary: res.summary ?? JSON.stringify(res.restored ?? {})
-      };
-    },
-    importLegacyV1: async (req) => {
-      const res = await apiRequest<{ summary?: string }>(
-        '/api/v1/admin/system-data/import-legacy-v1',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return {
-        ok: true,
-        dryRun: Boolean(req.dryRun),
-        summary: res.summary ?? JSON.stringify(res)
-      };
-    }
-  };
+  const adminApi = createHostAdminApi(apiRequest);
 
   const apiClient: HostApiClient = {
     isOnline: () => Boolean(cachedServerUrl),
@@ -1956,9 +1522,9 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         requestBody: req,
         chart,
         followUpQuestion: req.followUpQuestion,
-        allowLocalFallback: req.allowLocalFallback ?? true,
+        allowLocalFallback: req.allowLocalFallback === true,
         storage,
-        persistServerTurn,
+        onlineTurnStore: repo,
         resolveOfflineAiConfig: resolveActiveOfflineAiConfig,
         fetchFn: streamFetch,
         aiTransport,
@@ -1979,9 +1545,9 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         requestBody: req,
         chart,
         followUpQuestion: req.question,
-        allowLocalFallback: req.allowLocalFallback ?? true,
+        allowLocalFallback: req.allowLocalFallback === true,
         storage,
-        persistServerTurn,
+        onlineTurnStore: repo,
         resolveOfflineAiConfig: resolveActiveOfflineAiConfig,
         fetchFn: streamFetch,
         aiTransport,
@@ -2044,6 +1610,52 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     admin: adminApi
   };
+
+  const runServerSyncTask = createSingleFlight(
+    async (decisions: SyncConflictResolutionItem[]): Promise<SyncPushPullResponse> => {
+      await ensureReady();
+      if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
+      clearAutoSyncTimer();
+      autoSyncInFlight = true;
+      runtimeSyncState = 'syncing';
+      runtimeSyncError = null;
+      try {
+        const engine = new ServerSyncEngine({
+          repository: syncRepository,
+          serverUrl: cachedServerUrl,
+          getAuthToken: () => cachedBearerToken ?? '',
+          fetch: mobileFetch,
+          includeAiKeys: true
+        });
+        const result = await engine.sync({ conflictDecisions: decisions });
+        await migrateAiKeysFromDatabase();
+        runtimeSyncState = result.report.conflictCount > 0 ? 'conflict' : 'synced';
+        return {
+          ok: true,
+          protocolVersion: result.protocolVersion,
+          nextCursor: result.cursor,
+          serverTime: result.serverTime,
+          changes: {
+            readings: [],
+            verifications: [],
+            interpretations: [],
+            strategies: [],
+            aiConfigs: []
+          },
+          tombstones: [],
+          report: result.report,
+          strategyDeployment: result.strategyDeployment
+        };
+      } catch (err) {
+        runtimeSyncState = 'error';
+        runtimeSyncError = err instanceof Error ? err.message : String(err);
+        throw err;
+      } finally {
+        autoSyncInFlight = false;
+      }
+    },
+    { shouldQueue: (decisions) => decisions.length > 0 }
+  );
 
   const syncBridge: HostSyncBridge = {
     async getStatus(): Promise<HostSyncStatus> {
@@ -2137,46 +1749,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     async runServerSync(
       decisions: SyncConflictResolutionItem[] = []
     ): Promise<SyncPushPullResponse> {
-      await ensureReady();
-      if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
-      clearAutoSyncTimer();
-      autoSyncInFlight = true;
-      runtimeSyncState = 'syncing';
-      runtimeSyncError = null;
-      try {
-        const engine = new ServerSyncEngine({
-          repository: syncRepository,
-          serverUrl: cachedServerUrl,
-          getAuthToken: () => cachedBearerToken ?? '',
-          fetch: mobileFetch,
-          includeAiKeys: true
-        });
-        const result = await engine.sync({ conflictDecisions: decisions });
-        await migrateAiKeysFromDatabase();
-        runtimeSyncState = result.report.conflictCount > 0 ? 'conflict' : 'synced';
-        return {
-          ok: true,
-          protocolVersion: result.protocolVersion,
-          nextCursor: result.cursor,
-          serverTime: result.serverTime,
-          changes: {
-            readings: [],
-            verifications: [],
-            interpretations: [],
-            strategies: [],
-            aiConfigs: []
-          },
-          tombstones: [],
-          report: result.report,
-          strategyDeployment: result.strategyDeployment
-        };
-      } catch (err) {
-        runtimeSyncState = 'error';
-        runtimeSyncError = err instanceof Error ? err.message : String(err);
-        throw err;
-      } finally {
-        autoSyncInFlight = false;
-      }
+      return runServerSyncTask.run(decisions);
     },
 
     async saveCloudTarget(

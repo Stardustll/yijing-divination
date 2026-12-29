@@ -37,6 +37,7 @@ import type {
   HostSyncStatus,
   HostWindowControls
 } from './types';
+import { runOfflineAiStream } from './shared';
 
 const LOCAL_RULE_PRESET = AI_PROVIDER_PRESETS.find((preset) => preset.provider === 'local-rule')!;
 
@@ -588,60 +589,28 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
     onEvent: (event: AiSseEvent) => void,
     followUpQuestion?: string
   ) => {
-    const start = Date.now();
     const activeStrategy = await storage.getActiveStrategy();
     const activeAi = await storage.getAiStatus();
-    if (followUpQuestion) {
-      await storage.appendInterpretation({
-        clientUid: `u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        chartId: chart.chartId,
-        role: 'user',
-        content: followUpQuestion,
-        providerName: activeAi.name,
-        model: activeAi.model,
-        strategyVersionId: activeStrategy.id,
-        strategyVersion: activeStrategy.version,
-        promptSnapshot: null,
-        usage: null,
-        createdAt: nowIso()
-      });
-    }
-    onEvent({
-      type: 'meta',
+    // 内存宿主无外部直连能力（未提供 streamExternal）：无论当前配置何种渠道，均固定以本地古典理法引擎输出，
+    // 不允许共享状态机因 allowLocalFallback=false 而抛「缺少 API Key 或 Base URL」。
+    await runOfflineAiStream({
       chartId: chart.chartId,
       strategy: { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name },
-      isManaged: false,
-      provider: activeAi.provider ?? 'local-rule',
-      model: activeAi.model,
-      contextWindow: activeAi.contextWindow,
-      reasoningEffort: activeAi.reasoningEffort
-    });
-    const fullText = buildLocalRuleInterpretation(chart, followUpQuestion);
-    onEvent({ type: 'delta', text: fullText });
-    const saved = await storage.appendInterpretation({
-      clientUid: `a-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      chartId: chart.chartId,
-      role: 'assistant',
-      content: fullText,
-      providerName: activeAi.name,
-      model: activeAi.model,
-      strategyVersionId: activeStrategy.id,
-      strategyVersion: activeStrategy.version,
-      promptSnapshot: null,
-      usage: null,
-      createdAt: nowIso()
-    });
-    onEvent({
-      type: 'done',
-      chartId: chart.chartId,
-      interpretation: fullText,
-      interpretationRecord: saved,
-      provider: activeAi.provider ?? 'local-rule',
-      model: activeAi.model,
-      latencyMs: Date.now() - start,
-      usedFallback: true,
-      isManaged: false,
-      usage: null
+      runtime: {
+        name: activeAi.name,
+        provider: activeAi.provider ?? 'local-rule',
+        protocol: 'local-rule',
+        model: activeAi.model,
+        contextWindow: activeAi.contextWindow,
+        reasoningEffort: activeAi.reasoningEffort
+      },
+      followUpQuestion,
+      allowLocalFallback: true,
+      clientUidPrefix: 'mem',
+      nowIso,
+      onEvent,
+      storage,
+      buildLocalRuleText: () => buildLocalRuleInterpretation(chart, followUpQuestion)
     });
   };
 

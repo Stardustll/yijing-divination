@@ -1,4 +1,5 @@
 export * from './host/types';
+export * from './host/shared';
 export * from './host/memoryHost';
 export * from './lib/chartMapper';
 export * from './lib/analytics';

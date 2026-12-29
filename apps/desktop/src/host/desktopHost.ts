@@ -2,6 +2,7 @@ import {
   buildDirectReadingMessages,
   buildDualEngineProposal,
   buildLocalRuleInterpretation,
+  consumeSseStream,
   fetchProviderModels,
   maskApiKey,
   normalizeAiRuntimeConfig,
@@ -17,9 +18,12 @@ import {
 } from '@yijing/ai';
 import {
   computeVerificationAnalytics,
+  createHostAdminApi,
+  createSingleFlight,
+  persistOnlineSseDone,
+  runOfflineAiStream,
   type AppHostAdapter,
   type ArchiveImportSummary,
-  type HostAdminApi,
   type HostApiClient,
   type HostAuthState,
   type HostSyncStatus
@@ -27,30 +31,14 @@ import {
 import {
   DEFAULT_STRATEGY_CONFIG,
   isSafeEndpointUrl,
-  type AccessCodeRecord,
-  type AccessCodeSessionRecord,
-  type AdminAiProbeResponse,
-  type AdminCohortAnalyticsResponse,
-  type AdminManagedAiConfigRecord,
-  type AdminManagedAiStats,
-  type AdminOverviewStats,
-  type AdminReconciliationStats,
-  type AdminSanitizedBackupExport,
-  type AdminStrategyDeploymentSummary,
-  type AdminUserSummary,
   type AiConfigRecord,
   type AiConfigUpsertRequest,
   type AiInterpretationRecord,
-  type AiPolicy,
   type AiSseEvent,
   type AiStatus,
-  type AiUsageLogRecord,
   type AnnouncementRecord,
-  type AuditLogRecord,
-  type AuthPolicy,
   type CategoryId,
   type CloudSyncTargetConfig,
-  type InvitationRecord,
   type ListReadingsQuery,
   type ListReadingsResponse,
   type OptimizationRunRecord,
@@ -67,8 +55,6 @@ import {
   type SyncReadingPayload,
   type SyncStrategyPayload,
   type SyncVerificationPayload,
-  type SystemHealthStatus,
-  type SystemReadyStatus,
   type UpdateStrategyRequest,
   type UpsertVerificationRequest,
   type UserRecord,
@@ -199,140 +185,6 @@ function getChartRuleSummary(chart: ChartResult): string {
   if (chart.mode === 'meihua' && chart.meihua) return chart.meihua.diagnosis.summary;
   if (chart.zhouyi) return chart.zhouyi.diagnosis.summary;
   return '';
-}
-
-function buildQueryString(params: Record<string, unknown> | undefined): string {
-  if (!params) return '';
-  const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v === undefined || v === null || v === '') continue;
-    if (Array.isArray(v)) {
-      for (const item of v) sp.append(k, String(item));
-    } else {
-      sp.set(k, String(v));
-    }
-  }
-  const str = sp.toString();
-  return str ? `?${str}` : '';
-}
-
-async function consumeServerSseChunks(
-  chunks: AsyncIterable<string>,
-  onEvent: (event: AiSseEvent) => void | Promise<void>
-): Promise<void> {
-  let buffer = '';
-  const emitFrame = async (frame: string) => {
-    const dataLines = frame
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trim());
-    if (dataLines.length === 0) return;
-    const payload = dataLines.join('\n');
-    if (payload === '[DONE]') return;
-    await onEvent(JSON.parse(payload) as AiSseEvent);
-  };
-
-  for await (const chunk of chunks) {
-    buffer += chunk;
-    const frames = buffer.split(/\r?\n\r?\n/);
-    buffer = frames.pop() ?? '';
-    for (const frame of frames) await emitFrame(frame);
-  }
-  if (buffer.trim()) {
-    for (const frame of buffer.split(/\r?\n\r?\n/)) await emitFrame(frame);
-  }
-}
-
-/**
- * 直接离线流式解卦助手：组合 `@yijing/ai` 的提示词构建、本地古法回退与 `streamAiCompletion`，
- * 经由传入的 `HttpTransport`（桌面端为 Rust `http_stream_start` Tauri Channel）完成零 CORS 流式推演。
- *
- * @param params 卦盘、策略、AI 配置、对话历史、同类验卦案例、事件回调、传输层与取消信号
- * @returns 完整解读文本、模型标识、耗时与是否使用本地规则回退
- */
-export async function interpretChartStream(params: {
-  chart: ChartResult;
-  strategy: StrategyProfileRecord;
-  aiConfig: AiRuntimeConfigInput & { vaultKey?: string };
-  history: AiInterpretationRecord[];
-  relatedCases: RelatedVerifiedCase[];
-  followUpQuestion?: string;
-  transport: HttpTransport;
-  onEvent: (event: AiSseEvent) => void;
-  signal?: AbortSignal;
-}): Promise<{
-  text: string;
-  provider: string;
-  model: string;
-  usage: AiInterpretationRecord['usage'];
-  usedFallback: boolean;
-}> {
-  const { chart, strategy, aiConfig, history, relatedCases, followUpQuestion, transport, onEvent, signal } =
-    params;
-  const normalized = normalizeAiRuntimeConfig(aiConfig);
-  const prompt = buildDirectReadingMessages(chart, strategy, {
-    history,
-    followUpQuestion: followUpQuestion ?? '',
-    relatedCases,
-    contextWindow: normalized.contextWindow
-  });
-
-  onEvent({
-    type: 'meta',
-    chartId: chart.chartId,
-    strategy: { id: strategy.id, version: strategy.version, name: strategy.name },
-    isManaged: false,
-    provider: normalized.provider,
-    model: normalized.model,
-    contextWindow: normalized.contextWindow,
-    reasoningEffort: normalized.reasoningEffort
-  });
-
-  const preset = PROVIDER_PRESETS[normalized.provider] ?? PROVIDER_PRESETS.custom;
-  const canCallRemote =
-    normalized.protocol !== 'local-rule' &&
-    Boolean(normalized.baseUrl) &&
-    (!preset.requiresApiKey || Boolean(normalized.apiKey) || Boolean(aiConfig.vaultKey));
-
-  if (!canCallRemote) {
-    const text = buildLocalRuleInterpretation(chart, strategy, {
-      followUpQuestion,
-      appliedGuidelines: prompt.appliedGuidelines
-    });
-    if (signal?.aborted) {
-      throw new DOMException('AI 流式生成已中止', 'AbortError');
-    }
-    onEvent({ type: 'delta', text });
-    return {
-      text,
-      provider: 'local-rule',
-      model: 'classical-rule-engine',
-      usage: null,
-      usedFallback: true
-    };
-  }
-
-  let res: Awaited<ReturnType<typeof streamAiCompletion>>;
-  try {
-    res = await streamAiCompletion(normalized, {
-      systemPrompt: prompt.systemPrompt,
-      messages: prompt.messages,
-      reasoningEffort: normalized.reasoningEffort,
-      transport,
-      signal,
-      onEvent: (ev) => onEvent(ev)
-    });
-  } catch (err) {
-    throw sanitizeHostError(err);
-  }
-
-  return {
-    text: res.text,
-    provider: res.provider,
-    model: res.model,
-    usage: res.usage,
-    usedFallback: false
-  };
 }
 
 /**
@@ -613,76 +465,22 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
    * @param metaStrategyVersion 本次 SSE meta 事件携带的真实策略版本号
    * @returns 补齐 interpretationRecord 的 done 事件
    */
-  const persistOnlineSseDone = async (
+  const persistOnlineDone = (
     ev: Extract<AiSseEvent, { type: 'done' }>,
     chartId: string | null | undefined,
     followUpQuestion?: string,
     metaStrategyVersion?: number | null
-  ): Promise<AiSseEvent> => {
-    const onlineDone = ev as Extract<AiSseEvent, { type: 'done' }> & {
-      userInterpretationRecord?: AiInterpretationRecord | null;
-    };
-    const serverRecord = onlineDone.interpretationRecord ?? null;
-    const serverUserRecord = onlineDone.userInterpretationRecord ?? null;
-    const resolvedChartId = serverRecord?.chartId || serverUserRecord?.chartId || ev.chartId || chartId || '';
-    const content = serverRecord?.content || ev.interpretation || '';
-    if (!resolvedChartId || !content.trim()) return ev;
-    const assistantCreatedAt = serverRecord?.createdAt || nowIso();
-    let strategyVersion: number | null =
-      serverRecord?.strategyVersion ?? serverUserRecord?.strategyVersion ?? metaStrategyVersion ?? null;
-    if (strategyVersion === null) {
-      const active = await storage.getActiveStrategy();
-      strategyVersion = active?.version ?? null;
-    }
-    const providerName = serverRecord?.providerName || ev.provider || '';
-    const model = serverRecord?.model || ev.model || '';
-
-    const userText = serverUserRecord?.content?.trim() || followUpQuestion?.trim() || '';
-    if (userText) {
-      const parsedMs = Date.parse(assistantCreatedAt);
-      const fallbackUserCreatedAt = Number.isFinite(parsedMs)
-        ? new Date(parsedMs - 1).toISOString()
-        : nowIso();
-      await repo.upsertInterpretation(
-        {
-          clientUid:
-            serverUserRecord?.clientUid || `desktop-u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          chartId: serverUserRecord?.chartId || resolvedChartId,
-          role: 'user',
-          content: userText,
-          providerName: serverUserRecord?.providerName || providerName,
-          model: serverUserRecord?.model || model,
-          strategyVersion: serverUserRecord?.strategyVersion ?? strategyVersion,
-          promptSnapshot: serverUserRecord?.promptSnapshot ?? null,
-          usage: serverUserRecord?.usage ?? null,
-          createdAt: serverUserRecord?.createdAt || fallbackUserCreatedAt
-        },
-        { markDirty: false }
-      );
-    }
-
-    const assistantUid = serverRecord?.clientUid || `${resolvedChartId}:assistant:${assistantCreatedAt}`;
-    const assistantPayload: SyncInterpretationPayload = {
-      clientUid: assistantUid,
-      chartId: resolvedChartId,
-      role: 'assistant',
-      content,
-      providerName,
-      model,
-      strategyVersion,
-      promptSnapshot: serverRecord?.promptSnapshot ?? null,
-      usage: serverRecord?.usage ?? ev.usage ?? null,
-      createdAt: assistantCreatedAt
-    };
-    await repo.upsertInterpretation(assistantPayload, { markDirty: false });
-    const turns = await repo.listInterpretations(resolvedChartId);
-    const idx = turns.findIndex((turn) => turn.clientUid === assistantUid);
-    return {
-      ...ev,
-      chartId: resolvedChartId,
-      interpretationRecord: mapInterpretation(assistantPayload, (idx >= 0 ? idx : turns.length) + 1)
-    };
-  };
+  ): Promise<AiSseEvent> =>
+    persistOnlineSseDone({
+      event: ev,
+      store: repo,
+      chartId,
+      followUpQuestion,
+      metaStrategyVersion,
+      getActiveStrategyVersion: async () => (await storage.getActiveStrategy())?.version ?? null,
+      clientUidPrefix: 'desktop',
+      nowIso
+    });
 
   type TurnStats = { total: number; hasAssistant: boolean; userCount: number };
 
@@ -1540,10 +1338,10 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       error.code = errBody?.code;
       throw error;
     }
-    await consumeServerSseChunks(res.stream(), async (ev) => {
+    await consumeSseStream<AiSseEvent>(res.stream(), async (ev) => {
       if (ev.type === 'meta' && ev.strategy) onlineStrategyVersion = ev.strategy.version;
       if (ev.type === 'done') {
-        onEvent(await persistOnlineSseDone(ev, options.chartId, options.followUpQuestion, onlineStrategyVersion));
+        onEvent(await persistOnlineDone(ev, options.chartId, options.followUpQuestion, onlineStrategyVersion));
         return;
       }
       onEvent(ev);
@@ -1555,7 +1353,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     onEvent: (event: AiSseEvent) => void,
     followUpQuestion?: string,
     signal?: AbortSignal,
-    optionsStream: { serverFallback?: boolean } = {}
+    optionsStream: { allowLocalFallback?: boolean; serverFallback?: boolean } = {}
   ): Promise<void> => {
     const start = Date.now();
     await ensureInitialized();
@@ -1566,22 +1364,6 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       storage.getAnalytics()
     ]);
     const activeCfg = allConfigs.find((c) => c.isActive) ?? allConfigs[0]!;
-
-    if (followUpQuestion?.trim()) {
-      await storage.appendInterpretation({
-        clientUid: `desktop-u-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        chartId: chart.chartId,
-        role: 'user',
-        content: followUpQuestion.trim(),
-        providerName: activeCfg.name,
-        model: activeCfg.model,
-        strategyVersionId: activeStrategy.id,
-        strategyVersion: activeStrategy.version,
-        promptSnapshot: null,
-        usage: null,
-        createdAt: nowIso()
-      });
-    }
 
     const relatedCases: RelatedVerifiedCase[] = (await storage.listReadings({ limit: 40, offset: 0 })).items
       .filter(
@@ -1610,325 +1392,71 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     // analytics read ensures consistent metrics readiness
     void analytics;
     const { runtimeInput, transport } = await buildDirectAiTransportForConfig(activeCfg);
-    const result = await interpretChartStream({
-      chart,
-      strategy: activeStrategy,
-      aiConfig: runtimeInput,
+    const normalized = normalizeAiRuntimeConfig(runtimeInput);
+    const preset = PROVIDER_PRESETS[normalized.provider] ?? PROVIDER_PRESETS.custom;
+    const canCallRemote =
+      normalized.protocol !== 'local-rule' &&
+      Boolean(normalized.baseUrl) &&
+      (!preset.requiresApiKey || Boolean(normalized.apiKey) || Boolean(runtimeInput.vaultKey));
+    const prompt = buildDirectReadingMessages(chart, activeStrategy, {
       history: detail?.interpretations ?? [],
+      followUpQuestion: followUpQuestion ?? '',
       relatedCases,
+      contextWindow: normalized.contextWindow
+    });
+
+    await runOfflineAiStream({
+      chartId: chart.chartId,
+      strategy: { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name },
+      runtime: {
+        name: normalized.name,
+        provider: normalized.provider,
+        protocol: normalized.protocol,
+        model: normalized.model,
+        contextWindow: normalized.contextWindow,
+        reasoningEffort: normalized.reasoningEffort
+      },
       followUpQuestion,
-      transport,
+      allowLocalFallback: optionsStream.allowLocalFallback,
+      serverFallback: optionsStream.serverFallback,
+      signal,
+      startedMs: start,
+      clientUidPrefix: 'desktop',
+      nowIso,
       onEvent,
-      signal
-    });
-
-    const saved = await storage.appendInterpretation({
-      clientUid: `desktop-a-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      chartId: chart.chartId,
-      role: 'assistant',
-      content: result.text,
-      providerName: activeCfg.name,
-      model: result.model,
-      strategyVersionId: activeStrategy.id,
-      strategyVersion: activeStrategy.version,
-      promptSnapshot: null,
-      usage: result.usage,
-      createdAt: nowIso()
-    });
-
-    onEvent({
-      type: 'done',
-      chartId: chart.chartId,
-      interpretation: result.text,
-      interpretationRecord: saved,
-      provider: result.provider,
-      model: result.model,
-      latencyMs: Date.now() - start,
-      usedFallback: result.usedFallback || Boolean(optionsStream.serverFallback),
-      isManaged: false,
-      usage: result.usage
+      storage,
+      streamExternal: canCallRemote
+        ? async (emit) => {
+            try {
+              const res = await streamAiCompletion(normalized, {
+                systemPrompt: prompt.systemPrompt,
+                messages: prompt.messages,
+                reasoningEffort: normalized.reasoningEffort,
+                transport,
+                signal,
+                onEvent: emit
+              });
+              return {
+                text: res.text,
+                provider: res.provider,
+                model: res.model,
+                usage: res.usage
+              };
+            } catch (err) {
+              throw sanitizeHostError(err);
+            }
+          }
+        : undefined,
+      buildLocalRuleText: () =>
+        buildLocalRuleInterpretation(chart, activeStrategy, {
+          followUpQuestion,
+          appliedGuidelines: prompt.appliedGuidelines
+        })
     });
   };
 
   // Symmetric 5-workspace Admin API aligned 100% with apps/server `/api/v1/admin/*`
-  const adminApi: HostAdminApi = {
-    getOverview: async () => {
-      const res = await apiRequest<{ overview: AdminOverviewStats }>('/api/v1/admin/system-data/overview');
-      return res.overview;
-    },
-
-    // Workspace 1: Users & Access Governance
-    listUsers: async (q) => {
-      const res = await apiRequest<{ items: AdminUserSummary[]; total: number }>(
-        `/api/v1/admin/users-access/users${buildQueryString(q)}`
-      );
-      return { items: res.items, total: res.total };
-    },
-    createUser: async (req) => {
-      const res = await apiRequest<{ user: UserRecord }>('/api/v1/admin/users-access/users', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return res.user;
-    },
-    updateUser: async (id, req) => {
-      const res = await apiRequest<{ user: UserRecord }>(
-        `/api/v1/admin/users-access/users/${encodeURIComponent(id)}`,
-        { method: 'PUT', body: JSON.stringify(req) }
-      );
-      return res.user;
-    },
-    batchUsers: async (req) => {
-      const res = await apiRequest<{ affectedCount?: number; affected?: number }>(
-        '/api/v1/admin/users-access/users/batch-action',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return { affected: res.affectedCount ?? res.affected ?? 0 };
-    },
-    getAuthPolicy: async () => {
-      const res = await apiRequest<{ policy: AuthPolicy }>('/api/v1/admin/users-access/policy');
-      return res.policy;
-    },
-    updateAuthPolicy: async (req) => {
-      const res = await apiRequest<{ policy: AuthPolicy }>('/api/v1/admin/users-access/policy', {
-        method: 'PUT',
-        body: JSON.stringify(req)
-      });
-      return res.policy;
-    },
-    listReviews: async (q) => {
-      const res = await apiRequest<{ items: UserRecord[] }>(
-        `/api/v1/admin/users-access/reviews${buildQueryString(q)}`
-      );
-      return res.items;
-    },
-    approveReview: async (id, req) => {
-      const res = await apiRequest<{ user: UserRecord }>(
-        `/api/v1/admin/users-access/reviews/${encodeURIComponent(id)}/approve`,
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return res.user;
-    },
-    rejectReview: async (id, req) => {
-      const res = await apiRequest<{ user: UserRecord }>(
-        `/api/v1/admin/users-access/reviews/${encodeURIComponent(id)}/reject`,
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return res.user;
-    },
-    listInvitations: async (q) => {
-      const res = await apiRequest<{ items: InvitationRecord[] }>(
-        `/api/v1/admin/users-access/invites${buildQueryString(q)}`
-      );
-      return res.items;
-    },
-    createInvitations: async (req) => {
-      const res = await apiRequest<{ items: InvitationRecord[] }>('/api/v1/admin/users-access/invites', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return res.items;
-    },
-    updateInvitation: async (id, req) => {
-      const res = await apiRequest<{ invite: InvitationRecord }>(
-        `/api/v1/admin/users-access/invites/${encodeURIComponent(id)}`,
-        { method: 'PUT', body: JSON.stringify(req) }
-      );
-      return res.invite;
-    },
-    listAccessCodes: async (q) => {
-      const res = await apiRequest<{ items: AccessCodeRecord[] }>(
-        `/api/v1/admin/users-access/access-codes${buildQueryString(q)}`
-      );
-      return res.items;
-    },
-    createAccessCodes: async (req) => {
-      const res = await apiRequest<{ items: AccessCodeRecord[] }>(
-        '/api/v1/admin/users-access/access-codes',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return res.items;
-    },
-    updateAccessCode: async (id, req) => {
-      const res = await apiRequest<{ accessCode: AccessCodeRecord }>(
-        `/api/v1/admin/users-access/access-codes/${encodeURIComponent(id)}`,
-        { method: 'PUT', body: JSON.stringify(req) }
-      );
-      return res.accessCode;
-    },
-    listAccessCodeSessions: async () => {
-      const res = await apiRequest<{ items: AccessCodeSessionRecord[] }>(
-        '/api/v1/admin/users-access/guest-sessions'
-      );
-      return res.items;
-    },
-    revokeAccessCodeSession: async (id) => {
-      await apiRequest(`/api/v1/admin/users-access/guest-sessions/${encodeURIComponent(id)}`, {
-        method: 'DELETE'
-      });
-    },
-
-    // Workspace 2: Managed AI Hub
-    listManagedAiConfigs: async () => {
-      const res = await apiRequest<{ items: AdminManagedAiConfigRecord[] }>(
-        '/api/v1/admin/managed-ai/configs'
-      );
-      return res.items;
-    },
-    upsertManagedAiConfig: async (req) => {
-      const res = await apiRequest<{ config: AdminManagedAiConfigRecord }>(
-        '/api/v1/admin/managed-ai/configs',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return res.config;
-    },
-    deleteManagedAiConfig: async (id) => {
-      await apiRequest(`/api/v1/admin/managed-ai/configs/${id}`, { method: 'DELETE' });
-    },
-    getAiPolicy: async () => {
-      const res = await apiRequest<{ policy: AiPolicy }>('/api/v1/admin/managed-ai/policy');
-      return res.policy;
-    },
-    updateAiPolicy: async (req) => {
-      const res = await apiRequest<{ policy: AiPolicy }>('/api/v1/admin/managed-ai/policy', {
-        method: 'PUT',
-        body: JSON.stringify(req)
-      });
-      return res.policy;
-    },
-    probeManagedAi: (req) =>
-      apiRequest<AdminAiProbeResponse>('/api/v1/admin/managed-ai/test', {
-        method: 'POST',
-        body: JSON.stringify(req)
-      }),
-    getManagedAiStats: async () => {
-      const res = await apiRequest<{ stats: AdminManagedAiStats }>('/api/v1/admin/managed-ai/stats');
-      return res.stats;
-    },
-    listManagedAiUsage: async (q) => {
-      const res = await apiRequest<{ items: AiUsageLogRecord[]; total: number }>(
-        `/api/v1/admin/managed-ai/usage${buildQueryString(q)}`
-      );
-      return { items: res.items, total: res.total };
-    },
-
-    // Workspace 3: Strategy & Cohort Optimization
-    getCohortAnalytics: (q) =>
-      apiRequest<AdminCohortAnalyticsResponse>('/api/v1/admin/strategy-cohort/analytics', {
-        method: 'POST',
-        body: JSON.stringify(q ?? {})
-      }),
-    listCohortOptimizations: async (q) => {
-      const res = await apiRequest<{ items: OptimizationRunRecord[]; total: number }>(
-        `/api/v1/admin/strategy-cohort/optimizations${buildQueryString(q)}`
-      );
-      return { items: res.items, total: res.total };
-    },
-    createManualStrategy: async (req) => {
-      const res = await apiRequest<{
-        run: OptimizationRunRecord;
-        appliedResult?: AdminStrategyDeploymentSummary | null;
-        deployment?: AdminStrategyDeploymentSummary | null;
-      }>('/api/v1/admin/strategy-cohort/manual', { method: 'POST', body: JSON.stringify(req) });
-      return { run: res.run, deployment: res.appliedResult ?? res.deployment ?? null };
-    },
-    runCohortOptimization: async (req) => {
-      const res = await apiRequest<{
-        run: OptimizationRunRecord;
-        appliedResult?: AdminStrategyDeploymentSummary | null;
-        deployment?: AdminStrategyDeploymentSummary | null;
-      }>('/api/v1/admin/strategy-cohort/optimize', { method: 'POST', body: JSON.stringify(req) });
-      return { run: res.run, deployment: res.appliedResult ?? res.deployment ?? null };
-    },
-    applyCohortProposal: async (runId, req) => {
-      const res = await apiRequest<{
-        appliedResult?: AdminStrategyDeploymentSummary;
-        deployment?: AdminStrategyDeploymentSummary;
-      }>(`/api/v1/admin/strategy-cohort/optimizations/${runId}/apply`, {
-        method: 'POST',
-        body: JSON.stringify(req)
-      });
-      return (res.appliedResult ?? res.deployment)!;
-    },
-    rollbackCohortProposal: async (runId) => {
-      const res = await apiRequest<{
-        ok?: boolean;
-        restoredVersion?: number;
-        globalStrategy?: { version?: number } | null;
-      }>(`/api/v1/admin/strategy-cohort/optimizations/${runId}/rollback`, { method: 'POST' });
-      return {
-        ok: Boolean(res.ok ?? true),
-        restoredVersion: res.restoredVersion ?? res.globalStrategy?.version ?? 1
-      };
-    },
-
-    // Workspace 4: Announcements & Audit Logs
-    listAnnouncements: async (q) => {
-      const res = await apiRequest<{ items: AnnouncementRecord[] }>(
-        `/api/v1/admin/announcements-audit/announcements${buildQueryString(q)}`
-      );
-      return res.items;
-    },
-    createAnnouncement: async (req) => {
-      const res = await apiRequest<{ announcement: AnnouncementRecord }>(
-        '/api/v1/admin/announcements-audit/announcements',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return res.announcement;
-    },
-    updateAnnouncement: async (id, req) => {
-      const res = await apiRequest<{ announcement: AnnouncementRecord }>(
-        `/api/v1/admin/announcements-audit/announcements/${encodeURIComponent(id)}`,
-        { method: 'PUT', body: JSON.stringify(req) }
-      );
-      return res.announcement;
-    },
-    deleteAnnouncement: async (id) => {
-      await apiRequest(`/api/v1/admin/announcements-audit/announcements/${encodeURIComponent(id)}`, {
-        method: 'DELETE'
-      });
-    },
-    listAuditLogs: async (q) => {
-      const res = await apiRequest<{ items: AuditLogRecord[]; total: number }>(
-        `/api/v1/admin/announcements-audit/audit-logs${buildQueryString(q)}`
-      );
-      return { items: res.items, total: res.total };
-    },
-
-    // Workspace 5: System & Data Governance
-    getHealth: () => apiRequest<SystemHealthStatus>('/api/v1/admin/system-data/health'),
-    getReady: () => apiRequest<SystemReadyStatus>('/api/v1/system/ready'),
-    getReconciliation: async () => {
-      const res = await apiRequest<{ reconciliation: AdminReconciliationStats }>(
-        '/api/v1/admin/system-data/reconciliation'
-      );
-      return res.reconciliation;
-    },
-    exportSanitizedBackup: () =>
-      apiRequest<AdminSanitizedBackupExport>('/api/v1/admin/system-data/backup'),
-    restoreSanitizedBackup: async (req) => {
-      const res = await apiRequest<{ ok?: boolean; dryRun?: boolean; summary?: string }>(
-        '/api/v1/admin/system-data/restore',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return {
-        ok: Boolean(res.ok ?? true),
-        dryRun: Boolean(res.dryRun ?? req.dryRun),
-        summary: res.summary ?? '备份恢复任务已执行'
-      };
-    },
-    importLegacyV1: async (req) => {
-      const res = await apiRequest<{ ok?: boolean; dryRun?: boolean; summary?: string }>(
-        '/api/v1/admin/system-data/import-legacy-v1',
-        { method: 'POST', body: JSON.stringify(req) }
-      );
-      return {
-        ok: Boolean(res.ok ?? true),
-        dryRun: Boolean(res.dryRun ?? req.dryRun),
-        summary: res.summary ?? '旧版 v1.4.3 数据导入已完成'
-      };
-    }
-  };
+  const adminApi = createHostAdminApi(apiRequest);
 
   const apiClient: HostApiClient = {
     isOnline: () => Boolean(cachedServerUrl),
@@ -2049,7 +1577,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     },
     async streamInterpret(req, onEvent, signal) {
       await ensureInitialized();
-      const fallbackAllowed = req.allowLocalFallback !== false;
+      const fallbackAllowed = req.allowLocalFallback === true;
       const credentialsReady = await hasServerCredentials();
       if (cachedServerUrl && credentialsReady) {
         let emittedDelta = false;
@@ -2081,12 +1609,13 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         return;
       }
       await runDirectOfflineStream(chart, onEvent, req.followUpQuestion, signal, {
+        allowLocalFallback: req.allowLocalFallback,
         serverFallback: Boolean(cachedServerUrl)
       });
     },
     async streamFollowUp(req, onEvent, signal) {
       await ensureInitialized();
-      const fallbackAllowed = req.allowLocalFallback !== false;
+      const fallbackAllowed = req.allowLocalFallback === true;
       const credentialsReady = await hasServerCredentials();
       if (cachedServerUrl && credentialsReady) {
         let emittedDelta = false;
@@ -2121,7 +1650,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         onEvent,
         req.question,
         signal,
-        { serverFallback: Boolean(cachedServerUrl) }
+        { allowLocalFallback: req.allowLocalFallback, serverFallback: Boolean(cachedServerUrl) }
       );
     },
     async testAiConnection(config) {
@@ -2181,6 +1710,55 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     },
     admin: adminApi
   };
+
+  const runServerSyncTask = createSingleFlight(
+    async (decisions: SyncConflictResolutionItem[]): Promise<SyncPushPullResponse> => {
+      await ensureInitialized();
+      if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
+      clearAutoSyncTimer();
+      autoSyncInFlight = true;
+      runtimeSyncState = 'syncing';
+      runtimeSyncError = null;
+      try {
+        await hydrateAiKeysForSync(true);
+        const engine = new ServerSyncEngine({
+          repository: repo,
+          serverUrl: cachedServerUrl,
+          getAuthToken,
+          fetch: tauriFetch,
+          includeAiKeys: true
+        });
+        const result = await engine.sync({ conflictDecisions: decisions, includeAiKeys: true });
+        await absorbPulledAiKeysIntoVault();
+        runtimeSyncState = result.report.conflictCount > 0 ? 'conflict' : 'synced';
+        return {
+          ok: true,
+          protocolVersion: result.protocolVersion,
+          nextCursor: result.cursor,
+          serverTime: result.serverTime,
+          report: result.report,
+          changes: {
+            readings: [],
+            verifications: [],
+            interpretations: [],
+            strategies: [],
+            aiConfigs: []
+          },
+          tombstones: [],
+          strategyDeployment: result.strategyDeployment
+        };
+      } catch (err) {
+        const safeError = sanitizeHostError(err);
+        runtimeSyncState = 'error';
+        runtimeSyncError = safeError.message;
+        throw safeError;
+      } finally {
+        autoSyncInFlight = false;
+        await scrubSqliteAiKeys();
+      }
+    },
+    { shouldQueue: (decisions) => decisions.length > 0 }
+  );
 
   const syncBridge: AppHostAdapter['syncBridge'] = {
     async getStatus(): Promise<HostSyncStatus> {
@@ -2243,8 +1821,8 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     async preflightServerSync(): Promise<SyncPreflightResponse> {
       await ensureInitialized();
       if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
-      await hydrateAiKeysForSync(true);
       try {
+        await hydrateAiKeysForSync(true);
         const engine = new ServerSyncEngine({
           repository: repo,
           serverUrl: cachedServerUrl,
@@ -2259,49 +1837,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     },
 
     async runServerSync(decisions: SyncConflictResolutionItem[] = []): Promise<SyncPushPullResponse> {
-      await ensureInitialized();
-      if (!cachedServerUrl) throw new Error('尚未配置自建服务器地址');
-      clearAutoSyncTimer();
-      autoSyncInFlight = true;
-      runtimeSyncState = 'syncing';
-      runtimeSyncError = null;
-      await hydrateAiKeysForSync(true);
-      try {
-        const engine = new ServerSyncEngine({
-          repository: repo,
-          serverUrl: cachedServerUrl,
-          getAuthToken,
-          fetch: tauriFetch,
-          includeAiKeys: true
-        });
-        const result = await engine.sync({ conflictDecisions: decisions, includeAiKeys: true });
-        await absorbPulledAiKeysIntoVault();
-        runtimeSyncState = result.report.conflictCount > 0 ? 'conflict' : 'synced';
-        return {
-          ok: true,
-          protocolVersion: result.protocolVersion,
-          nextCursor: result.cursor,
-          serverTime: result.serverTime,
-          report: result.report,
-          changes: {
-            readings: [],
-            verifications: [],
-            interpretations: [],
-            strategies: [],
-            aiConfigs: []
-          },
-          tombstones: [],
-          strategyDeployment: result.strategyDeployment
-        };
-      } catch (err) {
-        const safeError = sanitizeHostError(err);
-        runtimeSyncState = 'error';
-        runtimeSyncError = safeError.message;
-        throw safeError;
-      } finally {
-        autoSyncInFlight = false;
-        await scrubSqliteAiKeys();
-      }
+      return runServerSyncTask.run(decisions);
     },
 
     async saveCloudTarget(
@@ -2369,8 +1905,8 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
               fetch: tauriFetch
             });
 
-      await hydrateAiKeysForSync(true);
       try {
+        await hydrateAiKeysForSync(true);
         const engine = new CloudSyncEngine({
           repository: repo,
           store,
@@ -2393,8 +1929,8 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     async exportArchive(opts = {}) {
       await ensureInitialized();
       const includeAiKeys = Boolean(opts.includeAiKeys);
-      await hydrateAiKeysForSync(includeAiKeys);
       try {
+        await hydrateAiKeysForSync(includeAiKeys);
         return await exportYijingArchive(repo, {
           scope: opts.scope ?? 'full',
           includeAiKeys,

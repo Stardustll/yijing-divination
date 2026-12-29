@@ -889,7 +889,7 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
         if (url.pathname === '/api/v1/admin/announcements-audit/audit-logs') {
           return makeJsonResponse(200, { ok: true, items: [], total: 0 });
         }
-        if (url.pathname === '/api/v1/admin/system-data/health') {
+        if (url.pathname === '/api/v1/system/health') {
           return makeJsonResponse(200, { ok: true, status: 'healthy', service: 'yijing-divination' });
         }
         if (url.pathname === '/api/v1/system/ready') {
@@ -938,7 +938,7 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
       'POST /api/v1/admin/strategy-cohort/analytics',
       'GET /api/v1/admin/announcements-audit/announcements',
       'GET /api/v1/admin/announcements-audit/audit-logs',
-      'GET /api/v1/admin/system-data/health',
+      'GET /api/v1/system/health',
       'GET /api/v1/system/ready',
       'GET /api/v1/admin/system-data/reconciliation',
       'GET /api/v1/admin/system-data/backup',

@@ -10,7 +10,6 @@ import {
   type HttpStreamResponse,
   type HttpTransport
 } from '@yijing/ai';
-import type { AiSseEvent } from '@yijing/contracts';
 
 /** Minimal CapacitorHttp surface required by the CORS-free mobile HTTP adapter. */
 export interface CapacitorHttpLike {
@@ -337,71 +336,4 @@ export function createMobileHttpTransport(options: CreateMobileHttpOptions = {})
     request: (req) => requestTransport.request(req),
     stream: (req) => (useNative ? performNativeStream(capHttp, req) : streamTransport.stream(req))
   };
-}
-
-/**
- * Consume an HTTP `text/event-stream` response across arbitrary UTF-8 and chunk boundaries,
- * parsing each `data:` frame into `@yijing/contracts` `AiSseEvent`.
- *
- * @param response Streaming `Response` object returned by `/api/v1/ai/interpret` or `/api/v1/ai/followup`.
- * @param onEvent Callback receiving each parsed `AiSseEvent`.
- * @param signal Optional `AbortSignal` cancelling stream reads cleanly.
- */
-export async function consumeSseFrames(
-  response: Response,
-  onEvent: (event: AiSseEvent) => void,
-  signal?: AbortSignal
-): Promise<void> {
-  if (!response.body) {
-    throw new Error('服务端未返回可读 SSE 流');
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8');
-  let buffer = '';
-
-  const emitFrame = (frame: string) => {
-    const dataLines = frame
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trim());
-    if (dataLines.length === 0) return;
-    const payload = dataLines.join('\n');
-    if (payload === '[DONE]') return;
-    onEvent(JSON.parse(payload) as AiSseEvent);
-  };
-
-  const onAbort = () => {
-    void reader.cancel().catch(() => undefined);
-  };
-  if (signal) {
-    if (signal.aborted) {
-      await reader.cancel().catch(() => undefined);
-      throw new DOMException('AI 流式生成已中止', 'AbortError');
-    }
-    signal.addEventListener('abort', onAbort, { once: true });
-  }
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (signal?.aborted) {
-        throw new DOMException('AI 流式生成已中止', 'AbortError');
-      }
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const frames = buffer.split(/\r?\n\r?\n/);
-      buffer = frames.pop() ?? '';
-      for (const frame of frames) {
-        emitFrame(frame);
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) {
-      for (const frame of buffer.split(/\r?\n\r?\n/)) {
-        emitFrame(frame);
-      }
-    }
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-  }
 }
