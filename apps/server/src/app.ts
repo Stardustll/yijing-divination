@@ -12,7 +12,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { sanitizeSecretText } from '@yijing/ai';
 import type { HttpTransport } from '@yijing/ai';
-import type { SystemRuntimeMode } from '@yijing/contracts';
+import { APP_VERSION, type SystemRuntimeMode } from '@yijing/contracts';
 import { createServerDatabase, type ServerDatabase } from './db/index.js';
 import {
   createAuthGateMiddleware,
@@ -168,7 +168,7 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
     db,
     runtimeMode,
     startedAtMs,
-    version: '2.1.2',
+    version: APP_VERSION,
     trustProxy,
     corsOrigins,
     authLimiter: rlDisabled
@@ -255,7 +255,7 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
     openapi: '3.1.0',
     info: {
       title: 'Yijing Divination v2 API',
-      version: '2.1.2',
+      version: APP_VERSION,
       description: 'Classical Yijing divination engine, local-first Sync Protocol v3, multi-provider AI SSE, and 5-workspace RBAC governance API.'
     }
   });

@@ -33,6 +33,7 @@ import {
   type HostSyncStatus
 } from '@yijing/app-features';
 import {
+  APP_VERSION,
   DEFAULT_STRATEGY_CONFIG,
   isSafeEndpointUrl,
   type AiConfigRecord,
@@ -199,7 +200,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     deviceId: options.deviceId
   });
   const tauriFetch = createTauriFetch(bridge);
-  const appVersion = options.appVersion ?? '2.1.2';
+  const appVersion = options.appVersion ?? APP_VERSION;
   const nowIso = () => new Date().toISOString();
 
   let initPromise: Promise<void> | null = null;

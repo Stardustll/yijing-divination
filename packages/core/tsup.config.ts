@@ -1,6 +1,8 @@
 import { defineConfig } from 'tsup';
+import { APP_VERSION_DEFINE } from '../../scripts/version.mjs';
 
 export default defineConfig({
+  define: APP_VERSION_DEFINE,
   entry: [
     'src/index.ts',
     'src/calendar.ts',

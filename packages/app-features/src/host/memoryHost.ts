@@ -1,4 +1,5 @@
 import {
+  APP_VERSION,
   DEFAULT_STRATEGY_CONFIG,
   SYNC_PROTOCOL_VERSION,
   type AiConfigRecord,
@@ -74,7 +75,7 @@ function extractRuleSummary(chart: ChartResult): string {
  */
 export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapter {
   const platform = options.platform ?? 'web';
-  const appVersion = options.appVersion ?? '2.1.2';
+  const appVersion = options.appVersion ?? APP_VERSION;
   const nowIso = () => new Date().toISOString();
 
   const chartsMap = new Map<string, ChartResult>();

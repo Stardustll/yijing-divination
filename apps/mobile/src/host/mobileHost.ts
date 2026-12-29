@@ -32,6 +32,7 @@ import {
   type OnlineSseTurnStore
 } from '@yijing/app-features';
 import {
+  APP_VERSION,
   CloudSyncTargetConfigSchema,
   DEFAULT_STRATEGY_CONFIG,
   type AiConfigRecord,
@@ -536,7 +537,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       });
   const repo = repoSelection.repository;
   const syncRepository = withVaultAiKeys(repo, vault);
-  const appVersion = options.appVersion ?? '2.1.2';
+  const appVersion = options.appVersion ?? APP_VERSION;
 
   const mobileFetch = createMobileFetch({
     native: options.nativeHttp,

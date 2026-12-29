@@ -5,9 +5,9 @@
  * 覆盖 AGENTS.md「版本管理与发版」列出的全部位置：
  * 1. 11 个 package.json（根目录 + 6 个 packages/* + 4 个 apps/*）
  * 2. apps/desktop/src-tauri/tauri.conf.json、Cargo.toml、Cargo.lock（yijing-divination-desktop 条目）
- * 3. apps/server/src/app.ts（健康探针与 OpenAPI 版本）
- * 4. apps/web/public/sw.js（CACHE_NAME）
- * 5. 四端宿主默认 appVersion（memoryHost / webHost / desktopHost / mobileHost）
+ * 3. apps/server/src/app.ts（健康探针与 OpenAPI 使用注入的 APP_VERSION）
+ * 4. apps/web/public/sw.js（CACHE_NAME 使用 __APP_VERSION__ 占位符，dist/sw.js 已替换）
+ * 5. 四端宿主默认 appVersion（使用注入的 APP_VERSION）
  * 6. CHANGELOG.md 对应版本段与 README.md 版本说明
  * 7. 各包 package.json 的 main / types / exports 目标文件已在 dist 构建产物中存在
  *
@@ -19,9 +19,9 @@
  *   node scripts/verify-release.mjs --skip-dist         # 跳过 dist 产物检查（未构建时使用）
  *   node scripts/verify-release.mjs --github-output     # 校验通过后写入 GITHUB_OUTPUT（version / version_code / tag / commit / build_time）
  */
-import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -41,10 +41,10 @@ const WORKSPACE_PACKAGES = [
 
 /** 四端宿主目录与期望的默认 appVersion 来源文件。 */
 const HOST_TARGETS = [
-  { name: 'memoryHost', dir: 'packages/app-features/src/host', file: 'packages/app-features/src/host/memoryHost.ts' },
-  { name: 'webHost', dir: 'apps/web/src/host', file: 'apps/web/src/host/webHost.ts' },
-  { name: 'desktopHost', dir: 'apps/desktop/src/host', file: 'apps/desktop/src/host/desktopHost.ts' },
-  { name: 'mobileHost', dir: 'apps/mobile/src/host', file: 'apps/mobile/src/host/mobileHost.ts' },
+  { name: 'memoryHost', file: 'packages/app-features/src/host/memoryHost.ts' },
+  { name: 'webHost', file: 'apps/web/src/host/webHost.ts' },
+  { name: 'desktopHost', file: 'apps/desktop/src/host/desktopHost.ts' },
+  { name: 'mobileHost', file: 'apps/mobile/src/host/mobileHost.ts' },
 ];
 
 /** 三段无前导零语义化版本（与 release.yml 的 Android versionCode 约束一致）。 */
@@ -117,25 +117,6 @@ function collectExportTargets(value, out) {
   }
 }
 
-/**
- * 递归扫描目录下所有 .ts 文件，寻找 `appVersion ?? '<version>'` 默认值（兼容默认值下沉到共享模块后的写法）。
- * @param {string} dir 仓库根相对目录
- * @returns {string[]} 匹配到的版本号列表
- */
-function scanHostDefaults(dir) {
-  const found = [];
-  for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
-    const rel = `${dir}/${entry.name}`;
-    if (entry.isDirectory()) {
-      found.push(...scanHostDefaults(rel));
-    } else if (entry.name.endsWith('.ts')) {
-      const text = readText(rel);
-      for (const match of text.matchAll(/appVersion\s*\?\?\s*['"]([^'"]+)['"]/g)) found.push(match[1]);
-    }
-  }
-  return found;
-}
-
 const { expected, skipDist, githubOutput } = parseArgs();
 
 // 1. 根 package.json 作为版本基准
@@ -184,11 +165,21 @@ record(
 
 // 3. tauri.conf.json / Cargo.toml / Cargo.lock
 const tauriConf = JSON.parse(readText('apps/desktop/src-tauri/tauri.conf.json'));
-record(
-  String(tauriConf.version ?? '').trim() === version,
-  'apps/desktop/src-tauri/tauri.conf.json',
-  `version=${tauriConf.version}`,
-);
+const tauriVersionRaw = String(tauriConf.version ?? '').trim();
+let tauriVersion = tauriVersionRaw;
+let tauriDetail = `version=${tauriVersionRaw}`;
+if (tauriVersionRaw.endsWith('.json')) {
+  const refPath = resolve(join(ROOT, 'apps/desktop/src-tauri'), tauriVersionRaw);
+  if (existsSync(refPath)) {
+    const refPkg = JSON.parse(readFileSync(refPath, 'utf8'));
+    tauriVersion = String(refPkg.version ?? '').trim();
+    tauriDetail = `version=${tauriVersionRaw} → ${tauriVersion}`;
+  } else {
+    tauriVersion = '';
+    tauriDetail = `version=${tauriVersionRaw}（引用的 package.json 不存在）`;
+  }
+}
+record(tauriVersion === version, 'apps/desktop/src-tauri/tauri.conf.json', tauriDetail);
 
 const cargoToml = readText('apps/desktop/src-tauri/Cargo.toml');
 const cargoPackageSection = cargoToml.split(/^\[/m).find((section) => section.startsWith('package]')) ?? '';
@@ -209,44 +200,66 @@ record(
   `version=${cargoLockMatch?.[1] ?? '(未找到)'}`,
 );
 
-// 4. 服务端健康探针与 OpenAPI 版本（app.ts 中所有 `version: '...'` 均需一致）
+// 4. 服务端健康探针与 OpenAPI 版本（必须使用编译期注入的 APP_VERSION）
 const appTs = readText('apps/server/src/app.ts');
-const appVersions = [...appTs.matchAll(/version:\s*'([^']+)'/g)].map((m) => m[1]);
-const appVersionLines = [...appTs.matchAll(/version:\s*'([^']+)'/g)].map((m) => {
-  const line = appTs.slice(0, m.index).split('\n').length;
-  return `L${line}=${m[1]}`;
-});
+const appVersionRefs = [...appTs.matchAll(/version:\s*APP_VERSION\b/g)].length;
+const appHardcodedVersions = [...appTs.matchAll(/version:\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
 record(
-  appVersions.length >= 2 && appVersions.every((v) => v === version),
-  `apps/server/src/app.ts 健康探针与 OpenAPI 版本（${appVersions.length} 处）`,
-  appVersionLines.join(', ') || '(未找到 version 字面量)',
+  appVersionRefs >= 2 && appHardcodedVersions.length === 0,
+  `apps/server/src/app.ts 版本注入（APP_VERSION × ${appVersionRefs}）`,
+  appHardcodedVersions.length === 0
+    ? '健康探针与 OpenAPI 均使用 APP_VERSION'
+    : `仍存在版本字面量：${appHardcodedVersions.join(', ')}`,
 );
+if (skipDist) {
+  record(true, '构建产物 APP_VERSION', '已通过 --skip-dist 跳过');
+} else {
+  const coreDistEntry = join(ROOT, 'packages/core/dist/index.js');
+  if (existsSync(coreDistEntry)) {
+    const coreModule = await import(pathToFileURL(coreDistEntry).href);
+    record(
+      coreModule.APP_VERSION === version,
+      '构建产物 APP_VERSION',
+      `@yijing/core → ${String(coreModule.APP_VERSION ?? '(未导出)')}`,
+    );
+  } else {
+    record(false, '构建产物 APP_VERSION', 'packages/core/dist/index.js 缺失（请先运行 pnpm build）');
+  }
+}
 
-// 5. Service Worker CACHE_NAME
+// 5. Service Worker CACHE_NAME 占位符与构建产物替换
 const swJs = readText('apps/web/public/sw.js');
-const swMatch = swJs.match(/CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*'([^']+)'/) ?? swJs.match(/CACHE_NAME\s*=\s*'([^']+)'/);
+const swPlaceholder = /CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*'__APP_VERSION__'/.test(swJs);
 record(
-  Boolean(swMatch) && swMatch[1] === version,
-  'apps/web/public/sw.js CACHE_NAME',
-  `CACHE_NAME 版本段=${swMatch?.[1] ?? '(未找到)'}`,
+  swPlaceholder,
+  'apps/web/public/sw.js 版本占位符',
+  swPlaceholder ? "CACHE_NAME 使用 '__APP_VERSION__' 占位符" : '未找到 __APP_VERSION__ 占位符',
 );
+if (skipDist) {
+  record(true, 'apps/web/dist/sw.js CACHE_NAME', '已通过 --skip-dist 跳过');
+} else {
+  const swDistPath = join(ROOT, 'apps/web/dist/sw.js');
+  const swDist = existsSync(swDistPath) ? readFileSync(swDistPath, 'utf8') : '';
+  const swDistMatch =
+    swDist.match(/CACHE_NAME\s*=\s*CACHE_PREFIX\s*\+\s*'([^']+)'/) ?? swDist.match(/CACHE_NAME\s*=\s*'([^']+)'/);
+  record(
+    Boolean(swDistMatch) && swDistMatch[1] === version,
+    'apps/web/dist/sw.js CACHE_NAME',
+    swDistMatch ? `版本段=${swDistMatch[1]}` : 'dist/sw.js 缺失或未找到 CACHE_NAME（请先运行 pnpm build）',
+  );
+}
 
-// 6. 四端宿主默认 appVersion
+// 6. 四端宿主默认 appVersion（必须使用编译期注入的 APP_VERSION）
 for (const target of HOST_TARGETS) {
   const text = readText(target.file);
-  const direct = text.match(/appVersion\s*=\s*options\.appVersion\s*\?\?\s*['"]([^'"]+)['"]/);
-  if (direct) {
-    record(direct[1] === version, `${target.name} 默认 appVersion`, `${target.file} → ${direct[1]}`);
-    continue;
-  }
-  // 默认值下沉到共享模块时，回退到宿主目录内搜索，仍要求匹配当前版本
-  const relocated = scanHostDefaults(target.dir).filter((v) => v === version);
+  const usesInjected = /appVersion\s*=\s*options\.appVersion\s*\?\?\s*APP_VERSION\b/.test(text);
+  const literal = text.match(/appVersion\s*=\s*options\.appVersion\s*\?\?\s*['"]([^'"]+)['"]/);
   record(
-    relocated.length > 0,
+    usesInjected && !literal,
     `${target.name} 默认 appVersion`,
-    relocated.length > 0
-      ? `${target.file} 未直接声明，宿主目录 ${target.dir} 内共享默认值=${relocated[0]}`
-      : `${target.file} 未找到 options.appVersion ?? '...'，且 ${target.dir} 内无匹配 ${version} 的默认值`,
+    usesInjected
+      ? `${target.file} → options.appVersion ?? APP_VERSION`
+      : `${target.file} 未使用 APP_VERSION${literal ? `（仍为字面量 ${literal[1]}）` : ''}`,
   );
 }
 

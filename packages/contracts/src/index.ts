@@ -1,3 +1,4 @@
+export { APP_VERSION } from '@yijing/core';
 export * from './common.js';
 export * from './readings.js';
 export * from './ai.js';

@@ -1,4 +1,5 @@
 import {
+  APP_VERSION,
   YijingArchiveEncryptedV2Schema,
   YijingArchivePayloadSchema,
   YijingArchivePlainV2Schema,
@@ -95,7 +96,7 @@ export async function exportYijingArchive(
   const scope = options.scope ?? 'full';
   const includeAiKeys = options.includeAiKeys ?? false;
   const includeDeleted = options.includeDeleted ?? false;
-  const appVersion = options.appVersion ?? '2.1.2';
+  const appVersion = options.appVersion ?? APP_VERSION;
   const exportedAt = options.exportedAt ?? new Date().toISOString();
 
   const rawChanges = isLocalRepository(source)

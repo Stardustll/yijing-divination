@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config';
+import { APP_VERSION_DEFINE } from '../../scripts/version.mjs';
 
 export default defineConfig({
+  define: APP_VERSION_DEFINE,
   test: {
     include: ['tests/**/*.test.ts'],
     // 最慢用例（蒙特卡洛 17,000 卦）实测约 0.3s，全包单文件最慢约 0.4s；

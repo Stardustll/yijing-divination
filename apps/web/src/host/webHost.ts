@@ -29,6 +29,7 @@ import {
   type HostSyncStatus
 } from '@yijing/app-features';
 import {
+  APP_VERSION,
   CloudSyncTargetConfigSchema,
   DEFAULT_STRATEGY_CONFIG,
   SYNC_PROTOCOL_VERSION,
@@ -180,7 +181,7 @@ async function consumeServerSseStream(
  */
 export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapter {
   const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  const appVersion = options.appVersion ?? '2.1.2';
+  const appVersion = options.appVersion ?? APP_VERSION;
   const nowIso = () => new Date().toISOString();
 
   const repo: LocalRepository =

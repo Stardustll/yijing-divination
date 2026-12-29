@@ -6,4 +6,5 @@ export * from './liuyao';
 export * from './meihua';
 export * from './strategy';
 export * from './zhouyi';
+export * from './version';
 export type * from './types';
