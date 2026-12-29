@@ -96,7 +96,7 @@ function resolveSocketIp(c: Context<AppEnv>): string {
  * tolerating case differences and default-port omission while preserving
  * `https://localhost` + `Host: localhost` mobile/desktop same-origin behavior.
  */
-function isSameHostOrigin(origin: string, reqHost: string): boolean {
+function isSameHostOrigin(origin: string, reqHost: string, isSecure = false): boolean {
   const trimmedOrigin = origin.trim();
   const trimmedHost = reqHost.trim().toLowerCase();
   if (!trimmedOrigin || !trimmedHost) return false;
@@ -108,6 +108,9 @@ function isSameHostOrigin(origin: string, reqHost: string): boolean {
   }
   if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return false;
   if (parsedOrigin.username || parsedOrigin.password) return false;
+  const originHostname = parsedOrigin.hostname.toLowerCase();
+  const isLoopbackHost = originHostname === 'localhost' || originHostname === '127.0.0.1' || originHostname === '[::1]';
+  if (isSecure && parsedOrigin.protocol !== 'https:' && !isLoopbackHost) return false;
   const defaultPort = parsedOrigin.protocol === 'https:' ? ':443' : ':80';
   const canonicalOrigin = parsedOrigin.origin.toLowerCase();
   const lowerOrigin = trimmedOrigin.toLowerCase();
@@ -235,6 +238,65 @@ export function resolveAiTransport(
 }
 
 /**
+ * Enforce managed-AI concurrency and daily quota for non-admin callers, reserving an in-flight slot
+ * that the caller must release in a `finally` block.
+ *
+ * @param c Hono request context.
+ * @param deps Shared server runtime dependencies.
+ * @param ownerId Caller owner/user id.
+ * @param role Caller role (`admin` bypasses quota/concurrency limits).
+ * @returns Either `{ ok: true, release }` or `{ ok: false, response }` (HTTP 429).
+ */
+export function reserveManagedAiSlot(
+  c: Context<AppEnv>,
+  deps: AppRuntimeDeps,
+  ownerId: string,
+  role?: 'user' | 'admin' | null
+):
+  | { ok: true; release: () => void }
+  | { ok: false; error: { error: string; code: string; maxConcurrent?: number; quota?: unknown } } {
+  if (role === 'admin') {
+    return { ok: true, release: () => undefined };
+  }
+  const aiPolicy = deps.db.ai.getAiPolicy();
+  const inFlight = deps.inFlightManagedCalls.get(ownerId) || 0;
+  if (inFlight >= aiPolicy.maxConcurrentPerUser) {
+    c.header('Retry-After', '2');
+    return {
+      ok: false,
+      error: {
+        error: `统一托管 AI 并发请求过多（最多 ${aiPolicy.maxConcurrentPerUser} 个并发），请稍后再试`,
+        code: 'MANAGED_AI_CONCURRENCY_EXCEEDED',
+        maxConcurrent: aiPolicy.maxConcurrentPerUser
+      }
+    };
+  }
+  const quota = deps.db.ai.getManagedAiQuotaStatus(ownerId, role);
+  if (quota.dailyLimit > 0 && quota.usedToday + inFlight >= quota.dailyLimit) {
+    return {
+      ok: false,
+      error: {
+        error: `今日统一托管 AI 额度已用完（${quota.usedToday}/${quota.dailyLimit}），请明日再试`,
+        code: 'MANAGED_AI_QUOTA_EXCEEDED',
+        quota
+      }
+    };
+  }
+  deps.inFlightManagedCalls.set(ownerId, inFlight + 1);
+  let released = false;
+  return {
+    ok: true,
+    release: () => {
+      if (released) return;
+      released = true;
+      const next = (deps.inFlightManagedCalls.get(ownerId) || 0) - 1;
+      if (next > 0) deps.inFlightManagedCalls.set(ownerId, next);
+      else deps.inFlightManagedCalls.delete(ownerId);
+    }
+  };
+}
+
+/**
  * Downgrade connectivity probe results that claim success without any non-empty reply text.
  *
  * @param result Connectivity probe result from `testAiConnection`.
@@ -259,9 +321,13 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
     const requestId = /^[a-zA-Z0-9._-]{4,64}$/.test(incomingId) ? incomingId : randomUUID();
     // Direct socket peer first; forwarding headers are only trusted behind an explicit reverse proxy (X-Real-IP takes precedence).
     const socketIp = resolveSocketIp(c);
-    const forwardedIp = deps.trustProxy
-      ? String(c.req.header('x-forwarded-for') || '').split(',')[0]?.trim()
-      : '';
+    const forwardedParts = deps.trustProxy
+      ? String(c.req.header('x-forwarded-for') || '')
+          .split(',')
+          .map((part) => part.trim())
+          .filter(Boolean)
+      : [];
+    const forwardedIp = forwardedParts.length > 0 ? forwardedParts[forwardedParts.length - 1]! : '';
     const realIp = deps.trustProxy ? String(c.req.header('x-real-ip') || '').trim() : '';
     const proxyIp = deps.trustProxy ? (realIp || forwardedIp) : '';
     const clientIp = normalizeClientIp(proxyIp || socketIp || '127.0.0.1');
@@ -283,7 +349,7 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
     if (origin) {
       const isLoopbackOrigin = LOOPBACK_ORIGIN_RE.test(origin);
       const isBuiltinTrusted = BUILTIN_TRUSTED_ORIGINS.has(origin);
-      const isSameHost = isSameHostOrigin(origin, reqHost);
+      const isSameHost = isSameHostOrigin(origin, reqHost, isSecure);
       const isExplicitlyAllowed = deps.corsOrigins.includes(origin);
       const allowed = isLoopbackOrigin
         || isBuiltinTrusted
@@ -358,8 +424,8 @@ export function createSecurityMiddleware(deps: AppRuntimeDeps): MiddlewareHandle
 export function createAuthGateMiddleware(deps: AppRuntimeDeps): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const path = c.req.path;
-    // Static assets, SPA shells, and OpenAPI never read auth context; skip session refresh and DB writes entirely.
-    if (!path.startsWith('/api/')) {
+    // Static assets, SPA shells, OpenAPI, and liveness/readiness probes never read auth context.
+    if (!path.startsWith('/api/') || path === '/api/v1/system/health' || path === '/api/v1/system/ready') {
       await next();
       return;
     }

@@ -388,7 +388,14 @@ export class ServerSyncEngine {
       }
 
       const rawText = await res.text();
-      const parsed = rawText.trim().startsWith('{') ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+      let parsed: Record<string, unknown> = {};
+      if (rawText.trim().startsWith('{')) {
+        try {
+          parsed = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
+      }
       if (res.ok) {
         return { json: parsed, attempts };
       }
@@ -636,15 +643,14 @@ export class ServerSyncEngine {
       decision?: SyncConflictResolutionItem;
     }
 
-    const processUnits = async (units: SyncUnit[], sourceBatch: SyncPushPullRequest): Promise<void> => {
-      const unitIds = new Set(units.map((unit) => unit.id));
+    const processUnits = async (
+      units: SyncUnit[],
+      sourceBatch: SyncPushPullRequest,
+      unmatchedDecisions: readonly SyncConflictResolutionItem[]
+    ): Promise<void> => {
       const decisionsByKey = new Map(
         sourceBatch.conflictDecisions.map((item) => [`${item.entity}:${item.key}`, item])
       );
-      const unmatchedDecisions = sourceBatch.conflictDecisions.filter((item) => {
-        const id = `${item.entity}:${item.key}`;
-        return !unitIds.has(id);
-      });
       const request: SyncPushPullRequest = {
         ...sourceBatch,
         cursor: currentCursor,
@@ -691,7 +697,7 @@ export class ServerSyncEngine {
             }
           }
           const remaining = units.filter((unit) => !rejectedHere.has(unit.id));
-          if (remaining.length > 0) await processUnits(remaining, sourceBatch);
+          if (remaining.length > 0) await processUnits(remaining, sourceBatch, unmatchedDecisions);
           return;
         }
         if (units.length <= 1) {
@@ -709,8 +715,8 @@ export class ServerSyncEngine {
           return;
         }
         const mid = Math.floor(units.length / 2);
-        await processUnits(units.slice(0, mid), sourceBatch);
-        await processUnits(units.slice(mid), sourceBatch);
+        await processUnits(units.slice(0, mid), sourceBatch, unmatchedDecisions);
+        await processUnits(units.slice(mid), sourceBatch, unmatchedDecisions);
       }
     };
 
@@ -745,7 +751,11 @@ export class ServerSyncEngine {
         const decision = batchDecisions.get(unit.id);
         if (decision) unit.decision = decision;
       }
-      await processUnits(units, { ...batch, cursor: currentCursor });
+      const batchUnitIds = new Set(units.map((unit) => unit.id));
+      const batchUnmatchedDecisions = batch.conflictDecisions.filter(
+        (item) => !batchUnitIds.has(`${item.entity}:${item.key}`)
+      );
+      await processUnits(units, { ...batch, cursor: currentCursor }, batchUnmatchedDecisions);
     }
 
     if (lastResponse) {

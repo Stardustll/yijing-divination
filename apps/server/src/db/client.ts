@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { drizzle, type SqliteRemoteDatabase } from 'drizzle-orm/sqlite-proxy';
-import { initializeKeyring, resetKeyringStatus, type KeyringStatus } from '../security/keyring.js';
+import { initializeKeyring, type KeyringStatus } from '../security/keyring.js';
 import { decryptSecret, encryptSecret } from '../security/vault.js';
 import { ensureV2SchemaTables } from './schema-ddl.js';
 import * as schema from './schema/index.js';
@@ -81,8 +81,6 @@ function ensureServerPerformanceSchema(sqlite: DatabaseSync): void {
       ON ai_interpretations(owner_id, chart_id, role, created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_ai_interp_owner_chart_id
       ON ai_interpretations(owner_id, chart_id, id);
-    CREATE INDEX IF NOT EXISTS idx_readings_owner_deleted_created
-      ON readings(owner_id, deleted_at, created_at DESC);
   `);
 }
 
@@ -235,7 +233,7 @@ export function createDatabaseClient(options: DatabaseClientOptions = {}): Datab
   let keyringStatus: KeyringStatus = { active: false, source: 'none' };
 
   try {
-    sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+    sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
     ensureV2SchemaTables(sqlite);
     ensureServerPerformanceSchema(sqlite);
     migrateOverlongSyncChartIds(sqlite, runInTransaction);
@@ -246,12 +244,12 @@ export function createDatabaseClient(options: DatabaseClientOptions = {}): Datab
         runInTransaction,
         nextTimestamp,
         dbPath,
-        masterKey: options.masterKey
+        masterKey: options.masterKey,
+        updateGlobalState: false
       });
       masterKey = info.masterKey;
       keyringStatus = { active: info.active, source: info.source };
     } else {
-      resetKeyringStatus();
       masterKey = options.masterKey?.trim() || process.env.YIJING_MASTER_KEY?.trim() || undefined;
       keyringStatus = { active: Boolean(masterKey), source: masterKey ? 'env' : 'none' };
     }
@@ -281,11 +279,11 @@ export function createDatabaseClient(options: DatabaseClientOptions = {}): Datab
 
   const nextSyncSeq = (ownerId: string): number => {
     const owner = ownerId || DEFAULT_OWNER;
-    sqlite.prepare(`
+    const row = sqlite.prepare(`
       INSERT INTO sync_sequences (owner_id, last_seq) VALUES (?, 1)
       ON CONFLICT(owner_id) DO UPDATE SET last_seq = sync_sequences.last_seq + 1
-    `).run(owner);
-    const row = sqlite.prepare('SELECT last_seq FROM sync_sequences WHERE owner_id = ?').get(owner) as { last_seq: number };
+      RETURNING last_seq
+    `).get(owner) as { last_seq: number };
     return Number(row.last_seq);
   };
 

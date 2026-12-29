@@ -35,7 +35,7 @@ export function createServerDatabase(options: DatabaseClientOptions = {}): Serve
   const strategies = createStrategyRepo(client);
   const readings = createReadingsRepo(client, strategies);
   const ai = createAiRepo(client);
-  const auth = createAuthRepo(client, strategies, readings);
+  const auth = createAuthRepo(client, strategies);
   const sync = createSyncRepo(client, strategies);
   const admin = createAdminRepo(client, { authRepo: auth, aiRepo: ai, strategyRepo: strategies });
 

@@ -396,6 +396,7 @@ export async function* parseSseStream(
   const utf8Bytes = (text: string): number => (text ? encoder.encode(text).byteLength : 0);
   let buffer = '';
   let bufferBytes = 0;
+  let pendingCr = false;
   let totalBytes = 0;
   let fullText = '';
   let fullReasoning = '';
@@ -531,16 +532,26 @@ export async function* parseSseStream(
     };
     let lineStart = 0;
     let i = 0;
+    if (pendingCr && buffer.length > 0) {
+      if (buffer[0] === '\n') {
+        lineStart = 1;
+        i = 1;
+      }
+      pendingCr = false;
+    }
     while (i < buffer.length) {
       const ch = buffer[i];
       if (ch === '\n' || ch === '\r') {
         pushLine(lineStart, i);
-        if (ch === '\r' && i + 1 === buffer.length && !flush) {
-          // 尾部孤立 \r 可能是跨 chunk 的 \r\n 前半，保留到下一块再判定
-          lineStart = i;
-          break;
+        if (ch === '\r') {
+          if (i + 1 === buffer.length) {
+            if (!flush) pendingCr = true;
+            i++;
+            lineStart = i;
+            break;
+          }
+          if (buffer[i + 1] === '\n') i++;
         }
-        if (ch === '\r' && buffer[i + 1] === '\n') i++;
         i++;
         lineStart = i;
         continue;
@@ -551,6 +562,7 @@ export async function* parseSseStream(
       if (lineStart < buffer.length) pushLine(lineStart, buffer.length);
       buffer = '';
       bufferBytes = 0;
+      pendingCr = false;
     } else {
       const consumed = buffer.slice(0, lineStart);
       if (consumed) bufferBytes -= utf8Bytes(consumed);
@@ -845,14 +857,20 @@ export async function streamAiCompletion(
   let next = await gen.next().catch((err: unknown) => {
     throw sanitizeTransportError(err, options.signal);
   });
-  while (!next.done) {
-    const ev = next.value;
-    if (ev.type === 'delta') options.onDelta?.(ev.text);
-    else options.onReasoning?.(ev.text);
-    options.onEvent?.(ev);
-    next = await gen.next().catch((err: unknown) => {
-      throw sanitizeTransportError(err, options.signal);
-    });
+  try {
+    while (!next.done) {
+      const ev = next.value;
+      if (ev.type === 'delta') options.onDelta?.(ev.text);
+      else options.onReasoning?.(ev.text);
+      options.onEvent?.(ev);
+      next = await gen.next().catch((err: unknown) => {
+        throw sanitizeTransportError(err, options.signal);
+      });
+    }
+  } finally {
+    if (!next.done) {
+      await gen.return({ text: '', reasoning: '', usage: null, model: runtimeConfig.model }).catch(() => {});
+    }
   }
   const final = next.value;
   if (!final.text.trim()) {
@@ -921,7 +939,8 @@ export async function fetchProviderModels(
       if (!runtimeConfig.apiKey) {
         return { ok: true, provider: runtimeConfig.provider, models: fallbackModels, source: 'preset' };
       }
-      const v1Base = /\/v1$/.test(cleanBase) ? cleanBase : `${cleanBase}/v1`;
+      const anthropicBase = cleanBase.replace(/\/messages$/i, '');
+      const v1Base = /\/v1$/.test(anthropicBase) ? anthropicBase : `${anthropicBase}/v1`;
       const res = await transport.request({
         url: `${v1Base}/models`,
         method: 'GET',
@@ -967,6 +986,8 @@ export async function fetchProviderModels(
         const tagData = await tagRes.json<{ models?: Array<{ name?: string; model?: string }> }>();
         const models = dedupeModels((tagData.models ?? []).map((m) => m.name || m.model));
         if (models.length > 0) return { ok: true, provider: runtimeConfig.provider, models, source: 'remote' };
+      } else {
+        await tagRes.text().catch(() => '');
       }
     }
 

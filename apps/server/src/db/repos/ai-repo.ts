@@ -336,6 +336,8 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     const owner = ownerId || DEFAULT_OWNER;
     const isGlobal = sqlite.prepare('SELECT 1 FROM ai_configs WHERE id = ? AND owner_id = ?').get(id, GLOBAL_AI_OWNER);
     if (isGlobal) throw new HttpStatusError(403, '无权删除管理员统一托管的 AI 配置');
+    const exists = sqlite.prepare('SELECT 1 FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(id, owner);
+    if (!exists) return { deleted: false, id };
     const now = nextTimestamp();
     const res = sqlite.prepare(`
       UPDATE ai_configs SET deleted_at = ?, is_active = 0, updated_at = ?, sync_seq = ?
@@ -661,8 +663,9 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     });
 
   const deleteGlobalAiConfig = (id: number): { deleted: boolean; id: number } => {
+    const now = nextTimestamp();
     const res = sqlite.prepare('UPDATE ai_configs SET deleted_at = ?, is_active = 0, enabled = 0, updated_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL')
-      .run(nextTimestamp(), nextTimestamp(), id, GLOBAL_AI_OWNER);
+      .run(now, now, id, GLOBAL_AI_OWNER);
     return { deleted: Number(res.changes) > 0, id };
   };
 

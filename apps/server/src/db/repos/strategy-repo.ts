@@ -377,43 +377,44 @@ export function createStrategyRepo(client: DatabaseClient): StrategyRepo {
     return { items: rows.map((r) => formatOptimizationRow(r)!), total, statusCounts };
   };
 
-  const applyPersonalProposal: StrategyRepo['applyPersonalProposal'] = (ownerId, runId) => {
-    const run = getOptimizationRun(runId);
-    if (!run || run.scopeType !== 'self' || run.ownerId !== ownerId) {
-      throw new HttpStatusError(404, `未找到优化提案 ID: ${runId}`);
-    }
-    if (run.status === 'rolled_back') throw new HttpStatusError(400, '该优化提案已撤回，请重新生成提案');
-    if (run.status === 'rejected') throw new HttpStatusError(400, '该优化提案已被驳回，无法采纳生效');
-    if (run.status === 'applied' && run.appliedStrategyId) {
-      const existing = getStrategyById(run.appliedStrategyId, ownerId);
-      if (existing) return { run, appliedStrategy: existing };
-    }
+  const applyPersonalProposal: StrategyRepo['applyPersonalProposal'] = (ownerId, runId) =>
+    runInTransaction(() => {
+      const run = getOptimizationRun(runId);
+      if (!run || run.scopeType !== 'self' || run.ownerId !== ownerId) {
+        throw new HttpStatusError(404, `未找到优化提案 ID: ${runId}`);
+      }
+      if (run.status === 'rolled_back') throw new HttpStatusError(400, '该优化提案已撤回，请重新生成提案');
+      if (run.status === 'rejected') throw new HttpStatusError(400, '该优化提案已被驳回，无法采纳生效');
+      if (run.status === 'applied' && run.appliedStrategyId) {
+        const existing = getStrategyById(run.appliedStrategyId, ownerId);
+        if (existing) return { run, appliedStrategy: existing };
+      }
 
-    const currentActive = getActiveStrategy(ownerId);
-    const validated = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, run.proposedConfig);
-    const nextNum = Math.max(...listStrategies(ownerId).map((s) => s.version), 0) + 1;
-    const summary = String(run.metrics?.changeSummary || '').trim();
-    const createdBy = run.analyzerMode === 'manual' ? 'user-manual' : (run.analyzerMode === 'ai' ? 'ai-optimizer' : 'stat-optimizer');
+      const currentActive = getActiveStrategy(ownerId);
+      const validated = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, run.proposedConfig);
+      const nextNum = Math.max(...listStrategies(ownerId).map((s) => s.version), 0) + 1;
+      const summary = String(run.metrics?.changeSummary || '').trim();
+      const createdBy = run.analyzerMode === 'manual' ? 'user-manual' : (run.analyzerMode === 'ai' ? 'ai-optimizer' : 'stat-optimizer');
 
-    const appliedStrategy = createStrategyVersion({
-      ownerId,
-      name: String(run.metrics?.customName || '').trim() || `策略 v${nextNum} · ${summary.slice(0, 28) || '验卦优化'}`,
-      config: validated.config,
-      changeSummary: summary || `采纳优化提案 #${run.id}`,
-      rationale: run.rationale,
-      evidenceChartIds: run.evidenceChartIds,
-      createdBy,
-      parentVersionId: currentActive.id,
-      activate: true
+      const appliedStrategy = createStrategyVersion({
+        ownerId,
+        name: String(run.metrics?.customName || '').trim() || `策略 v${nextNum} · ${summary.slice(0, 28) || '验卦优化'}`,
+        config: validated.config,
+        changeSummary: summary || `采纳优化提案 #${run.id}`,
+        rationale: run.rationale,
+        evidenceChartIds: run.evidenceChartIds,
+        createdBy,
+        parentVersionId: currentActive.id,
+        activate: true
+      });
+
+      const updatedRun = updateOptimizationRun(run.id, {
+        status: 'applied',
+        appliedStrategyId: appliedStrategy.id,
+        resolvedAt: nextTimestamp()
+      });
+      return { run: updatedRun, appliedStrategy };
     });
-
-    const updatedRun = updateOptimizationRun(run.id, {
-      status: 'applied',
-      appliedStrategyId: appliedStrategy.id,
-      resolvedAt: nextTimestamp()
-    });
-    return { run: updatedRun, appliedStrategy };
-  };
 
   const rejectPersonalProposal: StrategyRepo['rejectPersonalProposal'] = (ownerId, runId) => {
     const run = getOptimizationRun(runId);

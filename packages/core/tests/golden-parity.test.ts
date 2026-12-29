@@ -130,8 +130,11 @@ describe('@yijing/core golden parity vs immutable v1.4.3 snapshot', () => {
       const distRes = v2Dist.divine(item.opts);
       expect(srcRes).toEqual(item.chart);
       expect(distRes).toEqual(item.chart);
-      expect(v2Core.exportChartHtml(srcRes)).toBe(item.html);
-      expect(v2Dist.exportChartHtml(distRes)).toBe(item.html);
+      const expectedHtml = srcRes.calendar.isOverride
+        ? item.html.replace(/ ｜ 节气：[^<]+(?=<\/p>)/, '')
+        : item.html;
+      expect(v2Core.exportChartHtml(srcRes)).toBe(expectedHtml);
+      expect(v2Dist.exportChartHtml(distRes)).toBe(expectedHtml);
     }
   });
 
@@ -141,8 +144,11 @@ describe('@yijing/core golden parity vs immutable v1.4.3 snapshot', () => {
       const distRes = v2Dist.divine(item.opts);
       expect(srcRes).toEqual(item.chart);
       expect(distRes).toEqual(item.chart);
-      expect(v2Core.exportChartHtml(srcRes)).toBe(item.html);
-      expect(v2Dist.exportChartHtml(distRes)).toBe(item.html);
+      const expectedHtml = srcRes.calendar.isOverride
+        ? item.html.replace(/ ｜ 节气：[^<]+(?=<\/p>)/, '')
+        : item.html;
+      expect(v2Core.exportChartHtml(srcRes)).toBe(expectedHtml);
+      expect(v2Dist.exportChartHtml(distRes)).toBe(expectedHtml);
     }
   });
 

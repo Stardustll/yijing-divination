@@ -33,7 +33,6 @@ import {
   generateReadableCode,
   getDefaultAuthPolicy
 } from './formatters.js';
-import type { ReadingsRepo } from './readings-repo.js';
 import type { StrategyRepo } from './strategy-repo.js';
 
 const MAX_SESSIONS_PER_USER = 20;
@@ -181,7 +180,7 @@ export interface AuthRepo {
  * @param readingsRepo Readings repository for account statistics.
  * @returns AuthRepo instance.
  */
-export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRepo, _readingsRepo: ReadingsRepo): AuthRepo {
+export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRepo): AuthRepo {
   const { sqlite, runInTransaction, nextTimestamp, nextSyncSeq } = client;
 
   const ensureDefaultAuthPolicy = (): void => {
@@ -793,7 +792,13 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
     const map = new Map<string, AccessCodeRecord['usages']>();
     if (ids.length === 0) return map;
     const rows = sqlite.prepare(`
-      SELECT * FROM access_code_usages WHERE access_code_id IN (${ids.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 500
+      SELECT id, access_code_id, ip, user_agent, used_at FROM (
+        SELECT id, access_code_id, ip, user_agent, used_at,
+          ROW_NUMBER() OVER (PARTITION BY access_code_id ORDER BY id DESC) AS rn
+        FROM access_code_usages
+        WHERE access_code_id IN (${ids.map(() => '?').join(',')})
+      ) WHERE rn <= 50
+      ORDER BY id DESC
     `).all(...ids) as Array<Record<string, unknown>>;
     for (const r of rows) {
       const k = String(r.access_code_id);
@@ -893,8 +898,10 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
     `).get(tokenHash) as Record<string, unknown> | undefined;
     if (!row) return null;
     if (String(row.expires_at) <= nowIso || row.code_status === 'revoked' || (row.code_expires_at && String(row.code_expires_at) <= nowIso)) {
-      purgeGuestSandboxData(String(row.id));
-      sqlite.prepare('DELETE FROM access_code_sessions WHERE token_hash = ?').run(tokenHash);
+      runInTransaction(() => {
+        purgeGuestSandboxData(String(row.id));
+        sqlite.prepare('DELETE FROM access_code_sessions WHERE token_hash = ?').run(tokenHash);
+      });
       return null;
     }
     const lastSeenMs = row.last_seen_at ? Date.parse(String(row.last_seen_at)) : Number.NaN;
@@ -1048,13 +1055,14 @@ export function createAuthRepo(client: DatabaseClient, strategyRepo: StrategyRep
       return getInvitationById(id)!;
     });
 
-  const deleteInvitationAdmin: AuthRepo['deleteInvitationAdmin'] = (id) => {
-    const cur = getInvitationById(id);
-    if (!cur) throw new HttpStatusError(404, `未找到邀请码 ID: ${id}`);
-    sqlite.prepare('DELETE FROM invitation_usages WHERE invitation_id = ?').run(id);
-    sqlite.prepare('DELETE FROM invitations WHERE id = ?').run(id);
-    return { deleted: true, code: cur.code };
-  };
+  const deleteInvitationAdmin: AuthRepo['deleteInvitationAdmin'] = (id) =>
+    runInTransaction(() => {
+      const cur = getInvitationById(id);
+      if (!cur) throw new HttpStatusError(404, `未找到邀请码 ID: ${id}`);
+      sqlite.prepare('DELETE FROM invitation_usages WHERE invitation_id = ?').run(id);
+      sqlite.prepare('DELETE FROM invitations WHERE id = ?').run(id);
+      return { deleted: true, code: cur.code };
+    });
 
   const listAccessCodesAdmin: AuthRepo['listAccessCodesAdmin'] = (filters = {}) => {
     const nowIso = new Date().toISOString();

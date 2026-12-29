@@ -687,6 +687,9 @@ export class IndexedDbLocalRepository implements LocalRepository {
    * and relies on native IDB rollback instead of snapshot replay.
    */
   async transaction<T>(fn: (txRepo: LocalRepository) => Promise<T>): Promise<T> {
+    if (this.txContext) {
+      return fn(this);
+    }
     const run = async (): Promise<T> => {
       const db = await this.getDb();
       return new Promise<T>((resolve, reject) => {

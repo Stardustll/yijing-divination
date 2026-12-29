@@ -1,5 +1,4 @@
 import {
-  detectArchiveEnvelopeKind,
   YijingArchiveEncryptedV2Schema,
   YijingArchivePayloadSchema,
   YijingArchivePlainV2Schema,
@@ -174,9 +173,9 @@ export async function decodeYijingArchive(
   options: DecodeArchiveOptions = {}
 ): Promise<DecodedArchiveResult> {
   const parsed = typeof input === 'string' ? (JSON.parse(input) as unknown) : input;
-  const kind = detectArchiveEnvelopeKind(parsed);
+  const format = parsed && typeof parsed === 'object' ? (parsed as { format?: unknown }).format : undefined;
 
-  if (kind === 'v2-plain') {
+  if (format === 'yijing-archive') {
     const archive = YijingArchivePlainV2Schema.parse(parsed);
     if (archive.checksum && options.verifyChecksum !== false) {
       const actual = await sha256Hex(canonicalJson(archive.data));
@@ -185,7 +184,7 @@ export async function decodeYijingArchive(
       }
     }
     return {
-      kind,
+      kind: 'v2-plain',
       scope: archive.scope,
       exportedAt: archive.exportedAt,
       appVersion: archive.appVersion,
@@ -194,7 +193,7 @@ export async function decodeYijingArchive(
     };
   }
 
-  if (kind === 'v2-encrypted') {
+  if (format === 'yijing-archive-encrypted') {
     const archive = YijingArchiveEncryptedV2Schema.parse(parsed);
     if (!options.passphrase) {
       throw new Error('该 .yijing 归档已加密，请提供解密口令');
@@ -204,7 +203,7 @@ export async function decodeYijingArchive(
       expectedAad: `yijing-archive-v2:${archive.scope}`
     });
     return {
-      kind,
+      kind: 'v2-encrypted',
       scope: archive.scope,
       exportedAt: archive.exportedAt,
       appVersion: archive.appVersion,

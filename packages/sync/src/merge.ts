@@ -66,6 +66,8 @@ export function compareIsoTimestamps(a: string | null | undefined, b: string | n
   return left > right ? 1 : -1;
 }
 
+const textEncoder = new TextEncoder();
+
 const SHA256_K = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -85,7 +87,7 @@ const SHA256_K = [
  * @returns 64-character lowercase SHA-256 hex digest.
  */
 function sha256SyncHex(input: string): string {
-  const bytes = new TextEncoder().encode(input);
+  const bytes = textEncoder.encode(input);
   const bitLen = bytes.length * 8;
   const totalLen = Math.ceil((bytes.length + 9) / 64) * 64;
   const data = new Uint8Array(totalLen);
@@ -230,7 +232,16 @@ export function resolveLwwDecision(
   }
   const localHash = computeRecordContentHashSync(entity, local);
   const incomingHash = computeRecordContentHashSync(entity, incoming);
-  if (localHash === incomingHash) return { resolution: 'unchanged', cmp };
+  if (localHash === incomingHash) {
+    if (entity === 'aiConfigs') {
+      const localKey = typeof local.apiKey === 'string' ? local.apiKey : '';
+      const incomingKey = typeof incoming.apiKey === 'string' ? incoming.apiKey : '';
+      if (incomingKey && incomingKey !== localKey) {
+        return { resolution: 'incoming', cmp };
+      }
+    }
+    return { resolution: 'unchanged', cmp };
+  }
   return { resolution: incomingHash > localHash ? 'incoming' : 'local', cmp };
 }
 
@@ -1323,7 +1334,8 @@ export async function mergeSyncChanges(
       const locHash = localMatchesPre ? aiConfigLocalHashes.get(name) : undefined;
       if (!localMatchesPre) inHash = undefined;
       const sameDeleteState = Boolean(incomingCfg.deletedAt) === Boolean(local.deletedAt);
-      if (inHash !== undefined && locHash !== undefined && inHash === locHash && sameDeleteState) {
+      const sameApiKey = !validIncomingKey || validIncomingKey === (local.apiKey ?? '');
+      if (inHash !== undefined && locHash !== undefined && inHash === locHash && sameDeleteState && sameApiKey) {
         byEntity.aiConfigs.unchanged += 1;
         continue;
       }

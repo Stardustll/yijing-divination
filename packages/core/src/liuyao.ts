@@ -382,7 +382,7 @@ function buildLiuyaoDiagnosis(ctx: LiuyaoDiagnosisContext): LiuyaoDiagnosis {
   const aiStyle = strategyConfig?.aiReadingStyle;
   const directness = aiStyle?.directness || 'balanced';
   const appliedGuidelines = (aiStyle?.customGuidelines || [])
-    .filter((g) => g && g.rule && (!g.scope || g.scope === 'all' || g.scope === 'liuyao'));
+    .filter((g) => g?.rule && (!g.scope || g.scope === 'all' || g.scope === 'liuyao'));
 
   const cat = CATEGORY_MAP.get(categoryId) || null;
   const shiLineObj = lines[benHex.shiLine - 1];

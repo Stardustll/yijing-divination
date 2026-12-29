@@ -425,10 +425,10 @@ export type WebDavTargetConfig = z.infer<typeof WebDavTargetConfigSchema>;
 export const S3TargetConfigSchema = z.object({
   provider: z.literal('s3'),
   endpointUrl: SafeSyncEndpointUrlSchema,
-  region: z.string().trim().min(1).max(64).default('auto'),
+  region: z.string().trim().min(1).max(64).regex(/^[a-z0-9-]+$/i, 'S3 region 仅允许字母、数字和短横线').default('auto'),
   bucket: z.string().trim().regex(S3_BUCKET_RE, 'S3 bucket 名称须为 3~63 位小写字母、数字、点或短横线'),
   prefix: z.string().trim().max(256).default('yijing-sync/'),
-  accessKeyId: z.string().trim().min(1).max(128),
+  accessKeyId: z.string().trim().min(1).max(128).regex(/^[^\s/,]+$/, 'S3 accessKeyId 不能包含空白、斜杠或逗号'),
   secretAccessKey: z.string().min(1).max(256).optional(),
   hasCredential: z.boolean().optional(),
   forcePathStyle: z.boolean().default(true)

@@ -383,10 +383,10 @@ export function validateAndClampStrategyPatch(
       if (key === 'defaultMethodByMode' && src.defaultMethodByMode && typeof src.defaultMethodByMode === 'object') {
         const methodBounds = bounds.defaultMethodByMode as Record<string, { enum: readonly string[] }>;
         for (const [mKey, mVal] of Object.entries(src.defaultMethodByMode as Record<string, unknown>)) {
-          const mSpec = Object.prototype.hasOwnProperty.call(methodBounds, mKey) ? methodBounds[mKey] : undefined;
+          const mSpec = Object.hasOwn(methodBounds, mKey) ? methodBounds[mKey] : undefined;
           const path = `castingStrategy.defaultMethodByMode.${mKey}`;
           if (!mSpec || typeof mVal !== 'string' || !mSpec.enum.includes(mVal)) {
-            const applied = Object.prototype.hasOwnProperty.call(config.castingStrategy.defaultMethodByMode, mKey)
+            const applied = Object.hasOwn(config.castingStrategy.defaultMethodByMode, mKey)
               ? (config.castingStrategy.defaultMethodByMode as Record<string, unknown>)[mKey]
               : undefined;
             const reason = `流派 ${mKey} 的起卦法「${mVal}」不合法，已拒收`;
@@ -416,7 +416,7 @@ export function validateAndClampStrategyPatch(
             config.castingStrategy.categoryPreferredMode[catId] = prefMode as DivinationMode;
           }
         }
-      } else if (Object.prototype.hasOwnProperty.call(bounds, key) && key !== 'defaultMethodByMode' && key !== 'categoryPreferredMode') {
+      } else if (Object.hasOwn(bounds, key) && key !== 'defaultMethodByMode' && key !== 'categoryPreferredMode') {
         applyScalarField('castingStrategy', key, (bounds as unknown as Record<string, ScalarBoundSpec>)[key], src[key]);
       } else {
         const path = `castingStrategy.${key}`;
@@ -432,7 +432,7 @@ export function validateAndClampStrategyPatch(
     if (!src || typeof src !== 'object') continue;
     const bounds = STRATEGY_BOUNDS[section] as Record<string, ScalarBoundSpec>;
     for (const [field, val] of Object.entries(src as Record<string, unknown>)) {
-      if (Object.prototype.hasOwnProperty.call(bounds, field)) {
+      if (Object.hasOwn(bounds, field)) {
         applyScalarField(section, field, bounds[field], val);
       } else {
         const path = `${section}.${field}`;

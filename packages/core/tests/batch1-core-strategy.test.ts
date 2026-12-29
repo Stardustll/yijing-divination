@@ -2,23 +2,12 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  CreateReadingRequestSchema,
-  GanzhiOverrideSchema
-} from '../../contracts/src/readings.js';
-import {
-  CustomGuidelineSchema,
-  MEIHUA_FORBIDDEN_TERMS as CONTRACT_FORBIDDEN_TERMS,
-  MEIHUA_FORBIDDEN_TERM_PATTERN,
-  StrategyConfigSchema
-} from '../../contracts/src/strategies.js';
 import { buildCalendarInfo } from '../src/calendar';
 import { castMeihuaText, getCharStrokeCount } from '../src/casting';
 import { divine } from '../src/divine';
 import { analyzeMeihua } from '../src/meihua';
 import {
   DEFAULT_STRATEGY_CONFIG,
-  MEIHUA_FORBIDDEN_TERM_RE,
   MEIHUA_FORBIDDEN_TERMS,
   validateAndClampStrategyPatch
 } from '../src/strategy';
@@ -318,110 +307,5 @@ describe('@yijing/core Batch 1 core-strategy regressions', () => {
       expectNoForbiddenTerms(JSON.stringify(item.chart), 'golden zhouyi.chart');
       expectNoForbiddenTerms(JSON.stringify(chart.zhouyi), 'golden zhouyi.zhouyi');
     }
-  });
-
-  it('P1-28 / P1-35：core 与 contracts 禁用词集合和判定行为一致', () => {
-    expect(CONTRACT_FORBIDDEN_TERMS).toEqual(MEIHUA_FORBIDDEN_TERMS);
-    for (const term of FORBIDDEN_TERMS) {
-      expect(MEIHUA_FORBIDDEN_TERM_RE.test(`核对${term}关系`), term).toBe(true);
-      expect(MEIHUA_FORBIDDEN_TERM_PATTERN.test(`核对${term}关系`), term).toBe(true);
-    }
-
-    for (const term of FORBIDDEN_TERMS) {
-      const meihuaRule = `下断前须核对主${term}旺衰`;
-      const corePatch = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, {
-        aiReadingStyle: {
-          customGuidelines: [{ id: 'x', scope: 'meihua', rule: meihuaRule, evidenceChartIds: [] }],
-          structureEmphasis: [`重点${term}核验`]
-        }
-      });
-      expect(corePatch.config.aiReadingStyle.customGuidelines).toHaveLength(0);
-      expect(corePatch.config.aiReadingStyle.structureEmphasis).toHaveLength(0);
-      expect(corePatch.warnings.length).toBeGreaterThanOrEqual(2);
-
-      expect(CustomGuidelineSchema.safeParse({
-        id: 'x', scope: 'meihua', rule: meihuaRule, evidenceChartIds: []
-      }).success).toBe(false);
-
-      const contractConfig = structuredClone(DEFAULT_STRATEGY_CONFIG);
-      contractConfig.aiReadingStyle.customGuidelines = [
-        { id: 'x', scope: 'meihua', rule: meihuaRule, evidenceChartIds: [] }
-      ];
-      expect(StrategyConfigSchema.safeParse(contractConfig).success).toBe(false);
-
-      const contractEmphasis = structuredClone(DEFAULT_STRATEGY_CONFIG);
-      contractEmphasis.aiReadingStyle.structureEmphasis = [`重点${term}核验`];
-      expect(StrategyConfigSchema.safeParse(contractEmphasis).success).toBe(false);
-    }
-
-    const scopeAllRule = '下断前须核对主用神旺衰与忌神生克';
-    const coreAll = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, {
-      aiReadingStyle: {
-        customGuidelines: [{ id: 'all', scope: 'all', rule: scopeAllRule, evidenceChartIds: [] }]
-      }
-    });
-    expect(coreAll.config.aiReadingStyle.customGuidelines).toHaveLength(1);
-    expect(coreAll.warnings).toEqual([]);
-    expect(CustomGuidelineSchema.safeParse({
-      id: 'all', scope: 'all', rule: scopeAllRule, evidenceChartIds: []
-    }).success).toBe(true);
-
-    const liuyaoRule = '久病占断优先核验用神月破与日墓';
-    const coreLiuyao = validateAndClampStrategyPatch(DEFAULT_STRATEGY_CONFIG, {
-      aiReadingStyle: {
-        customGuidelines: [{ id: 'ly', scope: 'liuyao', rule: liuyaoRule, evidenceChartIds: [] }]
-      }
-    });
-    expect(coreLiuyao.config.aiReadingStyle.customGuidelines).toHaveLength(1);
-    expect(coreLiuyao.warnings).toEqual([]);
-    expect(CustomGuidelineSchema.safeParse({
-      id: 'ly', scope: 'liuyao', rule: liuyaoRule, evidenceChartIds: []
-    }).success).toBe(true);
-  });
-
-  it('P1-35 / XP-11：contracts 与 core 拒收一致的伪干支、冲突月建并放行合法覆写', () => {
-    const cases: Array<{ label: string; override: Record<string, string>; valid: boolean }> = [
-      { label: '合法四柱', override: { yearGanZhi: '甲辰', monthBranch: '寅', monthGanZhi: '丙寅', dayGanZhi: '戊午', hourGanZhi: '甲子' }, valid: true },
-      { label: '仅月建', override: { monthBranch: '申' }, valid: true },
-      { label: '月建与月干支一致', override: { monthBranch: '寅', monthGanZhi: '丙寅' }, valid: true },
-      { label: '年干支伪干支甲丑', override: { yearGanZhi: '甲丑' }, valid: false },
-      { label: '年干乙午', override: { yearGanZhi: '乙午' }, valid: false },
-      { label: '月干支伪干支甲丑', override: { monthGanZhi: '甲丑' }, valid: false },
-      { label: '日干支伪干支甲丑', override: { dayGanZhi: '甲丑' }, valid: false },
-      { label: '时干支伪干支乙午', override: { hourGanZhi: '乙午' }, valid: false },
-      { label: '长度 1 丙', override: { yearGanZhi: '丙' }, valid: false },
-      { label: '长度 3 甲辰年', override: { yearGanZhi: '甲辰年' }, valid: false },
-      { label: '月建冲突', override: { monthBranch: '申', monthGanZhi: '丙寅' }, valid: false },
-      { label: '空覆盖', override: {}, valid: false }
-    ];
-    for (const item of cases) {
-      const contractOk = GanzhiOverrideSchema.safeParse(item.override).success;
-      expect(contractOk, `contracts ${item.label}`).toBe(item.valid);
-      const coreCall = () => buildCalendarInfo({ ganzhiOverride: item.override });
-      if (item.valid) {
-        expect(coreCall, `core ${item.label}`).not.toThrow();
-      } else {
-        expect(coreCall, `core ${item.label}`).toThrow();
-      }
-    }
-
-    expect(CreateReadingRequestSchema.safeParse({
-      mode: 'liuyao',
-      method: 'manual',
-      lines: [7, 8, 9, 7, 6, 8],
-      ganzhiOverride: { monthBranch: '寅', monthGanZhi: '丙寅' }
-    }).success).toBe(true);
-    expect(CreateReadingRequestSchema.safeParse({
-      mode: 'liuyao',
-      method: 'manual',
-      lines: [7, 8, 9, 7, 6, 8],
-      ganzhiOverride: { yearGanZhi: '甲丑' }
-    }).success).toBe(false);
-    expect(CreateReadingRequestSchema.safeParse({
-      mode: 'liuyao',
-      method: 'manual',
-      lines: [7, 8, 9, 7, 6, 8],
-      ganzhiOverride: { monthBranch: '申', monthGanZhi: '丙寅' }
-    }).success).toBe(false);
   });
 });

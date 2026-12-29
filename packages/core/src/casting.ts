@@ -294,7 +294,7 @@ export function castMeihuaNumbers(
     ? numbers.map((n) => Number(n))
     : String(numbers).trim().split(/[\s,，、;；]+/).filter(Boolean).map((n) => Number(n));
 
-  if (rawList.length === 0 || rawList.length > 3 || rawList.some((n) => !Number.isInteger(n) || n <= 0)) {
+  if (rawList.length === 0 || rawList.length > 3 || rawList.some((n) => !Number.isSafeInteger(n) || n <= 0)) {
     throw new Error(`数字起卦需要 1~3 个正整数，当前收到: ${JSON.stringify(numbers)}`);
   }
 

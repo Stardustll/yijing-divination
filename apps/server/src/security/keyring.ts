@@ -119,6 +119,7 @@ export function initializeKeyring(deps: {
   nextTimestamp: () => string;
   dbPath: string;
   masterKey?: string;
+  updateGlobalState?: boolean;
 }): KeyringStatus & { masterKey: string } {
   const { sqlite, runInTransaction, nextTimestamp, dbPath } = deps;
   const envKey = String(deps.masterKey ?? process.env.YIJING_MASTER_KEY ?? '').trim();
@@ -169,9 +170,12 @@ export function initializeKeyring(deps: {
     }
   }
 
-  setRuntimeMasterKey(masterKey);
-  currentStatus = { active: true, source };
-  return { ...currentStatus, masterKey };
+  const status: KeyringStatus = { active: true, source };
+  if (deps.updateGlobalState !== false) {
+    setRuntimeMasterKey(masterKey);
+    currentStatus = status;
+  }
+  return { ...status, masterKey };
 }
 
 /**

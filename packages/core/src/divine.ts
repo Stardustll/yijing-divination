@@ -593,7 +593,7 @@ export function exportChartHtml(chartOrOptions: ChartResult | DivineOptions = {}
     <div>
       <h1>易学排盘解卦卷宗 · ${escapeHtml(modeMeta.name)}</h1>
       <p class="meta">占问：<strong>${escapeHtml(chart.question || '（常规挂盘研习）')}</strong> ｜ 分类：${escapeHtml(chart.category.name)} ｜ 起卦：${escapeHtml(chart.casting.methodName)} ｜ 策略：${escapeHtml(strategyLabel)}</p>
-      <p class="meta">干支：${escapeHtml(calendar.pillars.year.ganzhi)}年 ${escapeHtml(calendar.pillars.month.ganzhi)}月 ${escapeHtml(calendar.pillars.day.ganzhi)}日 ${escapeHtml(calendar.pillars.hour.ganzhi)}时 ｜ ${mode === 'liuyao' ? `旬空：${escapeHtml(calendar.xunkong.join('、'))} ｜ 月破：${escapeHtml(calendar.yuepo)}` : `节气旺令：${escapeHtml(calendar.seasonalStrength.season)}·${escapeHtml(calendar.seasonalStrength.旺)}旺`} ｜ 节气：${escapeHtml(calendar.solarTerm.current)}（农历${escapeHtml(calendar.lunar.display)}）</p>
+      <p class="meta">干支：${escapeHtml(calendar.pillars.year.ganzhi)}年 ${escapeHtml(calendar.pillars.month.ganzhi)}月 ${escapeHtml(calendar.pillars.day.ganzhi)}日 ${escapeHtml(calendar.pillars.hour.ganzhi)}时 ｜ ${mode === 'liuyao' ? `旬空：${escapeHtml(calendar.xunkong.join('、'))} ｜ 月破：${escapeHtml(calendar.yuepo)}` : `节气旺令：${escapeHtml(calendar.seasonalStrength.season)}·${escapeHtml(calendar.seasonalStrength.旺)}旺`}${calendar.isOverride ? '' : ` ｜ 节气：${escapeHtml(calendar.solarTerm.current)}（农历${escapeHtml(calendar.lunar.display)}）`}</p>
     </div>
     <div class="seal">${escapeHtml(chart.chartId)}</div>
   </header>

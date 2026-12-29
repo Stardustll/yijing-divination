@@ -6,6 +6,7 @@ export default defineConfig({
     'src/transport.ts',
     'src/presets.ts',
     'src/adapter.ts',
+    'src/sse-client.ts',
     'src/prompt-builder.ts',
     'src/optimizer.ts'
   ],

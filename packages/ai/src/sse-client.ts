@@ -10,12 +10,19 @@ export type SseStreamSource =
   | AsyncIterable<string | Uint8Array>
   | Iterable<string | Uint8Array>;
 
+const DEFAULT_SSE_MAX_LINE_BYTES = 1024 * 1024;
+const DEFAULT_SSE_MAX_TOTAL_BYTES = 32 * 1024 * 1024;
+
 /** SSE 解析选项。 */
 export interface ConsumeSseStreamOptions<T> {
   /** 取消信号；触发时取消 reader 并抛出 AbortError。 */
   signal?: AbortSignal;
   /** 自定义 `data:` 载荷解析；返回 null/undefined 时丢弃该帧，默认解析 JSON 对象并忽略非 JSON 心跳。 */
   parse?: (data: string) => T | null | undefined;
+  /** 单行最大 UTF-8 字节数（默认 1 MiB）。 */
+  maxLineBytes?: number;
+  /** 整条流最大 UTF-8 字节数（默认 32 MiB）。 */
+  maxTotalBytes?: number;
 }
 
 /**
@@ -103,8 +110,17 @@ export async function consumeSseStream<T = unknown>(
   options: ConsumeSseStreamOptions<T> = {}
 ): Promise<void> {
   const parse = options.parse ?? parseJsonObjectPayload<T>;
+  const maxLineBytes = typeof options.maxLineBytes === 'number' && Number.isFinite(options.maxLineBytes) && options.maxLineBytes > 0
+    ? Math.floor(options.maxLineBytes)
+    : DEFAULT_SSE_MAX_LINE_BYTES;
+  const maxTotalBytes = typeof options.maxTotalBytes === 'number' && Number.isFinite(options.maxTotalBytes) && options.maxTotalBytes > 0
+    ? Math.floor(options.maxTotalBytes)
+    : DEFAULT_SSE_MAX_TOTAL_BYTES;
+  const encoder = new TextEncoder();
   const decoder = new TextDecoder('utf-8');
   let lineBuffer = '';
+  let lineBufferBytes = 0;
+  let totalBytes = 0;
   let pendingCr = false;
   let dataLines: string[] = [];
   let stopped = false;
@@ -128,46 +144,73 @@ export async function consumeSseStream<T = unknown>(
       return false;
     }
     if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).trim());
+      // Per WHATWG SSE spec, strip at most one leading ASCII space after the colon.
+      const value = line.slice(5);
+      dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
     }
     return false;
   };
 
   /**
-   * 按 `\r\n` / `\n` / `\r` 切分文本块并逐行处理，保留未完成的尾行。
+   * 按 `\r\n` / `\n` / `\r` 切分文本块并逐行处理（使用 `indexOf` 切片），保留未完成的尾行。
    *
    * @param text 新解码出的文本块
    */
   const feed = async (text: string): Promise<void> => {
-    for (let i = 0; i < text.length; i += 1) {
-      const ch = text.charAt(i);
-      if (ch === '\r') {
-        if (i + 1 < text.length) {
-          if (text.charAt(i + 1) === '\n') i += 1;
-        } else {
-          pendingCr = true;
-        }
-        if (await handleLine(lineBuffer)) {
-          stopped = true;
-          return;
-        }
-        lineBuffer = '';
-        continue;
-      }
-      if (ch === '\n') {
-        if (pendingCr) {
-          pendingCr = false;
-          continue;
-        }
-        if (await handleLine(lineBuffer)) {
-          stopped = true;
-          return;
-        }
-        lineBuffer = '';
-        continue;
-      }
+    const chunkBytes = encoder.encode(text).byteLength;
+    totalBytes += chunkBytes;
+    if (totalBytes > maxTotalBytes) {
+      throw new Error(`SSE 响应超过总大小上限（上限 ${maxTotalBytes} 字节）`);
+    }
+    let pos = 0;
+    if (pendingCr && text.length > 0) {
+      if (text.charCodeAt(0) === 10) pos = 1;
       pendingCr = false;
-      lineBuffer += ch;
+    }
+    while (pos < text.length) {
+      const nextLf = text.indexOf('\n', pos);
+      const nextCr = text.indexOf('\r', pos);
+      let sep = -1;
+      if (nextLf !== -1 && nextCr !== -1) sep = nextLf < nextCr ? nextLf : nextCr;
+      else sep = nextLf !== -1 ? nextLf : nextCr;
+
+      if (sep === -1) {
+        const tailSlice = text.slice(pos);
+        lineBufferBytes += encoder.encode(tailSlice).byteLength;
+        if (lineBufferBytes > maxLineBytes) {
+          throw new Error(`SSE 响应单行超过大小上限（上限 ${maxLineBytes} 字节）`);
+        }
+        lineBuffer += tailSlice;
+        return;
+      }
+
+      const segment = text.slice(pos, sep);
+      const segBytes = encoder.encode(segment).byteLength;
+      if (lineBufferBytes + segBytes > maxLineBytes) {
+        throw new Error(`SSE 响应单行超过大小上限（上限 ${maxLineBytes} 字节）`);
+      }
+      const line = lineBuffer + segment;
+      lineBuffer = '';
+      lineBufferBytes = 0;
+
+      const isCr = text.charCodeAt(sep) === 13;
+      if (isCr) {
+        if (sep + 1 === text.length) {
+          pendingCr = true;
+          pos = sep + 1;
+        } else if (text.charCodeAt(sep + 1) === 10) {
+          pos = sep + 2;
+        } else {
+          pos = sep + 1;
+        }
+      } else {
+        pos = sep + 1;
+      }
+
+      if (await handleLine(line)) {
+        stopped = true;
+        return;
+      }
     }
   };
 

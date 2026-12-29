@@ -147,7 +147,7 @@ export function sanitizeSecretText(text: unknown): string {
     .replace(/([?&](?:api_?key|key|token)=)[^&\s"'<>]+/gi, '$1***')
     .replace(/(\b(?:api[_-]?key|access[_-]?token|token|key)\s*=\s*)["']?[^\s"'&;,<>]+/gi, '$1***')
     .replace(/((?:["']?(?:api[_-]?key|access[_-]?token|token|key)["']?|x-goog-api-key)\s*:\s*)["']?[^\s"',;}<>]+/gi, '$1***')
-    .replace(/(x-api-key\s*[:=]\s*)[^\s"',;]+/gi, '$1***')
+    .replace(/(x-api-key\s*[:=]\s*)["']?[^\s"',;]+/gi, '$1***')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-***')
     .replace(/\bAIza[A-Za-z0-9_-]{12,}\b/g, 'AIza***');
 }

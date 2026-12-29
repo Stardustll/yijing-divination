@@ -851,7 +851,8 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       if (aiConfig && aiConfig.provider !== 'local-rule' && aiConfig.baseUrl) {
         await assertAllowedAiUpstreamUrl(c, deps, aiConfig.baseUrl, true);
       }
-      const { finalProposal, analyzerMode, aiFallbackReason } = await buildDualEngineProposal(
+      const optimizeStartMs = Date.now();
+      const proposalResult = await buildDualEngineProposal(
         aiConfig,
         { version: globalStrat.version, config: globalStrat.config },
         cohort,
@@ -868,7 +869,26 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
           signal: c.req.raw.signal
         }
       );
+      const { finalProposal, analyzerMode, aiFallbackReason } = proposalResult;
+      const proposalUsage = (proposalResult as { usage?: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null } | null }).usage;
       const safeFallbackReason = aiFallbackReason ? sanitizeSecretText(aiFallbackReason).slice(0, 500) : aiFallbackReason;
+      if (aiConfig && aiConfig.provider !== 'local-rule') {
+        deps.db.ai.recordAiUsageLog({
+          userId: c.get('authUser')!.id,
+          configId: aiConfig.id,
+          configName: aiConfig.name,
+          isManaged: Boolean(aiConfig.isManaged),
+          action: 'optimize',
+          provider: aiConfig.provider,
+          model: aiConfig.model,
+          status: analyzerMode === 'ai' ? 'ok' : (c.req.raw.signal.aborted ? 'aborted' : 'error'),
+          latencyMs: Date.now() - optimizeStartMs,
+          promptTokens: proposalUsage?.promptTokens ?? null,
+          completionTokens: proposalUsage?.completionTokens ?? null,
+          totalTokens: proposalUsage?.totalTokens ?? null,
+          errorMessage: safeFallbackReason || ''
+        });
+      }
       const run = deps.db.strategies.createOptimizationRun({
         ownerId: c.get('authUser')!.id,
         triggerType: 'admin_cohort',

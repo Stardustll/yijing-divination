@@ -114,7 +114,7 @@ export async function signS3Request(params: S3SignRequestParams): Promise<S3Sign
   parsedUrl.searchParams.forEach((value, key) => {
     queryPairs.push([encodeRfc3986(key), encodeRfc3986(value)]);
   });
-  queryPairs.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+  queryPairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
   const canonicalQueryString = queryPairs.map(([k, v]) => `${k}=${v}`).join('&');
 
   const canonicalRequest = [
@@ -311,9 +311,11 @@ export class S3SyncTransport implements CloudBlobStore {
     assertSafePathSegments(cleanSubPrefix, prefix);
     const fullPrefix = `${this.prefix}${cleanSubPrefix}`;
     const entries: CloudObjectEntry[] = [];
+    const maxPages = 500;
+    const seenTokens = new Set<string>();
     let continuationToken: string | undefined;
 
-    for (;;) {
+    for (let page = 0; page < maxPages; page += 1) {
       const query: Record<string, string> = {
         'list-type': '2',
         prefix: fullPrefix
@@ -355,7 +357,15 @@ export class S3SyncTransport implements CloudBlobStore {
       const truncatedMatch = /<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(xml);
       const tokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/i.exec(xml);
       if (truncatedMatch && tokenMatch) {
-        continuationToken = decodeXmlEntities(tokenMatch[1]!.trim());
+        const nextToken = decodeXmlEntities(tokenMatch[1]!.trim());
+        if (!nextToken || seenTokens.has(nextToken)) {
+          throw new Error(`S3 ListObjectsV2 (${cleanSubPrefix}) 返回重复或空分页游标`);
+        }
+        seenTokens.add(nextToken);
+        continuationToken = nextToken;
+        if (page === maxPages - 1) {
+          throw new Error(`S3 ListObjectsV2 (${cleanSubPrefix}) 分页超过上限 (${maxPages})`);
+        }
       } else {
         break;
       }

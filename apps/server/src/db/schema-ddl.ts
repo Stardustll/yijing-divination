@@ -350,17 +350,17 @@ export function ensureV2SchemaTables(sqlite: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_readings_created ON readings(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_readings_owner_created ON readings(owner_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_readings_owner_active_created ON readings(owner_id, deleted_at, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_readings_owner_deleted_created ON readings(owner_id, deleted_at, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_readings_owner_updated ON readings(owner_id, updated_at DESC);
       CREATE INDEX IF NOT EXISTS idx_readings_owner_seq ON readings(owner_id, sync_seq);
       CREATE INDEX IF NOT EXISTS idx_readings_mode_cat ON readings(mode, category_id);
+      CREATE INDEX IF NOT EXISTS idx_cleared_readings_owner_seq ON cleared_readings(owner_id, sync_seq);
       CREATE INDEX IF NOT EXISTS idx_verifications_owner_seq ON verifications(owner_id, sync_seq);
+      CREATE INDEX IF NOT EXISTS idx_verifications_owner_active_outcome ON verifications(owner_id, deleted_at, outcome);
       CREATE INDEX IF NOT EXISTS idx_ai_interp_chart ON ai_interpretations(chart_id, id);
       CREATE INDEX IF NOT EXISTS idx_ai_interp_owner_uid ON ai_interpretations(owner_id, client_uid);
       CREATE INDEX IF NOT EXISTS idx_ai_interp_owner_seq ON ai_interpretations(owner_id, sync_seq);
       CREATE INDEX IF NOT EXISTS idx_ai_interp_owner_chart_role ON ai_interpretations(owner_id, chart_id, role, created_at DESC, id DESC);
       CREATE INDEX IF NOT EXISTS idx_ai_interp_owner_chart_id ON ai_interpretations(owner_id, chart_id, id);
-      CREATE INDEX IF NOT EXISTS idx_strategy_owner_ver ON strategy_profiles(owner_id, version);
       CREATE INDEX IF NOT EXISTS idx_strategy_owner_seq ON strategy_profiles(owner_id, sync_seq);
       CREATE INDEX IF NOT EXISTS idx_ai_configs_owner ON ai_configs(owner_id, is_active DESC);
       CREATE INDEX IF NOT EXISTS idx_ai_configs_owner_seq ON ai_configs(owner_id, sync_seq);
@@ -382,6 +382,7 @@ export function ensureV2SchemaTables(sqlite: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_invitation_usages_user ON invitation_usages(user_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_user_expires ON sessions(user_id, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
       CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_id ON sessions(id);
       CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
@@ -389,6 +390,8 @@ export function ensureV2SchemaTables(sqlite: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_audit_logs_request_id ON audit_logs(request_id);
       CREATE INDEX IF NOT EXISTS idx_access_codes_status_created ON access_codes(status, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_access_code_sessions_code ON access_code_sessions(access_code_id, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_access_code_sessions_expires ON access_code_sessions(expires_at);
+      CREATE INDEX IF NOT EXISTS idx_access_code_sessions_id ON access_code_sessions(id);
       CREATE INDEX IF NOT EXISTS idx_access_code_usages_code ON access_code_usages(access_code_id, id DESC);
     `);
     if (userVersion < V2_SCHEMA_VERSION) {

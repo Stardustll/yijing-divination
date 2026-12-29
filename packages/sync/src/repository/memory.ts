@@ -39,6 +39,7 @@ export class MemoryLocalRepository implements LocalRepository {
   private dirty = new Map<string, DirtyChangeEntry>();
   private syncState: LocalSyncState;
   private txChain: Promise<unknown> = Promise.resolve();
+  private inTransaction = false;
 
   constructor(options: MemoryRepositoryOptions = {}) {
     this.ownerId = options.ownerId ?? 'local';
@@ -381,10 +382,12 @@ export class MemoryLocalRepository implements LocalRepository {
 
   async upsertTombstone(tombstone: SyncTombstone, options: WriteEntityOptions = {}): Promise<SyncTombstone> {
     const existing = this.tombstones.get(`${tombstone.entity}:${tombstone.key}`);
-    const record = structuredClone({
+    const cleared = Boolean(existing?.cleared || tombstone.cleared);
+    const record: SyncTombstone = structuredClone({
       ...tombstone,
-      cleared: Boolean(existing?.cleared || tombstone.cleared)
+      ...(cleared ? { cleared: true } : {})
     });
+    if (!cleared) delete record.cleared;
     this.tombstones.set(`${record.entity}:${record.key}`, record);
     if (options.markDirty !== false) {
       this.dirty.set(`${record.entity}:${record.key}`, {
@@ -495,6 +498,9 @@ export class MemoryLocalRepository implements LocalRepository {
   }
 
   async transaction<T>(fn: (txRepo: LocalRepository) => Promise<T>): Promise<T> {
+    if (this.inTransaction) {
+      return fn(this);
+    }
     const run = async (): Promise<T> => {
       const backup = {
         readings: structuredClone(this.readings),
@@ -506,6 +512,7 @@ export class MemoryLocalRepository implements LocalRepository {
         dirty: structuredClone(this.dirty),
         syncState: structuredClone(this.syncState)
       };
+      this.inTransaction = true;
       try {
         return await fn(this);
       } catch (err) {
@@ -518,6 +525,8 @@ export class MemoryLocalRepository implements LocalRepository {
         this.dirty = backup.dirty;
         this.syncState = backup.syncState;
         throw err;
+      } finally {
+        this.inTransaction = false;
       }
     };
     const next = this.txChain.then(run, run);

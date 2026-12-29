@@ -30,6 +30,7 @@ import { HttpStatusError } from '../security/ssrf.js';
 import {
   assertAllowedAiUpstreamUrl,
   assertAllowedManagedAiUpstreamUrl,
+  reserveManagedAiSlot,
   resolveAiTransport,
   withNonEmptyProbeResult,
   type AppEnv,
@@ -157,7 +158,8 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         }
       },
       responses: {
-        200: { description: 'Connectivity test result', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
+        200: { description: 'Connectivity test result', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } },
+        429: { description: 'Managed AI quota or concurrency exceeded', content: { 'application/json': { schema: z.any().openapi({ type: 'object' }) } } }
       }
     }),
     async (c) => {
@@ -203,8 +205,34 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
           await assertAllowedAiUpstreamUrl(c, deps, target.baseUrl, true);
         }
       }
-      const result = withNonEmptyProbeResult(await testAiConnection(target, { transport: resolveAiTransport(c, deps, Boolean(target?.isManaged)), signal: c.req.raw.signal }));
-      return c.json(result);
+      const isManagedTest = Boolean(target && target.provider !== 'local-rule' && target.isManaged);
+      let releaseSlot: () => void = () => undefined;
+      if (isManagedTest) {
+        const slot = reserveManagedAiSlot(c, deps, ownerId, role);
+        if (!slot.ok) return c.json(slot.error, 429);
+        releaseSlot = slot.release;
+      }
+      const probeStartMs = Date.now();
+      try {
+        const result = withNonEmptyProbeResult(await testAiConnection(target, { transport: resolveAiTransport(c, deps, Boolean(target?.isManaged)), signal: c.req.raw.signal }));
+        if (isManagedTest && target) {
+          deps.db.ai.recordAiUsageLog({
+            userId: ownerId,
+            configId: target.id,
+            configName: target.name,
+            isManaged: true,
+            action: 'test',
+            provider: target.provider,
+            model: target.model,
+            status: c.req.raw.signal.aborted ? 'aborted' : (result.ok ? 'ok' : 'error'),
+            latencyMs: Date.now() - probeStartMs,
+            errorMessage: result.ok ? '' : sanitizeSecretText(result.error || '').slice(0, 500)
+          });
+        }
+        return c.json(result);
+      } finally {
+        releaseSlot();
+      }
     }
   );
 
@@ -307,15 +335,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
     }
 
     // Reserve daily quota + in-flight concurrency slot for managed calls (admins exempt)
-    let reservedSlot = false;
-    const releaseSlot = () => {
-      if (!reservedSlot) return;
-      reservedSlot = false;
-      const next = (deps.inFlightManagedCalls.get(ownerId) || 0) - 1;
-      if (next > 0) deps.inFlightManagedCalls.set(ownerId, next);
-      else deps.inFlightManagedCalls.delete(ownerId);
-    };
-
+    let releaseSlot: () => void = () => undefined;
     let usageLogged = false;
     const recordUsageOnce = (entry: Parameters<typeof deps.db.ai.recordAiUsageLog>[0]) => {
       if (usageLogged) return;
@@ -323,33 +343,10 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       deps.db.ai.recordAiUsageLog(entry);
     };
 
-    const aiPolicy = deps.db.ai.getAiPolicy();
-    if (isManagedCall && role !== 'admin') {
-      const inFlight = deps.inFlightManagedCalls.get(ownerId) || 0;
-      if (inFlight >= aiPolicy.maxConcurrentPerUser) {
-        c.header('Retry-After', '2');
-        return c.json(
-          {
-            error: `统一托管 AI 并发请求过多（最多 ${aiPolicy.maxConcurrentPerUser} 个并发），请稍后再试`,
-            code: 'MANAGED_AI_CONCURRENCY_EXCEEDED',
-            maxConcurrent: aiPolicy.maxConcurrentPerUser
-          },
-          429
-        );
-      }
-      const quota = deps.db.ai.getManagedAiQuotaStatus(ownerId, role);
-      if (quota.dailyLimit > 0 && quota.usedToday + inFlight >= quota.dailyLimit) {
-        return c.json(
-          {
-            error: `今日统一托管 AI 额度已用完（${quota.usedToday}/${quota.dailyLimit}），请明日再试`,
-            code: 'MANAGED_AI_QUOTA_EXCEEDED',
-            quota
-          },
-          429
-        );
-      }
-      deps.inFlightManagedCalls.set(ownerId, inFlight + 1);
-      reservedSlot = true;
+    if (isManagedCall) {
+      const slot = reserveManagedAiSlot(c, deps, ownerId, role);
+      if (!slot.ok) return c.json(slot.error, 429);
+      releaseSlot = slot.release;
     }
 
     let estimatedPromptTokens = 1;
@@ -465,24 +462,36 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
           if (c.req.raw.signal.aborted) abortController.abort();
 
           let writeChain = Promise.resolve();
-          const writeEvent = (ev: AiSseEvent): Promise<void> => {
+          let pendingWrites = 0;
+          const MAX_PENDING_SSE_WRITES = 128;
+          const enqueueWrite = (fn: () => Promise<void>): Promise<void> => {
+            if (abortController.signal.aborted) return writeChain;
+            if (pendingWrites >= MAX_PENDING_SSE_WRITES) {
+              abortController.abort();
+              return writeChain;
+            }
+            pendingWrites += 1;
             writeChain = writeChain
               .then(async () => {
-                if (!abortController.signal.aborted) {
-                  await stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
-                }
+                if (!abortController.signal.aborted) await fn();
               })
-              .catch(() => undefined);
+              .catch(() => {
+                abortController.abort();
+              })
+              .finally(() => {
+                pendingWrites = Math.max(0, pendingWrites - 1);
+              });
             return writeChain;
           };
+          const writeEvent = (ev: AiSseEvent): Promise<void> =>
+            enqueueWrite(() => stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) }));
           // Comment keep-alive frames are ignored by all four client SSE parsers (they filter `data:` lines).
           const heartbeat = setInterval(() => {
-            writeChain = writeChain
-              .then(async () => {
-                if (!abortController.signal.aborted) await stream.write(': ping\n\n');
-              })
-              .catch(() => undefined);
+            void enqueueWrite(async () => {
+              await stream.write(': ping\n\n');
+            });
           }, 15_000);
+          heartbeat.unref?.();
           let streamedText = '';
           let upstreamStarted = false;
 

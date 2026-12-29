@@ -4,13 +4,17 @@
  */
 import {
   buildTimingCalendarAnchors,
+  matchYingqiToAnchors
+} from '@yijing/core/calendar';
+import {
   DEFAULT_STRATEGY_CONFIG,
-  matchYingqiToAnchors,
-  MEIHUA_FORBIDDEN_TERM_RE,
-  type ChartResult,
-  type CustomGuideline,
-  type StrategyConfig
-} from '@yijing/core';
+  MEIHUA_FORBIDDEN_TERM_RE
+} from '@yijing/core/strategy';
+import type {
+  ChartResult,
+  CustomGuideline,
+  StrategyConfig
+} from '@yijing/core/types';
 import type { AiChatMessage } from './adapter.js';
 import { computeContextBudget } from './presets.js';
 
@@ -392,7 +396,7 @@ export function buildDirectReadingMessages(
     .filter((item) => item.role === 'system')
     .slice(-(budget.maxHistoryRounds))
     .map((item) => String(item.content || '').trim())
-    .filter(Boolean);
+    .filter((text) => Boolean(text) && (chart.mode === 'liuyao' || !MEIHUA_FORBIDDEN_TERM_RE.test(text)));
   if (systemHistory.length > 0) {
     systemLines.push('', '【历史系统上下文】', ...systemHistory);
   }

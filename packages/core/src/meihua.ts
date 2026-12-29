@@ -121,7 +121,7 @@ export function analyzeMeihua(
   const aiStyle = options.strategyConfig?.aiReadingStyle;
   const directness = aiStyle?.directness || 'balanced';
   const appliedGuidelines = (aiStyle?.customGuidelines || [])
-    .filter((g) => g && g.rule && (!g.scope || g.scope === 'all' || g.scope === 'meihua')
+    .filter((g) => g?.rule && (!g.scope || g.scope === 'all' || g.scope === 'meihua')
       && !MEIHUA_FORBIDDEN_TERM_RE.test(g.rule));
   const benBinary = lineValues.map((v) => LINE_META[v].bit).join('');
   const bianBinary = lineValues.map((v) => LINE_META[v].changedBit).join('');

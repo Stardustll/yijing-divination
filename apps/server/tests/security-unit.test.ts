@@ -387,7 +387,8 @@ describe('vault AES-256-GCM envelope', () => {
       delete process.env.YIJING_MASTER_KEY;
       setRuntimeMasterKey(null);
       expect(hasVaultKey()).toBe(false);
-      expect(encryptSecret('plaintext')).toBe('plaintext');
+      expect(() => encryptSecret('plaintext')).toThrow('主密钥');
+      expect(encryptSecret('')).toBe('');
       expect(decryptSecret('plaintext')).toBe('plaintext');
       expect(() => decryptSecret('enc:v1:000000000000000000000000:00000000000000000000000000000000:00')).toThrow();
 

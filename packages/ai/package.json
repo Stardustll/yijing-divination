@@ -24,6 +24,10 @@
       "types": "./dist/adapter.d.ts",
       "import": "./dist/adapter.js"
     },
+    "./sse-client": {
+      "types": "./dist/sse-client.d.ts",
+      "import": "./dist/sse-client.js"
+    },
     "./prompt-builder": {
       "types": "./dist/prompt-builder.d.ts",
       "import": "./dist/prompt-builder.js"

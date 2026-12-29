@@ -216,7 +216,7 @@ export function createReadingsRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> 
           : null
       });
       c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'");
-      c.header('Content-Disposition', `inline; filename="${chartId}.html"`);
+      c.header('Content-Disposition', `inline; filename="${chartId.replace(/[^A-Za-z0-9._-]/g, '_')}.html"`);
       return c.html(html);
     }
   );

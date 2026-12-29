@@ -20,6 +20,7 @@ import { HttpStatusError } from '../security/ssrf.js';
 import {
   assertAllowedAiUpstreamUrl,
   assertAllowedManagedAiUpstreamUrl,
+  reserveManagedAiSlot,
   resolveAiTransport,
   writeRequestAudit,
   type AppEnv,
@@ -276,42 +277,11 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
         }
       }
 
-      let reservedSlot = false;
-      const releaseSlot = () => {
-        if (!reservedSlot) return;
-        reservedSlot = false;
-        const next = (deps.inFlightManagedCalls.get(ownerId) || 0) - 1;
-        if (next > 0) deps.inFlightManagedCalls.set(ownerId, next);
-        else deps.inFlightManagedCalls.delete(ownerId);
-      };
-
-      const aiPolicy = deps.db.ai.getAiPolicy();
-      if (isManagedCall && role !== 'admin') {
-        const inFlight = deps.inFlightManagedCalls.get(ownerId) || 0;
-        if (inFlight >= aiPolicy.maxConcurrentPerUser) {
-          c.header('Retry-After', '2');
-          return c.json(
-            {
-              error: `统一托管 AI 并发请求过多（最多 ${aiPolicy.maxConcurrentPerUser} 个并发），请稍后再试`,
-              code: 'MANAGED_AI_CONCURRENCY_EXCEEDED',
-              maxConcurrent: aiPolicy.maxConcurrentPerUser
-            },
-            429
-          );
-        }
-        const quota = deps.db.ai.getManagedAiQuotaStatus(ownerId, role);
-        if (quota.dailyLimit > 0 && quota.usedToday + inFlight >= quota.dailyLimit) {
-          return c.json(
-            {
-              error: `今日统一托管 AI 额度已用完（${quota.usedToday}/${quota.dailyLimit}），请明日再试`,
-              code: 'MANAGED_AI_QUOTA_EXCEEDED',
-              quota
-            },
-            429
-          );
-        }
-        deps.inFlightManagedCalls.set(ownerId, inFlight + 1);
-        reservedSlot = true;
+      let releaseSlot: () => void = () => undefined;
+      if (isManagedCall) {
+        const slot = reserveManagedAiSlot(c, deps, ownerId, role);
+        if (!slot.ok) return c.json(slot.error, 429);
+        releaseSlot = slot.release;
       }
 
       let usageLogged = false;
@@ -324,14 +294,19 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
       let finalProposal: Awaited<ReturnType<typeof buildDualEngineProposal>>['finalProposal'];
       let analyzerMode: 'ai' | 'statistical';
       let aiFallbackReason: string | null;
+      let proposalUsage: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null } | null | undefined;
       try {
-        ({ finalProposal, analyzerMode, aiFallbackReason } = await buildDualEngineProposal(
+        const proposalResult = await buildDualEngineProposal(
           aiConfig,
           { version: currentStrategy.version, config: currentStrategy.config },
           analytics,
           verifiedCases,
           { focusNote: body.focusNote, transport: resolveAiTransport(c, deps, isManagedCall), signal: c.req.raw.signal }
-        ));
+        );
+        finalProposal = proposalResult.finalProposal;
+        analyzerMode = proposalResult.analyzerMode;
+        aiFallbackReason = proposalResult.aiFallbackReason;
+        proposalUsage = (proposalResult as { usage?: typeof proposalUsage }).usage;
         if (c.req.raw.signal.aborted) {
           if (aiConfig && aiConfig.provider !== 'local-rule') {
             recordUsageOnce({
@@ -360,7 +335,10 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
               provider: aiConfig.provider,
               model: aiConfig.model,
               status: 'ok',
-              latencyMs: Date.now() - startedMs
+              latencyMs: Date.now() - startedMs,
+              promptTokens: proposalUsage?.promptTokens ?? null,
+              completionTokens: proposalUsage?.completionTokens ?? null,
+              totalTokens: proposalUsage?.totalTokens ?? null
             });
           } else if (aiFallbackReason) {
             recordUsageOnce({

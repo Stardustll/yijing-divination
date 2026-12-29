@@ -155,48 +155,10 @@ export const StrategyConfigPatchSchema = z.object({
 export type StrategyConfigPatch = z.infer<typeof StrategyConfigPatchSchema>;
 
 /**
- * Canonical baseline v1 strategy configuration.
+ * Canonical baseline v1 strategy configuration re-exported from `@yijing/core/strategy`.
  */
-export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = {
-  castingStrategy: {
-    defaultMode: 'liuyao',
-    defaultMethodByMode: { liuyao: 'coins', meihua: 'time', zhouyi: 'dayan' },
-    categoryPreferredMode: {},
-    defaultDayBoundary: 'zi_23',
-    defaultUseTrueSolarTime: false,
-    requireQuestionClarification: true
-  },
-  liuyaoWeights: {
-    monthWeight: 1.0,
-    dayWeight: 1.0,
-    movingLineWeight: 1.2,
-    xunkongPenalty: 1.0,
-    yuepoPenalty: 1.0,
-    andongBonus: 1.0,
-    shiYingWeight: 1.0,
-    includeShenshaInPrompt: false,
-    strictClassicPriority: 'zengshan',
-    yingqiBias: 'balanced'
-  },
-  meihuaWeights: {
-    outcomeWeight: 1.6,
-    processWeight: 1.0,
-    seasonalQiWeight: 1.2,
-    useExternalOmen: true,
-    includeCuoZong: true
-  },
-  zhouyiStrategy: {
-    includeMutualAndOpposite: true,
-    emphasizeXiangzhuan: true,
-    gaodaoModernContext: true
-  },
-  aiReadingStyle: {
-    directness: 'balanced',
-    classicalCitationDepth: 'standard',
-    structureEmphasis: [],
-    customGuidelines: []
-  }
-};
+import { DEFAULT_STRATEGY_CONFIG as CORE_DEFAULT_STRATEGY_CONFIG } from '@yijing/core/strategy';
+export const DEFAULT_STRATEGY_CONFIG: StrategyConfig = CORE_DEFAULT_STRATEGY_CONFIG as StrategyConfig;
 
 /**
  * Field-level diff entry comparing two strategy versions.

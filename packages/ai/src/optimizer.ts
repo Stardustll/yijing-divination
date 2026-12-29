@@ -6,14 +6,16 @@ import {
   DEFAULT_STRATEGY_CONFIG,
   IMMUTABLE_LAWS,
   STRATEGY_BOUNDS,
-  validateAndClampStrategyPatch,
-  type ClampedFieldReport,
-  type CustomGuideline,
-  type DivinationMode,
-  type StrategyConfig,
-  type StrategyDiffItem
-} from '@yijing/core';
-import type { VerificationAnalytics } from '@yijing/contracts';
+  validateAndClampStrategyPatch
+} from '@yijing/core/strategy';
+import type {
+  ClampedFieldReport,
+  CustomGuideline,
+  DivinationMode,
+  StrategyConfig,
+  StrategyDiffItem
+} from '@yijing/core/types';
+import type { AiUsageTokens, VerificationAnalytics } from '@yijing/contracts';
 import { callAiCompletion } from './adapter.js';
 import { computeContextBudget, PROVIDER_PRESETS, sanitizeSecretText, type AiRuntimeConfigInput } from './presets.js';
 import type { HttpTransport } from './transport.js';
@@ -70,6 +72,7 @@ export interface DualEngineProposalResult {
   finalProposal: StrategyProposal;
   analyzerMode: 'ai' | 'statistical';
   aiFallbackReason: string | null;
+  usage?: AiUsageTokens | null;
 }
 
 const MODE_NAMES: Record<string, string> = {
@@ -498,6 +501,7 @@ export async function buildDualEngineProposal(
   let finalProposal = statProposal;
   let analyzerMode: 'ai' | 'statistical' = 'statistical';
   let aiFallbackReason: string | null = null;
+  let usage: AiUsageTokens | null | undefined;
 
   const providerKey = aiConfig?.provider as keyof typeof PROVIDER_PRESETS | undefined;
   const preset = providerKey && PROVIDER_PRESETS[providerKey] ? PROVIDER_PRESETS[providerKey] : PROVIDER_PRESETS.custom;
@@ -563,6 +567,7 @@ export async function buildDualEngineProposal(
         signal: options.signal,
         validateUrl: options.validateUrl
       });
+      usage = aiRes.usage;
       const parsed = parseAiJsonObject(aiRes.text);
       if (parsed && parsed.proposedPatch && typeof parsed.proposedPatch === 'object') {
         const aiPatch = { ...(parsed.proposedPatch as Record<string, unknown>) };
@@ -613,10 +618,13 @@ export async function buildDualEngineProposal(
         aiFallbackReason = 'AI 输出未包含合法 JSON 策略补丁，已自动回退至确定性统计优化器';
       }
     } catch (err) {
+      if (options.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
       const msg = sanitizeSecretText(err instanceof Error ? err.message : String(err)).slice(0, 300);
       aiFallbackReason = `AI 优化调用失败（${msg}），已自动回退至确定性统计优化器`;
     }
   }
 
-  return { finalProposal, analyzerMode, aiFallbackReason };
+  return { finalProposal, analyzerMode, aiFallbackReason, ...(usage !== undefined ? { usage } : {}) };
 }

@@ -3,12 +3,14 @@
  * security middleware, Drizzle SQLite WAL database, and graceful lifecycle management.
  * ZERO CLI and ZERO Agent Skill installer routes!
  */
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { OpenAPIHono } from '@hono/zod-openapi';
+import { sanitizeSecretText } from '@yijing/ai';
 import type { HttpTransport } from '@yijing/ai';
 import type { SystemRuntimeMode } from '@yijing/contracts';
 import { createServerDatabase, type ServerDatabase } from './db/index.js';
@@ -237,7 +239,8 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
     if (typeof status === 'number' && status >= 400 && status < 500) {
       return c.json({ error: err.message || '请求格式错误', requestId }, status as 400);
     }
-    return c.json({ error: err.message || '服务器内部错误', code: 'INTERNAL_ERROR', requestId }, 500);
+    console.error(`[yijing-server] unhandled error requestId=${requestId}:`, sanitizeSecretText(err instanceof Error ? err.stack || err.message : String(err)));
+    return c.json({ error: '服务器内部错误', code: 'INTERNAL_ERROR', requestId }, 500);
   });
 
   app.route('/api/v1/system', createSystemRoutes(deps));
@@ -260,7 +263,7 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
   const webDistRoot = resolveWebDistDir(options.webDistDir);
   if (webDistRoot) {
     const indexHtmlPath = join(webDistRoot, 'index.html');
-    app.on(['GET', 'HEAD'], '*', (c, next) => {
+    app.on(['GET', 'HEAD'], '*', async (c, next) => {
       const reqPath = c.req.path;
       if (reqPath === '/api' || reqPath.startsWith('/api/') || reqPath === '/openapi.json') {
         return next();
@@ -291,24 +294,30 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
         return c.json({ error: 'Forbidden path', requestId: c.get('requestId') }, 403);
       }
 
-      const sendFile = (filePath: string, cacheControl: string) => {
+      const sendFile = async (filePath: string, cacheControl: string) => {
+        const fileStat = await stat(filePath);
+        const etag = `W/"${fileStat.size.toString(16)}-${Math.floor(fileStat.mtimeMs).toString(16)}"`;
+        c.header('ETag', etag);
+        c.header('Cache-Control', cacheControl);
+        if (c.req.header('if-none-match') === etag) {
+          return c.body(null, 304);
+        }
         const mime = STATIC_MIME_TYPES[extname(filePath).toLowerCase()] ?? 'application/octet-stream';
         c.header('Content-Type', mime);
-        c.header('Cache-Control', cacheControl);
         if (c.req.method === 'HEAD') return c.body(null, 200);
-        return c.body(readFileSync(filePath), 200);
+        return c.body(await readFile(filePath), 200);
       };
 
       if (relPath && existsSync(candidate)) {
-        const realCandidate = realpathSync(candidate);
+        const realCandidate = await realpath(candidate);
         if (!realCandidate.startsWith(`${webDistRoot}${sep}`)) {
           return c.json({ error: 'Forbidden path', requestId: c.get('requestId') }, 403);
         }
-        if (statSync(realCandidate).isFile()) {
+        if ((await stat(realCandidate)).isFile()) {
           const cacheControl = relPath === 'index.html' || relPath === 'sw.js'
             ? 'no-cache'
             : (relPath.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=3600');
-          return sendFile(realCandidate, cacheControl);
+          return await sendFile(realCandidate, cacheControl);
         }
       }
 
@@ -316,7 +325,7 @@ export function createServerApp(options: CreateServerAppOptions = {}): ServerApp
         return c.json({ error: 'Not Found', path: reqPath, requestId: c.get('requestId') }, 404);
       }
 
-      return sendFile(indexHtmlPath, 'no-cache');
+      return await sendFile(indexHtmlPath, 'no-cache');
     });
   }
 

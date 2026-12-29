@@ -609,12 +609,28 @@ export function createAdminRepo(
     return { items, total, limit, offset };
   };
 
-  const adminDeleteReading: AdminRepo['adminDeleteReading'] = (chartId, ownerId) => {
-    const res = ownerId
-      ? sqlite.prepare('DELETE FROM readings WHERE chart_id = ? AND owner_id = ?').run(chartId, ownerId)
-      : sqlite.prepare('DELETE FROM readings WHERE chart_id = ?').run(chartId);
-    return { deleted: Number(res.changes) > 0, chartId };
-  };
+  const adminDeleteReading: AdminRepo['adminDeleteReading'] = (chartId, ownerId) =>
+    runInTransaction(() => {
+      const targets = (ownerId
+        ? sqlite.prepare('SELECT owner_id, chart_id FROM readings WHERE chart_id = ? AND owner_id = ?').all(chartId, ownerId)
+        : sqlite.prepare('SELECT owner_id, chart_id FROM readings WHERE chart_id = ?').all(chartId)) as Array<{ owner_id: string; chart_id: string }>;
+      if (targets.length === 0) return { deleted: false, chartId };
+      const now = nextTimestamp();
+      const upsertCleared = sqlite.prepare(`
+        INSERT INTO cleared_readings (owner_id, chart_id, cleared_at, sync_seq)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(owner_id, chart_id) DO UPDATE SET
+          cleared_at = excluded.cleared_at,
+          sync_seq = excluded.sync_seq
+      `);
+      for (const row of targets) {
+        upsertCleared.run(row.owner_id, row.chart_id, now, nextSyncSeq(row.owner_id));
+      }
+      const res = ownerId
+        ? sqlite.prepare('DELETE FROM readings WHERE chart_id = ? AND owner_id = ?').run(chartId, ownerId)
+        : sqlite.prepare('DELETE FROM readings WHERE chart_id = ?').run(chartId);
+      return { deleted: Number(res.changes) > 0, chartId };
+    });
 
   const adminBatchDeleteReadings: AdminRepo['adminBatchDeleteReadings'] = (input) =>
     runInTransaction(() => {
@@ -955,7 +971,23 @@ export function createAdminRepo(
         }
       };
 
+      const findStrategyId = sqlite.prepare('SELECT id FROM strategy_profiles WHERE owner_id = ? AND version = ?');
+      const hasReading = sqlite.prepare('SELECT 1 FROM readings WHERE owner_id = ? AND chart_id = ?');
+      const hasInterpretation = sqlite.prepare('SELECT 1 FROM ai_interpretations WHERE owner_id = ? AND client_uid = ?');
+      const revokeSessionsStmt = sqlite.prepare('DELETE FROM sessions WHERE user_id = ?');
+      const activeAdminsAfter = Number(
+        (sqlite.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin' AND status = 'active'").get() as { cnt: number }).cnt
+      );
+      if (activeAdminsAfter < 1) {
+        throw new HttpStatusError(400, '备份恢复后系统至少需要保留 1 位活跃管理员，已回滚', 'LAST_ADMIN_REQUIRED');
+      }
+      const revokeRows = sqlite.prepare("SELECT id FROM users WHERE status <> 'active'").all() as Array<{ id: string }>;
+      for (const row of revokeRows) {
+        revokeSessionsStmt.run(row.id);
+      }
+
       const strategyIdMap = new Map<number, number>();
+      const touchedStrategyOwners = new Set<string>();
       const insStrat = sqlite.prepare(`
         INSERT INTO strategy_profiles (
           owner_id, version, name, is_active, parent_version_id, config_json,
@@ -963,6 +995,7 @@ export function createAdminRepo(
         ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(owner_id, version) DO UPDATE SET
           name = excluded.name,
+          is_active = excluded.is_active,
           config_json = excluded.config_json,
           change_summary = excluded.change_summary,
           rationale = excluded.rationale,
@@ -975,10 +1008,26 @@ export function createAdminRepo(
       for (const s of b.strategies) {
         const owner = ownerMap.get(s.ownerId || 'local') ?? (s.ownerId || 'local');
         assertOwnerRestorable(owner, '策略');
+        touchedStrategyOwners.add(owner);
         const res = insStrat.run(owner, s.version, s.name, s.isActive ? 1 : 0, JSON.stringify(s.config), s.changeSummary, s.rationale, JSON.stringify(s.evidenceChartIds), s.createdBy, s.createdAt, s.updatedAt, nextSyncSeq(owner));
-        const restoredStrategy = sqlite.prepare('SELECT id FROM strategy_profiles WHERE owner_id = ? AND version = ?').get(owner, s.version) as { id: number } | undefined;
+        const restoredStrategy = findStrategyId.get(owner, s.version) as { id: number } | undefined;
         if (restoredStrategy) strategyIdMap.set(s.id, Number(restoredStrategy.id));
         if (Number(res.changes) > 0) counts.strategies += 1;
+      }
+      const listActiveStrat = sqlite.prepare('SELECT id, version FROM strategy_profiles WHERE owner_id = ? AND is_active = 1 ORDER BY version DESC');
+      const listLatestStrat = sqlite.prepare('SELECT id FROM strategy_profiles WHERE owner_id = ? ORDER BY version DESC LIMIT 1');
+      const clearActiveStrat = sqlite.prepare('UPDATE strategy_profiles SET is_active = 0 WHERE owner_id = ? AND is_active = 1');
+      const setActiveStrat = sqlite.prepare('UPDATE strategy_profiles SET is_active = 1 WHERE id = ?');
+      for (const owner of touchedStrategyOwners) {
+        const actives = listActiveStrat.all(owner) as Array<{ id: number; version: number }>;
+        if (actives.length === 1) continue;
+        const keepId = actives.length > 1
+          ? actives[0]!.id
+          : (listLatestStrat.get(owner) as { id: number } | undefined)?.id;
+        if (keepId !== undefined) {
+          clearActiveStrat.run(owner);
+          setActiveStrat.run(keepId);
+        }
       }
 
       const insReading = sqlite.prepare(`
@@ -1034,7 +1083,7 @@ export function createAdminRepo(
       `);
       for (const v of b.verifications) {
         const owner = ownerMap.get(v.ownerId || 'local') ?? (v.ownerId || 'local');
-        if (!sqlite.prepare('SELECT 1 FROM readings WHERE owner_id = ? AND chart_id = ?').get(owner, v.chartId)) continue;
+        if (!hasReading.get(owner, v.chartId)) continue;
         insVer.run(v.chartId, owner, v.outcome, v.accuracyScore, v.timingMatch, v.actualEvent, JSON.stringify(v.feedbackTags), v.userNotes, v.createdAt, v.updatedAt, v.deletedAt ?? null, nextSyncSeq(owner));
         counts.verifications += 1;
       }
@@ -1047,9 +1096,9 @@ export function createAdminRepo(
       `);
       for (const a of b.interpretations) {
         const owner = ownerMap.get(a.ownerId || 'local') ?? (a.ownerId || 'local');
-        if (!sqlite.prepare('SELECT 1 FROM readings WHERE owner_id = ? AND chart_id = ?').get(owner, a.chartId)) continue;
+        if (!hasReading.get(owner, a.chartId)) continue;
         const uid = a.clientUid || `${a.chartId}:${a.role}:${a.createdAt}`;
-        if (sqlite.prepare('SELECT 1 FROM ai_interpretations WHERE owner_id = ? AND client_uid = ?').get(owner, uid)) continue;
+        if (hasInterpretation.get(owner, uid)) continue;
         const mappedStrategyId = a.strategyVersionId !== null && a.strategyVersionId !== undefined
           ? (strategyIdMap.get(a.strategyVersionId) ?? null)
           : null;
@@ -1059,8 +1108,6 @@ export function createAdminRepo(
     });
     return { dryRun: false, restored: counts };
   };
-
-  void GLOBAL_AI_OWNER;
 
   return {
     getAdminOverview,

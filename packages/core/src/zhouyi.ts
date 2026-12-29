@@ -41,7 +41,7 @@ export function analyzeZhouyi(
   const zs: ZhouyiStrategyConfig = { ...DEFAULT_ZHOUYI_STRATEGY, ...(strategyConfig?.zhouyiStrategy || {}) };
   const aiStyle = strategyConfig?.aiReadingStyle;
   const appliedGuidelines = (aiStyle?.customGuidelines || [])
-    .filter((g) => g && g.rule && (!g.scope || g.scope === 'all' || g.scope === 'zhouyi')
+    .filter((g) => g?.rule && (!g.scope || g.scope === 'all' || g.scope === 'zhouyi')
       && !MEIHUA_FORBIDDEN_TERM_RE.test(g.rule));
   const benBinary = lineValues.map((v) => LINE_META[v].bit).join('');
   const bianBinary = lineValues.map((v) => LINE_META[v].changedBit).join('');

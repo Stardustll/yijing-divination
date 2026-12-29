@@ -36,6 +36,13 @@ const MAX_CACHED_DERIVED_KEYS = 4;
 const derivedKeyCache = new Map<string, Promise<CryptoKey>>();
 
 /**
+ * Clear all cached derived AES-256-GCM cloud sync keys (e.g., on logout or account switch).
+ */
+export function clearDerivedKeyCache(): void {
+  derivedKeyCache.clear();
+}
+
+/**
  * Derive the AES-256-GCM space key once per passphrase + KDF parameter set and reuse it.
  * PBKDF2 with the default 310k iterations costs hundreds of ms to seconds, and hosts create a
  * fresh `CloudSyncEngine` for every manual sync, so the cache is process-wide and bounded
@@ -535,11 +542,9 @@ export class CloudSyncEngine {
           const putRes = await this.store.putObject(
             MANIFEST_PATH,
             JSON.stringify(candidate),
-            attempt === 0
-              ? { contentType: 'application/json', ifNoneMatch: '*' }
-              : (manifestObj?.etag
-                ? { contentType: 'application/json', ifMatch: manifestObj.etag }
-                : { contentType: 'application/json', ifNoneMatch: '*' })
+            manifestObj?.etag
+              ? { contentType: 'application/json', ifMatch: manifestObj.etag }
+              : { contentType: 'application/json', ifNoneMatch: '*' }
           );
           manifest = candidate;
           manifestObj = putRes.etag

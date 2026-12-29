@@ -70,76 +70,12 @@ export const TimingMatchSchema = z.enum([
 export type TimingMatch = z.infer<typeof TimingMatchSchema>;
 
 /**
- * School-scoped canonical verification feedback tags matching strategy-schema.mjs.
+ * School-scoped canonical verification feedback tags re-exported from `@yijing/core/strategy`.
  */
-export const FEEDBACK_TAGS_BY_MODE = {
-  liuyao: [
-    '用神准确',
-    '用神偏差',
-    '应期准确',
-    '应期偏早',
-    '应期偏晚',
-    '忽视空破',
-    '忽视进退神',
-    '忽视飞伏',
-    '断语含糊',
-    '过于乐观',
-    '过于悲观',
-    '流派不合',
-    '细节精准'
-  ],
-  meihua: [
-    '体用准确',
-    '应期准确',
-    '应期偏早',
-    '应期偏晚',
-    '忽视旺衰',
-    '忽视体党用党',
-    '外应吻合',
-    '类象精准',
-    '断语含糊',
-    '过于乐观',
-    '过于悲观',
-    '流派不合',
-    '细节精准'
-  ],
-  zhouyi: [
-    '象辞切事',
-    '时位精准',
-    '忽视当位承乘',
-    '断语含糊',
-    '过于乐观',
-    '过于悲观',
-    '流派不合',
-    '细节精准'
-  ]
-} as const;
+export { FEEDBACK_TAGS, FEEDBACK_TAGS_BY_MODE } from '@yijing/core/strategy';
+import { FEEDBACK_TAGS as CORE_FEEDBACK_TAGS } from '@yijing/core/strategy';
 
-export const FEEDBACK_TAGS = [
-  '用神准确',
-  '用神偏差',
-  '应期准确',
-  '应期偏早',
-  '应期偏晚',
-  '忽视空破',
-  '忽视进退神',
-  '忽视飞伏',
-  '断语含糊',
-  '过于乐观',
-  '过于悲观',
-  '流派不合',
-  '细节精准',
-  '体用准确',
-  '忽视旺衰',
-  '忽视体党用党',
-  '外应吻合',
-  '类象精准',
-  '象辞切事',
-  '时位精准',
-  '忽视当位承乘'
-] as const;
-
-export const FeedbackTagSchema = z.enum(FEEDBACK_TAGS);
+export const FeedbackTagSchema = z.enum(CORE_FEEDBACK_TAGS as [string, ...string[]]);
 export type FeedbackTag = z.infer<typeof FeedbackTagSchema>;
 
 /**

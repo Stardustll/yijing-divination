@@ -146,7 +146,7 @@ describe('Security middleware: client IP spoofing / trustProxy and rate limiting
     const mkReq = (xff: string) =>
       app.request('/api/v1/system/info', { headers: { 'x-forwarded-for': xff } });
 
-    expect((await mkReq('10.0.0.1, 10.0.0.99')).status).toBe(200);
+    expect((await mkReq('10.0.0.99, 10.0.0.1')).status).toBe(200);
     expect((await mkReq('10.0.0.2')).status).toBe(200);
     expect((await mkReq('10.0.0.3')).status).toBe(200);
     expect((await mkReq('10.0.0.1')).status).toBe(200);

@@ -67,84 +67,85 @@ const SORT_SQL: Record<string, string> = {
 export function createReadingsRepo(client: DatabaseClient, strategyRepo: StrategyRepo): ReadingsRepo {
   const { sqlite, runInTransaction, nextTimestamp, nextSyncSeq } = client;
 
-  const saveReading: ReadingsRepo['saveReading'] = (ownerId, chart, strategyVersionId) => {
-    const owner = ownerId || DEFAULT_OWNER;
-    if (!chart.chartId) throw new HttpStatusError(400, '排盘数据缺少 chartId');
-    const now = nextTimestamp();
-    const createdAt = chart.createdAt || now;
-    const mode = chart.mode || 'liuyao';
-    const method = chart.method || chart.casting?.method || 'coins';
-    const question = String(chart.question || '').trim();
-    const categoryId = (chart.category?.id || 'general') as ReadingRecord['categoryId'];
-    const categoryName = chart.category?.name || '综合占问';
-    const benName = chart.hexagrams?.ben?.fullName || chart.hexagrams?.ben?.name || '';
-    const bianName = chart.hexagrams?.bian?.fullName || chart.hexagrams?.bian?.name || '';
-    const modeData = chart[mode];
-    const ruleSummary = modeData?.diagnosis?.summary || '';
-    const sid = strategyVersionId ?? chart.strategy?.id ?? strategyRepo.getActiveStrategy(owner).id;
-    const syncSeq = nextSyncSeq(owner);
+  const saveReading: ReadingsRepo['saveReading'] = (ownerId, chart, strategyVersionId) =>
+    runInTransaction(() => {
+      const owner = ownerId || DEFAULT_OWNER;
+      if (!chart.chartId) throw new HttpStatusError(400, '排盘数据缺少 chartId');
+      const now = nextTimestamp();
+      const createdAt = chart.createdAt || now;
+      const mode = chart.mode || 'liuyao';
+      const method = chart.method || chart.casting?.method || 'coins';
+      const question = String(chart.question || '').trim();
+      const categoryId = (chart.category?.id || 'general') as ReadingRecord['categoryId'];
+      const categoryName = chart.category?.name || '综合占问';
+      const benName = chart.hexagrams?.ben?.fullName || chart.hexagrams?.ben?.name || '';
+      const bianName = chart.hexagrams?.bian?.fullName || chart.hexagrams?.bian?.name || '';
+      const modeData = chart[mode];
+      const ruleSummary = modeData?.diagnosis?.summary || '';
+      const sid = strategyVersionId ?? chart.strategy?.id ?? strategyRepo.getActiveStrategy(owner).id;
+      const syncSeq = nextSyncSeq(owner);
 
-    sqlite.prepare(`
-      INSERT INTO readings (
-        chart_id, owner_id, created_at, updated_at, deleted_at, sync_seq, mode, method, question,
-        category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id
-      ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(owner_id, chart_id) DO UPDATE SET
-        updated_at = excluded.updated_at,
-        deleted_at = NULL,
-        sync_seq = excluded.sync_seq,
-        mode = excluded.mode,
-        method = excluded.method,
-        question = excluded.question,
-        category_id = excluded.category_id,
-        category_name = excluded.category_name,
-        ben_name = excluded.ben_name,
-        bian_name = excluded.bian_name,
-        chart_json = excluded.chart_json,
-        rule_summary = excluded.rule_summary,
-        strategy_version_id = COALESCE(excluded.strategy_version_id, readings.strategy_version_id),
-        content_hash = NULL
-    `).run(
-      chart.chartId,
-      owner,
-      createdAt,
-      now,
-      syncSeq,
-      mode,
-      method,
-      question,
-      categoryId,
-      categoryName,
-      benName,
-      bianName,
-      JSON.stringify(chart),
-      ruleSummary,
-      sid
-    );
-    sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ? AND chart_id = ?').run(owner, chart.chartId);
+      sqlite.prepare(`
+        INSERT INTO readings (
+          chart_id, owner_id, created_at, updated_at, deleted_at, sync_seq, mode, method, question,
+          category_id, category_name, ben_name, bian_name, chart_json, rule_summary, strategy_version_id
+        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(owner_id, chart_id) DO UPDATE SET
+          updated_at = excluded.updated_at,
+          deleted_at = NULL,
+          sync_seq = excluded.sync_seq,
+          mode = excluded.mode,
+          method = excluded.method,
+          question = excluded.question,
+          category_id = excluded.category_id,
+          category_name = excluded.category_name,
+          ben_name = excluded.ben_name,
+          bian_name = excluded.bian_name,
+          chart_json = excluded.chart_json,
+          rule_summary = excluded.rule_summary,
+          strategy_version_id = COALESCE(excluded.strategy_version_id, readings.strategy_version_id),
+          content_hash = NULL
+      `).run(
+        chart.chartId,
+        owner,
+        createdAt,
+        now,
+        syncSeq,
+        mode,
+        method,
+        question,
+        categoryId,
+        categoryName,
+        benName,
+        bianName,
+        JSON.stringify(chart),
+        ruleSummary,
+        sid
+      );
+      sqlite.prepare('DELETE FROM cleared_readings WHERE owner_id = ? AND chart_id = ?').run(owner, chart.chartId);
 
-    return {
-      chartId: chart.chartId,
-      ownerId: owner,
-      createdAt,
-      updatedAt: now,
-      deletedAt: null,
-      syncSeq,
-      mode,
-      method,
-      question,
-      categoryId,
-      categoryName,
-      benName,
-      bianName,
-      ruleSummary,
-      strategyVersionId: sid,
-      interpretationCount: 0,
-      hasAiInterpretation: false,
-      followUpCount: 0,
-      verification: null
-    };
-  };
+      return {
+        chartId: chart.chartId,
+        ownerId: owner,
+        createdAt,
+        updatedAt: now,
+        deletedAt: null,
+        syncSeq,
+        mode,
+        method,
+        question,
+        categoryId,
+        categoryName,
+        benName,
+        bianName,
+        ruleSummary,
+        strategyVersionId: sid,
+        interpretationCount: 0,
+        hasAiInterpretation: false,
+        followUpCount: 0,
+        verification: null
+      };
+    });
 
   const listInterpretations: ReadingsRepo['listInterpretations'] = (ownerId, chartId) => {
     const owner = ownerId || DEFAULT_OWNER;

@@ -34,6 +34,10 @@ export function createSystemRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         200: {
           description: 'Health status',
           content: { 'application/json': { schema: SystemHealthStatusSchema } }
+        },
+        503: {
+          description: 'Database degraded',
+          content: { 'application/json': { schema: SystemHealthStatusSchema } }
         }
       }
     }),
@@ -59,7 +63,7 @@ export function createSystemRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         db: { ok: dbOk, encryptedVault: vaultActive },
         vault: { active: vaultActive, source: deps.db.client.keyringStatus.source },
         activeStrategyVersion
-      });
+      }, dbOk ? 200 : 503);
     }
   );
 

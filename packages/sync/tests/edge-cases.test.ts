@@ -473,6 +473,7 @@ describe('@yijing/sync edge-case hardening regressions', () => {
     }
 
     const store = new RacyCompactionStore();
+    store.objects.set('manifest.json', { body: JSON.stringify(newManifest), etag: '"m-new"' });
     store.objects.set(snapPath, { body: snapJson, etag: '"snap-1"' });
     const repo = new MemoryLocalRepository({ deviceId: 'dev-race-reader' });
     await repo.init();
