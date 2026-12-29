@@ -143,6 +143,84 @@ pub fn desktop_window_state(window: WebviewWindow) -> Result<WindowStateSnapshot
     })
 }
 
+const MAX_TEXT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Atomically writes UTF-8 text to `path` after enforcing a maximum byte cap.
+pub fn write_text_file_bounded(path: &str, content: &str, max_bytes: u64) -> Result<(), String> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("文件路径不能为空".to_string());
+    }
+    if content.len() as u64 > max_bytes {
+        return Err(format!("文件内容超过上限 ({max_bytes} 字节)"));
+    }
+    let target = Path::new(trimmed);
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
+
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("export");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> Result<(), String> {
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("创建临时文件失败: {e}"))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("写入文件失败: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("同步文件失败: {e}"))?;
+        drop(file);
+        fs::rename(&tmp_path, target).map_err(|e| format!("替换目标文件失败: {e}"))
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+/// Reads UTF-8 text from `path` after enforcing a maximum file size cap.
+pub fn read_text_file_bounded(path: &str, max_bytes: u64) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("文件路径不能为空".to_string());
+    }
+    let meta = fs::metadata(trimmed).map_err(|e| format!("读取文件信息失败: {e}"))?;
+    if meta.len() > max_bytes {
+        return Err(format!("文件大小超过上限 ({max_bytes} 字节)"));
+    }
+    fs::read_to_string(trimmed).map_err(|e| format!("读取文本文件失败: {e}"))
+}
+
+#[tauri::command]
+pub async fn desktop_write_text_file(path: String, content: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        write_text_file_bounded(&path, &content, MAX_TEXT_FILE_BYTES)
+    })
+    .await
+    .map_err(|e| format!("文件写入线程异常: {e}"))?
+}
+
+#[tauri::command]
+pub async fn desktop_read_text_file(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_text_file_bounded(&path, MAX_TEXT_FILE_BYTES))
+        .await
+        .map_err(|e| format!("文件读取线程异常: {e}"))?
+}
+
 #[tauri::command]
 pub fn desktop_open_data_dir(state: tauri::State<'_, DataDirState>) -> Result<String, String> {
     open_data_dir(&state.0);
@@ -343,5 +421,37 @@ mod tests {
         assert!(validate_allowed_external_url("https://github.com/Stardustll/yijing-divination/../other").is_err());
         assert!(validate_allowed_external_url("https://github.com/Stardustll/yijing-divination calc.exe").is_err());
         assert!(validate_allowed_external_url("").is_err());
+    }
+
+    #[test]
+    fn text_file_read_write_roundtrip_and_size_limit() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("yijing-window-file-{nanos}"));
+        let file_path = dir.join("report.html");
+        let path_str = file_path.to_string_lossy().into_owned();
+
+        assert!(write_text_file_bounded("", "abc", MAX_TEXT_FILE_BYTES).is_err());
+        assert!(read_text_file_bounded("   ", MAX_TEXT_FILE_BYTES).is_err());
+
+        write_text_file_bounded(&path_str, "<html>易道卷宗</html>", MAX_TEXT_FILE_BYTES)
+            .expect("write html");
+        assert_eq!(
+            read_text_file_bounded(&path_str, MAX_TEXT_FILE_BYTES).expect("read html"),
+            "<html>易道卷宗</html>"
+        );
+
+        let oversized_write = write_text_file_bounded(&path_str, "0123456789", 5)
+            .expect_err("must reject oversized write");
+        assert!(oversized_write.contains("超过上限"));
+
+        let oversized_read = read_text_file_bounded(&path_str, 5)
+            .expect_err("must reject oversized read");
+        assert!(oversized_read.contains("超过上限"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -167,10 +167,26 @@ describe('@yijing/core meihua, zhouyi, helpers, html export & runtime purity', (
     expect(c4.zhouyi!.movingCount).toBe(4);
     expect(c4.zhouyi!.primaryTexts[0].position).toBe(2);
     expect(c4.zhouyi!.secondaryTexts[0].position).toBe(5);
+    expect(c4.zhouyi!.bianPositionAnalysis).toHaveLength(6);
+    expect(c4.zhouyi!.bianPositionAnalysis![1].yinYang).toBe('阳');
+    expect(c4.zhouyi!.bianPositionAnalysis![1].dezhong).toBe(true);
+    expect(c4.zhouyi!.bianPositionAnalysis![1].dangwei).toBe(false);
+    expect(c4.zhouyi!.diagnosis.evidenceChain[1].title).toContain('之卦爻位格局');
+    expect(c4.zhouyi!.diagnosis.evidenceChain[1].detail).toContain('之卦');
 
     const c5 = divine({ mode: 'zhouyi', method: 'manual', lines: [9, 9, 7, 9, 9, 9], question: '5变' });
     expect(c5.zhouyi!.movingCount).toBe(5);
     expect(c5.zhouyi!.primaryTexts[0].position).toBe(3);
+    expect(c5.zhouyi!.bianPositionAnalysis).toHaveLength(6);
+    expect(c5.zhouyi!.bianPositionAnalysis![2].yinYang).toBe('阳');
+    expect(c5.zhouyi!.bianPositionAnalysis![2].dangwei).toBe(true);
+    expect(c5.zhouyi!.bianPositionAnalysis![2].zhengying).toBe(true);
+    expect(c5.zhouyi!.diagnosis.evidenceChain[1].title).toContain('之卦爻位格局');
+    expect(c5.zhouyi!.diagnosis.evidenceChain[1].detail).toContain('之卦');
+
+    expect(c0.zhouyi!.bianPositionAnalysis).toBeUndefined();
+    expect(c1.zhouyi!.bianPositionAnalysis).toHaveLength(6);
+    expect(c1.zhouyi!.diagnosis.evidenceChain[1].title).not.toContain('之卦');
 
     const c6Qian = divine({ mode: 'zhouyi', method: 'manual', lines: [9, 9, 9, 9, 9, 9], question: '乾6变用九' });
     expect(c6Qian.zhouyi!.primaryTexts[0].text).toContain('见群龙无首');

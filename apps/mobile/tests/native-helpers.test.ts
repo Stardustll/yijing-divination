@@ -1,6 +1,7 @@
 // @vitest-environment node
 import type { HttpOptions, HttpResponse as CapHttpResponse } from '@capacitor/core';
 import { describe, expect, it } from 'vitest';
+import { exportMobileArchiveFile, exportMobileTextFile } from '../src/native/fileBridge.js';
 import { createMobileFetch, createMobileHttpTransport } from '../src/native/nativeHttp.js';
 import { createMobileSecureVault, type NativeKeystorePlugin, type PreferencesPluginLike } from '../src/native/secureVault.js';
 
@@ -94,5 +95,49 @@ describe('Mobile native helpers hardening', () => {
     await expect(vault.get('token')).rejects.toThrow('transient prefs failure');
     expect(await vault.get('token')).toBe('legacy-secret');
     expect(prefsData.has('yijing.vault.token')).toBe(false);
+  });
+
+  it('exportMobileTextFile writes and shares HTML reports natively and backs exportMobileArchiveFile', async () => {
+    const written: Array<{ path: string; data: string }> = [];
+    const shared: Array<{ title?: string; url?: string }> = [];
+
+    const options = {
+      native: true,
+      filesystem: {
+        async writeFile(opts: { path: string; data: string }) {
+          written.push({ path: opts.path, data: opts.data });
+          return { uri: `file:///cache/${opts.path}` };
+        },
+        async readFile() {
+          return { data: '' };
+        }
+      },
+      share: {
+        async share(opts: { title?: string; url?: string }) {
+          shared.push({ title: opts.title, url: opts.url });
+          return {};
+        }
+      }
+    };
+
+    const htmlRes = await exportMobileTextFile(
+      'report.html',
+      '<html>乾为天</html>',
+      'text/html;charset=utf-8',
+      options
+    );
+    expect(htmlRes).toEqual({ path: 'file:///cache/report.html', shared: true });
+
+    const archiveRes = await exportMobileArchiveFile('backup.yijing', '{"version":2}', options);
+    expect(archiveRes).toEqual({
+      mode: 'native-share',
+      filename: 'backup.yijing',
+      uri: 'file:///cache/backup.yijing'
+    });
+    expect(written.map((w) => w.path)).toEqual(['report.html', 'backup.yijing']);
+    expect(shared.map((s) => s.url)).toEqual([
+      'file:///cache/report.html',
+      'file:///cache/backup.yijing'
+    ]);
   });
 });

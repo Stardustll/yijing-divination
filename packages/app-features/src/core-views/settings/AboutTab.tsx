@@ -1,14 +1,16 @@
 import { getMeta } from '@yijing/core';
 import {
   Badge,
+  Button,
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-  TabsContent
+  TabsContent,
+  useToast
 } from '@yijing/ui';
-import { ExternalLink } from 'lucide-react';
+import { ExternalLink, FolderOpen } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { AppHostAdapter, HostAuthState } from '../../host/types';
 
@@ -30,10 +32,25 @@ export interface AboutTabProps {
  * @returns 关于与典籍标签页内容
  */
 export function AboutTab({ host, authState }: AboutTabProps) {
+  const { toast } = useToast();
   const handleExternalClick = (event: MouseEvent<HTMLAnchorElement>, url: string) => {
     if (!host.openExternalUrl) return;
     event.preventDefault();
     void host.openExternalUrl(url);
+  };
+
+  const handleOpenDataDir = async () => {
+    if (!host.openDataDir) return;
+    try {
+      await host.openDataDir();
+      toast({ title: '已打开本地数据目录', tone: 'good' });
+    } catch (err) {
+      toast({
+        title: '打开数据目录失败',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'danger'
+      });
+    }
   };
 
   return (
@@ -91,6 +108,12 @@ export function AboutTab({ host, authState }: AboutTabProps) {
               <ExternalLink className="h-3.5 w-3.5" />
               <span>查阅 GitHub 在线使用文档与开源说明</span>
             </a>
+            {host.openDataDir && (
+              <Button size="sm" variant="outline" onClick={() => void handleOpenDataDir()}>
+                <FolderOpen className="h-3.5 w-3.5" />
+                <span>打开本地数据目录</span>
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>

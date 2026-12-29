@@ -90,6 +90,7 @@ export interface HostWindowControls {
   toggleMaximize: () => void | Promise<void>;
   close: () => void | Promise<void>;
   isMaximized?: () => boolean | Promise<boolean>;
+  togglePin?: () => boolean | Promise<boolean>;
 }
 
 /** 宿主鉴权与站点策略快照。 */
@@ -299,4 +300,7 @@ export interface AppHostAdapter {
   readonly syncBridge: HostSyncBridge;
   readonly windowControls?: HostWindowControls;
   readonly openExternalUrl?: (url: string) => Promise<void>;
+  readonly openDataDir?: () => Promise<void>;
+  readonly exportFile?: (filename: string, content: string, mimeType: string) => Promise<boolean>;
+  readonly importFile?: (accept: string) => Promise<{ filename: string; content: string } | null>;
 }

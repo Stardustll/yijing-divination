@@ -23,9 +23,9 @@ import {
   useToast
 } from '@yijing/ui';
 import { FileDown, FileUp, RefreshCw } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { ArchiveTransferDialog } from '../../components/ArchiveTransferDialog';
 import type { AppHostAdapter, HostAuthState, HostSyncStatus } from '../../host/types';
-import { triggerBrowserDownload } from '../../lib/archive';
 
 /** SyncTab 组件属性。 */
 export interface SyncTabProps {
@@ -62,7 +62,7 @@ export function SyncTab({
   const [cloudBucketOrPath, setCloudBucketOrPath] = useState('/yijing-sync');
   const [cloudRegion, setCloudRegion] = useState('auto');
   const [cloudPassphrase, setCloudPassphrase] = useState('');
-  const archiveFileRef = useRef<HTMLInputElement | null>(null);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
 
   useEffect(() => {
     setServerUrlInput(syncStatus?.serverUrl ?? '');
@@ -202,43 +202,6 @@ export function SyncTab({
     } catch (err) {
       toast({
         title: '云同步失败',
-        description: err instanceof Error ? err.message : String(err),
-        tone: 'danger'
-      });
-    }
-  };
-
-  const handleExportArchive = async () => {
-    try {
-      const archive = await host.syncBridge.exportArchive({ scope: 'full', includeAiKeys: false });
-      triggerBrowserDownload(
-        `yijing-backup-${new Date().toISOString().slice(0, 10)}.yijing`,
-        JSON.stringify(archive, null, 2),
-        'application/json;charset=utf-8'
-      );
-      toast({ title: '.yijing 便携备份已导出', tone: 'good' });
-    } catch (err) {
-      toast({
-        title: '导出备份失败',
-        description: err instanceof Error ? err.message : String(err),
-        tone: 'danger'
-      });
-    }
-  };
-
-  const handleImportArchive = async (file: File) => {
-    try {
-      const parsed: unknown = JSON.parse(await file.text());
-      const res = await host.syncBridge.importArchive(parsed);
-      toast({
-        title: '档案导入成功',
-        description: `已合入 ${res.readings} 份卦录、${res.strategies} 个策略版本`,
-        tone: 'good'
-      });
-      await onReload();
-    } catch (err) {
-      toast({
-        title: '导入失败',
         description: err instanceof Error ? err.message : String(err),
         tone: 'danger'
       });
@@ -402,24 +365,21 @@ export function SyncTab({
             <CardDescription>无需任何服务器即可跨设备完整迁移卦录、验卦、AI 对话与策略历史</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-center gap-2">
-            <Button size="sm" onClick={() => void handleExportArchive()}>
+            <Button size="sm" onClick={() => setExportDialogOpen(true)}>
               <FileDown className="h-3.5 w-3.5" />
-              <span>导出完整 .yijing 备份</span>
+              <span>导出 .yijing 备份</span>
             </Button>
-            <Button size="sm" variant="outline" onClick={() => archiveFileRef.current?.click()}>
-              <FileUp className="h-3.5 w-3.5" />
-              <span>导入 .yijing 档案</span>
-            </Button>
-            <input
-              ref={archiveFileRef}
-              type="file"
-              accept=".yijing,.json,application/json"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void handleImportArchive(f);
-                e.target.value = '';
-              }}
+            <ArchiveTransferDialog
+              host={host}
+              exportOpen={exportDialogOpen}
+              onExportOpenChange={setExportDialogOpen}
+              onImported={onReload}
+              renderImportTrigger={(openImport) => (
+                <Button size="sm" variant="outline" onClick={openImport}>
+                  <FileUp className="h-3.5 w-3.5" />
+                  <span>导入 .yijing 档案</span>
+                </Button>
+              )}
             />
           </CardContent>
         </Card>

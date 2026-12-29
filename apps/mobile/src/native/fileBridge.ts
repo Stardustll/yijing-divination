@@ -50,19 +50,21 @@ export interface ImportedMobileArchiveFile {
 }
 
 /**
- * Export a `.yijing` portable archive string using `@capacitor/filesystem` + `@capacitor/share`
- * (Android SAF / iOS Share Sheet) when native, falling back to browser Blob download outside native shells.
+ * Export a generic UTF-8 text file (e.g. `.yijing` archive or `.html` classical report) using
+ * `@capacitor/filesystem` + `@capacitor/share` when native, or a browser download outside native shells.
  *
- * @param filename Target file name (e.g. `yijing-backup-2026-12-26.yijing`).
- * @param content Serialized UTF-8 JSON archive content.
+ * @param filename Target file name (e.g. `report.html` or `yijing-backup.yijing`).
+ * @param content Serialized UTF-8 text content.
+ * @param mimeType Browser Blob MIME type for non-native fallback.
  * @param options Optional platform and Capacitor plugin overrides.
- * @returns Delivery mode and native file URI when written natively.
+ * @returns Exported native URI (or filename in web fallback) and whether native share was invoked.
  */
-export async function exportMobileArchiveFile(
+export async function exportMobileTextFile(
   filename: string,
   content: string,
+  mimeType = 'text/plain;charset=utf-8',
   options: MobileFileBridgeOptions = {}
-): Promise<ExportMobileArchiveFileResult> {
+): Promise<{ path: string; shared: boolean }> {
   const isNative = options.native ?? Capacitor.isNativePlatform();
   if (isNative) {
     const fs = options.filesystem ?? Filesystem;
@@ -76,18 +78,44 @@ export async function exportMobileArchiveFile(
     });
     await share.share({
       title: filename,
-      text: '易道卷宗便携备份档案 (.yijing)',
+      text: mimeType.includes('html') ? '易道卷宗古典排盘报告 (.html)' : '易道卷宗便携备份档案 (.yijing)',
       url: written.uri,
-      dialogTitle: '导出易道卷宗档案'
+      dialogTitle: mimeType.includes('html') ? '导出排盘 HTML 报告' : '导出易道卷宗档案'
     });
+    return { path: written.uri, shared: true };
+  }
+
+  triggerBrowserDownload(filename, content, mimeType);
+  return { path: filename, shared: false };
+}
+
+/**
+ * Export a `.yijing` portable archive string using `@capacitor/filesystem` + `@capacitor/share`
+ * (Android SAF / iOS Share Sheet) when native, falling back to browser Blob download outside native shells.
+ *
+ * @param filename Target file name (e.g. `yijing-backup-2026-12-26.yijing`).
+ * @param content Serialized UTF-8 JSON archive content.
+ * @param options Optional platform and Capacitor plugin overrides.
+ * @returns Delivery mode and native file URI when written natively.
+ */
+export async function exportMobileArchiveFile(
+  filename: string,
+  content: string,
+  options: MobileFileBridgeOptions = {}
+): Promise<ExportMobileArchiveFileResult> {
+  const exported = await exportMobileTextFile(
+    filename,
+    content,
+    'application/json;charset=utf-8',
+    options
+  );
+  if (exported.shared) {
     return {
       mode: 'native-share',
       filename,
-      uri: written.uri
+      uri: exported.path
     };
   }
-
-  triggerBrowserDownload(filename, content, 'application/json;charset=utf-8');
   return {
     mode: 'browser-download',
     filename

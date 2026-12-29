@@ -393,7 +393,7 @@ export function WorkbenchView({
     setIsStreaming(false);
   };
 
-  const handleExportHtml = () => {
+  const handleExportHtml = async () => {
     const html = exportChartHtml(chart, {
       interpretations: interpretations.map((i) => ({
         role: i.role,
@@ -412,7 +412,12 @@ export function WorkbenchView({
           }
         : null
     });
-    triggerBrowserDownload(`${chart.chartId}-${chart.hexagrams.ben.fullName}.html`, html, 'text/html;charset=utf-8');
+    const filename = `${chart.chartId}-${chart.hexagrams.ben.fullName}.html`;
+    const mimeType = 'text/html;charset=utf-8';
+    const handled = host.exportFile ? await host.exportFile(filename, html, mimeType) : false;
+    if (!handled) {
+      triggerBrowserDownload(filename, html, mimeType);
+    }
     toast({ title: '古典卷宗 HTML 已导出', tone: 'good' });
   };
 
@@ -662,6 +667,10 @@ export function WorkbenchView({
         {[...classicsHexView.lines].reverse().map((lineText) => {
           const pos = lineText.position as LinePosition;
           const isHighlighted = classicTab === 'ben' && selectedLine === pos;
+          const zhouyiPos =
+            chart.mode === 'zhouyi' && classicTab === 'bian'
+              ? chart.zhouyi?.bianPositionAnalysis?.find((p) => p.position === pos)
+              : undefined;
           return (
             <div
               key={`${classicTab}-${pos}`}
@@ -677,9 +686,21 @@ export function WorkbenchView({
                   : 'border-border-subtle bg-surface-panel hover:bg-surface-elevated'
               }`}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="font-serif font-semibold text-ink-primary">{lineText.label}</span>
-                {isHighlighted && <Badge tone="info">当前联动</Badge>}
+                <div className="flex flex-wrap items-center gap-1">
+                  {zhouyiPos && (
+                    <>
+                      <Badge tone={zhouyiPos.dangwei ? 'good' : 'neutral'}>
+                        {zhouyiPos.dangwei ? '当位' : '不当位'}
+                      </Badge>
+                      {zhouyiPos.dezhong && <Badge tone="info">得中</Badge>}
+                      {zhouyiPos.zhengying && <Badge tone="accent">正应</Badge>}
+                      {zhouyiPos.chengCheng && <Badge tone="outline">{zhouyiPos.chengCheng}</Badge>}
+                    </>
+                  )}
+                  {isHighlighted && <Badge tone="info">当前联动</Badge>}
+                </div>
               </div>
               <p className="mt-1 font-serif text-ink-primary">{lineText.yaoci}</p>
               <p className="mt-0.5 text-ink-muted">{lineText.xiaoxiang}</p>

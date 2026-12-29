@@ -106,8 +106,15 @@ export interface TauriBridge {
 
   openDataDir(): Promise<string>;
   openExternalUrl(url: string): Promise<void>;
-  saveArchiveDialog(defaultPath?: string): Promise<string | null>;
-  openArchiveDialog(): Promise<string | null>;
+  writeTextFile(path: string, content: string): Promise<void>;
+  readTextFile(path: string): Promise<string>;
+  saveArchiveDialog(
+    defaultPath?: string,
+    filters?: Array<{ name: string; extensions: string[] }>
+  ): Promise<string | null>;
+  openArchiveDialog(
+    filters?: Array<{ name: string; extensions: string[] }>
+  ): Promise<string | null>;
 }
 
 /** 可选测试注入参数（支持 Vitest 注入 mock `invoke` 与 `Channel`）。 */
@@ -247,19 +254,25 @@ export function createTauriBridge(options: CreateTauriBridgeOptions = {}): Tauri
 
       openDataDir: () => callInvoke<string>('desktop_open_data_dir'),
       openExternalUrl: (url: string) => callInvoke<void>('desktop_open_url', { url }),
-      saveArchiveDialog: async (defaultPath?: string) => {
+      writeTextFile: (path: string, content: string) =>
+        callInvoke<void>('desktop_write_text_file', { path, content }),
+      readTextFile: (path: string) => callInvoke<string>('desktop_read_text_file', { path }),
+      saveArchiveDialog: async (
+        defaultPath?: string,
+        filters?: Array<{ name: string; extensions: string[] }>
+      ) => {
         if (options.dialogImpl) return options.dialogImpl.save(defaultPath);
         const picked = await saveDialog({
           defaultPath: defaultPath ?? 'yijing-backup.yijing',
-          filters: [{ name: '易道卷宗档案', extensions: ['yijing', 'json'] }]
+          filters: filters ?? [{ name: '易道卷宗档案', extensions: ['yijing', 'json'] }]
         });
         return typeof picked === 'string' ? picked : null;
       },
-      openArchiveDialog: async () => {
+      openArchiveDialog: async (filters?: Array<{ name: string; extensions: string[] }>) => {
         if (options.dialogImpl) return options.dialogImpl.open();
         const picked = await openDialog({
           multiple: false,
-          filters: [{ name: '易道卷宗档案', extensions: ['yijing', 'json'] }]
+          filters: filters ?? [{ name: '易道卷宗档案', extensions: ['yijing', 'json'] }]
         });
         return typeof picked === 'string' ? picked : null;
       }
@@ -368,6 +381,8 @@ export function createTauriBridge(options: CreateTauriBridgeOptions = {}): Tauri
     windowState: async () => ({ maximized: false, alwaysOnTop: false }),
     openDataDir: async () => '',
     openExternalUrl: async () => {},
+    writeTextFile: () => Promise.reject(new Error('当前未运行在 Tauri 2 原生环境，缺少本地文件写入桥接')),
+    readTextFile: () => Promise.reject(new Error('当前未运行在 Tauri 2 原生环境，缺少本地文件读取桥接')),
     saveArchiveDialog: async () => null,
     openArchiveDialog: async () => null
   };

@@ -46,6 +46,8 @@ import {
   Clock,
   Compass,
   Hash,
+  HelpCircle,
+  MapPin,
   SlidersHorizontal,
   Sparkles,
   Type
@@ -62,6 +64,53 @@ export interface CastViewProps {
 
 const META = getCastMeta();
 const EMPTY_LINES: (YaoValue | null)[] = [null, null, null, null, null, null];
+
+const HEAVENLY_STEMS = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'] as const;
+const EARTHLY_BRANCHES = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'] as const;
+const SIXTY_JIAZI: readonly string[] = Array.from(
+  { length: 60 },
+  (_, idx) => `${HEAVENLY_STEMS[idx % 10]}${EARTHLY_BRANCHES[idx % 12]}`
+);
+
+const SOLAR_TIME_CITIES: readonly { label: string; lon: string }[] = [
+  { label: '北京', lon: '116.40' },
+  { label: '上海', lon: '121.47' },
+  { label: '广州', lon: '113.26' },
+  { label: '深圳', lon: '114.06' },
+  { label: '成都', lon: '104.07' },
+  { label: '杭州', lon: '120.15' },
+  { label: '南京', lon: '118.80' },
+  { label: '武汉', lon: '114.30' },
+  { label: '西安', lon: '108.94' },
+  { label: '重庆', lon: '106.55' },
+  { label: '天津', lon: '117.20' },
+  { label: '苏州', lon: '120.58' },
+  { label: '郑州', lon: '113.62' },
+  { label: '长沙', lon: '112.94' },
+  { label: '沈阳', lon: '123.43' },
+  { label: '青岛', lon: '120.38' },
+  { label: '宁波', lon: '121.55' },
+  { label: '昆明', lon: '102.71' },
+  { label: '合肥', lon: '117.23' },
+  { label: '福州', lon: '119.30' },
+  { label: '厦门', lon: '118.09' },
+  { label: '济南', lon: '117.12' },
+  { label: '哈尔滨', lon: '126.53' },
+  { label: '长春', lon: '125.32' },
+  { label: '石家庄', lon: '114.51' },
+  { label: '太原', lon: '112.55' },
+  { label: '南昌', lon: '115.86' },
+  { label: '南宁', lon: '108.37' },
+  { label: '贵阳', lon: '106.63' },
+  { label: '兰州', lon: '103.83' },
+  { label: '乌鲁木齐', lon: '87.62' },
+  { label: '拉萨', lon: '91.11' },
+  { label: '台北', lon: '121.56' },
+  { label: '香港', lon: '114.17' },
+  { label: '澳门', lon: '113.54' }
+];
+
+const MEIHUA_OMEN_CHIPS = ['东方来人', '红衣经过', '钟声鸣笛', '骤风起', '器物坠落', '鸟鸣飞过'] as const;
 
 /**
  * 起卦仪轨默认随机源：基于 @yijing/core 同构 CSPRNG 返回 [0, 1) 均匀随机数。
@@ -96,11 +145,17 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
   const [illnessDuration, setIllnessDuration] = useState<IllnessDuration>('acute');
 
   // 天文历法配置
-  const [timeMode, setTimeMode] = useState<'now' | 'custom'>('now');
+  const [timeMode, setTimeMode] = useState<'now' | 'custom' | 'ganzhi'>('now');
   const [datetimeLocal, setDatetimeLocal] = useState<string>(() => toLocalDatetimeInputValue(new Date()));
+  const [ganzhiYear, setGanzhiYear] = useState('甲辰');
+  const [ganzhiMonth, setGanzhiMonth] = useState('丙寅');
+  const [ganzhiDay, setGanzhiDay] = useState('戊午');
+  const [ganzhiHour, setGanzhiHour] = useState('庚申');
   const [useTrueSolarTime, setUseTrueSolarTime] = useState(false);
   const [longitude, setLongitude] = useState('116.40');
+  const [locating, setLocating] = useState(false);
   const [dayBoundary, setDayBoundary] = useState<DayBoundary>('zi_23');
+  const [schoolGuideOpen, setSchoolGuideOpen] = useState(false);
 
   // 起卦方式状态
   const [ritualMode, setRitualMode] = useState<CastingMode>('coins');
@@ -166,6 +221,15 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
         useTrueSolarTime,
         longitude: useTrueSolarTime && Number.isFinite(parsedLon) ? parsedLon : undefined,
         dayBoundary,
+        ganzhiOverride:
+          timeMode === 'ganzhi'
+            ? {
+                yearGanZhi: ganzhiYear,
+                monthGanZhi: ganzhiMonth,
+                dayGanZhi: ganzhiDay,
+                hourGanZhi: ganzhiHour
+              }
+            : undefined,
         externalOmen: school === 'meihua' && externalOmen.trim() ? externalOmen.trim() : undefined,
         strategy: {
           id: activeStrategy.id,
@@ -225,6 +289,30 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
     }
   };
 
+  const handleGeolocateLongitude = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      toast({ title: '当前环境不支持地理定位', tone: 'warn' });
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLongitude(pos.coords.longitude.toFixed(2));
+        setLocating(false);
+        toast({ title: `已填充当地经度 ${pos.coords.longitude.toFixed(2)}°`, tone: 'good' });
+      },
+      (err) => {
+        setLocating(false);
+        toast({
+          title: '定位获取失败',
+          description: err.message || '请检查定位权限或手动选择城市',
+          tone: 'warn'
+        });
+      },
+      { timeout: 8000 }
+    );
+  };
+
   return (
      <div className="mx-auto flex w-full max-w-5xl flex-col gap-3 p-3 sm:gap-4 sm:p-4 md:gap-5 md:p-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -234,8 +322,39 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
             严守京房六爻、梅花易数、周易古筮三派理法隔离，起卦即刻生成不可变原盘编号并落盘保存
           </p>
         </div>
-        <Badge tone="accent">本地确定性天文排盘引擎</Badge>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-expanded={schoolGuideOpen}
+            onClick={() => setSchoolGuideOpen((v) => !v)}
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+            <span>如何选派？</span>
+          </Button>
+          <Badge tone="accent">本地确定性天文排盘引擎</Badge>
+        </div>
       </header>
+
+      {schoolGuideOpen && (
+        <section
+          aria-label="三派选派指引"
+          className="grid grid-cols-1 gap-2 rounded-[var(--radius-panel)] border border-border-subtle bg-surface-elevated p-3 text-xs text-ink-secondary md:grid-cols-3"
+        >
+          <div>
+            <span className="font-serif font-bold text-ink-primary">京房六爻：</span>
+            具体人事求精断与应期（事业、求财、婚恋、考试等具体事项）。
+          </div>
+          <div>
+            <span className="font-serif font-bold text-ink-primary">梅花易数：</span>
+            心动起念即时观体用外应（突发念头、数字、时刻与现场见闻）。
+          </div>
+          <div>
+            <span className="font-serif font-bold text-ink-primary">周易古筮：</span>
+            宏观抉择与经传义理参悟（人生方向、大势判断与德行省察）。
+          </div>
+        </section>
+      )}
 
       {/* 1. 三派流派选择：手机端三列紧凑选项，md+ 保留完整描述与典籍徽章 */}
       <section aria-label="选择易学流派" data-testid="school-selector" className="grid grid-cols-3 gap-2 md:gap-3">
@@ -524,13 +643,24 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                   >
                     指定时刻
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setTimeMode('ganzhi')}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium cursor-pointer ${
+                      timeMode === 'ganzhi'
+                        ? 'bg-accent-primary-soft text-accent-primary'
+                        : 'text-ink-muted hover:text-ink-primary'
+                    }`}
+                  >
+                    干支直排
+                  </button>
                 </div>
               </div>
               {timeMode === 'now' ? (
                 <div className="flex h-9 items-center rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel px-3 text-xs text-ink-secondary">
                   提交时自动取当前系统时刻
                 </div>
-              ) : (
+              ) : timeMode === 'custom' ? (
                 <Input
                   id="cast-datetime"
                   type="datetime-local"
@@ -538,6 +668,28 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                   onChange={(e) => setDatetimeLocal(e.target.value)}
                   className="min-w-0"
                 />
+              ) : (
+                <div className="grid grid-cols-2 gap-1.5">
+                  {[
+                    { id: 'gz-year', label: '年柱', value: ganzhiYear, onChange: setGanzhiYear },
+                    { id: 'gz-month', label: '月柱', value: ganzhiMonth, onChange: setGanzhiMonth },
+                    { id: 'gz-day', label: '日柱', value: ganzhiDay, onChange: setGanzhiDay },
+                    { id: 'gz-hour', label: '时柱', value: ganzhiHour, onChange: setGanzhiHour }
+                  ].map((pillar) => (
+                    <Select key={pillar.id} value={pillar.value} onValueChange={pillar.onChange}>
+                      <SelectTrigger aria-label={pillar.label} className="h-8 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {SIXTY_JIAZI.map((gz) => (
+                          <SelectItem key={gz} value={gz}>
+                            {gz}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ))}
+                </div>
               )}
             </div>
 
@@ -585,30 +737,39 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                 className="min-w-0"
               />
               {useTrueSolarTime && (
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {[
-                    { label: '北京', lon: '116.40' },
-                    { label: '上海', lon: '121.47' },
-                    { label: '广州', lon: '113.26' },
-                    { label: '成都', lon: '104.07' },
-                    { label: '西安', lon: '108.94' },
-                    { label: '乌鲁木齐', lon: '87.62' },
-                    { label: '台北', lon: '121.56' },
-                    { label: '香港', lon: '114.17' }
-                  ].map((city) => (
-                    <button
-                      key={city.label}
-                      type="button"
-                      onClick={() => setLongitude(city.lon)}
-                      className={`rounded border px-1.5 py-0.5 text-[10px] cursor-pointer ${
-                        longitude === city.lon
-                          ? 'border-accent-primary-border bg-accent-primary-soft text-accent-primary'
-                          : 'border-border-subtle bg-surface-panel text-ink-muted hover:text-ink-primary'
-                      }`}
+                <div className="flex flex-col gap-1.5 pt-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <Select
+                      value={
+                        SOLAR_TIME_CITIES.some((c) => c.lon === longitude) ? longitude : '__custom__'
+                      }
+                      onValueChange={(val) => {
+                        if (val !== '__custom__') setLongitude(val);
+                      }}
                     >
-                      {city.label}
-                    </button>
-                  ))}
+                      <SelectTrigger aria-label="选择城市经度" className="h-8 min-w-0 flex-1 text-xs">
+                        <SelectValue placeholder="快捷选择城市" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__custom__">自定义经度</SelectItem>
+                        {SOLAR_TIME_CITIES.map((city) => (
+                          <SelectItem key={city.label} value={city.lon}>
+                            {city.label}（{city.lon}°）
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={locating}
+                      onClick={handleGeolocateLongitude}
+                      className="h-8 shrink-0 px-2 text-xs"
+                    >
+                      <MapPin className="h-3.5 w-3.5" />
+                      <span>{locating ? '定位中…' : '定位填充'}</span>
+                    </Button>
+                  </div>
                 </div>
               )}
             </div>
@@ -725,6 +886,20 @@ export function CastView({ host, onCastComplete }: CastViewProps) {
                 onChange={(e) => setExternalOmen(e.target.value)}
                 placeholder="例：窗外忽起清风，或桌旁茶杯微鸣"
               />
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {MEIHUA_OMEN_CHIPS.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() =>
+                      setExternalOmen((prev) => (prev.trim() ? `${prev.trim()}，${chip}` : chip))
+                    }
+                    className="rounded-full border border-border-subtle bg-surface-elevated px-2.5 py-0.5 text-[11px] text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary cursor-pointer"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
             </div>
           </CardContent>
         </Card>

@@ -1003,6 +1003,7 @@ export interface ZhouyiAnalysis {
   primaryTexts: ZhouyiTextEntry[];
   secondaryTexts: ZhouyiTextEntry[];
   positionAnalysis: ZhouyiPositionAnalysis[];
+  bianPositionAnalysis?: ZhouyiPositionAnalysis[];
   guaRelations: {
     ben: ZhouyiGuaBrief;
     bian: ZhouyiGuaBrief | null;

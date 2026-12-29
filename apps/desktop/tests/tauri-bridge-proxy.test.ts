@@ -118,4 +118,23 @@ describe('Tauri bridge proxy hardening', () => {
     controller.abort();
     await expect(streamPromise).rejects.toThrow();
   });
+
+  it('routes writeTextFile and readTextFile to desktop Tauri commands', async () => {
+    const files = new Map<string, string>();
+    const bridge = createTauriBridge({
+      invokeImpl: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+        if (cmd === 'desktop_write_text_file') {
+          files.set(String(args?.path), String(args?.content));
+          return undefined as T;
+        }
+        if (cmd === 'desktop_read_text_file') {
+          return (files.get(String(args?.path)) ?? '') as T;
+        }
+        throw new Error(`unexpected cmd: ${cmd}`);
+      }
+    });
+
+    await bridge.writeTextFile('/tmp/report.html', '<h1>易道卷宗</h1>');
+    expect(await bridge.readTextFile('/tmp/report.html')).toBe('<h1>易道卷宗</h1>');
+  });
 });

@@ -20,6 +20,8 @@ import {
   Maximize2,
   Minus,
   Palette,
+  Pin,
+  PinOff,
   Search,
   Settings,
   ShieldAlert,
@@ -164,6 +166,7 @@ function YijingAppInner({
   const [commandOpen, setCommandOpen] = useState(false);
   const [paletteLoaded, setPaletteLoaded] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [windowPinned, setWindowPinned] = useState(false);
   const [recentReadings, setRecentReadings] = useState<ReadingRecord[]>([]);
   const [dismissedAnnIds, setDismissedAnnIds] = useState<Set<string>>(new Set());
   const [syncRevision, setSyncRevision] = useState(0);
@@ -547,6 +550,20 @@ function YijingAppInner({
     setActiveSpace('library');
   }, []);
 
+  const handleToggleWindowPin = useCallback(async () => {
+    if (!host.windowControls?.togglePin) return;
+    const next = await host.windowControls.togglePin();
+    setWindowPinned(Boolean(next));
+  }, [host.windowControls]);
+
+  const handleSearchReadings = useCallback(
+    async (query: string) => {
+      const res = await host.storage.listReadings({ search: query, limit: 20, sort: 'created_desc' });
+      return res.items;
+    },
+    [host.storage]
+  );
+
   const handleLogout = useCallback(async () => {
     const next = await host.apiClient.logout();
     setAuthState(next);
@@ -627,6 +644,18 @@ function YijingAppInner({
             </span>
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
+            {host.windowControls.togglePin && (
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={windowPinned ? '取消窗口置顶' : '窗口置顶'}
+                aria-pressed={windowPinned}
+                onClick={() => void handleToggleWindowPin()}
+                className="h-6 w-6"
+              >
+                {windowPinned ? <PinOff className="h-3 w-3 text-accent-primary" /> : <Pin className="h-3 w-3" />}
+              </Button>
+            )}
             <Button
               size="icon"
               variant="ghost"
@@ -875,6 +904,7 @@ function YijingAppInner({
             onNavigateSpace={setActiveSpace}
             onOpenReadingById={(id) => void handleOpenReadingById(id)}
             onOpenHexagram={handleOpenHexagram}
+            onSearchReadings={handleSearchReadings}
           />
         </Suspense>
       )}

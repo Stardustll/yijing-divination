@@ -76,6 +76,7 @@ import {
 } from '@yijing/sync';
 import {
   exportMobileArchiveFile,
+  exportMobileTextFile,
   importMobileArchiveFile,
   type ExportMobileArchiveFileResult,
   type MobileFileBridgeOptions
@@ -1974,6 +1975,14 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     storage,
     apiClient,
     syncBridge,
+    exportFile: async (filename, content, mimeType) => {
+      await exportMobileTextFile(filename, content, mimeType, options.fileBridge);
+      return true;
+    },
+    importFile: async () => {
+      const file = await importMobileArchiveFile(undefined, options.fileBridge);
+      return file ? { filename: file.filename, content: file.content } : null;
+    },
     async exportArchiveToDevice(opts = {}) {
       const archive = await syncBridge.exportArchive(opts);
       const filename = `yijing-backup-${new Date().toISOString().slice(0, 10)}.yijing`;

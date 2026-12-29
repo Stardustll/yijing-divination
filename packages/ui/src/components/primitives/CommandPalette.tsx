@@ -28,6 +28,7 @@ export interface CommandPaletteProps {
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onQueryChange?: (query: string) => void;
   placeholder?: string;
   emptyText?: string;
   enableGlobalShortcut?: boolean;
@@ -45,6 +46,7 @@ export function CommandPalette({
   open,
   defaultOpen = false,
   onOpenChange,
+  onQueryChange,
   placeholder = '搜索起卦、主题切换或卷宗操作…',
   emptyText = '未找到匹配命令',
   enableGlobalShortcut = true,
@@ -65,9 +67,10 @@ export function CommandPalette({
       if (!next) {
         setQuery('');
         setActiveIndex(0);
+        onQueryChange?.('');
       }
     },
-    [onOpenChange, open]
+    [onOpenChange, onQueryChange, open]
   );
 
   useEffect(() => {
@@ -167,7 +170,10 @@ export function CommandPalette({
               aria-controls="yijing-command-list"
               aria-label="搜索命令"
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                onQueryChange?.(event.target.value);
+              }}
               onKeyDown={handleInputKeyDown}
               placeholder={placeholder}
               className="w-full bg-transparent text-sm text-ink-primary placeholder:text-ink-muted focus:outline-none pointer-coarse:text-base"

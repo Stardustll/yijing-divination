@@ -1977,6 +1977,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     }
   };
 
+  const isTauriRuntime = bridge.runtime === 'tauri';
   return {
     platform: 'desktop',
     appVersion,
@@ -1984,13 +1985,42 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     apiClient,
     syncBridge,
     openExternalUrl: (url) => bridge.openExternalUrl(url),
+    openDataDir: async () => {
+      await bridge.openDataDir();
+    },
+    ...(isTauriRuntime
+      ? {
+          exportFile: async (filename: string, content: string) => {
+            const isHtml = filename.toLowerCase().endsWith('.html');
+            const filters = isHtml
+              ? [{ name: '古典卷宗 HTML', extensions: ['html', 'htm'] }]
+              : [{ name: '易道卷宗档案', extensions: ['yijing', 'json'] }];
+            const picked = await bridge.saveArchiveDialog(filename, filters);
+            if (!picked) return true;
+            await bridge.writeTextFile(picked, content);
+            return true;
+          },
+          importFile: async (accept: string) => {
+            const isHtml = accept.toLowerCase().includes('html');
+            const filters = isHtml
+              ? [{ name: '古典卷宗 HTML', extensions: ['html', 'htm'] }]
+              : [{ name: '易道卷宗档案', extensions: ['yijing', 'json'] }];
+            const picked = await bridge.openArchiveDialog(filters);
+            if (!picked) return null;
+            const content = await bridge.readTextFile(picked);
+            const filename = picked.split(/[\\/]/).pop() ?? 'archive.yijing';
+            return { filename, content };
+          }
+        }
+      : {}),
     windowControls: {
       minimize: () => bridge.windowMinimize(),
       toggleMaximize: async () => {
         await bridge.windowToggleMaximize();
       },
       close: () => bridge.windowClose(),
-      isMaximized: async () => (await bridge.windowState()).maximized
+      isMaximized: async () => (await bridge.windowState()).maximized,
+      togglePin: () => bridge.windowTogglePin()
     }
   };
 }
