@@ -4,6 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_STRATEGY_CONFIG,
+  EncryptedBlobEnvelopeSchema,
+  SYNC_CHANGE_SET_LIMITS,
+  SyncChangeSetSchema,
+  YIJING_ARCHIVE_ENTITY_LIMITS,
+  YijingArchivePayloadSchema,
   type SyncAiConfigPayload,
   type SyncInterpretationPayload,
   type SyncReadingPayload,
@@ -300,7 +305,7 @@ describe('.yijing v2 archive codec & v1.4.3 legacy compatibility', () => {
     expect((await repoPlain.getVerification('legacy-chart-1'))?.actualEvent).toBe('旧版已应验');
     const interps = await repoPlain.listInterpretations('legacy-chart-1');
     expect(interps.length).toBe(1);
-    expect(interps[0]?.clientUid).toBe('legacy-chart-1:assistant:2025-11-10T09:05:00.000Z');
+    expect(interps[0]?.clientUid).toBe('legacy-chart-1:assistant:2025-11-10T09:05:00.000Z:0');
     // Masked key must NOT be persisted as raw secret, and isGlobal config must be skipped
     expect((await repoPlain.getAiConfig('LegacyPersonal'))?.apiKey).toBeUndefined();
     expect(await repoPlain.getAiConfig('GlobalAdminPool')).toBeNull();
@@ -324,6 +329,100 @@ describe('.yijing v2 archive codec & v1.4.3 legacy compatibility', () => {
     await expect(
       decodeYijingArchive(encryptedV1, { passphrase: 'bad-v1-pass' })
     ).rejects.toThrow(/密码错误/);
+  });
+
+  it('round-trips multi-megabyte encrypted archives and never throws RangeError on oversized Base64 fields', async () => {
+    const bigPad = 'x'.repeat(36_000);
+    const bigReadings = Array.from({ length: 100 }, (_, i) => ({
+      ...makeSampleReading(`big-${i}`),
+      chart: {
+        chartId: `big-${i}`,
+        mode: 'zhouyi',
+        lines: [7, 7, 9, 8, 8, 8],
+        archivedNote: bigPad
+      }
+    }));
+    const passphrase = 'large-archive-strong-passphrase';
+    const encrypted = await exportYijingArchive(
+      {
+        readings: bigReadings,
+        verifications: [],
+        interpretations: [],
+        strategies: [],
+        aiConfigs: []
+      },
+      { scope: 'full', passphrase, kdfIterations: 100000 }
+    );
+    if (!encrypted.encrypted) throw new Error('expected encrypted archive');
+    expect(encrypted.envelope.ciphertext.length).toBeGreaterThanOrEqual(4_600_000);
+
+    const raw = JSON.stringify(encrypted);
+    const decoded = await decodeYijingArchive(raw, { passphrase });
+    expect(decoded.kind).toBe('v2-encrypted');
+    expect(decoded.data.readings).toHaveLength(100);
+    expect(decoded.data.readings[0]?.chart.archivedNote).toBe(bigPad);
+
+    const dstRepo = new MemoryLocalRepository({ deviceId: 'dev-big-archive-import' });
+    await dstRepo.init();
+    const imported = await importYijingArchive(dstRepo, raw, { passphrase });
+    expect(imported.archive.kind).toBe('v2-encrypted');
+    expect((await dstRepo.getReading('big-0'))?.chart.archivedNote).toBe(bigPad);
+    expect((await dstRepo.getReading('big-99'))?.chart.archivedNote).toBe(bigPad);
+
+    const validIv = 'AAAAAAAAAAAAAAAA';
+    const validCiphertext = 'QUJDREVGR0hJSktMTU5PUFFS';
+    const hugeCiphertext = EncryptedBlobEnvelopeSchema.safeParse({
+      version: 1,
+      cipher: { name: 'AES-GCM', iv: validIv },
+      ciphertext: 'A'.repeat(16_000_000)
+    });
+    expect(hugeCiphertext.success).toBe(true);
+
+    const hugeIv = EncryptedBlobEnvelopeSchema.safeParse({
+      version: 1,
+      cipher: { name: 'AES-GCM', iv: 'A'.repeat(4_500_000) },
+      ciphertext: validCiphertext
+    });
+    expect(hugeIv.success).toBe(false);
+
+    const hugeSalt = EncryptedBlobEnvelopeSchema.safeParse({
+      version: 1,
+      kdf: { name: 'PBKDF2', hash: 'SHA-256', iterations: 100000, salt: 'A'.repeat(4_500_000) },
+      cipher: { name: 'AES-GCM', iv: validIv },
+      ciphertext: validCiphertext
+    });
+    expect(hugeSalt.success).toBe(false);
+
+    const oldCrashThreshold = EncryptedBlobEnvelopeSchema.safeParse({
+      version: 1,
+      cipher: { name: 'AES-GCM', iv: validIv },
+      ciphertext: 'A'.repeat(4_473_908)
+    });
+    expect(oldCrashThreshold.success).toBe(true);
+  });
+
+  it('uses wider independent archive limits so accounts with more than 10000 readings can export and decode archives', async () => {
+    expect(YIJING_ARCHIVE_ENTITY_LIMITS.readings).toBeGreaterThan(SYNC_CHANGE_SET_LIMITS.readings);
+    const readingCount = SYNC_CHANGE_SET_LIMITS.readings + 1;
+    const bulkReadings = Array.from({ length: readingCount }, (_, i) => ({
+      ...makeSampleReading(`bulk-${i}`),
+      chart: { chartId: `bulk-${i}`, mode: 'zhouyi', lines: [7, 7, 7, 7, 7, 7] }
+    }));
+    expect(SyncChangeSetSchema.safeParse({ readings: bulkReadings }).success).toBe(false);
+    expect(YijingArchivePayloadSchema.safeParse({ readings: bulkReadings }).success).toBe(true);
+
+    const archive = await exportYijingArchive({
+      readings: bulkReadings,
+      verifications: [],
+      interpretations: [],
+      strategies: [],
+      aiConfigs: []
+    }, { scope: 'full' });
+    expect(archive.encrypted).toBe(false);
+    const raw = JSON.stringify(archive);
+    const decoded = await decodeYijingArchive(raw);
+    expect(decoded.kind).toBe('v2-plain');
+    expect(decoded.data.readings).toHaveLength(readingCount);
   });
 
   it('enforces ZERO node:* runtime imports across packages/sync/src and built dist', () => {

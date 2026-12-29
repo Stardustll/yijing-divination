@@ -327,6 +327,9 @@ describe('ServerSyncEngine end-to-end Sync v3 transport', () => {
             aiConfigs: []
           },
           tombstones: [],
+          duplicatedKeys: [
+            { entity: 'readings', originalKey: 'r-conflict', copyKey: 'r-conflict_server-copy' }
+          ],
           report: {
             pushed: 1,
             pulled: 2,

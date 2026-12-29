@@ -167,6 +167,7 @@ export interface S3SyncTransportOptions {
  * Supports `GET`, `PUT`, `DELETE`, `ListObjectsV2`, and ETag CAS (`If-Match` / `If-None-Match`).
  */
 export class S3SyncTransport implements CloudBlobStore {
+  readonly targetKey: string;
   private readonly endpointUrl: string;
   private readonly region: string;
   private readonly bucket: string;
@@ -187,6 +188,7 @@ export class S3SyncTransport implements CloudBlobStore {
     this.region = parsed.region;
     this.bucket = parsed.bucket;
     this.prefix = normalizePrefix(parsed.prefix);
+    this.targetKey = `s3|${this.endpointUrl}|${this.bucket}|${this.prefix}`;
     this.accessKeyId = parsed.accessKeyId;
     this.secretAccessKey = parsed.secretAccessKey;
     this.forcePathStyle = parsed.forcePathStyle;

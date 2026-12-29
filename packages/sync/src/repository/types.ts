@@ -35,7 +35,20 @@ export interface LocalSyncState {
   lastSyncedAt: string | null;
   targetConfig: LocalSyncTargetConfig | null;
   cloudWatermarks: Record<string, number>;
+  cloudTargetKey: string | null;
+  cursorServerUrl: string | null;
   appliedDeploymentRevision: number;
+}
+
+/**
+ * Optimistic dirty-queue removal condition: when expected values are provided, the dirty entry is only
+ * cleared if its current updatedAt/deleted state still matches what the caller observed.
+ */
+export interface DirtyClearExpectation {
+  entity: SyncEntityType;
+  key: string;
+  expectedUpdatedAt?: string;
+  expectedDeleted?: boolean;
 }
 
 /**
@@ -132,12 +145,12 @@ export interface LocalRepository {
 
   listDirtyChanges(): Promise<DirtyChangeEntry[]>;
   markDirty(entry: DirtyChangeEntry): Promise<void>;
-  clearDirtyChanges(entries?: ReadonlyArray<{ entity: SyncEntityType; key: string }>): Promise<void>;
+  clearDirtyChanges(entries?: ReadonlyArray<DirtyClearExpectation>): Promise<void>;
 
   exportSnapshot(options?: ExportSnapshotOptions): Promise<LocalSnapshot>;
   exportDirtyChanges(options?: { includeAiKeys?: boolean }): Promise<LocalSnapshot>;
 
-  transaction<T>(fn: () => Promise<T>): Promise<T>;
+  transaction<T>(fn: (txRepo: LocalRepository) => Promise<T>): Promise<T>;
 }
 
 /**
@@ -169,6 +182,8 @@ export function createDefaultSyncState(deviceId?: string): LocalSyncState {
     lastSyncedAt: null,
     targetConfig: null,
     cloudWatermarks: {},
+    cloudTargetKey: null,
+    cursorServerUrl: null,
     appliedDeploymentRevision: 0
   };
 }

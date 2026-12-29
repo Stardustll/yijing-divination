@@ -291,12 +291,14 @@ function normalizeLegacyV1Backup(legacy: LegacyBackupPlainV1): {
   }
 
   const interpretations: SyncInterpretationPayload[] = [];
-  for (const raw of legacy.interpretations) {
+  for (let legacyIndex = 0; legacyIndex < legacy.interpretations.length; legacyIndex += 1) {
+    const raw = legacy.interpretations[legacyIndex]!;
     const chartId = String(raw.chartId ?? raw.chart_id ?? '').trim();
     const roleParsed = AiInterpretationRoleSchema.safeParse(raw.role);
     if (!chartId || !roleParsed.success) continue;
     const createdAt = coerceIso(raw.createdAt ?? raw.created_at, exportedAt);
-    const clientUid = String(raw.clientUid ?? raw.client_uid ?? `${chartId}:${roleParsed.data}:${createdAt}`).slice(0, 128);
+    const fallbackUid = `${chartId}:${roleParsed.data}:${createdAt}:${legacyIndex}`;
+    const clientUid = String(raw.clientUid ?? raw.client_uid ?? fallbackUid).slice(0, 128);
     const rawStratVer = raw.strategyVersion ?? strategyVersionById.get(Number(raw.strategyVersionId ?? raw.strategy_version_id));
     const strategyVersion = Number.isInteger(Number(rawStratVer)) && Number(rawStratVer) > 0
       ? Number(rawStratVer)

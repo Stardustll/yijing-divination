@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  SYNC_CHANGE_SET_LIMITS,
+  SYNC_CHANGE_SET_TOTAL_LIMIT,
+  SYNC_PREFLIGHT_KEY_LIMIT,
   SYNC_PROTOCOL_VERSION,
+  SyncAiConfigPayloadSchema,
+  SyncPreflightRequestSchema,
+  SyncPreflightResponseSchema,
   SyncPushPullRequestSchema,
   type SyncAiConfigPayload,
   type SyncReadingPayload,
@@ -561,6 +567,112 @@ describe('@yijing/sync edge-case hardening regressions', () => {
     });
     await expect(gapEngine.sync()).rejects.toThrow(/序号不连续.*已重新读取 manifest\.json 并重试一次.*清理本机云同步水位/);
     expect(await gapRepo.getReading('gap-reading')).toBeNull();
+  });
+
+  it('同步契约限制请求数组与字符串体量，并校验 AI 配置 baseUrl 安全性', () => {
+    const overTombstones = Array.from({ length: 20001 }, (_, i) => ({
+      entity: 'readings' as const,
+      key: `k-${i}`,
+      deletedAt: '2026-01-01T00:00:00.000Z'
+    }));
+    expect(SyncPushPullRequestSchema.safeParse({
+      cursor: 0,
+      deviceId: 'dev-limits',
+      changes: {},
+      tombstones: overTombstones
+    }).success).toBe(false);
+
+    expect(SyncPushPullRequestSchema.safeParse({
+      cursor: 0,
+      deviceId: 'dev-limits',
+      changes: {
+        interpretations: [{
+          clientUid: 'uid-big-content',
+          chartId: 'c-1',
+          role: 'assistant',
+          content: 'x'.repeat(1_000_001),
+          providerName: 'p',
+          model: 'm',
+          createdAt: '2026-01-01T00:00:00.000Z'
+        }]
+      }
+    }).success).toBe(false);
+
+    const baseConfig = {
+      name: '测试渠道',
+      provider: 'custom' as const,
+      hasApiKey: false,
+      model: 'm',
+      contextWindow: 32768,
+      reasoningEffort: 'auto' as const,
+      isActive: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z'
+    };
+    for (const baseUrl of [
+      'not-a-valid-url',
+      'file:///etc/passwd',
+      'https://user:pass@example.com/v1',
+      'http://169.254.169.254/latest/meta-data'
+    ]) {
+      expect(SyncAiConfigPayloadSchema.safeParse({ ...baseConfig, baseUrl }).success).toBe(false);
+    }
+    expect(SyncAiConfigPayloadSchema.safeParse({ ...baseConfig, baseUrl: '' }).success).toBe(true);
+    expect(SyncAiConfigPayloadSchema.safeParse({ ...baseConfig, baseUrl: 'https://api.deepseek.com/v1' }).success).toBe(true);
+  });
+
+  it('同步契约预检 key/冲突上限覆盖全量实体合计并保留边界拒绝', () => {
+    expect(SYNC_CHANGE_SET_TOTAL_LIMIT).toBe(76000);
+    expect(SYNC_PREFLIGHT_KEY_LIMIT).toBeGreaterThanOrEqual(SYNC_CHANGE_SET_TOTAL_LIMIT);
+
+    const makeSummary = (entity: 'readings' | 'verifications' | 'interpretations' | 'strategies' | 'aiConfigs', index: number) => ({
+      entity,
+      key: `${entity}-${index}`,
+      syncSeq: 0,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      contentHash: 'a'.repeat(64),
+      deleted: false
+    });
+    const distributedKeys = [
+      ...Array.from({ length: SYNC_CHANGE_SET_LIMITS.readings }, (_, i) => makeSummary('readings', i)),
+      ...Array.from({ length: SYNC_CHANGE_SET_LIMITS.verifications }, (_, i) => makeSummary('verifications', i)),
+      ...Array.from({ length: SYNC_CHANGE_SET_LIMITS.interpretations }, (_, i) => makeSummary('interpretations', i)),
+      ...Array.from({ length: SYNC_CHANGE_SET_LIMITS.strategies }, (_, i) => makeSummary('strategies', i)),
+      ...Array.from({ length: SYNC_CHANGE_SET_LIMITS.aiConfigs }, (_, i) => makeSummary('aiConfigs', i))
+    ];
+    expect(distributedKeys).toHaveLength(SYNC_CHANGE_SET_TOTAL_LIMIT);
+
+    const preflight = SyncPreflightRequestSchema.safeParse({
+      deviceId: 'dev-total-limit',
+      cursor: 0,
+      localKeys: distributedKeys
+    });
+    expect(preflight.success).toBe(true);
+
+    const preflightResponse = SyncPreflightResponseSchema.safeParse({
+      ok: true,
+      protocolVersion: SYNC_PROTOCOL_VERSION,
+      serverCursor: 0,
+      serverTime: '2026-01-01T00:00:00.000Z',
+      toPushCount: 0,
+      toPullCount: 0,
+      conflicts: [],
+      cloudKeys: distributedKeys
+    });
+    expect(preflightResponse.success).toBe(true);
+
+    const overLimitKeys = [
+      ...distributedKeys,
+      ...Array.from(
+        { length: SYNC_PREFLIGHT_KEY_LIMIT - distributedKeys.length + 1 },
+        (_, i) => makeSummary('readings', i)
+      )
+    ];
+    expect(SyncPreflightRequestSchema.safeParse({
+      deviceId: 'dev-total-limit',
+      cursor: 0,
+      localKeys: overLimitKeys
+    }).success).toBe(false);
   });
 
   it('服务端同步：推送期间同键再次本地编辑不会被误清出脏队列', async () => {

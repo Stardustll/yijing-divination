@@ -8,6 +8,8 @@ import {
   type CloudDeltaPayload,
   type CloudSnapshotRef,
   type CloudSyncManifest,
+  type EncryptedBlobEnvelope,
+  type KdfParams,
   type SyncReport
 } from '@yijing/contracts';
 import { z } from 'zod';
@@ -28,6 +30,73 @@ export const DEFAULT_COMPACTION_THRESHOLD = 30;
 const MANIFEST_PATH = 'manifest.json';
 const DELTA_PATH_RE = /^deltas\/(.+)-(\d+)\.enc$/;
 const SNAPSHOT_WATERMARK_KEY = '__snapshot__';
+const E2EE_KEY_CHECK_AAD = 'yijing-cloud-key-verifier-v1';
+const KEY_CHECK_PAYLOAD = { purpose: 'yijing-e2ee-key-verifier', v: 1 } as const;
+const MAX_CACHED_DERIVED_KEYS = 4;
+const derivedKeyCache = new Map<string, Promise<CryptoKey>>();
+
+/**
+ * Derive the AES-256-GCM space key once per passphrase + KDF parameter set and reuse it.
+ * PBKDF2 with the default 310k iterations costs hundreds of ms to seconds, and hosts create a
+ * fresh `CloudSyncEngine` for every manual sync, so the cache is process-wide and bounded
+ * (oldest entry evicted past 4 spaces). The cache key holds only a SHA-256 digest of the
+ * passphrase, never the plaintext, and a different salt/iterations/passphrase always misses.
+ *
+ * @param passphrase User sync passphrase.
+ * @param kdf Cloud manifest KDF parameters.
+ * @returns Cached or newly derived non-extractable AES-256-GCM key.
+ */
+async function deriveSpaceKeyCached(passphrase: string, kdf: KdfParams): Promise<CryptoKey> {
+  const kdfKey = kdf.name === 'PBKDF2'
+    ? `PBKDF2|${kdf.hash}|${kdf.iterations}|${kdf.salt}`
+    : `${kdf.name}|${kdf.salt}`;
+  const cacheKey = `${kdfKey}|${await sha256Hex(passphrase)}`;
+  const cached = derivedKeyCache.get(cacheKey);
+  if (cached) return cached;
+  const pending = deriveAesGcmKey(passphrase, kdf);
+  derivedKeyCache.set(cacheKey, pending);
+  if (derivedKeyCache.size > MAX_CACHED_DERIVED_KEYS) {
+    const oldest = derivedKeyCache.keys().next().value;
+    if (oldest !== undefined) derivedKeyCache.delete(oldest);
+  }
+  pending.catch(() => {
+    if (derivedKeyCache.get(cacheKey) === pending) derivedKeyCache.delete(cacheKey);
+  });
+  return pending;
+}
+
+/**
+ * Build a manifest key verifier encrypted under the derived space key.
+ *
+ * @param key Derived AES-256-GCM space key.
+ * @returns Encrypted key-check envelope bound to the fixed AAD.
+ */
+async function createE2eeKeyCheck(key: CryptoKey): Promise<EncryptedBlobEnvelope> {
+  return encryptBlobEnvelope(KEY_CHECK_PAYLOAD, {
+    key,
+    aad: E2EE_KEY_CHECK_AAD,
+    includeKdf: false
+  });
+}
+
+/**
+ * Verify the manifest key verifier matches the passphrase-derived key before any pull or push.
+ *
+ * @param key Derived AES-256-GCM space key.
+ * @param keyCheck Manifest key-check envelope.
+ */
+async function assertE2eeKeyCheck(key: CryptoKey, keyCheck: EncryptedBlobEnvelope): Promise<void> {
+  let payload: unknown;
+  try {
+    payload = await decryptBlobEnvelope(keyCheck, { key, expectedAad: E2EE_KEY_CHECK_AAD });
+  } catch {
+    throw new Error('E2EE 解密失败：口令与云端已有同步空间不匹配，已停止同步以防止写入错误密文');
+  }
+  const record = payload as { purpose?: unknown; v?: unknown } | null;
+  if (!record || record.purpose !== KEY_CHECK_PAYLOAD.purpose || record.v !== KEY_CHECK_PAYLOAD.v) {
+    throw new Error('云端 keyCheck 校验器内容异常，已拒绝同步');
+  }
+}
 
 const CloudSnapshotPayloadSchema = z.object({
   schemaVersion: z.literal(1),
@@ -315,6 +384,32 @@ export class CloudSyncEngine {
     throw new Error('云端拉取重试状态异常');
   }
 
+  /**
+   * 抽验旧同步空间中的一份既加密对象（快照或最新增量），确认当前口令能够解密既有密文。
+   *
+   * @param manifest 云端清单
+   * @param listedDeltas 云端列出的增量引用
+   * @param key 由当前口令派生的 AES-GCM 密钥
+   */
+  private async verifyLegacyCiphertextKey(
+    manifest: CloudSyncManifest,
+    listedDeltas: ParsedDeltaRef[],
+    key: CryptoKey
+  ): Promise<void> {
+    const candidatePath = manifest.latestSnapshot?.path ?? listedDeltas[listedDeltas.length - 1]?.path;
+    if (!candidatePath) return;
+    const obj = await this.store.getObject(candidatePath);
+    if (!obj) {
+      throw new Error(`云端对象 ${candidatePath} 不存在，无法校验旧同步空间口令`);
+    }
+    const envelope = EncryptedBlobEnvelopeSchema.parse(JSON.parse(obj.body));
+    try {
+      await decryptBlobEnvelope(envelope, { key, expectedAad: candidatePath });
+    } catch {
+      throw new Error('E2EE 解密失败：口令与云端已有同步空间不匹配，已停止同步以防止写入错误密文');
+    }
+  }
+
   private accumulateReport(target: SyncReport, delta: SyncReport): void {
     target.pulled += delta.pulled;
     target.merged += delta.merged;
@@ -344,7 +439,10 @@ export class CloudSyncEngine {
     if (!isValidCloudDeviceId(deviceId)) {
       throw new Error(`非法云同步设备标识: ${deviceId}`);
     }
-    const watermarks: Record<string, number> = { ...syncState.cloudWatermarks };
+    const targetKey = this.store.targetKey ?? 'cloud-default';
+    const watermarks: Record<string, number> = syncState.cloudTargetKey && syncState.cloudTargetKey !== targetKey
+      ? {}
+      : { ...syncState.cloudWatermarks };
 
     const aggregateReport: SyncReport = {
       pushed: 0,
@@ -362,16 +460,21 @@ export class CloudSyncEngine {
       }
     };
 
-    // 1. Atomically load or bootstrap manifest.json BEFORE deriving shared AES-256-GCM key
+    // 1. Atomically load or bootstrap manifest.json with a keyCheck verifier before any pull/push
     let manifestObj = await this.store.getObject(MANIFEST_PATH);
     let manifest: CloudSyncManifest;
+    let cryptoKey: CryptoKey;
     if (!manifestObj) {
+      const kdf = createPbkdf2Params(this.kdfIterations);
+      const candidateKey = await deriveSpaceKeyCached(this.passphrase, kdf);
+      const keyCheck = await createE2eeKeyCheck(candidateKey);
       const initialManifest = CloudSyncManifestSchema.parse({
         schemaVersion: 1,
         protocolVersion: SYNC_PROTOCOL_VERSION,
-        kdf: createPbkdf2Params(this.kdfIterations),
+        kdf,
         latestSnapshot: null,
         devices: {},
+        keyCheck,
         updatedAt: this.now()
       });
       const initialBody = JSON.stringify(initialManifest);
@@ -386,6 +489,7 @@ export class CloudSyncEngine {
         manifest = manifestObj
           ? CloudSyncManifestSchema.parse(JSON.parse(manifestObj.body))
           : initialManifest;
+        cryptoKey = candidateKey;
       } catch (err) {
         if (!(err instanceof CloudPreconditionError)) throw err;
         manifestObj = await this.store.getObject(MANIFEST_PATH);
@@ -393,11 +497,15 @@ export class CloudSyncEngine {
           throw new Error('冷启动并发创建 manifest.json 失败：未能读取胜出设备写入的清单');
         }
         manifest = CloudSyncManifestSchema.parse(JSON.parse(manifestObj.body));
+        cryptoKey = await deriveSpaceKeyCached(this.passphrase, manifest.kdf);
       }
     } else {
       manifest = CloudSyncManifestSchema.parse(JSON.parse(manifestObj.body));
+      cryptoKey = await deriveSpaceKeyCached(this.passphrase, manifest.kdf);
     }
-    const cryptoKey = await deriveAesGcmKey(this.passphrase, manifest.kdf);
+    if (manifest.keyCheck) {
+      await assertE2eeKeyCheck(cryptoKey, manifest.keyCheck);
+    }
 
     // 2. Pull unseen snapshot and peer deltas (even concurrent ones not yet reflected in manifest)
     const initialPull = await this.pullWithStaleRetry(manifest, manifestObj, cryptoKey, watermarks, aggregateReport);
@@ -406,6 +514,57 @@ export class CloudSyncEngine {
     let pulledSnapshot = initialPull.pulledSnapshot;
     let pulledDeltas = initialPull.pulledDeltas;
     let listedDeltas = initialPull.listedDeltas;
+
+    // Legacy manifests without keyCheck: verify existing ciphertext via pull above, then CAS-write keyCheck
+    // before uploading any new delta so a mismatched passphrase can never poison the space.
+    // A truly empty legacy space (no snapshot, no deltas) has no ciphertext to verify, so it is upgraded in place.
+    if (!manifest.keyCheck) {
+      const hasExistingCiphertext = manifest.latestSnapshot !== null || listedDeltas.length > 0;
+      if (hasExistingCiphertext && !initialPull.pulledSnapshot && initialPull.pulledDeltas === 0) {
+        await this.verifyLegacyCiphertextKey(manifest, listedDeltas, cryptoKey);
+      }
+      const keyCheck = await createE2eeKeyCheck(cryptoKey);
+      let bound = false;
+      for (let attempt = 0; attempt < this.maxCasRetries; attempt += 1) {
+        const candidate = CloudSyncManifestSchema.parse({
+          ...manifest,
+          keyCheck,
+          updatedAt: this.now()
+        });
+        try {
+          const putRes = await this.store.putObject(
+            MANIFEST_PATH,
+            JSON.stringify(candidate),
+            attempt === 0
+              ? { contentType: 'application/json', ifNoneMatch: '*' }
+              : (manifestObj?.etag
+                ? { contentType: 'application/json', ifMatch: manifestObj.etag }
+                : { contentType: 'application/json', ifNoneMatch: '*' })
+          );
+          manifest = candidate;
+          manifestObj = putRes.etag
+            ? { body: JSON.stringify(candidate), etag: putRes.etag }
+            : await this.store.getObject(MANIFEST_PATH);
+          bound = true;
+          break;
+        } catch (err) {
+          if (!(err instanceof CloudPreconditionError)) throw err;
+          manifestObj = await this.store.getObject(MANIFEST_PATH);
+          if (!manifestObj) {
+            throw new Error('补写云端 keyCheck 时 manifest.json 意外消失');
+          }
+          manifest = CloudSyncManifestSchema.parse(JSON.parse(manifestObj.body));
+          if (manifest.keyCheck) {
+            await assertE2eeKeyCheck(cryptoKey, manifest.keyCheck);
+            bound = true;
+            break;
+          }
+        }
+      }
+      if (!bound) {
+        throw new CloudPreconditionError('补写云端 E2EE keyCheck 乐观锁重试次数耗尽');
+      }
+    }
 
     // 3. Push own encrypted delta if local device has unsynced dirty changes
     const dirtyBeforePush = await this.repo.listDirtyChanges();
@@ -448,7 +607,12 @@ export class CloudSyncEngine {
           && expected.deleted === entry.deleted;
       });
       if (clearable.length > 0) {
-        await this.repo.clearDirtyChanges(clearable.map((entry) => ({ entity: entry.entity, key: entry.key })));
+        await this.repo.clearDirtyChanges(clearable.map((entry) => ({
+          entity: entry.entity,
+          key: entry.key,
+          expectedUpdatedAt: entry.updatedAt,
+          expectedDeleted: entry.deleted
+        })));
       }
 
       const pushedCount = outgoing.changes.readings.length
@@ -555,6 +719,7 @@ export class CloudSyncEngine {
           kdf: manifest.kdf,
           latestSnapshot: nextSnapshotRef,
           devices: mergedDevices,
+          ...(manifest.keyCheck ? { keyCheck: manifest.keyCheck } : {}),
           updatedAt: nowIso
         });
 
@@ -596,12 +761,11 @@ export class CloudSyncEngine {
       }
     }
 
-    const ownSeq = watermarks[deviceId] ?? syncState.cursor;
     await this.repo.updateSyncState({
       deviceId,
-      cursor: Math.max(syncState.cursor, ownSeq),
       lastSyncedAt: finalManifest.updatedAt,
-      cloudWatermarks: watermarks
+      cloudWatermarks: watermarks,
+      cloudTargetKey: targetKey
     });
 
     return {
