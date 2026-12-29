@@ -10,6 +10,9 @@ export default defineConfig({
     'src/zhouyi.ts',
     'src/divine.ts',
     'src/strategy.ts',
+    'src/meta.ts',
+    'src/question-classifier.ts',
+    'src/crypto.ts',
     'src/types.ts'
   ],
   format: ['esm'],

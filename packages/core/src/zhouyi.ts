@@ -1,6 +1,7 @@
 import { LINE_META } from './casting';
 import hexagramsData from './data/hexagrams.json';
 import trigramsData from './data/trigrams.json';
+import { MEIHUA_FORBIDDEN_TERM_RE } from './strategy';
 import type {
   ClassicalCitation,
   EvidenceItem,
@@ -40,7 +41,8 @@ export function analyzeZhouyi(
   const zs: ZhouyiStrategyConfig = { ...DEFAULT_ZHOUYI_STRATEGY, ...(strategyConfig?.zhouyiStrategy || {}) };
   const aiStyle = strategyConfig?.aiReadingStyle;
   const appliedGuidelines = (aiStyle?.customGuidelines || [])
-    .filter((g) => g && g.rule && (!g.scope || g.scope === 'all' || g.scope === 'zhouyi'));
+    .filter((g) => g && g.rule && (!g.scope || g.scope === 'all' || g.scope === 'zhouyi')
+      && !MEIHUA_FORBIDDEN_TERM_RE.test(g.rule));
   const benBinary = lineValues.map((v) => LINE_META[v].bit).join('');
   const bianBinary = lineValues.map((v) => LINE_META[v].changedBit).join('');
   const movingPositions: number[] = [];

@@ -40,6 +40,18 @@
       "types": "./dist/strategy.d.ts",
       "import": "./dist/strategy.js"
     },
+    "./meta": {
+      "types": "./dist/meta.d.ts",
+      "import": "./dist/meta.js"
+    },
+    "./question-classifier": {
+      "types": "./dist/question-classifier.d.ts",
+      "import": "./dist/question-classifier.js"
+    },
+    "./crypto": {
+      "types": "./dist/crypto.d.ts",
+      "import": "./dist/crypto.js"
+    },
     "./types": {
       "types": "./dist/types.d.ts",
       "import": "./dist/types.js"

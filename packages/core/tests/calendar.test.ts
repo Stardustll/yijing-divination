@@ -4,6 +4,7 @@ import {
   buildTimingCalendarAnchors,
   matchYingqiToAnchors
 } from '../src/calendar';
+import { divine } from '../src/divine';
 
 describe('@yijing/core calendar', () => {
   it('门禁1.1：2024立春交节前后1分钟精确换年柱与月建', () => {
@@ -112,6 +113,57 @@ describe('@yijing/core calendar', () => {
       expect(res.lunar.day).toBe(c.day);
       expect(res.lunar.isLeap).toBe(c.isLeap);
     }
+  });
+
+  it('门禁1.7：Z 结尾时间显式 utcOffsetMinutes 保持本地时柱/日柱/农历/梅花时间卦一致（含分钟与午夜边界）', () => {
+    const explicit = buildCalendarInfo({ datetime: '2024-05-10T10:00:00+08:00', useTrueSolarTime: false });
+    const fromZ = buildCalendarInfo({ datetime: '2024-05-10T02:00:00.000Z', utcOffsetMinutes: 480, useTrueSolarTime: false });
+    const fromDate = buildCalendarInfo({ datetime: new Date('2024-05-10T02:00:00.000Z'), utcOffsetMinutes: 480, useTrueSolarTime: false });
+    expect(fromZ.utcOffsetMinutes).toBe(480);
+    expect(fromZ.civilTime.formatted).toBe('2024-05-10 10:00:00');
+    expect(fromZ.pillars.hour.ganzhi).toBe('己巳');
+    expect(fromZ.pillars.day.ganzhi).toBe('甲戌');
+    expect(fromZ.lunar.display).toBe('2024年四月初三');
+    expect(fromZ.pillars).toEqual(explicit.pillars);
+    expect(fromZ.lunar.display).toBe(explicit.lunar.display);
+    expect(fromDate.pillars).toEqual(explicit.pillars);
+
+    // 未显式传入 utcOffsetMinutes 时保持 Z 原契约（UTC 民用时钟）
+    const zDefault = buildCalendarInfo({ datetime: '2024-05-10T02:00:00.000Z', useTrueSolarTime: false });
+    expect(zDefault.utcOffsetMinutes).toBe(0);
+    expect(zDefault.pillars.hour.ganzhi).toBe('乙丑');
+
+    // 北京时间凌晨 02:30（UTC 前一天 18:30）日柱与农历日均不得回退到前一天
+    const midnightExplicit = buildCalendarInfo({ datetime: '2024-01-02T02:30:00+08:00', useTrueSolarTime: false });
+    const midnightZ = buildCalendarInfo({ datetime: '2024-01-01T18:30:00.000Z', utcOffsetMinutes: 480, useTrueSolarTime: false });
+    expect(midnightZ.pillars.day.ganzhi).toBe('乙丑');
+    expect(midnightZ.pillars.hour.ganzhi).toBe('丁丑');
+    expect(midnightZ.lunar.display).toBe('2023年冬月廿一');
+    expect(midnightZ.pillars).toEqual(midnightExplicit.pillars);
+    expect(midnightZ.lunar.display).toBe(midnightExplicit.lunar.display);
+
+    // 分钟级时辰边界：10:59:59 仍属巳时，11:00:00 交午时
+    const minuteBefore = buildCalendarInfo({ datetime: '2024-05-10T10:59:59+08:00', useTrueSolarTime: false });
+    const minuteAfter = buildCalendarInfo({ datetime: '2024-05-10T11:00:00+08:00', useTrueSolarTime: false });
+    const zBefore = buildCalendarInfo({ datetime: '2024-05-10T02:59:59.000Z', utcOffsetMinutes: 480, useTrueSolarTime: false });
+    const zAfter = buildCalendarInfo({ datetime: '2024-05-10T03:00:00.000Z', utcOffsetMinutes: 480, useTrueSolarTime: false });
+    expect(minuteBefore.pillars.hour.branch).toBe('巳');
+    expect(minuteAfter.pillars.hour.branch).toBe('午');
+    expect(zBefore.pillars.hour.ganzhi).toBe(minuteBefore.pillars.hour.ganzhi);
+    expect(zAfter.pillars.hour.ganzhi).toBe(minuteAfter.pillars.hour.ganzhi);
+
+    // 梅花时间卦同样不受 Z 瞬时序列化影响
+    const mhExplicit = divine({ mode: 'meihua', method: 'time', datetime: '2024-05-10T10:00:00+08:00' });
+    const mhFromZ = divine({ mode: 'meihua', method: 'time', datetime: '2024-05-10T02:00:00.000Z', utcOffsetMinutes: 480 });
+    expect(mhFromZ.hexagrams.ben.fullName).toBe('雷泽归妹');
+    expect(mhFromZ.hexagrams.ben.fullName).toBe(mhExplicit.hexagrams.ben.fullName);
+    expect(mhFromZ.casting.lines).toEqual(mhExplicit.casting.lines);
+
+    const mhMidnightExplicit = divine({ mode: 'meihua', method: 'time', datetime: '2024-01-02T02:30:00+08:00' });
+    const mhMidnightZ = divine({ mode: 'meihua', method: 'time', datetime: '2024-01-01T18:30:00.000Z', utcOffsetMinutes: 480 });
+    expect(mhMidnightZ.hexagrams.ben.fullName).toBe('雷水解');
+    expect(mhMidnightZ.hexagrams.ben.fullName).toBe(mhMidnightExplicit.hexagrams.ben.fullName);
+    expect(mhMidnightZ.casting.lines).toEqual(mhMidnightExplicit.casting.lines);
   });
 
   it('应期锚点表与地支匹配（含古例覆盖返回 null）', () => {

@@ -1,4 +1,5 @@
 import { randomInt, sha256Bytes } from './crypto';
+import hanziStrokesData from './data/hanzi-strokes.json';
 import trigramsData from './data/trigrams.json';
 import type {
   CalendarInfo,
@@ -18,12 +19,15 @@ import type {
 
 const TRIGRAMS = trigramsData as unknown as TrigramData[];
 const TRIGRAM_BY_XIANTIAN = new Map<number, TrigramData>(TRIGRAMS.map((t) => [t.xiantianNumber, t]));
-const STROKE_COLLATOR = new Intl.Collator('zh-Hans-CN-u-co-stroke');
-const STROKE_BOUNDS = [
-  '一', '丁', '万', '不', '丗', '丞', '丣', '並', '临', '丵',
-  '乾', '亁', '亂', '僎', '僵', '亸', '償', '儭', '儳', '儶',
-  '儷', '亹', '儽', '儾', '厵'
-];
+const HANZI_STROKE_DATA = hanziStrokesData as unknown as {
+  baseCodePoint: number;
+  strokeCharOffset: number;
+  strokes: string;
+};
+const HANZI_STROKE_BASE = HANZI_STROKE_DATA.baseCodePoint;
+const HANZI_STROKE_SPAN = HANZI_STROKE_DATA.strokes.length;
+const HANZI_STROKE_OFFSET = HANZI_STROKE_DATA.strokeCharOffset;
+const HANZI_STROKE_TABLE = HANZI_STROKE_DATA.strokes;
 
 export const LINE_META: Record<LineValue, LineMetaItem> = {
   6: { value: 6, name: '老阴', ancientName: '交', symbol: '×', bar: '--', yinYang: '阴', bit: '0', changedBit: '1', isMoving: true },
@@ -355,28 +359,26 @@ export function castMeihuaNumbers(
 }
 
 /**
- * 使用原生 ICU CLDR 汉字笔画排序规则计算单个字符的规范笔画数。
- * 非汉字字符回退为其稳定字符数值（英文按字母序号 1..26，数字按数值，其余按码点模 12 + 1）。
+ * 按静态现行规范简体字笔画表查询单个汉字的规范笔画数（不依赖运行时 ICU/Intl，跨端结果恒定）。
+ * 表外汉字（生僻字、扩展区与兼容汉字）显式抛错；非汉字字符回退为稳定字符数值
+ * （英文按字母序号 1..26，数字按数值，其余按码点模 12 + 1）。
  *
  * @param ch 单个字符
  * @returns 规范笔画数或字符数理值
  */
 export function getCharStrokeCount(ch: string): number {
   const cp = ch.codePointAt(0) ?? 0;
-  if (cp >= 0x4E00 && cp <= 0x9FA5) {
-    let lo = 0;
-    let hi = STROKE_BOUNDS.length - 1;
-    let strokes = 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (STROKE_COLLATOR.compare(ch, STROKE_BOUNDS[mid]) >= 0) {
-        strokes = mid + 1;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return strokes;
+  if (cp >= HANZI_STROKE_BASE && cp < HANZI_STROKE_BASE + HANZI_STROKE_SPAN) {
+    const strokes = HANZI_STROKE_TABLE.charCodeAt(cp - HANZI_STROKE_BASE) - HANZI_STROKE_OFFSET;
+    if (strokes > 0) return strokes;
+  }
+  if (
+    (cp >= 0x3400 && cp <= 0x4DBF)
+    || (cp >= 0x4E00 && cp <= 0x9FFF)
+    || (cp >= 0xF900 && cp <= 0xFAFF)
+    || (cp >= 0x20000 && cp <= 0x323AF)
+  ) {
+    throw new Error(`汉字「${ch}」不在静态规范简体笔画表中，无法计算笔画`);
   }
   if (cp >= 0x30 && cp <= 0x39) return Number(ch) || 10;
   if (cp >= 0x41 && cp <= 0x5A) return cp - 0x40;
@@ -427,7 +429,7 @@ export function castMeihuaText(text: string, calendarInfo?: CalendarInfo): Meihu
     method: 'text',
     methodName: '梅花汉字笔画起卦（规范汉字笔画）',
     inputText: text,
-    strokeStandard: '现行规范汉字笔画（Unicode CLDR stroke）',
+    strokeStandard: '现行规范简体字笔画（静态规范笔画表）',
     charDetails,
     lines,
     upperNumber: upperNum,

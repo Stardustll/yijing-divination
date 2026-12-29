@@ -235,6 +235,18 @@ const CATEGORY_LABELS: Record<string, string> = {
 const FORBIDDEN_GUIDELINE_RE = /(篡改|改写|虚构).*(卦辞|爻辞|纳甲|世应|概率|节气)|(梅花).*(混入|加入|使用).*(六亲|六神|世应|纳甲)/;
 
 /**
+ * 梅花/古筮严禁混入的 10 个六爻专用术语集合。
+ */
+export const MEIHUA_FORBIDDEN_TERMS = [
+  '纳甲', '世应', '六亲', '六神', '用神', '忌神', '三合', '伏神', '旬空', '月破'
+] as const;
+
+/**
+ * 匹配任一跨派禁用术语的正则（供策略护栏与梅花/古筮消费端过滤复用）。
+ */
+export const MEIHUA_FORBIDDEN_TERM_RE = new RegExp(MEIHUA_FORBIDDEN_TERMS.join('|'));
+
+/**
  * 将基准策略配置深拷贝并补齐至完整的策略结构。
  *
  * @param baseConfig 基础策略配置对象
@@ -442,8 +454,19 @@ export function validateAndClampStrategyPatch(
         } else {
           const cleaned: string[] = [];
           const seen = new Set<string>();
-          for (const item of val) {
+          for (const [itemIdx, item] of val.entries()) {
             const text = String(item ?? '').trim().slice(0, bounds.structureEmphasis.maxLength);
+            if (text && MEIHUA_FORBIDDEN_TERM_RE.test(text)) {
+              const reason = `解卦结构重点不得包含跨派禁用术语，已拦截：${text}`;
+              warnings.push(reason);
+              clampedFields.push({
+                path: `aiReadingStyle.structureEmphasis[${itemIdx}]`,
+                attempted: text,
+                applied: null,
+                reason
+              });
+              continue;
+            }
             if (text && !seen.has(text)) {
               seen.add(text);
               cleaned.push(text);
@@ -481,11 +504,17 @@ export function validateAndClampStrategyPatch(
               clampedFields.push({ path: `aiReadingStyle.customGuidelines[${idx}]`, attempted: rawRule, applied: null, reason });
               return;
             }
+            let scope = String(e.scope || 'all').trim() as GuidelineScope;
+            if (scope === 'meihua' && MEIHUA_FORBIDDEN_TERM_RE.test(rawRule)) {
+              const reason = `梅花流派准则不得包含其他流派禁用术语，已拦截：${rawRule.slice(0, 40)}`;
+              warnings.push(reason);
+              clampedFields.push({ path: `aiReadingStyle.customGuidelines[${idx}]`, attempted: rawRule, applied: null, reason });
+              return;
+            }
             const rule = rawRule.slice(0, gSpec.maxRuleLength);
             if (seenRules.has(rule)) return;
             seenRules.add(rule);
 
-            let scope = String(e.scope || 'all').trim() as GuidelineScope;
             if (!gSpec.scopes.includes(scope)) {
               const reason = `准则作用域「${scope}」非法，已归一化为 all`;
               warnings.push(reason);

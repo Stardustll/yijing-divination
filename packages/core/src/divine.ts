@@ -1,9 +1,7 @@
 import {
   buildCalendarInfo,
-  buildTimingCalendarAnchors,
   getEquationOfTime,
   getSolarTermsOfYear,
-  matchYingqiToAnchors,
   solarToLunar
 } from './calendar';
 import {
@@ -18,43 +16,34 @@ import {
 } from './casting';
 import { randomHex, sha256Bytes } from './crypto';
 import hexagramsData from './data/hexagrams.json';
-import trigramsData from './data/trigrams.json';
 import categoriesData from './data/yongshen-categories.json';
 import { analyzeLiuyao, buildStaticNajia } from './liuyao';
 import { analyzeMeihua } from './meihua';
+import { MODES_META } from './meta';
+import { inferCategoryFromQuestion } from './question-classifier';
 import {
-  CUSTOM_YONGSHEN_OPTIONS,
   DEFAULT_STRATEGY_CONFIG,
-  FEEDBACK_TAG_GUIDE,
-  FEEDBACK_TAGS,
-  FEEDBACK_TAGS_BY_MODE,
+  MEIHUA_FORBIDDEN_TERM_RE,
   validateAndClampStrategyPatch
 } from './strategy';
 import type {
   CastingMethod,
   CastingResult,
   ChartResult,
-  ClassicBibliographyItem,
   DivinationMode,
-  DivinationModeMeta,
   DivineOptions,
   ExportChartExtra,
   HexagramBrief,
   HexagramData,
   HexagramDetail,
-  QuestionClarityReport,
-  QuestionClassification,
   SelfCheckItem,
   SelfCheckReport,
   StrategyConfig,
   StrategyProfileInput,
-  SystemMeta,
-  TrigramData,
   YongshenCategory
 } from './types';
 import { analyzeZhouyi } from './zhouyi';
 
-const TRIGRAMS = trigramsData as unknown as TrigramData[];
 const HEXAGRAMS = hexagramsData as unknown as HexagramData[];
 const CATEGORIES = categoriesData as unknown as YongshenCategory[];
 
@@ -62,48 +51,11 @@ const HEX_BY_NUMBER = new Map<number, HexagramData>(HEXAGRAMS.map((h) => [h.numb
 const HEX_BY_BINARY = new Map<string, HexagramData>(HEXAGRAMS.map((h) => [h.binary, h]));
 const CATEGORY_MAP = new Map<string, YongshenCategory>(CATEGORIES.map((c) => [c.id, c]));
 
-const CLASSICS_BIBLIOGRAPHY: ClassicBibliographyItem[] = [
-  { title: '《周易》本经与《十翼》', author: '西周至春秋战国', tradition: '周易古筮', role: '六十四卦卦辞、三百八十四爻辞、彖传、大小象与乾用九/坤用六唯一权威原文底座' },
-  { title: '《周易本义》与《易学启蒙》', author: '南宋·朱熹、蔡元定（1186年）', tradition: '周易古筮', role: '大衍筮法五十策三变仪轨与 0~6 爻变占七法核心规范' },
-  { title: '《京氏易传》', author: '西汉·京房', tradition: '京房纳甲六爻', role: '八宫六十四卦、世应、纳甲干支与游魂归魂体系奠基' },
-  { title: '《火珠林》', author: '唐末宋初民间易学', tradition: '京房纳甲六爻', role: '三枚古钱摇卦法（背阳3字阴2）与六亲六神独立装卦雏形' },
-  { title: '《黄金策》（含总断千金赋）', author: '明初·刘基等', tradition: '京房纳甲六爻', role: '分类占断总纲与诸门类用神古诀' },
-  { title: '《增删卜易》', author: '清·野鹤老人遗稿、李文辉定稿（1690年）', tradition: '京房纳甲六爻', role: '六爻实战理性化高峰：水土共长生于申、动爻不言散、真空假空、化进化退、三合与应期基准' },
-  { title: '《卜筮正宗》', author: '清·王洪绪（1709年）', tradition: '京房纳甲六爻', role: '本宫八纯卦寻飞伏神定例与十八问答辨谬' },
-  { title: '《梅花易数》', author: '宋明·邵雍先天象数一脉', tradition: '梅花易数', role: '先天八卦数时间/数字/字占起卦、乾坤无互互其变卦、体用生克、四季卦气与万物类象' },
-  { title: '《钦定协纪辨方书》', author: '清·允禄、梅瑴成等（1741年）', tradition: '天文历法', role: '官方干支历法、五虎遁、五鼠遁与节气口径裁定' },
-  { title: '《Astronomical Algorithms》/ VSOP87 & GB/T 33661', author: 'Jean Meeus / 紫金山天文台', tradition: '天文历法', role: '二十四节气精确交节时刻、天文定朔农历与真太阳时均时差计算基准' }
-];
-
-const MODES_META: DivinationModeMeta[] = [
-  {
-    id: 'liuyao',
-    name: '京房纳甲六爻（文王卦）',
-    defaultMethod: 'coins',
-    supportedMethods: ['coins', 'dayan', 'manual'],
-    classics: ['《增删卜易》', '《卜筮正宗》', '《黄金策》', '《火珠林》'],
-    description: '以三钱摇卦或大衍起卦，装八宫世应、纳甲干支、六亲、六神、飞伏神，结合节气月建与日辰生克冲合空破精断具体人事吉凶与应期。'
-  },
-  {
-    id: 'meihua',
-    name: '梅花易数（先天象数）',
-    defaultMethod: 'time',
-    supportedMethods: ['time', 'numbers', 'text', 'manual'],
-    classics: ['《梅花易数》', '《皇极经世》'],
-    description: '以先天八卦数由时间、报数或汉字笔画起卦，严守体用生克、乾坤无互互其变卦、本互变三段演变、四季卦气旺衰与万物类象（绝不混入六亲六神）。'
-  },
-  {
-    id: 'zhouyi',
-    name: '周易古筮（大衍经传占）',
-    defaultMethod: 'dayan',
-    supportedMethods: ['dayan', 'coins', 'manual'],
-    classics: ['《周易》本经与十翼', '《易学启蒙》', '《周易本义》', '《高岛易断》'],
-    description: '以五十策大衍筮法成卦，严格遵循朱熹《易学启蒙》0~6 爻变占七法（含三爻变前十/后十卦、乾用九坤用六），以本经卦爻辞与大小象研判时势与行止。'
-  }
-];
+export { getCastMeta, getMeta } from './meta';
+export { classifyQuestion, inferCategoryFromQuestion, inspectQuestionClarity } from './question-classifier';
 
 /**
- * 转义 HTML 特殊字符，防止导出古典卷宗 HTML 时发生标签注入或格式错乱。
+ * 转义 HTML 特殊字符
  *
  * @param str 原始字符串
  * @returns HTML 安全转义字符串
@@ -132,7 +84,9 @@ function buildTextChart(chart: ChartResult): string {
     `占问：${chart.question || '（未填具体占问，作卦理示范）'}  |  类别：${chart.category.name}`,
     `起卦：${casting.methodName}  |  策略：v${chart.strategy?.version ?? 1}（${chart.strategy?.name || '正统基线策略 v1'}）`,
     calendar.isOverride
-      ? `干支（古例指定）：${pillars.month.ganzhi}  ${pillars.day.ganzhi}日  （月破：${calendar.yuepo} ｜ 旬空：${calendar.xunkong.join('、')}）`
+      ? mode === 'liuyao'
+        ? `干支（古例指定）：${pillars.month.ganzhi}  ${pillars.day.ganzhi}日  （月破：${calendar.yuepo} ｜ 旬空：${calendar.xunkong.join('、')}）`
+        : `干支（古例指定）：月建 ${pillars.month.ganzhi} ｜ 日辰 ${pillars.day.ganzhi}日`
       : `公历：${calendar.civilTime.formatted}${calendar.trueSolar.enabled ? `  → 真太阳时：${calendar.trueSolar.formatted}（经度${calendar.trueSolar.longitude}°）` : ''}`,
     calendar.isOverride
       ? ''
@@ -257,329 +211,11 @@ function resolveStrategyProfile(
   };
 }
 
-/**
- * 构建“零幻觉结构化 AI 深度解卦提示词”，注入当前生效策略版本、解卦风格与本地验卦经验准则。
- *
- * @param chart divine() 构建的完整盘面结果
- * @param strategyConfig 当前生效策略配置
- * @returns 结构化深度解卦提示词文本
- */
-function buildAiPrompt(chart: ChartResult, strategyConfig: StrategyConfig = DEFAULT_STRATEGY_CONFIG): string {
-  const modeStrictRules: Record<DivinationMode, string[]> = {
-    liuyao: [
-      '1. 严格以《增删卜易》《卜筮正宗》《黄金策》京房纳甲六爻立论，严禁混入梅花体用打分或八字紫微术语。',
-      '2. 严禁重新计算干支、纳甲、六亲、伏神或改动任何已知事实；变爻六亲已按本卦本宫五行精确排定。',
-      '3. 围绕「主用神 → 原神/忌神/仇神 → 月建日辰旺衰 → 动变/暗动/空破/飞伏/三合 → 世应关系」展开推演，结论旗帜鲜明，禁止机械百分比打分和“既有挑战又有机遇”式鸡汤。',
-      '4. 每条关键断语必须指明具体爻位、盘面事实与古籍理法出处，并在末尾给出基于现实事体周期的应期窗口与理性行动建议。'
-    ],
-    meihua: [
-      '1. 严格以《梅花易数》先天体用、本/互/变三段生克、四季月令卦气与八卦万物类象立论。',
-      '2. 【绝对红线】严禁在梅花解卦中混入六爻的六亲、六神、世应、纳甲地支或旬空术语！',
-      '3. 紧扣体卦主体状态与结局变卦权重最高原则，结合四季卦气旺衰修正与类象推演具体人事画面，禁止机械打分与空洞鸡汤。',
-      '4. 依据先天基准数与动静迟速修正说明应期，未提供现场外应时绝不虚构外应。'
-    ],
-    zhouyi: [
-      '1. 严格遵循《周易》本经与十翼、朱熹《周易本义》《易学启蒙》变占法则及《高岛易断》切事古筮范式。',
-      '2. 严禁编造或篡改下方已提供的原典卦辞、爻辞、彖传与大小象原文；严禁强行套入纳甲六亲或梅花体用。',
-      '3. 紧扣下方已锁定的主占/辅占辞句，结合本卦大象与互/错/综卦象演化，剖析当前局势、进退时机与修德应对之策。'
-    ]
-  };
-
-  const activeEngine = chart.mode === 'liuyao'
-    ? chart.liuyao!
-    : chart.mode === 'meihua'
-      ? chart.meihua!
-      : chart.zhouyi!;
-  const diagnosis = activeEngine.diagnosis;
-  const aiStyle = strategyConfig.aiReadingStyle || DEFAULT_STRATEGY_CONFIG.aiReadingStyle;
-  const directnessGuide = aiStyle.directness === 'decisive'
-    ? '断语风格（decisive）：结论须旗帜鲜明、直击主线与核心成败，严禁含糊两头堵。'
-    : aiStyle.directness === 'cautious'
-      ? '断语风格（cautious）：审慎研判、风险前置，充分揭示空破、克泄与反噬隐患，严防盲目乐观。'
-      : '断语风格（balanced）：顺逆并陈、主次分明，有理有据呈现机会与阻力。';
-  const citationGuide = aiStyle.classicalCitationDepth === 'deep'
-    ? '引证深度（deep）：详尽比照古籍原典与理法辨析展开论述。'
-    : aiStyle.classicalCitationDepth === 'concise'
-      ? '引证深度（concise）：凝练点明最核心的 1-2 条古籍法理，语言精悍直白。'
-      : '引证深度（standard）：每条关键断语附带盘面事实与典籍出处双锚点。';
-
-  const strategyDirectives = [
-    `当前策略：v${chart.strategy.version} · ${chart.strategy.name}`,
-    directnessGuide,
-    citationGuide
-  ];
-  if (chart.mode === 'liuyao' && chart.liuyao) {
-    const lw = strategyConfig.liuyaoWeights || DEFAULT_STRATEGY_CONFIG.liuyaoWeights;
-    const classicLabel = lw.strictClassicPriority === 'bushi'
-      ? '侧重《卜筮正宗》飞伏神与十八问答辨析'
-      : lw.strictClassicPriority === 'balanced'
-        ? '兼采《增删卜易》《卜筮正宗》《黄金策》'
-        : '以《增删卜易》生克制化为主轴';
-    strategyDirectives.push(`六爻古籍口径：${classicLabel}；${chart.liuyao.diagnosis.yingqiBiasNote}`);
-    if (lw.includeShenshaInPrompt) {
-      const hits = chart.liuyao.shensha.filter((s) => s.hitPositions.length > 0);
-      if (hits.length > 0) {
-        strategyDirectives.push(`神煞辅参（绝不凌驾五行生克）：${hits.map((s) => `${s.name}(第${s.hitPositions.join('、')}爻)`).join('；')}`);
-      }
-    }
-  } else if (chart.mode === 'meihua') {
-    const mw = strategyConfig.meihuaWeights || DEFAULT_STRATEGY_CONFIG.meihuaWeights;
-    strategyDirectives.push(`梅花三段权重：结局变卦 ${mw.outcomeWeight} / 互卦过程 ${mw.processWeight} / 四季卦气 ${mw.seasonalQiWeight}；外应参验=${mw.useExternalOmen ? '开启' : '关闭'}；错综旁通=${mw.includeCuoZong ? '开启' : '关闭'}`);
-  } else if (chart.mode === 'zhouyi') {
-    const zs = strategyConfig.zhouyiStrategy || DEFAULT_STRATEGY_CONFIG.zhouyiStrategy;
-    strategyDirectives.push(`周易古筮侧重：互错综旁通=${zs.includeMutualAndOpposite ? '开启' : '关闭'}；强化象传=${zs.emphasizeXiangzhuan ? '开启' : '关闭'}；高岛切事语境=${zs.gaodaoModernContext ? '开启' : '关闭'}`);
-  }
-  if (aiStyle.structureEmphasis?.length > 0) {
-    strategyDirectives.push(`重点剖析维度：${aiStyle.structureEmphasis.join('、')}`);
-  }
-
-  const guidelinesBlock = diagnosis.appliedGuidelines?.length > 0
-    ? [
-        '',
-        '【基于本地验卦反馈沉淀的专项策略准则（务必遵循）】',
-        ...diagnosis.appliedGuidelines.map((g, idx) => (
-          `  ${idx + 1}. [${g.scope}] ${g.rule}${g.evidenceChartIds?.length ? `（验卦依据：${g.evidenceChartIds.join(', ')}）` : ''}`
-        ))
-      ]
-    : [];
-
-  const evidenceText = diagnosis.evidenceChain
-    .map((e, i) => `  ${i + 1}. ${e.title}：${e.detail}（出处：${e.source}）`)
-    .join('\n');
-
-  const anchors = buildTimingCalendarAnchors(chart.calendar);
-  const anchorLines: string[] = [];
-  if (anchors) {
-    anchorLines.push(
-      '',
-      '【确定性公历—干支应期对照表（禁止自行推算公历日期）】',
-      `- 未来 12 日干支：${anchors.upcomingDays.map((d) => `${d.date}=${d.ganzhi}`).join(' ｜ ')}`,
-      `- 未来节气月建：${anchors.upcomingMonths.slice(0, 6).map((m) => `${m.monthGanZhi}月(${m.jieName}:${m.startDate}~${m.endDate})`).join(' ｜ ')}`
-    );
-    if (chart.mode === 'liuyao' && chart.liuyao?.diagnosis.yingqiCandidates?.length) {
-      const mapped = chart.liuyao.diagnosis.yingqiCandidates.slice(0, 5).map((y) => {
-        const hit = matchYingqiToAnchors(y.branch, anchors);
-        return `${y.branch}（${y.timingRule}）→ 最近日:${hit?.nextDay ? `${hit.nextDay.date}[${hit.nextDay.ganzhi}]` : '后延'} / 对应月:${hit?.nextMonth ? `${hit.nextMonth.monthGanZhi}(${hit.nextMonth.startDate}~${hit.nextMonth.endDate})` : '待定'}`;
-      });
-      anchorLines.push(`- 候选应期地支直查：${mapped.join('；')}`);
-    }
-  }
-
-  return [
-    '你是一位精通中国传统易学文献的严谨易学研究者，请基于下方【已由确定性天文与排盘引擎精确算定、不可更改】的真实卦盘事实，为用户做深度、坦诚、有据可查的解卦分析。',
-    '',
-    '【硬性纪律（严守零幻觉）】',
-    ...modeStrictRules[chart.mode],
-    '5. 严守古礼“一事不二占”，本轮及后续追问一律基于此原盘编号（' + chart.chartId + '）推演，绝不另起新卦。',
-    '6. 末尾须保持文化研习与理性决策边界，对医疗、法律、金融高风险事项作审慎提醒。',
-    '',
-    '【当前生效策略与推演偏好】',
-    ...strategyDirectives.map((line) => `- ${line}`),
-    ...guidelinesBlock,
-    '',
-    '【确定性排盘事实】',
-    chart.textChart,
-    '',
-    '【引擎展开之核心证据链】',
-    evidenceText,
-    ...anchorLines,
-    '',
-    '【相关《周易》原典核验】',
-    `本卦《${chart.hexagrams.ben.fullName}》卦辞：${chart.hexagrams.ben.guaci}`,
-    `${chart.hexagrams.ben.daxiang}`,
-    `白话古注：${chart.hexagrams.ben.guaciPlain}`,
-    chart.hexagrams.bian ? `变卦《${chart.hexagrams.bian.fullName}》卦辞：${chart.hexagrams.bian.guaci}\n${chart.hexagrams.bian.daxiang}` : '',
-    '',
-    '请按以下五段输出完整解读：① 卦象总览与定性主线；② 逐层理法推演（附盘面证据与古籍依据）；③ 风险点与破局抓手；④ 应期时间窗口与观察信号；⑤ 现实理性建议与边界提示。'
-  ].join('\n');
-}
-
-interface CategoryScoringRule {
-  id: string;
-  primary: RegExp[];
-  secondary?: RegExp[];
-  exclude?: RegExp[];
-}
-
-const CATEGORY_SCORING_RULES: CategoryScoringRule[] = [
-  {
-    id: 'lawsuit',
-    primary: [/(官司|诉讼|词讼|起诉|仲裁|法院|判决|法律纠纷|官非|开庭)/g],
-    secondary: [/(律师|维权|赔偿|被告|原告|纠纷)/g]
-  },
-  {
-    id: 'document',
-    primary: [/(签合同|合同|协议|签证|护照|审批|批复|办证|证件|执照|论文|版权|著作权)/g],
-    secondary: [/(文书|申请材料|盖章|备案|资质申报)/g],
-    exclude: [/(不问合同|不算签约)/]
-  },
-  {
-    id: 'competition',
-    primary: [/(比赛|竞赛|竞标|招投标|投标|评比|选拔|竞技|决赛|夺冠)/g],
-    secondary: [/(胜负|名次|对手|胜算|中标|竞争名额)/g]
-  },
-  {
-    id: 'fertility',
-    primary: [/(求子|备孕|怀孕|孕产|产检|生娃|胎象|宠物|小猫|小狗|猫狗)/g],
-    secondary: [/(孩子成长|宝宝|生育|养宠)/g],
-    exclude: [/(考试|高考|中考|考研|生病|看病|住院|发烧|病情|走失|丢了)/]
-  },
-  {
-    id: 'missing',
-    primary: [/(失物|丢了|丢失|遗失|找回|寻人|走失|逃仆|行人归期|失窃|被盗|下落)/g],
-    secondary: [/(找不到|归来|什么时候回来|偷了|丢掉)/g]
-  },
-  {
-    id: 'health',
-    primary: [/(占病|看病|生病|健康|疾病|住院|手术|康复|吃药|医药|体检|近病|久病|发烧|病情)/g],
-    secondary: [/(身体状况|症状|医院|检查结果|恢复|治疗)/g],
-    exclude: [/(不问健康|不算病)/]
-  },
-  {
-    id: 'exam',
-    primary: [/(考试|高考|中考|考研|考公|公务员|笔试|面试|复试|考核|考证|录取|金榜)/g],
-    secondary: [/(成绩|分数|学业|升学|职称|评审|上岸)/g]
-  },
-  {
-    id: 'house',
-    primary: [/(买房|置业|租房|房产|房屋|家宅|搬家|迁居|装修|阳宅|看房|卖房)/g],
-    secondary: [/(房子|住房|房东|小区|风水|入宅)/g]
-  },
-  {
-    id: 'travel',
-    primary: [/(出行|出差|旅游|出国|远行|自驾|航班|高铁|航程|交通平安)/g],
-    secondary: [/(出发|路途|旅途|途中)/g]
-  },
-  {
-    id: 'wealth',
-    primary: [/(求财|财运|赚钱|发财|收益|盈利|生意|投资|理财|股票|基金|经商|借贷|欠款|回款|涨薪|加薪)/g],
-    secondary: [/(资金|报酬|收入|赚钱吗|合作求财)/g],
-    exclude: [/(不问求财|不为赚钱|不谈钱|不问财运)/]
-  },
-  {
-    id: 'cooperation',
-    primary: [/(合伙|商务合作|合作洽谈|签约合作|团队协作|人际关系|谈判|贵人相助)/g],
-    secondary: [/(伙伴|搭档|对接|客户|共事|人脉)/g]
-  },
-  {
-    id: 'career',
-    primary: [/(事业|仕途|求职|找工作|升职|升迁|跳槽|辞职|官运|调岗|工作变动|提拔|入职)/g],
-    secondary: [/(工作|职场|领导|晋升|前程|发展)/g],
-    exclude: [/(不问工作|不问事业)/]
-  },
-  {
-    id: 'marriage_male',
-    primary: [/(男占.*(婚|恋|缘|复合|桃花|感情|分手|挽回|相亲|脱单)|娶妻|找女友|(?:女朋友|老婆|妻子).*(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚)|(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚).*(?:女朋友|老婆|妻子))/g],
-    secondary: [/(女方家|媳妇)/g]
-  },
-  {
-    id: 'marriage_female',
-    primary: [/(女占.*(婚|恋|缘|复合|桃花|感情|分手|挽回|相亲|脱单)|嫁人|找男友|(?:男朋友|老公|丈夫).*(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚)|(感情|婚姻|复合|分手|挽回|吵架|冷战|结婚|离婚).*(?:男朋友|老公|丈夫))/g],
-    secondary: [/(男方家|婆家)/g]
-  },
-  {
-    id: 'relationship',
-    primary: [/(感情走势|恋爱|脱单|相亲|复合|分手|挽回|暗恋|暧昧|姻缘|婚姻|桃花)/g],
-    secondary: [/(双方感情|对方心意|亲密关系)/g]
-  }
-];
-
-/**
- * 基于多关键词加权与否定语境扣分对自然语言占问进行确定性分类，输出推荐分类、置信度与候选项。
- *
- * @param question 占问描述文本
- * @returns 分类诊断结果
- */
-export function classifyQuestion(question?: string | null): QuestionClassification {
-  const q = String(question || '').trim();
-  if (!q) {
-    return { categoryId: 'general', categoryName: '综合占问', confidence: 'low', score: 0, candidates: [] };
-  }
-
-  const scored: Array<{ id: string; name: string; score: number }> = [];
-  for (const rule of CATEGORY_SCORING_RULES) {
-    let score = 0;
-    for (const re of rule.primary) {
-      const hits = q.match(re);
-      if (hits) score += Math.min(3, new Set(hits).size) * 3;
-    }
-    for (const re of rule.secondary || []) {
-      const hits = q.match(re);
-      if (hits) score += Math.min(2, new Set(hits).size) * 1.5;
-    }
-    for (const re of rule.exclude || []) {
-      if (re.test(q)) score -= 3;
-    }
-    if (score > 0) {
-      const catMeta = CATEGORY_MAP.get(rule.id);
-      scored.push({
-        id: rule.id,
-        name: catMeta ? catMeta.name : rule.id,
-        score: Math.round(score * 10) / 10
-      });
-    }
-  }
-
-  const hasGenderedMarriage = scored.some((s) => s.id === 'marriage_male' || s.id === 'marriage_female');
-  const filtered = hasGenderedMarriage ? scored.filter((s) => s.id !== 'relationship') : scored;
-  filtered.sort((a, b) => b.score - a.score);
-  const best = filtered[0];
-  if (!best || best.score < 2) {
-    return { categoryId: 'general', categoryName: '综合占问', confidence: 'low', score: best?.score || 0, candidates: filtered.slice(0, 3) };
-  }
-  const secondScore = filtered[1]?.score || 0;
-  const confidence = best.score >= 3 && (best.score - secondScore >= 1.5 || secondScore === 0) ? 'high' : 'medium';
-  return {
-    categoryId: best.id,
-    categoryName: best.name,
-    confidence,
-    score: best.score,
-    candidates: filtered.slice(0, 3)
-  };
-}
-
-/**
- * 依据古礼「一事一问、不义不占」原则检查占问文本是否过短模糊或夹杂多个独立事项。
- *
- * @param question 占问描述文本
- * @returns 清晰度诊断结果
- */
-export function inspectQuestionClarity(question?: string | null): QuestionClarityReport {
-  const q = String(question || '').trim();
-  const reasons: string[] = [];
-  const isTooVague = !q || q.length < 4 || /^(算一?卦|测一?下|测运势|看运势|算命|帮我算一卦|最近运气|综合运势)$/.test(q);
-  if (isTooVague) {
-    reasons.push('问事偏宽泛，建议补明具体事项、主体（自占/代占）与大致时间窗口（如“本月”“今年秋季”）。');
-  }
-
-  const multiConnector = /(顺便|另外再|还有一件事|同时问|再帮我看看)/.test(q);
-  const { candidates } = classifyQuestion(q);
-  const hasCompetingTopic = candidates.length >= 2
-    && candidates[1].score >= 3
-    && candidates[0].score < candidates[1].score * 2;
-  const hasMultipleTopics = multiConnector || hasCompetingTopic;
-  if (multiConnector) {
-    reasons.push('检测到问句疑似包含多件独立事项，依古礼「一事不二占」，建议拆分为一问一卦以保取用专一。');
-  } else if (hasCompetingTopic) {
-    reasons.push(`问句同时涉及「${candidates[0].name}」与「${candidates[1].name}」，请确认最核心主诉以便精准取用神。`);
-  }
-
-  return { needsClarification: reasons.length > 0, isTooVague, hasMultipleTopics, reasons };
-}
-
-/**
- * 在用户未显式指定占问分类时，从自然语言占问文本中辅助识别精确分类 ID（未匹配或低置信度则保持 general）。
- *
- * @param question 占问描述文本
- * @returns 推断出的分类 ID
- */
-export function inferCategoryFromQuestion(question?: string | null): string {
-  const res = classifyQuestion(question);
-  return res.confidence === 'high' || res.confidence === 'medium' ? res.categoryId : 'general';
-}
 
 /**
  * 统一占卜起卦、历法计算、排盘与解卦总入口，支持按 strategy 调控默认口径、三派权重与 AI 解卦准则。
+ * 显式传入 `options.lines` 时优先采用该六爻值并按 manual 录爻起卦（`method` 亦记为 `manual`），
+ * 不再因 `options.method` 为 `coins`/`dayan` 而丢弃重摇；未传 `lines` 时才按 `method` 或默认方式起卦。
  *
  * @param options 统一入参对象
  * @returns 跨 Web / Desktop / Mobile / Skill 同源的完整不可变排盘结果对象
@@ -620,10 +256,10 @@ export function divine(options: DivineOptions = {}): ChartResult {
   const defaultMethod: CastingMethod = castStrat.defaultMethodByMode?.[mode]
     || (mode === 'meihua' ? 'time' : mode === 'zhouyi' ? 'dayan' : 'coins');
 
-  let method: CastingMethod | string | undefined = options.method;
+  const hasExplicitLines = options.lines !== undefined && options.lines !== null;
+  let method: CastingMethod | string | undefined = hasExplicitLines ? 'manual' : options.method;
   if (!method) {
-    if (options.lines) method = 'manual';
-    else if (options.numbers) method = 'numbers';
+    if (options.numbers) method = 'numbers';
     else if (options.text) method = 'text';
     else method = defaultMethod;
   }
@@ -690,8 +326,10 @@ export function divine(options: DivineOptions = {}): ChartResult {
   const chartId = `YJ-${dateTag}-${entropy}`;
 
   const activeDiagnosis = (liuyao || meihua || zhouyi)!.diagnosis;
+  const effectiveStructureEmphasis = (strategyConfig.aiReadingStyle?.structureEmphasis || [])
+    .filter((item) => mode === 'liuyao' || !MEIHUA_FORBIDDEN_TERM_RE.test(item));
   const appliedRulesCount = (activeDiagnosis.appliedGuidelines?.length || 0)
-    + (strategyConfig.aiReadingStyle?.structureEmphasis?.length || 0);
+    + effectiveStructureEmphasis.length;
 
   const chart: ChartResult = {
     chartId,
@@ -720,50 +358,13 @@ export function divine(options: DivineOptions = {}): ChartResult {
     liuyao,
     meihua,
     zhouyi,
-    textChart: '',
-    aiPrompt: ''
+    textChart: ''
   };
 
   chart.textChart = buildTextChart(chart);
-  chart.aiPrompt = buildAiPrompt(chart, strategyConfig);
   return chart;
 }
 
-/**
- * 返回前端与 Skill 所需的系统元数据（占问类别、八卦全表、64 卦摘要、典籍书目与三派说明）。
- *
- * @returns 系统元数据集合
- */
-export function getMeta(): SystemMeta {
-  return {
-    categories: CATEGORIES,
-    trigrams: TRIGRAMS,
-    hexagramsSummary: HEXAGRAMS.map((h) => ({
-      number: h.number,
-      name: h.name,
-      fullName: h.fullName,
-      pinyin: h.pinyin,
-      unicode: h.unicode,
-      binary: h.binary,
-      lowerTrigram: h.lowerTrigram,
-      upperTrigram: h.upperTrigram,
-      palace: h.palace,
-      palaceElement: h.palaceElement,
-      palaceRank: h.palaceRank,
-      shiLine: h.shiLine,
-      yingLine: h.yingLine,
-      isLiuchong: h.isLiuchong,
-      isLiuhe: h.isLiuhe,
-      guaci: h.guaci
-    })),
-    classics: CLASSICS_BIBLIOGRAPHY,
-    modes: MODES_META,
-    feedbackTags: FEEDBACK_TAGS,
-    feedbackTagsByMode: FEEDBACK_TAGS_BY_MODE,
-    feedbackTagGuide: FEEDBACK_TAG_GUIDE,
-    customYongshenOptions: CUSTOM_YONGSHEN_OPTIONS
-  };
-}
 
 /**
  * 查询指定文王序号（1..64）或卦名的完整《周易》经传原文、静态纳甲六爻盘及互/错/综卦摘要。
@@ -1122,7 +723,10 @@ export function runSelfCheck(): SelfCheckReport {
 
   const mhQian = divine({ mode: 'meihua', method: 'manual', lines: [7, 9, 7, 7, 7, 7], datetime: '2024-05-10 10:00:00' });
   const mhKeys = JSON.stringify(mhQian.meihua);
-  const mhPure = mhQian.liuyao === null && !mhKeys.includes('"liuqin"') && !mhKeys.includes('"liushen"') && !mhKeys.includes('"shiLine"');
+  const mhForbiddenRe = /纳甲|世应|六亲|六神|用神|忌神|三合|伏神|旬空|月破/;
+  const mhPure = mhQian.liuyao === null
+    && !mhKeys.includes('"liuqin"') && !mhKeys.includes('"liushen"') && !mhKeys.includes('"shiLine"')
+    && !mhForbiddenRe.test(`${mhKeys}\n${mhQian.textChart}`);
   check('梅花易数乾坤无互互其变卦与严不混派', mhQian.meihua!.huFromChanged && mhQian.hexagrams.hu.fullName === '天风姤' && mhPure, `huFromChanged=${mhQian.meihua!.huFromChanged}, hu=${mhQian.hexagrams.hu.fullName} (常规互=${mhQian.meihua!.standardHuHexagram.fullName})`);
 
   const zy3a = divine({ mode: 'zhouyi', method: 'manual', lines: [7, 7, 7, 9, 9, 9] });

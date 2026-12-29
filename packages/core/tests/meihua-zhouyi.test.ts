@@ -16,6 +16,35 @@ import type { LineValue } from '../src/types';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CORE_ROOT = join(HERE, '..');
+const FORBIDDEN_MEIHUA_TERMS = ['纳甲', '世应', '六亲', '六神', '用神', '忌神', '三合', '伏神', '旬空', '月破'];
+
+/**
+ * 断言梅花/古筮盘面全部对外输出零命中六爻禁用词。
+ * chart.aiPrompt 已废弃（CD-13），改为扫描除用户原始 question 外的整盘 JSON，覆盖面更广。
+ *
+ * @param chart divine() 产出的完整盘面
+ * @param label 断言上下文标签
+ */
+function expectNoForbiddenTerms(chart: ReturnType<typeof divine>, label: string): void {
+  const targets: Array<[string, string]> = [
+    ['textChart', chart.textChart],
+    ['chart', JSON.stringify({ ...chart, question: '' })]
+  ];
+  if (chart.meihua) {
+    targets.push(['meihua', JSON.stringify(chart.meihua)]);
+    targets.push(['diagnosis', JSON.stringify(chart.meihua.diagnosis)]);
+    targets.push(['ruleIsolationNote', chart.meihua.ruleIsolationNote]);
+  }
+  if (chart.zhouyi) {
+    targets.push(['zhouyi', JSON.stringify(chart.zhouyi)]);
+    targets.push(['diagnosis', JSON.stringify(chart.zhouyi.diagnosis)]);
+  }
+  for (const [field, text] of targets) {
+    for (const term of FORBIDDEN_MEIHUA_TERMS) {
+      expect(text.includes(term), `${label}.${field} 含禁用词「${term}」`).toBe(false);
+    }
+  }
+}
 
 /**
  * 递归收集目录下指定扩展名的全部源码或构建文件。
@@ -52,11 +81,7 @@ describe('@yijing/core meihua, zhouyi, helpers, html export & runtime purity', (
     expect(qianMoving3.hexagrams.hu.fullName).toBe('风火家人');
     expect(qianMoving3.meihua!.huFromChanged).toBe(true);
     expect(qianMoving3.liuyao).toBeNull();
-    const { ruleIsolationNote: _ignore, ...meihuaPayload } = qianMoving3.meihua!;
-    const meihuaJsonStr = JSON.stringify(meihuaPayload);
-    for (const forbidden of ['六亲', '六神', '世爻', '应爻', '世应']) {
-      expect(meihuaJsonStr.includes(forbidden)).toBe(false);
-    }
+    expectNoForbiddenTerms(qianMoving3, '乾三爻动');
 
     const kunMoving4 = divine({
       mode: 'meihua',
@@ -71,6 +96,7 @@ describe('@yijing/core meihua, zhouyi, helpers, html export & runtime purity', (
     expect(kunMoving4.meihua!.yongPosition).toBe('upper');
     expect(kunMoving4.meihua!.huFromChanged).toBe(true);
     expect(kunMoving4.hexagrams.hu.fullName).toBe('水山蹇');
+    expectNoForbiddenTerms(kunMoving4, '坤四爻动');
 
     const relationCases: Array<{ name: string; lines: LineValue[]; expectRel: string; expectLevel: string }> = [
       { name: '用生体(土生金)', lines: [7, 7, 7, 6, 8, 8], expectRel: '用生体', expectLevel: '大吉' },
@@ -89,6 +115,7 @@ describe('@yijing/core meihua, zhouyi, helpers, html export & runtime purity', (
       });
       expect(r.meihua!.stages.start.relation).toBe(rc.expectRel);
       expect(r.meihua!.stages.start.level).toContain(rc.expectLevel);
+      expectNoForbiddenTerms(r, rc.name);
     }
 
     const seasonCases: Array<{ month: string; lines: LineValue[]; expectTiState: string }> = [
@@ -108,6 +135,7 @@ describe('@yijing/core meihua, zhouyi, helpers, html export & runtime purity', (
         ganzhiOverride: { monthBranch: sc.month, dayGanZhi: '甲子' }
       });
       expect(r.meihua!.seasonalQi.tiStrength).toBe(sc.expectTiState);
+      expectNoForbiddenTerms(r, `四季旺衰-${sc.month}月`);
     }
   });
 
@@ -155,6 +183,32 @@ describe('@yijing/core meihua, zhouyi, helpers, html export & runtime purity', (
     expect(c6Kan.hexagrams.bian!.fullName).toBe('离为火');
     expect(c6Kan.zhouyi!.primaryTexts[0].hexagramName).toBe('离为火');
     expect(c6Kan.zhouyi!.primaryTexts[0].text).toContain('利贞，亨。畜牝牛，吉');
+
+    for (const [label, chart] of [
+      ['0变', c0], ['1变', c1], ['2变', c2], ['3变前十', c3Front], ['3变后十', c3Back],
+      ['4变', c4], ['5变', c5], ['乾6变用九', c6Qian], ['坤6变用六', c6Kun], ['坎6变离', c6Kan]
+    ] as const) {
+      expectNoForbiddenTerms(chart, `古筮-${label}`);
+    }
+  });
+
+  it('divine 显式 lines 优先：coins/dayan 不再丢弃重摇，并如实记为 manual', () => {
+    const lines = [9, 7, 8, 7, 9, 8];
+    for (const method of ['coins', 'dayan'] as const) {
+      const chart = divine({ mode: 'liuyao', method, lines, seed: 'lines-priority-seed' });
+      expect(chart.casting.lines).toEqual(lines);
+      expect(chart.method).toBe('manual');
+      expect(chart.casting.method).toBe('manual');
+    }
+    const stringLines = divine({ mode: 'liuyao', method: 'coins', lines: '9,7,8,7,9,8' });
+    expect(stringLines.casting.lines).toEqual(lines);
+
+    const coins = divine({ mode: 'liuyao', method: 'coins', seed: 'lines-priority-seed' });
+    expect(coins.casting.method).toBe('coins');
+    expect(coins.method).toBe('coins');
+    const dayan = divine({ mode: 'zhouyi', method: 'dayan', seed: 'lines-priority-seed' });
+    expect(dayan.casting.method).toBe('dayan');
+    expect(dayan.method).toBe('dayan');
   });
 
   it('分类识别、问事清晰度、元数据、单卦详情、HTML XSS 防护与全链路 runSelfCheck', () => {
@@ -167,6 +221,12 @@ describe('@yijing/core meihua, zhouyi, helpers, html export & runtime purity', (
     expect(meta.hexagramsSummary).toHaveLength(64);
     expect(meta.trigrams).toHaveLength(8);
     expect(meta.modes.map((m) => m.id)).toEqual(['liuyao', 'meihua', 'zhouyi']);
+    for (const modeId of ['meihua', 'zhouyi'] as const) {
+      const modeText = JSON.stringify(meta.modes.find((m) => m.id === modeId));
+      for (const term of FORBIDDEN_MEIHUA_TERMS) {
+        expect(modeText.includes(term), `getMeta().modes.${modeId} 含禁用词「${term}」`).toBe(false);
+      }
+    }
 
     const jian = getHexagramDetail('水山蹇');
     expect(jian.number).toBe(39);

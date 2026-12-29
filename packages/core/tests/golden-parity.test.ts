@@ -125,7 +125,7 @@ describe('@yijing/core golden parity vs immutable v1.4.3 snapshot', () => {
     }
   });
 
-  it('六爻全部 6 个古籍经典卦例与固定 seed 起卦全盘（含 chartId/textChart/aiPrompt/HTML）100% 一致', () => {
+  it('六爻全部 6 个古籍经典卦例与固定 seed 起卦全盘（含 chartId/textChart/HTML，不含已废弃 aiPrompt）100% 一致', () => {
     for (const item of snapshot.liuyaoCases) {
       const srcRes = v2Core.divine(item.opts as never);
       const distRes = v2Dist.divine(item.opts);
