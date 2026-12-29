@@ -221,14 +221,15 @@ pnpm --filter @yijing/mobile run android:prepare
 
 ## 版本管理与发版
 
-- 本仓库是版本号统一来源；正式发版时必须同步更新以下位置并保证 `v<version>` Git 标签完全一致。完整清单由 [`scripts/verify-release.mjs`](scripts/verify-release.mjs) 强制校验（Release `verify` 作业以 `--skip-dist --github-output` 校验版本与标签并写入输出，CI `monorepo-linux` 作业在构建后校验完整清单与 `dist` 入口产物）：
+- 本仓库的版本基准是根 `package.json`；正式发版时必须同步更新以下位置并保证 `v<version>` Git 标签完全一致。完整清单由 [`scripts/verify-release.mjs`](scripts/verify-release.mjs) 强制校验（Release `verify` 作业以 `--skip-dist --github-output` 校验版本与标签并写入输出，CI `monorepo-linux` 作业在构建后校验完整清单与 `dist` 入口产物）：
   1. 11 个 `package.json`（根目录 + 6 个 `packages/*` + 4 个 `apps/*`）
-  2. `apps/desktop/src-tauri/tauri.conf.json`、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/Cargo.lock`（仅 `yijing-divination-desktop` 条目）
-  3. `apps/server/src/app.ts`（健康探针与 OpenAPI 版本）
-  4. `apps/web/public/sw.js`（`CACHE_NAME`）
-  5. 4 端宿主默认 `appVersion`（`packages/app-features/src/host/memoryHost.ts`、`apps/web/src/host/webHost.ts`、`apps/desktop/src/host/desktopHost.ts`、`apps/mobile/src/host/mobileHost.ts`）
+  2. `apps/desktop/src-tauri/tauri.conf.json`（`version` 指向根 `package.json` 路径）、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/Cargo.lock`（仅 `yijing-divination-desktop` 条目）
+  3. 构建期版本注入：`packages/core/src/version.ts` 通过 `scripts/version.mjs` 读取根 `package.json` 生成 `APP_VERSION`，经 `@yijing/contracts` 复导出；`apps/server/src/app.ts`（健康探针与 OpenAPI 版本）必须引用 `APP_VERSION`
+  4. `apps/web/public/sw.js` 使用 `__APP_VERSION__` 占位符，由 `apps/web/vite.config.ts` 在构建时将版本写入 `dist/sw.js`
+  5. 4 端宿主默认 `appVersion`（`packages/app-features/src/host/memoryHost.ts`、`apps/web/src/host/webHost.ts`、`apps/desktop/src/host/desktopHost.ts`、`apps/mobile/src/host/mobileHost.ts`）必须引用 `APP_VERSION`
   6. `CHANGELOG.md`（从 `Unreleased` 归档至新版本段）与 `README.md` 版本说明
   7. 各包 `package.json` 的 `main` / `module` / `types` / `exports` 目标文件已在 `dist` 中存在
+- 可用 `node scripts/bump-version.mjs <version> [--release-date YYYY-MM-DD] [--dry-run]` 一次同步 11 个 `package.json`、Cargo 版本与文档中的当前版本说明，并按需归档 CHANGELOG；`turbo.json` 的 `globalDependencies` 已包含 `package.json` 与 `scripts/version.mjs`，版本变化会使构建缓存失效。
 - 修改上述任一位置后运行 `node scripts/verify-release.mjs` 自检（未构建 `dist` 时加 `--skip-dist`；可用位置参数、`--expect=<version>` 或 `EXPECTED_VERSION` 指定期望版本，`v` 前缀会被忽略；`--github-output` 在全部通过后写入 `GITHUB_OUTPUT`）。
 - Android `versionCode` 由 `major * 10000 + minor * 100 + patch` 自动计算（要求 `major <= 255`、`minor < 100`、`patch < 100` 且非 `0.0.0`）。
 - 正式 Release 产物包含四平台桌面安装包、签名 Android APK、`web-pwa.zip` 与 `SHA256SUMS.txt`（不含静态 `mobile-dist.zip`），随后自动构建推送 Docker Hub 多架构镜像。

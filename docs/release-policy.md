@@ -9,14 +9,14 @@
 正式发版前，以下位置的版本号必须完全一致，且与 Git 标签 `v<version>` 精确匹配。Release `verify` 作业直接运行 `node scripts/verify-release.mjs --skip-dist --github-output` 强制校验 Git 标签与下列完整版本清单并输出发行元数据；CI `monorepo-linux` 作业在 `pnpm build` 之后运行 `node scripts/verify-release.mjs`，同时校验各包 `dist` 出口产物：
 
 1. 11 个 `package.json`（根目录 + 6 个 `packages/*` + 4 个 `apps/*`）
-2. `apps/desktop/src-tauri/tauri.conf.json`、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/Cargo.lock`（仅 `yijing-divination-desktop` 条目）
-3. `apps/server/src/app.ts`（健康探针与 OpenAPI 版本）
-4. `apps/web/public/sw.js`（`CACHE_NAME`）
-5. 4 端宿主默认 `appVersion`（`memoryHost.ts`、`webHost.ts`、`desktopHost.ts`、`mobileHost.ts`）
+2. `apps/desktop/src-tauri/tauri.conf.json`（`version` 指向根 `package.json`）、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/Cargo.lock`（仅 `yijing-divination-desktop` 条目）
+3. 构建期注入的 `APP_VERSION`：`packages/core/src/version.ts` 在构建时读取根 `package.json` 版本并由 `@yijing/contracts` 复导出；`apps/server/src/app.ts`（健康探针与 OpenAPI 版本）引用该常量，`verify-release` 同时校验 `@yijing/core` 构建产物
+4. `apps/web/public/sw.js` 保留 `__APP_VERSION__` 占位符，构建时由 `apps/web/vite.config.ts` 写入 `dist/sw.js`
+5. 4 端宿主默认 `appVersion`（`memoryHost.ts`、`webHost.ts`、`desktopHost.ts`、`mobileHost.ts`）引用 `APP_VERSION`
 6. `CHANGELOG.md`（从 `Unreleased` 归档至新版本段）与 `README.md` 版本说明
 7. 各包 `package.json` 的 `main` / `module` / `types` / `exports` 目标文件已在 `dist` 构建产物中存在
 
-校验脚本 [scripts/verify-release.mjs](../scripts/verify-release.mjs) 为零第三方依赖的纯 Node 脚本，以根 `package.json` 版本为基准；可传入期望版本（`node scripts/verify-release.mjs 2.1.2`、`--expect=2.1.2` 或 `EXPECTED_VERSION` 环境变量，`v` 前缀会被去掉）额外比对，未构建 `dist` 时用 `--skip-dist` 只校验版本清单，`--github-output` 在全部校验通过后写入 `GITHUB_OUTPUT`。
+校验脚本 [scripts/verify-release.mjs](../scripts/verify-release.mjs) 为零第三方依赖的纯 Node 脚本，以根 `package.json` 版本为基准；可传入期望版本（`node scripts/verify-release.mjs 2.1.2`、`--expect=2.1.2` 或 `EXPECTED_VERSION` 环境变量，`v` 前缀会被去掉）额外比对，未构建 `dist` 时用 `--skip-dist` 只校验版本清单，`--github-output` 在全部校验通过后写入 `GITHUB_OUTPUT`。发版前可用 `node scripts/bump-version.mjs <version> [--release-date YYYY-MM-DD]` 批量同步 11 个 `package.json`、Cargo 版本与文档中的当前版本说明，并可选归档 CHANGELOG；`turbo.json` 的 `globalDependencies` 包含根 `package.json` 与 `scripts/version.mjs`，版本变化会触发缓存失效。
 
 版本号使用三段无前导零的十进制数字（主版本 `0–255`，次版本和修订号 `0–99`，不得为 `0.0.0`），用于自动计算 Android 整数 `versionCode`：
 
@@ -30,7 +30,7 @@ versionCode = major * 10000 + minor * 100 + patch   （例：2.1.2 → 20102）
 
 | 输入 | 约束 |
 | --- | --- |
-| 版本 | 根 `package.json` 是版本来源；`v` 标签与上述版本清单由 `verify` 作业与 `scripts/verify-release.mjs` 强制校验一致，CI 构建后同时校验 `dist` 出口产物。 |
+| 版本 | 根 `package.json` 是唯一版本基准；Tauri 配置、`APP_VERSION` 构建注入与 `sw.js` 占位符从根版本派生，其余清单由 `verify` 作业与 `scripts/verify-release.mjs` 强制校验一致，CI 构建后同时校验 `dist` 出口产物与注入结果。 |
 | 平台与运行时 | Windows x64（NSIS/MSI）、macOS arm64 与 Intel x64（DMG）、Linux x64（AppImage/DEB）、Android（签名 APK）和 Web/PWA 静态包。桌面端为 Tauri 2 零 Node Sidecar；Android 使用 JDK 21 与 Capacitor 7 工程。 |
 | 依赖 | 使用固定提交的 Action、`pnpm-lock.yaml` 与 `Cargo.lock`。升级依赖需同步更新锁文件并验证所有目标；runner 镜像、系统软件包仍可能变化。 |
 | 签名 | Android 密钥通过 Secrets 提供，信任的证书指纹通过仓库变量独立配置。缺失或不匹配时阻断发布，详见[签名与放行](acceptance.md)。 |
@@ -56,5 +56,7 @@ pnpm lint
 pnpm exec turbo run test --concurrency=4
 cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
+
+发版改版本号时可先执行 `node scripts/bump-version.mjs <version> --release-date YYYY-MM-DD`（或 `pnpm version:bump <version> ...`），再运行 `pnpm build` 与 `node scripts/verify-release.mjs` 复核。
 
 标签、版本号与签名密钥校验由 Release 工作流的 `verify` 作业（`node scripts/verify-release.mjs --skip-dist --github-output`）、CI `monorepo-linux` 作业（`node scripts/verify-release.mjs`，含 `dist` 出口产物）和 Android 发布步骤执行；这些检查不读取开发者本机签名密钥，也不向远端推送。

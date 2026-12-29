@@ -21,7 +21,8 @@
     "build:desktop": "pnpm --filter @yijing/desktop^... build && pnpm --filter @yijing/desktop tauri build",
     "dev:mobile": "pnpm --filter @yijing/mobile dev",
     "build:mobile": "pnpm --filter @yijing/mobile... build",
-    "test:rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
+    "test:rust": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml",
+    "version:bump": "node scripts/bump-version.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
