@@ -16,12 +16,12 @@
 6. `CHANGELOG.md`（从 `Unreleased` 归档至新版本段）与 `README.md` 版本说明
 7. 各包 `package.json` 的 `main` / `module` / `types` / `exports` 目标文件已在 `dist` 构建产物中存在
 
-校验脚本 [scripts/verify-release.mjs](../scripts/verify-release.mjs) 为零第三方依赖的纯 Node 脚本，以根 `package.json` 版本为基准；可传入期望版本（`node scripts/verify-release.mjs 2.1.3`、`--expect=2.1.3` 或 `EXPECTED_VERSION` 环境变量，`v` 前缀会被去掉）额外比对，未构建 `dist` 时用 `--skip-dist` 只校验版本清单，`--github-output` 在全部校验通过后写入 `GITHUB_OUTPUT`。发版前可用 `node scripts/bump-version.mjs <version> [--release-date YYYY-MM-DD]` 批量同步 11 个 `package.json`、Cargo 版本与文档中的当前版本说明，并可选归档 CHANGELOG；`turbo.json` 的 `globalDependencies` 包含根 `package.json` 与 `scripts/version.mjs`，版本变化会触发缓存失效。
+校验脚本 [scripts/verify-release.mjs](../scripts/verify-release.mjs) 为零第三方依赖的纯 Node 脚本，以根 `package.json` 版本为基准；可传入期望版本（`node scripts/verify-release.mjs 2.2.0`、`--expect=2.2.0` 或 `EXPECTED_VERSION` 环境变量，`v` 前缀会被去掉）额外比对，未构建 `dist` 时用 `--skip-dist` 只校验版本清单，`--github-output` 在全部校验通过后写入 `GITHUB_OUTPUT`。发版前可用 `node scripts/bump-version.mjs <version> [--release-date YYYY-MM-DD]` 批量同步 11 个 `package.json`、Cargo 版本与文档中的当前版本说明，并可选归档 CHANGELOG；`turbo.json` 的 `globalDependencies` 包含根 `package.json` 与 `scripts/version.mjs`，版本变化会触发缓存失效。
 
 版本号使用三段无前导零的十进制数字（主版本 `0–255`，次版本和修订号 `0–99`，不得为 `0.0.0`），用于自动计算 Android 整数 `versionCode`：
 
 ```text
-versionCode = major * 10000 + minor * 100 + patch   （例：2.1.3 → 20103）
+versionCode = major * 10000 + minor * 100 + patch   （例：2.2.0 → 20200）
 ```
 
 轻量标签、附注标签都支持。管理员应为 `v*` 配置仓库标签规则，限制创建并禁止移动或删除；工作流检查不能替代服务端保护。同一标签的推送和手动触发共享并发组，不取消当前运行；已有同名草稿或正式发行时，新运行失败，不覆盖旧资产。若验收失败，保留失败原因，修订后用新版本构建。

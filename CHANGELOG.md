@@ -8,6 +8,32 @@
 
 ---
 
+## [2.2.0] - 2026-12-31
+
+### 新增
+
+- **私有 AI 渠道编辑**：渠道卡片支持编辑回填（留空 API Key 保持原密库密钥、保持原激活状态），服务端 `/api/v1/ai/test` 与 `/api/v1/ai/models` 支持携带 `id` 叠加未保存表单字段进行探测，不写回数据库。
+- **本机回环免登代理**：连接本机回环地址且服务端未开启全站登录门禁时，未登录访客的 AI 配置读写、模型拉取、测速与流式解卦统一走同源服务端代理，消除浏览器直连本机模型网关（如 `127.0.0.1:3425`）的 CORS `Failed to fetch`。
+- **卦盘图表重排**：`HexagramSvgChart` 改用响应式网格布局；设置页标签栏支持横向溢出检测、滚轮横滑、渐隐遮罩与左右翻页箭头，窄屏/缩放场景可正常浏览。
+
+### 变更
+
+- **移除 `local-rule` 本地模板解卦能力（契约变更）**：`AiProviderSchema` 移除 `local-rule`，请求移除 `allowLocalFallback`，`AiStatus` 移除 `isLocalRule`，SSE `done` 事件移除 `usedFallback`；`buildLocalRuleInterpretation` 及全部本地规则分支从契约、AI 包、服务端、四端宿主与 UI 中彻底删除。历史库中旧的 `local-rule` 行在读取时静默忽略（统一由 `@yijing/contracts` 的 `LEGACY_LOCAL_RULE_PROVIDER` 常量过滤，不报错、不参与激活）；未配置外部 AI 时统一返回 `AI_NOT_CONFIGURED` 并引导前往设置。
+- **解卦无 AI 配置时的明确引导**：工作台与宿主在未配置/未激活外部 AI 渠道时给出清晰的未配置提示与设置入口，不再静默降级。
+
+### 修复
+
+- **跨端点密钥泄露防护**：编辑态变更 `provider` 或 `baseUrl` 且未提供新明文密钥时，服务端不再把旧端点的解密 API Key 转发到新地址（与 `ai-repo` 持久化 `sameEndpoint` 口径一致），并拒绝 `enc:v1:` 密文与掩码占位串作为密钥输入。
+- **解卦/追问 chart 自动落盘**：回环免登下本地新起卦盘在调用服务端解读前自动补齐 `chart`，保证追问命中同一 `chartId`。
+
+### 安全
+
+- AI 适配层网络错误补充 CORS/同源代理排查提示；`apiKey` 一律经 AES-256-GCM 密库保护，响应仅返回 `hasApiKey` 与掩码。
+
+---
+
+
+
 ## [2.1.3] - 2026-12-29
 
 ### 工程与发布
