@@ -55,9 +55,9 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
+import { ChartExportDialog } from '../components/ChartExportDialog';
 import { coreChartToSvgProps } from '../lib/chartMapper';
 import { triggerBrowserDownload } from '../lib/archive';
-import { buildChartShareCardSvg, renderChartCardPngBlob } from '../lib/chartCardExport';
 import {
   METHOD_LABELS,
   OUTCOME_META,
@@ -152,6 +152,7 @@ export function WorkbenchView({
 
   // 3 步验卦抽屉状态
   const [verifyOpen, setVerifyOpen] = useState(false);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [verifyStep, setVerifyStep] = useState<1 | 2 | 3>(1);
   const [outcome, setOutcome] = useState<VerificationOutcome>('accurate');
   const [accuracyScore, setAccuracyScore] = useState<number>(4);
@@ -301,6 +302,16 @@ export function WorkbenchView({
     }
     return null;
   }, [chart, classicTab]);
+
+  const latestAiSummary = useMemo(() => {
+    for (let i = interpretations.length - 1; i >= 0; i -= 1) {
+      const turn = interpretations[i];
+      if (turn?.role === 'assistant' && turn.content.trim()) {
+        return turn.content;
+      }
+    }
+    return null;
+  }, [interpretations]);
 
   if (!chart || !svgProps) {
     return (
@@ -486,30 +497,6 @@ export function WorkbenchView({
     toast({ title: '古典卷宗 HTML 已导出', tone: 'good' });
   };
 
-  const handleExportCard = async () => {
-    const svg = buildChartShareCardSvg(chart, verification);
-    const pngBlob = await renderChartCardPngBlob(svg);
-    if (pngBlob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-      const url = URL.createObjectURL(pngBlob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${chart.chartId}-card.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast({ title: '主题盘面 PNG 卡片已导出', tone: 'good' });
-      return;
-    }
-    const filename = `${chart.chartId}-card.svg`;
-    const mimeType = 'image/svg+xml;charset=utf-8';
-    const handled = host.exportFile ? await host.exportFile(filename, svg, mimeType) : false;
-    if (!handled) {
-      triggerBrowserDownload(filename, svg, mimeType);
-    }
-    toast({ title: '主题盘面 SVG 卡片已导出', tone: 'good' });
-  };
-
   const handleToggleStar = async () => {
     try {
       const next = !starred;
@@ -660,13 +647,13 @@ export function WorkbenchView({
         <Button
           size="icon"
           variant="ghost"
-          aria-label="导出卡片"
-          title="导出主题盘面卡片"
+          aria-label="导出图片"
+          title="导出高清排盘分享图"
           className="h-9 w-9 shrink-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-3"
-          onClick={() => void handleExportCard()}
+          onClick={() => setExportDialogOpen(true)}
         >
           <ImageIcon className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">导出卡片</span>
+          <span className="hidden sm:inline">导出图片</span>
         </Button>
         <Button
           size="icon"
@@ -1352,6 +1339,15 @@ export function WorkbenchView({
           </SheetFooter>
         </SheetContent>
       </Sheet>
+
+      <ChartExportDialog
+        open={exportDialogOpen}
+        onOpenChange={setExportDialogOpen}
+        chart={chart}
+        verification={verification}
+        latestAiSummary={latestAiSummary}
+        host={host}
+      />
     </div>
   );
 }
