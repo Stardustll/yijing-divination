@@ -2,15 +2,38 @@ import { divine } from '@yijing/core';
 import { ThemeProvider, ToastProvider } from '@yijing/ui';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CastView } from '../src/core-views/CastView';
 import { WorkbenchView } from '../src/core-views/WorkbenchView';
 import type { AiSseEvent } from '@yijing/contracts';
 import { createMemoryHost } from '../src/host/memoryHost';
+import {
+  CAST_PREFERENCES_STORAGE_KEY,
+  DEFAULT_CAST_PREFERENCES
+} from '../src/lib/castPreferences';
 import { coreChartToSvgProps } from '../src/lib/chartMapper';
 import { YijingApp } from '../src/shell/YijingApp';
 
+/** 渲染纯净起卦视图（Theme + Toast 包裹）。 */
+function renderCastView(host: ReturnType<typeof createMemoryHost>) {
+  return render(
+    <ThemeProvider>
+      <ToastProvider>
+        <CastView host={host} onCastComplete={() => {}} />
+      </ToastProvider>
+    </ThemeProvider>
+  );
+}
+
 describe('CastView & WorkbenchView core flows', () => {
+  beforeEach(() => {
+    window.localStorage.removeItem(CAST_PREFERENCES_STORAGE_KEY);
+  });
+
+  afterEach(() => {
+    window.localStorage.removeItem(CAST_PREFERENCES_STORAGE_KEY);
+  });
+
   it('supports all 3 schools, auto-classifies 18 categories, shows clarity hint, and navigates to Workbench on cast', async () => {
     const user = userEvent.setup({ delay: null });
     const host = createMemoryHost();
@@ -275,5 +298,101 @@ describe('CastView & WorkbenchView core flows', () => {
     await waitFor(() => {
       expect(screen.getByRole('tab', { name: /本卦/ })).toHaveAttribute('aria-selected', 'true');
     });
+  });
+
+  it('persists stable casting preferences and restores them after remount', async () => {
+    const user = userEvent.setup({ delay: null });
+    const host = createMemoryHost();
+
+    const first = renderCastView(host);
+    await user.click(screen.getByRole('button', { name: /梅花易数/ }));
+    await user.click(screen.getByRole('tab', { name: '报数起卦' }));
+    await user.click(screen.getByLabelText('启用真太阳时经度修正'));
+    const lonInput = screen.getByLabelText('当地经度');
+    await user.clear(lonInput);
+    await user.type(lonInput, '104.07');
+    await user.click(screen.getByRole('button', { name: '00:00 换日' }));
+
+    const saved = JSON.parse(window.localStorage.getItem(CAST_PREFERENCES_STORAGE_KEY) || '{}') as Record<string, unknown>;
+    expect(saved.school).toBe('meihua');
+    expect(saved.meihuaMethod).toBe('numbers');
+    expect(saved.useTrueSolarTime).toBe(true);
+    expect(saved.dayBoundary).toBe('midnight_00');
+    first.unmount();
+
+    renderCastView(host);
+    expect(screen.getByText('梅花易数起卦法（先天象数）')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '报数起卦' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByLabelText('启用真太阳时经度修正')).toBeChecked();
+    expect(screen.getByLabelText('当地经度')).toHaveValue(104.07);
+    const restored = JSON.parse(window.localStorage.getItem(CAST_PREFERENCES_STORAGE_KEY) || '{}') as Record<string, unknown>;
+    expect(restored.dayBoundary).toBe('midnight_00');
+  });
+
+  it('falls back to defaults when stored preference JSON is corrupted or out of range', () => {
+    const host = createMemoryHost();
+    window.localStorage.setItem(CAST_PREFERENCES_STORAGE_KEY, '{broken json');
+    const first = renderCastView(host);
+    expect(screen.getByRole('button', { name: /京房纳甲六爻/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('启用真太阳时经度修正')).not.toBeChecked();
+    first.unmount();
+
+    window.localStorage.setItem(
+      CAST_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ school: 'bogus', ritualMode: 'x', meihuaMethod: 'y', useTrueSolarTime: 'yes', longitude: '999', dayBoundary: 'z' })
+    );
+    renderCastView(host);
+    expect(screen.getByRole('button', { name: /京房纳甲六爻/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('启用真太阳时经度修正')).not.toBeChecked();
+    expect(screen.getByLabelText('当地经度')).toHaveValue(Number(DEFAULT_CAST_PREFERENCES.longitude));
+  });
+
+  it('falls back to default longitude when stored value is an empty or blank string', () => {
+    const host = createMemoryHost();
+    window.localStorage.setItem(
+      CAST_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ ...DEFAULT_CAST_PREFERENCES, longitude: '' })
+    );
+    const first = renderCastView(host);
+    expect(screen.getByLabelText('当地经度')).toHaveValue(Number(DEFAULT_CAST_PREFERENCES.longitude));
+    first.unmount();
+
+    window.localStorage.setItem(
+      CAST_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ ...DEFAULT_CAST_PREFERENCES, longitude: '   ' })
+    );
+    renderCastView(host);
+    expect(screen.getByLabelText('当地经度')).toHaveValue(Number(DEFAULT_CAST_PREFERENCES.longitude));
+  });
+
+  it('keeps saving preferences after clicking reset while already at defaults', async () => {
+    const user = userEvent.setup({ delay: null });
+    const host = createMemoryHost();
+    renderCastView(host);
+
+    // 默认态点击复位：不触发状态变化，skip 标记不得滞留。
+    await user.click(screen.getByTestId('cast-reset-preferences'));
+    expect(window.localStorage.getItem(CAST_PREFERENCES_STORAGE_KEY)).toBeNull();
+
+    // 立即切换流派，必须正常落盘。
+    await user.click(screen.getByRole('button', { name: /梅花易数/ }));
+    const saved = JSON.parse(window.localStorage.getItem(CAST_PREFERENCES_STORAGE_KEY) || '{}') as Record<string, unknown>;
+    expect(saved.school).toBe('meihua');
+  });
+
+  it('resets preferences to defaults and removes the storage key on reset click', async () => {
+    const user = userEvent.setup({ delay: null });
+    const host = createMemoryHost();
+    renderCastView(host);
+
+    await user.click(screen.getByRole('button', { name: /梅花易数/ }));
+    await user.click(screen.getByLabelText('启用真太阳时经度修正'));
+    expect(window.localStorage.getItem(CAST_PREFERENCES_STORAGE_KEY)).not.toBeNull();
+
+    await user.click(screen.getByTestId('cast-reset-preferences'));
+    expect(window.localStorage.getItem(CAST_PREFERENCES_STORAGE_KEY)).toBeNull();
+    expect(screen.getByRole('button', { name: /京房纳甲六爻/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('启用真太阳时经度修正')).not.toBeChecked();
+    expect(screen.getByLabelText('当地经度')).toHaveValue(Number(DEFAULT_CAST_PREFERENCES.longitude));
   });
 });

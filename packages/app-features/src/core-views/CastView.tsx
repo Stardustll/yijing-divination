@@ -48,12 +48,19 @@ import {
   Hash,
   HelpCircle,
   MapPin,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Type
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
+import {
+  clearCastPreferences,
+  DEFAULT_CAST_PREFERENCES,
+  loadCastPreferences,
+  saveCastPreferences
+} from '../lib/castPreferences';
 import { ILLNESS_DURATION_OPTIONS, SCHOOL_LABELS, SUBJECT_ROLE_OPTIONS } from '../lib/labels';
 
 /** CastView 起卦页属性。 */
@@ -138,7 +145,7 @@ function toLocalDatetimeInputValue(date: Date): string {
  */
 export function CastView({ host, onCastComplete, presetLines, onClearPresetLines }: CastViewProps) {
   const { toast } = useToast();
-  const [school, setSchool] = useState<DivinationMode>('liuyao');
+  const [school, setSchool] = useState<DivinationMode>(() => loadCastPreferences().school);
   const [question, setQuestion] = useState('');
   const [categoryOverride, setCategoryOverride] = useState<CategoryId | 'auto'>('auto');
   const [customCategoryName, setCustomCategoryName] = useState('');
@@ -153,15 +160,15 @@ export function CastView({ host, onCastComplete, presetLines, onClearPresetLines
   const [ganzhiMonth, setGanzhiMonth] = useState('丙寅');
   const [ganzhiDay, setGanzhiDay] = useState('戊午');
   const [ganzhiHour, setGanzhiHour] = useState('庚申');
-  const [useTrueSolarTime, setUseTrueSolarTime] = useState(false);
-  const [longitude, setLongitude] = useState('116.40');
+  const [useTrueSolarTime, setUseTrueSolarTime] = useState(() => loadCastPreferences().useTrueSolarTime);
+  const [longitude, setLongitude] = useState(() => loadCastPreferences().longitude);
   const [locating, setLocating] = useState(false);
-  const [dayBoundary, setDayBoundary] = useState<DayBoundary>('zi_23');
+  const [dayBoundary, setDayBoundary] = useState<DayBoundary>(() => loadCastPreferences().dayBoundary);
   const [schoolGuideOpen, setSchoolGuideOpen] = useState(false);
 
   // 起卦方式状态
-  const [ritualMode, setRitualMode] = useState<CastingMode>('coins');
-  const [meihuaMethod, setMeihuaMethod] = useState<'time' | 'numbers' | 'text' | 'manual'>('time');
+  const [ritualMode, setRitualMode] = useState<CastingMode>(() => loadCastPreferences().ritualMode);
+  const [meihuaMethod, setMeihuaMethod] = useState<'time' | 'numbers' | 'text' | 'manual'>(() => loadCastPreferences().meihuaMethod);
   const [meihuaNumbersText, setMeihuaNumbersText] = useState('3, 8');
   const [meihuaTextInput, setMeihuaTextInput] = useState('');
   const [externalOmen, setExternalOmen] = useState('');
@@ -170,8 +177,45 @@ export function CastView({ host, onCastComplete, presetLines, onClearPresetLines
   const submittingRef = useRef(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
+  // 稳定起卦偏好变更时写入本地版本化存储（跳过挂载首次与一键复位该轮）。
+  const prefsMountedRef = useRef(false);
+  const skipPrefsWriteRef = useRef(false);
+  useEffect(() => {
+    if (!prefsMountedRef.current) {
+      prefsMountedRef.current = true;
+      return;
+    }
+    if (skipPrefsWriteRef.current) {
+      skipPrefsWriteRef.current = false;
+      return;
+    }
+    saveCastPreferences({ school, ritualMode, meihuaMethod, useTrueSolarTime, longitude, dayBoundary });
+  }, [school, ritualMode, meihuaMethod, useTrueSolarTime, longitude, dayBoundary]);
+
+  const handleResetPreferences = () => {
+    const hasDiff =
+      school !== DEFAULT_CAST_PREFERENCES.school ||
+      ritualMode !== DEFAULT_CAST_PREFERENCES.ritualMode ||
+      meihuaMethod !== DEFAULT_CAST_PREFERENCES.meihuaMethod ||
+      useTrueSolarTime !== DEFAULT_CAST_PREFERENCES.useTrueSolarTime ||
+      longitude !== DEFAULT_CAST_PREFERENCES.longitude ||
+      dayBoundary !== DEFAULT_CAST_PREFERENCES.dayBoundary;
+    // 仅当本轮会产生真实状态变化（持久化 effect 将触发）时才跳过该轮写回，避免标记滞留吞掉下一次保存。
+    if (hasDiff) skipPrefsWriteRef.current = true;
+    clearCastPreferences();
+    setSchool(DEFAULT_CAST_PREFERENCES.school);
+    setRitualMode(DEFAULT_CAST_PREFERENCES.ritualMode);
+    setMeihuaMethod(DEFAULT_CAST_PREFERENCES.meihuaMethod);
+    setUseTrueSolarTime(DEFAULT_CAST_PREFERENCES.useTrueSolarTime);
+    setLongitude(DEFAULT_CAST_PREFERENCES.longitude);
+    setDayBoundary(DEFAULT_CAST_PREFERENCES.dayBoundary);
+    toast({ title: '已恢复默认起卦偏好', tone: 'neutral' });
+  };
+
   useEffect(() => {
     if (!presetLines) return;
+    // 一次性预填不改写长期起卦方式偏好：仅当 ritual/meihua 将真实变化时跳过本轮持久化写回。
+    if (ritualMode !== 'manual' || meihuaMethod !== 'manual') skipPrefsWriteRef.current = true;
     setManualLines([...presetLines.lines]);
     setRitualMode('manual');
     setMeihuaMethod('manual');
@@ -181,7 +225,7 @@ export function CastView({ host, onCastComplete, presetLines, onClearPresetLines
       tone: 'neutral'
     });
     onClearPresetLines?.();
-  }, [onClearPresetLines, presetLines, toast]);
+  }, [onClearPresetLines, presetLines, toast, ritualMode, meihuaMethod]);
 
   const classification = useMemo(() => classifyQuestion(question), [question]);
   const clarity = useMemo(() => inspectQuestionClarity(question, school), [question, school]);
@@ -796,6 +840,19 @@ export function CastView({ host, onCastComplete, presetLines, onClearPresetLines
                 </div>
               )}
             </div>
+          </div>
+
+          <div className="flex items-center justify-end pt-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={handleResetPreferences}
+              data-testid="cast-reset-preferences"
+              className="h-8 px-2 text-xs text-ink-muted hover:text-ink-primary"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>恢复默认偏好</span>
+            </Button>
           </div>
           </div>
         </CardContent>
