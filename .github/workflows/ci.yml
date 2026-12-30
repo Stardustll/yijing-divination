@@ -9,9 +9,9 @@ on:
         required: false
         default: false
   push:
-    branches: [main, master, dev]
+    branches: [main]
   pull_request:
-    branches: [main, master, dev]
+    branches: [main]
   schedule:
     - cron: '0 3 * * 1'
   workflow_dispatch:
