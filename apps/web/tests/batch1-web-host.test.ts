@@ -268,7 +268,6 @@ describe('web host batch1 fixes (P1-41 / P1-47)', () => {
           provider: 'deepseek',
           model: 'deepseek-chat',
           latencyMs: 100,
-          usedFallback: false,
           isManaged: false
         } as AiSseEvent
       ]);
@@ -326,7 +325,6 @@ describe('web host batch1 fixes (P1-41 / P1-47)', () => {
         chartId: chart.chartId,
         question: '追问：何时应验？',
         stream: true,
-        allowLocalFallback: true
       },
       (ev) => {
         events.push(ev);
@@ -366,7 +364,6 @@ describe('web host batch1 fixes (P1-41 / P1-47)', () => {
         chartId: chart.chartId,
         stream: true,
         followUpQuestion: '再问一次',
-        allowLocalFallback: true
       },
       (ev) => secondEvents.push(ev)
     );
@@ -434,8 +431,7 @@ describe('web host batch1 fixes (P1-41 / P1-47)', () => {
             provider: 'deepseek',
             model: 'deepseek-chat',
             latencyMs: 10,
-            usedFallback: false,
-            isManaged: false
+              isManaged: false
           }
         ]);
       }
@@ -450,7 +446,7 @@ describe('web host batch1 fixes (P1-41 / P1-47)', () => {
     await host.apiClient.getAuthState();
     const activeBefore = await host.storage.getActiveStrategy();
     await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true },
+      { chartId: chart.chartId, stream: true },
       () => {}
     );
     const detail = await host.storage.getReadingDetail(chart.chartId);
@@ -495,7 +491,7 @@ describe('web host batch1 fixes (P1-41 / P1-47)', () => {
     expect(params.get('search')).toBe('bo');
   });
 
-  it('P1-41 UV-38 keeps partial external delta without appending local-rule full text when stream fails mid-way', async () => {
+  it('P1-41 UV-38 keeps partial external delta without appending any fallback text when stream fails mid-way', async () => {
     const encoder = new TextEncoder();
     const mockFetch: typeof fetch = async () =>
       new Response(
@@ -526,7 +522,7 @@ describe('web host batch1 fixes (P1-41 / P1-47)', () => {
     const events: AiSseEvent[] = [];
     await expect(
       host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: true },
+        { chartId: chart.chartId, stream: true },
         (ev) => events.push(ev)
       )
     ).rejects.toThrow();

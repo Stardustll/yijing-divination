@@ -5,7 +5,6 @@ import {
   type AiConfigRecord,
   type AiConfigUpsertRequest,
   type AiInterpretationRecord,
-  type AiSseEvent,
   type AiStatus,
   type CategoryId,
   type CloudSyncTargetConfig,
@@ -27,7 +26,7 @@ import {
   validateAndClampStrategyPatch,
   type ChartResult
 } from '@yijing/core';
-import { AI_PROVIDER_PRESETS, buildLocalRuleInterpretation } from '../lib/aiPresets';
+import { AI_PROVIDER_PRESETS } from '../lib/aiPresets';
 import { computeVerificationAnalytics } from '../lib/analytics';
 import { buildPlainYijingArchiveV2, parsePlainArchiveInput } from '../lib/archive';
 import type {
@@ -39,9 +38,6 @@ import type {
   HostSyncStatus,
   HostWindowControls
 } from './types';
-import { runOfflineAiStream } from './shared';
-
-const LOCAL_RULE_PRESET = AI_PROVIDER_PRESETS.find((preset) => preset.provider === 'local-rule')!;
 
 /** 创建内存宿主时的可选初始化配置。 */
 export interface MemoryHostOptions {
@@ -106,26 +102,7 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
   ];
 
   const optimizations: OptimizationRunRecord[] = [];
-  const aiConfigs: AiConfigRecord[] = [
-    {
-      id: aiConfigIdSeq++,
-      name: '本地古典理法引擎',
-      provider: 'local-rule',
-      baseUrl: '',
-      apiKey: '',
-      hasApiKey: false,
-      model: LOCAL_RULE_PRESET.defaultModel,
-      contextWindow: LOCAL_RULE_PRESET.defaultContextWindow,
-      reasoningEffort: 'auto',
-      isActive: true,
-      enabled: true,
-      distributionScope: 'all_users',
-      targetUserIds: [],
-      description: '零外网依赖的纯确定性古籍规则引擎',
-      createdAt: baseNow,
-      updatedAt: baseNow
-    }
-  ];
+  const aiConfigs: AiConfigRecord[] = [];
 
   const addChartRecord = (chart: ChartResult): ReadingRecord => {
     const ts = chart.createdAt || nowIso();
@@ -536,17 +513,32 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
 
     async getAiStatus(): Promise<AiStatus> {
       const active = aiConfigs.find((c) => c.isActive) ?? aiConfigs[0] ?? null;
+      if (!active) {
+        return {
+          configured: false,
+          provider: null,
+          model: '',
+          name: '',
+          id: null,
+          contextWindow: 1048576,
+          reasoningEffort: 'auto',
+          source: 'none',
+          isManaged: false,
+          allowUserCustomAi: true,
+          managedQuota: { dailyLimit: 0, usedToday: 0, remaining: null }
+        };
+      }
+      const preset = AI_PROVIDER_PRESETS.find((p) => p.provider === active.provider);
       return {
-        configured: Boolean(active),
-        provider: active?.provider ?? 'local-rule',
-        model: active?.model ?? LOCAL_RULE_PRESET.defaultModel,
-        name: active?.name ?? '本地古典理法引擎',
-        id: active?.id ?? null,
-        isLocalRule: !active || active.provider === 'local-rule',
-        contextWindow: active?.contextWindow ?? LOCAL_RULE_PRESET.defaultContextWindow,
-        reasoningEffort: active?.reasoningEffort ?? 'auto',
-        source: active?.isManaged ? 'managed' : 'personal',
-        isManaged: Boolean(active?.isManaged),
+        configured: !preset?.requiresApiKey || active.hasApiKey,
+        provider: active.provider,
+        model: active.model,
+        name: active.name,
+        id: active.id,
+        contextWindow: active.contextWindow,
+        reasoningEffort: active.reasoningEffort,
+        source: active.isManaged ? 'managed' : 'personal',
+        isManaged: Boolean(active.isManaged),
         allowUserCustomAi: true,
         managedQuota: { dailyLimit: 0, usedToday: 0, remaining: null }
       };
@@ -620,36 +612,6 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
       deletedAt: null
     }))
   });
-
-  const emitLocalStream = async (
-    chart: ChartResult,
-    onEvent: (event: AiSseEvent) => void,
-    followUpQuestion?: string
-  ) => {
-    const activeStrategy = await storage.getActiveStrategy();
-    const activeAi = await storage.getAiStatus();
-    // 内存宿主无外部直连能力（未提供 streamExternal）：无论当前配置何种渠道，均固定以本地古典理法引擎输出，
-    // 不允许共享状态机因 allowLocalFallback=false 而抛「缺少 API Key 或 Base URL」。
-    await runOfflineAiStream({
-      chartId: chart.chartId,
-      strategy: { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name },
-      runtime: {
-        name: activeAi.name,
-        provider: activeAi.provider ?? 'local-rule',
-        protocol: 'local-rule',
-        model: activeAi.model,
-        contextWindow: activeAi.contextWindow,
-        reasoningEffort: activeAi.reasoningEffort
-      },
-      followUpQuestion,
-      allowLocalFallback: true,
-      clientUidPrefix: 'mem',
-      nowIso,
-      onEvent,
-      storage,
-      buildLocalRuleText: () => buildLocalRuleInterpretation(chart, followUpQuestion)
-    });
-  };
 
   const apiClient: HostApiClient = {
     isOnline: () => authState.connected,
@@ -772,7 +734,11 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
         onEvent({ type: 'error', error: '未找到指定原盘，无法执行解卦' });
         return;
       }
-      await emitLocalStream(chart, onEvent, req.followUpQuestion);
+      const aiStatus = await storage.getAiStatus();
+      if (!aiStatus.configured) {
+        throw new Error('尚未配置并激活外部 AI 服务；请先前往设置配置 AI 模型或选择管理员托管渠道');
+      }
+      throw new Error('内存宿主未接入外部 AI 流式通道，请在 apiOverrides 中提供 streamInterpret 实现');
     },
     async streamFollowUp(req, onEvent) {
       const chart = chartsMap.get(req.chartId);
@@ -780,26 +746,22 @@ export function createMemoryHost(options: MemoryHostOptions = {}): AppHostAdapte
         onEvent({ type: 'error', error: '未找到锁定原盘编号，无法执行同盘追问' });
         return;
       }
-      await emitLocalStream(chart, onEvent, req.question);
+      const aiStatus = await storage.getAiStatus();
+      if (!aiStatus.configured) {
+        throw new Error('尚未配置并激活外部 AI 服务；请先前往设置配置 AI 模型或选择管理员托管渠道');
+      }
+      throw new Error('内存宿主未接入外部 AI 流式通道，请在 apiOverrides 中提供 streamFollowUp 实现');
     },
     async testAiConnection(cfg) {
       return {
         ok: true,
-        provider: cfg.provider ?? 'local-rule',
-        model: cfg.model ?? LOCAL_RULE_PRESET.defaultModel,
+        provider: cfg.provider ?? 'custom',
+        model: cfg.model ?? '',
         latencyMs: 12
       };
     },
     async fetchAiModels(cfg) {
-      const provider = cfg.provider ?? 'local-rule';
-      if (provider === 'local-rule') {
-        return {
-          ok: true,
-          provider,
-          models: [LOCAL_RULE_PRESET.defaultModel],
-          source: 'preset'
-        };
-      }
+      const provider = cfg.provider ?? 'custom';
       const preset = AI_PROVIDER_PRESETS.find((p) => p.provider === provider);
       return {
         ok: true,

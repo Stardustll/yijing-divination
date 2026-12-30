@@ -7,7 +7,6 @@ import { streamSSE } from 'hono/streaming';
 import type { ChartResult } from '@yijing/core';
 import {
   buildDirectReadingMessages,
-  buildLocalRuleInterpretation,
   callAiCompletion,
   computeContextBudget,
   CONTEXT_WINDOW_PRESETS,
@@ -17,6 +16,7 @@ import {
   sanitizeSecretText,
   streamAiCompletion,
   testAiConnection,
+  normalizeAiRuntimeConfig,
   type AiRuntimeConfig,
   type RelatedVerifiedCase
 } from '@yijing/ai';
@@ -88,7 +88,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         throw new HttpStatusError(403, '管理员当前已启用统一托管模式，暂不允许自行配置个人 AI 服务', 'CUSTOM_AI_DISABLED');
       }
       const body = c.req.valid('json');
-      if (body.provider !== 'local-rule' && body.baseUrl) {
+      if (body.baseUrl) {
         await assertAllowedAiUpstreamUrl(c, deps, body.baseUrl, false);
       }
       const config = deps.db.ai.upsertPersonalAiConfig(ownerId, body);
@@ -177,6 +177,26 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         if (forceManaged && target && !target.isManaged) {
           throw new HttpStatusError(403, '管理员当前已启用统一托管模式，暂不允许测试个人 AI 配置', 'CUSTOM_AI_DISABLED');
         }
+        if (target && !target.isManaged && (body.provider || body.baseUrl !== undefined || body.model !== undefined || body.apiKey)) {
+          const overlayBase = (body.provider ?? target.provider) as AiRuntimeConfig['provider'];
+          const overlayProtocol = (PROVIDER_PRESETS[overlayBase] ?? PROVIDER_PRESETS.custom).protocol;
+          // 与 ai-repo 持久化口径一致：仅同端点才允许沿用已存密钥，跨端点且未提供新明文密钥时置空，防止旧密钥被转发到新地址
+          const nextBaseUrl = body.baseUrl !== undefined ? body.baseUrl : target.baseUrl;
+          const nextApiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+          if (nextApiKey.startsWith('enc:v1:')) {
+            throw new HttpStatusError(400, 'API Key 不能为密文格式，请填写明文密钥');
+          }
+          const hasPlainIncomingKey = Boolean(nextApiKey) && !nextApiKey.includes('****') && !/^\*+$/.test(nextApiKey);
+          const sameEndpoint = overlayBase === target.provider && nextBaseUrl === target.baseUrl;
+          target = normalizeAiRuntimeConfig({
+            ...target,
+            provider: overlayBase,
+            protocol: overlayProtocol,
+            baseUrl: nextBaseUrl,
+            model: body.model !== undefined ? body.model : target.model,
+            apiKey: hasPlainIncomingKey ? nextApiKey : (sameEndpoint ? target.apiKey : '')
+          });
+        }
       } else if (body.provider || body.baseUrl || body.model) {
         if (forceManaged) throw new HttpStatusError(403, '管理员当前已启用统一托管模式，暂不允许测试自定义 AI 配置', 'CUSTOM_AI_DISABLED');
         target = {
@@ -198,14 +218,14 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         target = deps.db.ai.resolveActiveRuntimeConfig(ownerId, role);
       }
 
-      if (target && target.provider !== 'local-rule' && target.baseUrl) {
+      if (target && target.baseUrl) {
         if (target.isManaged) {
           await assertAllowedManagedAiUpstreamUrl(target.baseUrl, true);
         } else {
           await assertAllowedAiUpstreamUrl(c, deps, target.baseUrl, true);
         }
       }
-      const isManagedTest = Boolean(target && target.provider !== 'local-rule' && target.isManaged);
+      const isManagedTest = Boolean(target && target.isManaged);
       let releaseSlot: () => void = () => undefined;
       if (isManagedTest) {
         const slot = reserveManagedAiSlot(c, deps, ownerId, role);
@@ -250,7 +270,8 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
                 id: z.number().int().positive().optional(),
                 provider: z.string().optional(),
                 baseUrl: z.string().optional(),
-                apiKey: z.string().optional()
+                apiKey: z.string().optional(),
+                model: z.string().optional()
               })
             }
           }
@@ -270,15 +291,35 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       if (body.id && deps.db.ai.getGlobalAiConfigById(body.id)) {
         throw new HttpStatusError(403, '统一托管 AI 通道不支持普通用户拉取上游模型列表');
       }
-      const target = body.id
+      let target = body.id
         ? deps.db.ai.resolveActiveRuntimeConfig(ownerId, role, body.id)
         : (body.provider || body.baseUrl
           ? { provider: body.provider || 'custom', baseUrl: body.baseUrl || '', apiKey: body.apiKey || '' }
           : deps.db.ai.resolveActiveRuntimeConfig(ownerId, role));
+      if (target && body.id && 'isManaged' in target && !target.isManaged && (body.provider || body.baseUrl !== undefined || body.model !== undefined || body.apiKey)) {
+        const overlayBase = (body.provider ?? target.provider) as AiRuntimeConfig['provider'];
+        const overlayProtocol = (PROVIDER_PRESETS[overlayBase] ?? PROVIDER_PRESETS.custom).protocol;
+        // 与 ai-repo 持久化口径一致：仅同端点才允许沿用已存密钥，跨端点且未提供新明文密钥时置空，防止旧密钥被转发到新地址
+        const nextBaseUrl = body.baseUrl !== undefined ? body.baseUrl : target.baseUrl;
+        const nextApiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+        if (nextApiKey.startsWith('enc:v1:')) {
+          throw new HttpStatusError(400, 'API Key 不能为密文格式，请填写明文密钥');
+        }
+        const hasPlainIncomingKey = Boolean(nextApiKey) && !nextApiKey.includes('****') && !/^\*+$/.test(nextApiKey);
+        const sameEndpoint = overlayBase === target.provider && nextBaseUrl === target.baseUrl;
+        target = normalizeAiRuntimeConfig({
+          ...target,
+          provider: overlayBase,
+          protocol: overlayProtocol,
+          baseUrl: nextBaseUrl,
+          model: body.model !== undefined ? body.model : target.model,
+          apiKey: hasPlainIncomingKey ? nextApiKey : (sameEndpoint ? target.apiKey : '')
+        });
+      }
       if (target && 'isManaged' in target && target.isManaged) {
         throw new HttpStatusError(403, '统一托管 AI 通道不支持普通用户拉取上游模型列表');
       }
-      if (target && target.provider !== 'local-rule' && target.baseUrl) {
+      if (target && target.baseUrl) {
         await assertAllowedAiUpstreamUrl(c, deps, target.baseUrl, true);
       }
       const result = await fetchProviderModels(target, { transport: resolveAiTransport(c, deps, false), signal: c.req.raw.signal });
@@ -295,7 +336,6 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       followUpQuestion?: string;
       aiConfigId?: number;
       stream: boolean;
-      allowLocalFallback: boolean;
     }
   ) => {
     const startedMs = Date.now();
@@ -314,19 +354,16 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
     }
 
     const resolvedTarget = deps.db.ai.resolveActiveRuntimeConfig(ownerId, role, params.aiConfigId);
-    const useLocal = resolvedTarget?.provider === 'local-rule' || (!resolvedTarget && params.allowLocalFallback);
-    if (!resolvedTarget && !params.allowLocalFallback) {
-      throw new HttpStatusError(400, '尚未配置并激活外部 AI 服务；请先配置 AI 服务或开启本地正统规则推演', 'AI_NOT_CONFIGURED');
+    if (!resolvedTarget) {
+      throw new HttpStatusError(400, '尚未配置并激活外部 AI 服务；请先前往设置配置 AI 模型或选择管理员托管渠道', 'AI_NOT_CONFIGURED');
     }
-    if (!useLocal && resolvedTarget) {
-      const preset = PROVIDER_PRESETS[resolvedTarget.provider] || PROVIDER_PRESETS.custom;
-      if (preset.requiresApiKey && !resolvedTarget.apiKey) {
-        throw new HttpStatusError(400, `当前激活的 AI 服务（${resolvedTarget.name}）尚未填写 API Key`);
-      }
+    const preset = PROVIDER_PRESETS[resolvedTarget.provider] || PROVIDER_PRESETS.custom;
+    if (preset.requiresApiKey && !resolvedTarget.apiKey) {
+      throw new HttpStatusError(400, `当前激活的 AI 服务（${resolvedTarget.name}）尚未填写 API Key`);
     }
 
-    const isManagedCall = Boolean(!useLocal && resolvedTarget?.isManaged);
-    if (!useLocal && resolvedTarget?.baseUrl) {
+    const isManagedCall = Boolean(resolvedTarget.isManaged);
+    if (resolvedTarget.baseUrl) {
       if (isManagedCall) {
         await assertAllowedManagedAiUpstreamUrl(resolvedTarget.baseUrl, true);
       } else {
@@ -364,8 +401,8 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
 
       const activeChart = detail.chart as unknown as ChartResult;
       const activeStrategy = deps.db.strategies.getActiveStrategy(ownerId);
-      const contextWindow = useLocal ? 1048576 : (resolvedTarget?.contextWindow || 1048576);
-      const reasoningEffort = useLocal ? 'off' : (resolvedTarget?.reasoningEffort || 'auto');
+      const contextWindow = resolvedTarget.contextWindow || 1048576;
+      const reasoningEffort = resolvedTarget.reasoningEffort || 'auto';
       const budget = computeContextBudget(contextWindow);
 
       const recentCases = deps.db.readings.listRecentVerifiedCases(ownerId, 30);
@@ -388,8 +425,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         replyText: string,
         provider: string,
         model: string,
-        usage: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null; reasoningTokens?: number | null } | null,
-        usedFallback: boolean
+        usage: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null; reasoningTokens?: number | null } | null
       ) => {
         if (!String(replyText || '').trim()) {
           throw new Error('AI 服务返回空内容');
@@ -422,22 +458,20 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
           usage
         });
         const latencyMs = Date.now() - startedMs;
-        if (!usedFallback) {
-          recordUsageOnce({
-            userId: ownerId,
-            configId: resolvedTarget?.id ?? null,
-            configName: resolvedTarget?.name || '',
-            isManaged: isManagedCall,
-            action: usageAction,
-            provider,
-            model,
-            status: 'ok',
-            latencyMs,
-            promptTokens: usage?.promptTokens ?? null,
-            completionTokens: usage?.completionTokens ?? null,
-            totalTokens: usage?.totalTokens ?? null
-          });
-        }
+        recordUsageOnce({
+          userId: ownerId,
+          configId: resolvedTarget.id,
+          configName: resolvedTarget.name || '',
+          isManaged: isManagedCall,
+          action: usageAction,
+          provider,
+          model,
+          status: 'ok',
+          latencyMs,
+          promptTokens: usage?.promptTokens ?? null,
+          completionTokens: usage?.completionTokens ?? null,
+          totalTokens: usage?.totalTokens ?? null
+        });
         return {
           chartId: activeChart.chartId,
           interpretation: replyText,
@@ -446,8 +480,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
           provider,
           model,
           latencyMs,
-          usedFallback,
-          isManaged: isManagedCall && !usedFallback,
+          isManaged: isManagedCall,
           usage,
           managedQuota: deps.db.ai.getManagedAiQuotaStatus(ownerId, role)
         };
@@ -501,47 +534,34 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
               chartId: activeChart.chartId,
               strategy: { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name },
               isManaged: isManagedCall,
-              provider: useLocal ? 'local-rule' : resolvedTarget!.provider,
-              model: useLocal ? 'classical-rule-engine' : resolvedTarget!.model,
+              provider: resolvedTarget.provider,
+              model: resolvedTarget.model,
               contextWindow,
               reasoningEffort,
               aiStatus: deps.db.ai.buildAiStatus(ownerId, role)
             });
 
-            if (useLocal) {
-              const text = buildLocalRuleInterpretation(activeChart, activeStrategy, {
-                followUpQuestion: params.followUpQuestion,
-                appliedGuidelines: prompt.appliedGuidelines
-              });
-              for (let i = 0; i < text.length; i += 64) {
-                if (abortController.signal.aborted) return;
-                await writeEvent({ type: 'delta', text: text.slice(i, i + 64) });
+            upstreamStarted = true;
+            const res = await streamAiCompletion(resolvedTarget, {
+              systemPrompt: prompt.systemPrompt,
+              messages: prompt.messages,
+              reasoningEffort,
+              signal: abortController.signal,
+              transport: resolveAiTransport(c, deps, isManagedCall),
+              onEvent: (ev) => {
+                if (ev.type === 'delta') streamedText += ev.text;
+                writeEvent(ev);
               }
-              const donePayload = persistAndFormat(text, 'local-rule', 'classical-rule-engine', null, true);
-              await writeEvent({ type: 'done', ...donePayload });
-            } else {
-              upstreamStarted = true;
-              const res = await streamAiCompletion(resolvedTarget!, {
-                systemPrompt: prompt.systemPrompt,
-                messages: prompt.messages,
-                reasoningEffort,
-                signal: abortController.signal,
-                transport: resolveAiTransport(c, deps, isManagedCall),
-                onEvent: (ev) => {
-                  if (ev.type === 'delta') streamedText += ev.text;
-                  writeEvent(ev);
-                }
-              });
-              await writeChain;
-              if (abortController.signal.aborted) return;
-              const donePayload = persistAndFormat(res.text, res.provider, res.model, res.usage, false);
-              await writeEvent({ type: 'done', ...donePayload });
-            }
+            });
+            await writeChain;
+            if (abortController.signal.aborted) return;
+            const donePayload = persistAndFormat(res.text, res.provider, res.model, res.usage);
+            await writeEvent({ type: 'done', ...donePayload });
           } catch (err) {
             await writeChain;
             if (!abortController.signal.aborted) {
               const msg = sanitizeSecretText(err instanceof Error ? err.message : String(err)).slice(0, 500);
-              if (upstreamStarted && !useLocal && resolvedTarget) {
+              if (upstreamStarted && resolvedTarget) {
                 recordUsageOnce({
                   userId: ownerId,
                   configId: resolvedTarget.id,
@@ -564,7 +584,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
             clearInterval(heartbeat);
             c.req.raw.signal.removeEventListener('abort', onRequestAbort);
             await writeChain;
-            if (upstreamStarted && !useLocal && resolvedTarget && !usageLogged) {
+            if (upstreamStarted && resolvedTarget && !usageLogged) {
               const aborted = abortController.signal.aborted;
               const completionTokens = streamedText ? Math.ceil(streamedText.length / 4) : 0;
               recordUsageOnce({
@@ -590,15 +610,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
 
       // Synchronous JSON response
       try {
-        if (useLocal) {
-          const text = buildLocalRuleInterpretation(activeChart, activeStrategy, {
-            followUpQuestion: params.followUpQuestion,
-            appliedGuidelines: prompt.appliedGuidelines
-          });
-          const payload = persistAndFormat(text, 'local-rule', 'classical-rule-engine', null, true);
-          return c.json({ ok: true, ...payload, history: deps.db.readings.listInterpretations(ownerId, activeChart.chartId) });
-        }
-        const res = await callAiCompletion(resolvedTarget!, {
+        const res = await callAiCompletion(resolvedTarget, {
           systemPrompt: prompt.systemPrompt,
           messages: prompt.messages,
           reasoningEffort,
@@ -608,12 +620,12 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         if (c.req.raw.signal.aborted) {
           throw new Error('请求已取消');
         }
-        const payload = persistAndFormat(res.text, res.provider, res.model, res.usage, false);
+        const payload = persistAndFormat(res.text, res.provider, res.model, res.usage);
         return c.json({ ok: true, ...payload, history: deps.db.readings.listInterpretations(ownerId, activeChart.chartId) });
       } catch (err) {
         const aborted = c.req.raw.signal.aborted;
         const msg = aborted ? '请求已取消' : sanitizeSecretText(err instanceof Error ? err.message : String(err)).slice(0, 500);
-        if (!useLocal && resolvedTarget) {
+        if (resolvedTarget) {
           recordUsageOnce({
             userId: ownerId,
             configId: resolvedTarget.id,
@@ -669,8 +681,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         chart: body.chart,
         followUpQuestion: body.followUpQuestion,
         aiConfigId: body.aiConfigId,
-        stream: body.stream,
-        allowLocalFallback: body.allowLocalFallback
+        stream: body.stream
       });
     }
   );
@@ -702,8 +713,7 @@ export function createAiRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         chartId: body.chartId,
         followUpQuestion: body.question,
         aiConfigId: body.aiConfigId,
-        stream: body.stream,
-        allowLocalFallback: body.allowLocalFallback
+        stream: body.stream
       });
     }
   );

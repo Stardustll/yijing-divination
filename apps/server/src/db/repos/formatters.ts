@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { maskApiKey, sanitizeSecretText } from '@yijing/ai';
-import { DEFAULT_MAX_CONCURRENT_PER_USER } from '@yijing/contracts';
+import { DEFAULT_MAX_CONCURRENT_PER_USER, isLegacyLocalRuleProvider } from '@yijing/contracts';
 import type {
   AccessCodeRecord,
   AiConfigRecord,
@@ -400,6 +400,16 @@ export function formatOptimizationRow(row: Record<string, unknown> | undefined):
         }
       : {})
   };
+}
+
+/**
+ * 判断历史 `ai_configs` 行是否为已下线的本地模板解卦渠道（仅用于读取旧库时静默过滤）。
+ *
+ * @param row Raw SQLite `ai_configs` row.
+ * @returns True when the row carries the retired legacy provider marker.
+ */
+export function isLegacyLocalRuleRow(row: Record<string, unknown> | null | undefined): boolean {
+  return isLegacyLocalRuleProvider(row?.provider);
 }
 
 /**

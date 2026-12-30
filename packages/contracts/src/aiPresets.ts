@@ -1,9 +1,9 @@
 import type { AiProvider, ReasoningEffort } from './ai.js';
 
 /**
- * 协议方言：决定请求体与响应解析方式（OpenAI 兼容 / Anthropic Messages / Gemini generateContent / 离线本地规则）。
+ * 协议方言：决定请求体与响应解析方式（OpenAI 兼容 / Anthropic Messages / Gemini generateContent）。
  */
-export type AiProviderProtocol = 'openai' | 'anthropic' | 'gemini' | 'local-rule';
+export type AiProviderProtocol = 'openai' | 'anthropic' | 'gemini';
 
 /**
  * Provider 预设的单一事实源定义。
@@ -156,19 +156,5 @@ export const AI_PROVIDER_PRESET_DEFINITIONS: readonly AiProviderPresetDefinition
     requiresApiKey: false,
     description: '任意 OpenAI Chat Completions 兼容端点（OneAPI / vLLM / 私有网关）',
     uiDescription: '任意 OpenAI Chat Completions 兼容端点'
-  },
-  {
-    id: 'local-rule',
-    name: '本地正统规则引擎（离线）',
-    label: '本地古典理法引擎（纯离线）',
-    protocol: 'local-rule',
-    baseUrl: '',
-    defaultModel: 'classical-rule-engine',
-    recommendedModels: ['classical-rule-engine'],
-    defaultContextWindow: 1048576,
-    defaultReasoningEffort: 'off',
-    requiresApiKey: false,
-    description: '离线零依赖模式，基于当前激活策略权重与古籍规则生成深度解卦',
-    uiDescription: '纯本地确定性古籍理法解读，无需外部 API Key'
   }
 ];

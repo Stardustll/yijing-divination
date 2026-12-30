@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { CastView } from '../src/core-views/CastView';
 import { WorkbenchView } from '../src/core-views/WorkbenchView';
+import type { AiSseEvent } from '@yijing/contracts';
 import { createMemoryHost } from '../src/host/memoryHost';
 import { coreChartToSvgProps } from '../src/lib/chartMapper';
 import { YijingApp } from '../src/shell/YijingApp';
@@ -61,7 +62,67 @@ describe('CastView & WorkbenchView core flows', () => {
       question: '本月项目推进走势如何',
       datetime: '2025-05-10T10:30:00+08:00'
     });
-    const host = createMemoryHost({ initialCharts: [meihuaChart] });
+    const host = createMemoryHost({
+      initialCharts: [meihuaChart],
+      apiOverrides: {
+        streamInterpret: async (_req, onEvent) => {
+          const text = '卦象总览与定性主线：大象已成，世应得位。';
+          await onEvent({ type: 'delta', text } as AiSseEvent);
+          const strategy = await host.storage.getActiveStrategy();
+          const record = await host.storage.appendInterpretation({
+            clientUid: 'test-interpret-a',
+            chartId: meihuaChart.chartId,
+            role: 'assistant',
+            content: text,
+            providerName: 'openai',
+            model: 'gpt-4o-mini',
+            strategyVersionId: strategy.id,
+            strategyVersion: strategy.version,
+            promptSnapshot: null,
+            usage: null,
+            createdAt: new Date().toISOString()
+          });
+          await onEvent({
+            type: 'done',
+            chartId: meihuaChart.chartId,
+            interpretation: text,
+            interpretationRecord: record,
+            provider: 'openai',
+            model: 'gpt-4o-mini',
+            latencyMs: 1,
+            isManaged: false
+          } as AiSseEvent);
+        },
+        streamFollowUp: async (req, onEvent) => {
+          const text = `同盘追问研判：${req.question} 与原盘 ${req.chartId}`;
+          await onEvent({ type: 'delta', text } as AiSseEvent);
+          const strategy = await host.storage.getActiveStrategy();
+          const record = await host.storage.appendInterpretation({
+            clientUid: 'test-followup-a',
+            chartId: req.chartId,
+            role: 'assistant',
+            content: text,
+            providerName: 'openai',
+            model: 'gpt-4o-mini',
+            strategyVersionId: strategy.id,
+            strategyVersion: strategy.version,
+            promptSnapshot: null,
+            usage: null,
+            createdAt: new Date().toISOString()
+          });
+          await onEvent({
+            type: 'done',
+            chartId: req.chartId,
+            interpretation: text,
+            interpretationRecord: record,
+            provider: 'openai',
+            model: 'gpt-4o-mini',
+            latencyMs: 1,
+            isManaged: false
+          } as AiSseEvent);
+        }
+      }
+    });
 
     // 验证 coreChartToSvgProps 严不混入六爻字段
     const mapped = coreChartToSvgProps(meihuaChart);
@@ -108,12 +169,42 @@ describe('CastView & WorkbenchView core flows', () => {
     const followUpInput = screen.getByLabelText('同盘追问输入');
     await user.type(followUpInput, '具体风险点在哪里？');
     await user.click(screen.getByRole('button', { name: '追问' }));
-
     await waitFor(() => {
       expect(screen.getByTestId('ai-pane').textContent).toContain('同盘追问研判');
       expect(screen.getByTestId('ai-pane').textContent).toContain(meihuaChart.chartId);
       expect(screen.queryByRole('button', { name: '停止生成' })).not.toBeInTheDocument();
     });
+  });
+
+  it('shows unconfigured AI guidance with entry to AI settings when no channel is active', async () => {
+    const user = userEvent.setup({ delay: null });
+    const meihuaChart = divine({
+      mode: 'meihua',
+      method: 'numbers',
+      numbers: [3, 8],
+      question: '未配置 AI 引导态验证',
+      datetime: '2025-05-10T10:30:00+08:00'
+    });
+    const host = createMemoryHost({ initialCharts: [meihuaChart] });
+    const goSettings: string[] = [];
+
+    render(
+      <ThemeProvider>
+        <ToastProvider>
+          <WorkbenchView
+            host={host}
+            chart={meihuaChart}
+            onGoCast={() => {}}
+            onGoSettings={() => goSettings.push('settings')}
+          />
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    const guide = await screen.findByTestId('ai-unconfigured-guide');
+    expect(guide.textContent).toContain('尚未配置 AI 解卦渠道');
+    await user.click(screen.getByRole('button', { name: /前往 AI 设置/ }));
+    expect(goSettings).toEqual(['settings']);
   });
 
   it('supports Meihua text casting in CastView', async () => {

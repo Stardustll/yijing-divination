@@ -72,7 +72,9 @@ const baseRuntime = {
 };
 
 /** 组装离线执行器最小参数。 */
-function baseOfflineParams(overrides: Partial<RunOfflineAiStreamParams>): RunOfflineAiStreamParams {
+function baseOfflineParams(
+  overrides: Partial<RunOfflineAiStreamParams> & Pick<RunOfflineAiStreamParams, 'streamExternal'>
+): RunOfflineAiStreamParams {
   const { storage } = createOfflineStorage();
   return {
     chartId: 'chart-1',
@@ -81,7 +83,6 @@ function baseOfflineParams(overrides: Partial<RunOfflineAiStreamParams>): RunOff
     clientUidPrefix: 'mem',
     onEvent: () => undefined,
     storage,
-    buildLocalRuleText: () => '本地规则解读全文',
     ...overrides
   };
 }
@@ -319,40 +320,11 @@ describe('runOfflineAiStream', () => {
       type: 'done',
       interpretation: '外部完整解读',
       provider: 'deepseek',
-      usedFallback: false,
       usage: { totalTokens: 3 }
     });
   });
 
-  it('falls back to the local rule text only before any delta when allowLocalFallback is explicit', async () => {
-    const { appended, storage } = createOfflineStorage();
-    const events: AiSseEvent[] = [];
-    await runOfflineAiStream(
-      baseOfflineParams({
-        storage,
-        followUpQuestion: '追问',
-        allowLocalFallback: true,
-        serverFallback: true,
-        onEvent: (ev) => events.push(ev),
-        streamExternal: async () => {
-          throw new Error('network down');
-        },
-        buildLocalRuleText: () => '本地回退解读'
-      })
-    );
-    expect(events.filter((e) => e.type === 'delta')).toEqual([{ type: 'delta', text: '本地回退解读' }]);
-    expect(appended).toHaveLength(2);
-    expect(appended[1]?.providerName).toBe('local-rule');
-    expect(events.at(-1)).toMatchObject({
-      type: 'done',
-      interpretation: '本地回退解读',
-      provider: 'local-rule',
-      model: 'classical-rule-engine',
-      usedFallback: true
-    });
-  });
-
-  it('does not append fallback text after partial external deltas and rethrows the failure without orphan user', async () => {
+  it('rethrows mid-stream failure without appending orphan turns or emitting done', async () => {
     const { appended, storage } = createOfflineStorage();
     const events: AiSseEvent[] = [];
     await expect(
@@ -360,7 +332,6 @@ describe('runOfflineAiStream', () => {
         baseOfflineParams({
           storage,
           followUpQuestion: '追问',
-          allowLocalFallback: true,
           onEvent: (ev) => events.push(ev),
           streamExternal: async (emit) => {
             emit({ type: 'delta', text: '已输出半句' });
@@ -374,81 +345,67 @@ describe('runOfflineAiStream', () => {
     expect(appended).toHaveLength(0);
   });
 
-  it('rethrows AbortError without falling back and slices local deltas by localDeltaChunkSize', async () => {
-    const { storage } = createOfflineStorage();
+  it('rethrows AbortError from the external stream without persisting turns', async () => {
+    const { appended, storage } = createOfflineStorage();
     const aborted = Object.assign(new Error('aborted'), { name: 'AbortError' });
     await expect(
       runOfflineAiStream(
         baseOfflineParams({
           storage,
-          allowLocalFallback: true,
           streamExternal: async () => {
             throw aborted;
           }
         })
       )
     ).rejects.toMatchObject({ name: 'AbortError' });
-
-    const events: AiSseEvent[] = [];
-    await runOfflineAiStream(
-      baseOfflineParams({
-        storage,
-        runtime: { ...baseRuntime, protocol: 'local-rule', provider: 'local-rule' },
-        localDeltaChunkSize: 4,
-        onEvent: (ev) => events.push(ev),
-        buildLocalRuleText: () => '一二三四五六七八九'
-      })
-    );
-    expect(events.map((e) => (e.type === 'delta' ? e.text : e.type))).toEqual([
-      'meta',
-      '一二三四',
-      '五六七八',
-      '九',
-      'done'
-    ]);
-    expect(events[0]).toMatchObject({
-      type: 'meta',
-      provider: 'local-rule',
-      model: 'classical-rule-engine',
-      reasoningEffort: 'off'
-    });
+    expect(appended).toHaveLength(0);
   });
 
-  it('throws when an external runtime lacks a key/baseUrl and fallback is not explicitly allowed', async () => {
-    const { storage } = createOfflineStorage();
+  it('throws when the external stream resolves with blank text without persisting turns', async () => {
+    const { appended, storage } = createOfflineStorage();
     const events: AiSseEvent[] = [];
     await expect(
       runOfflineAiStream(
         baseOfflineParams({
           storage,
-          onEvent: (ev) => events.push(ev)
+          followUpQuestion: '追问',
+          onEvent: (ev) => events.push(ev),
+          streamExternal: async () => ({
+            text: '   ',
+            provider: 'deepseek',
+            model: 'deepseek-chat',
+            usage: null
+          })
         })
       )
-    ).rejects.toThrow('当前激活 AI 渠道（DeepSeek 主渠道）缺少 API Key 或 Base URL');
-    expect(events).toHaveLength(0);
-  });
-
-  it('throws AbortError before emitting local delta in non-chunked fallback when signal is already aborted', async () => {
-    const { storage } = createOfflineStorage();
-    const events: AiSseEvent[] = [];
-    const controller = new AbortController();
-    controller.abort();
-    await expect(
-      runOfflineAiStream(
-        baseOfflineParams({
-          storage,
-          runtime: { ...baseRuntime, protocol: 'local-rule', provider: 'local-rule' },
-          signal: controller.signal,
-          onEvent: (ev) => events.push(ev)
-        })
-      )
-    ).rejects.toMatchObject({ name: 'AbortError' });
-    expect(events.some((ev) => ev.type === 'delta')).toBe(false);
+    ).rejects.toThrow('AI 服务返回空内容');
+    expect(appended).toHaveLength(0);
+    expect(events.some((ev) => ev.type === 'done')).toBe(false);
   });
 });
 
-describe('memoryHost local-rule streaming without external transport', () => {
-  it('still emits local-rule output when an external channel is active and allowLocalFallback is false', async () => {
+describe('memoryHost AI streaming without external transport', () => {
+  it('reports unconfigured status and guides to settings when no AI channel is active', async () => {
+    const chart = divine({ mode: 'liuyao', method: 'coins', seed: 'mem-unconfigured', question: '未配置渠道' });
+    const host = createMemoryHost({ initialCharts: [chart] });
+    expect(await host.storage.listAiConfigs()).toEqual([]);
+    expect(await host.storage.getAiStatus()).toMatchObject({
+      configured: false,
+      provider: null,
+      model: '',
+      name: '',
+      id: null,
+      source: 'none'
+    });
+    await expect(
+      host.apiClient.streamInterpret({ chartId: chart.chartId, stream: true }, () => undefined)
+    ).rejects.toThrow('尚未配置并激活外部 AI 服务');
+    await expect(
+      host.apiClient.streamFollowUp({ chartId: chart.chartId, question: '追问', stream: true }, () => undefined)
+    ).rejects.toThrow('尚未配置并激活外部 AI 服务');
+  });
+
+  it('reports configured external channel and rejects streaming when no transport override is wired', async () => {
     const chart = divine({ mode: 'liuyao', method: 'coins', seed: 'mem-external-channel', question: '外部渠道回归' });
     const host = createMemoryHost({ initialCharts: [chart] });
     await host.storage.upsertAiConfig({
@@ -459,22 +416,15 @@ describe('memoryHost local-rule streaming without external transport', () => {
       model: 'deepseek-chat',
       isActive: true
     });
-    const events: AiSseEvent[] = [];
-    await expect(
-      host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false },
-        (ev) => events.push(ev)
-      )
-    ).resolves.toBeUndefined();
-    expect(events.some((ev) => ev.type === 'delta' && ev.text.length > 0)).toBe(true);
-    expect(events.at(-1)).toMatchObject({
-      type: 'done',
-      provider: 'local-rule',
-      model: 'classical-rule-engine',
-      usedFallback: true
+    expect(await host.storage.getAiStatus()).toMatchObject({
+      configured: true,
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      name: 'DeepSeek 外部渠道'
     });
-    const detail = await host.storage.getReadingDetail(chart.chartId);
-    expect(detail?.interpretations.some((item) => item.role === 'assistant')).toBe(true);
+    await expect(
+      host.apiClient.streamInterpret({ chartId: chart.chartId, stream: true }, () => undefined)
+    ).rejects.toThrow('内存宿主未接入外部 AI 流式通道');
   });
 });
 

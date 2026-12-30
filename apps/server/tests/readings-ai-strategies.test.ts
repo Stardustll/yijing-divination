@@ -10,7 +10,18 @@ const apps: ServerAppInstance[] = [];
 function createMockAiTransport(): HttpTransport {
   return {
     async request(opts) {
-      const parsed = opts.body ? (JSON.parse(opts.body) as { response_format?: { type?: string } }) : {};
+      if (!opts.body) {
+        // GET /models（或 Ollama /api/tags）：返回单个远程模型
+        const body = JSON.stringify({ data: [{ id: 'mock-model', object: 'model' }], models: [{ name: 'mock-model' }] });
+        return {
+          status: 200,
+          ok: true,
+          headers: { 'content-type': 'application/json' },
+          text: async () => body,
+          json: async <T = unknown>() => JSON.parse(body) as T
+        };
+      }
+      const parsed = JSON.parse(opts.body) as { response_format?: { type?: string } };
       const content = parsed.response_format?.type === 'json_object'
         ? JSON.stringify({
             diagnosisMarkdown: '## AI 优化诊断\n提升旬空警示权重',
@@ -451,5 +462,204 @@ describe('Drizzle ORM, Readings, Managed AI Pool/Quota/SSE, Admin Privacy Bounda
     gate.resolve();
     const firstRes = await firstPromise;
     expect(firstRes.status).toBe(200);
+  });
+
+  it('overlays unsaved form fields onto stored personal config for /ai/test and /ai/models (编辑态叠加测速与拉模型)', async () => {
+    const { app, db } = spawnApp();
+    const userReg = await reqJson(app, '/api/v1/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'edit-overlay-user', password: 'Password123' })
+    });
+    const userToken = String(userReg.body.token);
+    const userHeaders = { Authorization: `Bearer ${userToken}` };
+
+    // 保存一条含密库密钥的个人配置（初始指向旧地址）
+    const secretKey = 'sk-private-user-secret-999999999';
+    const saveRes = await reqJson(app, '/api/v1/ai/configs', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({
+        name: 'Overlay Personal',
+        provider: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKey: secretKey,
+        model: 'deepseek-v4-pro',
+        isActive: true
+      })
+    });
+    expect(saveRes.status).toBe(200);
+    const configId = Number((saveRes.body.config as Record<string, unknown>).id);
+
+    // 编辑态：携带 id + 改后的 provider/baseUrl/model（留空 apiKey 表示沿用密库密钥）测速 → 打向新地址
+    const testRes = await reqJson(app, '/api/v1/ai/test', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({ id: configId, provider: 'ollama', baseUrl: 'http://127.0.0.1:3425', model: 'mock-ollama-model' })
+    });
+    expect(testRes.status).toBe(200);
+    expect((testRes.body as Record<string, unknown>).ok).toBe(true);
+    // 叠加测速仅使用请求体覆盖值，不写回数据库
+    const testRow = db.client.sqlite
+      .prepare('SELECT base_url FROM ai_configs WHERE id = ?')
+      .get(configId) as { base_url: string };
+    expect(testRow.base_url).toBe('https://api.deepseek.com/v1');
+
+    // 编辑态：携带 id + 改后的 provider/baseUrl/model 拉取模型 → 服务端按叠加后的地址拉取远程列表
+    const modelsRes = await reqJson(app, '/api/v1/ai/models', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({ id: configId, provider: 'ollama', baseUrl: 'http://127.0.0.1:3425', model: 'mock-ollama-model' })
+    });
+    expect(modelsRes.status).toBe(200);
+    expect((modelsRes.body as Record<string, unknown>).ok).toBe(true);
+    expect((modelsRes.body as Record<string, unknown>).source).toBe('remote');
+    const models = (modelsRes.body as Record<string, unknown>).models as string[];
+    expect(models).toContain('mock-model');
+
+    // 安全边界：叠加内网/元数据地址仍被 SSRF 拦截
+    const ssrfRes = await reqJson(app, '/api/v1/ai/test', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({ id: configId, baseUrl: 'http://169.254.169.254/latest/meta-data' })
+    });
+    expect(ssrfRes.status).toBe(400);
+  });
+
+  it('never forwards the decrypted stored apiKey across endpoints when overlay changes baseUrl (跨端点密钥保护)', async () => {
+    process.env.YIJING_ALLOW_PRIVATE_AI_URLS = '1';
+    try {
+    const seenKeys: string[] = [];
+    const guardTransport: HttpTransport = {
+      async request(opts) {
+        const authHeader = String(opts.headers?.Authorization ?? opts.headers?.authorization ?? '');
+        seenKeys.push(authHeader);
+        const isModelsList = String(opts.method ?? 'GET').toUpperCase() === 'GET' || !opts.body;
+        const body = isModelsList
+          ? JSON.stringify({ data: [{ id: 'mock-model', object: 'model' }] })
+          : JSON.stringify({ model: 'mock-model', choices: [{ message: { content: '连接正常' } }], usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 } });
+        return { status: 200, ok: true, headers: { 'content-type': 'application/json' }, text: async () => body, json: async <T = unknown>() => JSON.parse(body) as T };
+      },
+      async stream() {
+        return { status: 200, ok: true, headers: { 'content-type': 'text/event-stream' }, text: async () => '', async *stream() {}, abort() {} };
+      }
+    };
+    const { app } = spawnApp({ aiTransport: guardTransport });
+    const userReg = await reqJson(app, '/api/v1/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'key-guard-user', password: 'Password123' })
+    });
+    const userHeaders = { Authorization: `Bearer ${String(userReg.body.token)}` };
+    const secretKey = 'sk-private-user-secret-999999999';
+    const saveRes = await reqJson(app, '/api/v1/ai/configs', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({
+        name: 'Key Guard Personal',
+        provider: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKey: secretKey,
+        model: 'deepseek-v4-pro',
+        isActive: true
+      })
+    });
+    const configId = Number((saveRes.body.config as Record<string, unknown>).id);
+
+    // 改 baseUrl 且留空 apiKey：不得携带旧密钥发往新地址（上游观测不到任何密钥）
+    const crossRes = await reqJson(app, '/api/v1/ai/test', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({ id: configId, baseUrl: 'http://127.0.0.1:3425' })
+    });
+    expect(crossRes.status).toBe(200);
+    expect(seenKeys.length).toBeGreaterThan(0);
+    expect(seenKeys.every((k) => !k.includes(secretKey))).toBe(true);
+
+    // 跨端点 + 提供新明文密钥：正常打向新地址，且仅携带新密钥
+    const okRes = await reqJson(app, '/api/v1/ai/test', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({ id: configId, baseUrl: 'http://127.0.0.1:3425', apiKey: 'sk-managed-pool-secret-88888888' })
+    });
+    expect(okRes.status).toBe(200);
+    expect((okRes.body as Record<string, unknown>).ok).toBe(true);
+    expect(seenKeys[seenKeys.length - 1]).toBe('Bearer sk-managed-pool-secret-88888888');
+    expect(seenKeys.every((k) => !k.includes(secretKey))).toBe(true);
+
+    // 同端点沿用已存密钥：依然可用（上游能看到旧密钥）
+    const sameRes = await reqJson(app, '/api/v1/ai/test', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({ id: configId, model: 'deepseek-v4-pro' })
+    });
+    expect(sameRes.status).toBe(200);
+    expect(seenKeys[seenKeys.length - 1]).toBe(`Bearer ${secretKey}`);
+
+    // 密文格式入参直接拒绝
+    const encRes = await reqJson(app, '/api/v1/ai/test', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({ id: configId, apiKey: 'enc:v1:abcdef' })
+    });
+    expect(encRes.status).toBe(400);
+    expect(JSON.stringify(encRes.body)).toContain('密文');
+    } finally {
+      delete process.env.YIJING_ALLOW_PRIVATE_AI_URLS;
+    }
+  });
+
+  it('silently ignores legacy local-rule AI configs on read/activate (历史库静默过滤)', async () => {
+    const { app, db } = spawnApp();
+    const userReg = await reqJson(app, '/api/v1/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'legacy-user', password: 'Password123' })
+    });
+    const userToken = String(userReg.body.token);
+    const userId = String((userReg.body.user as Record<string, unknown>).id);
+    const userHeaders = { Authorization: `Bearer ${userToken}` };
+
+    // 模拟旧库残留：直接写入已下线的 local-rule 渠道并标记激活
+    const now = new Date().toISOString();
+    const insert = db.client.sqlite.prepare(
+      `INSERT INTO ai_configs (owner_id, name, provider, base_url, api_key, model, context_window, reasoning_effort, is_active, created_at, updated_at, deleted_at, sync_seq)
+       VALUES (?, ?, 'local-rule', '', '', 'classical-rule-engine', 0, 'auto', 1, ?, ?, NULL, 0)`
+    );
+    const legacyId = Number(insert.run(userId, 'Legacy Local Rule', now, now).lastInsertRowid);
+
+    // 列表与状态：历史渠道不参与激活判定，视为未配置
+    const listRes = await reqJson(app, '/api/v1/ai/configs', { headers: userHeaders });
+    expect(listRes.status).toBe(200);
+    const items = listRes.body.items as Array<Record<string, unknown>>;
+    expect(items.some((i) => i.provider === 'local-rule')).toBe(false);
+    expect((listRes.body.aiStatus as Record<string, unknown>).configured).toBe(false);
+
+    // 激活接口拒绝历史行
+    const activateRes = await reqJson(app, `/api/v1/ai/configs/${legacyId}/activate`, {
+      method: 'POST',
+      headers: userHeaders
+    });
+    expect(activateRes.status).not.toBe(200);
+    const stillActive = db.client.sqlite
+      .prepare('SELECT is_active FROM ai_configs WHERE id = ?')
+      .get(legacyId) as { is_active: number };
+    expect(stillActive.is_active).toBe(1);
+
+    // 激活一个正常渠道后历史行不再 active
+    const saveNormal = await reqJson(app, '/api/v1/ai/configs', {
+      method: 'POST',
+      headers: userHeaders,
+      body: JSON.stringify({
+        name: 'Normal DeepSeek',
+        provider: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKey: 'sk-private-user-secret-999999999',
+        model: 'deepseek-v4-pro',
+        isActive: true
+      })
+    });
+    expect(saveNormal.status).toBe(200);
+    const legacyRow = db.client.sqlite
+      .prepare('SELECT is_active FROM ai_configs WHERE id = ?')
+      .get(legacyId) as { is_active: number };
+    expect(legacyRow.is_active).toBe(0);
   });
 });

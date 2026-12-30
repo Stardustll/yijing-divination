@@ -1,7 +1,7 @@
 import { ThemeProvider, ToastProvider } from '@yijing/ui';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LibraryView } from '../src/core-views/LibraryView';
 import { SettingsStrategyView } from '../src/core-views/SettingsStrategyView';
 import { createMemoryHost } from '../src/host/memoryHost';
@@ -121,5 +121,136 @@ describe('LibraryView & SettingsStrategyView', () => {
       expect(screen.getByLabelText('WebDAV 用户名')).toHaveValue('alice');
       expect(screen.getByLabelText('远端目录')).toHaveValue('/custom-yijing');
     });
+  });
+
+  it('edits private AI configs with backfill, preserved key/isActive, edit-mode probe, cancel and delete reset', async () => {
+    const user = userEvent.setup({ delay: null });
+    const host = createMemoryHost();
+    const activeCfg = await host.storage.upsertAiConfig({
+      name: '主力本地模型',
+      provider: 'custom',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiKey: 'sk-existing-secret',
+      model: 'qwen-local',
+      contextWindow: 65536,
+      reasoningEffort: 'medium',
+      isActive: true
+    });
+    const inactiveCfg = await host.storage.upsertAiConfig({
+      name: '备用 OpenAI',
+      provider: 'openai',
+      baseUrl: 'https://api.example.org/v1',
+      apiKey: 'sk-backup-secret',
+      model: 'gpt-custom',
+      contextWindow: 32768,
+      reasoningEffort: 'low',
+      isActive: false
+    });
+
+    const upsertSpy = vi.spyOn(host.storage, 'upsertAiConfig');
+    const fetchSpy = vi.spyOn(host.apiClient, 'fetchAiModels').mockResolvedValue({
+      ok: true,
+      provider: 'custom',
+      models: ['qwen-local', 'qwen-plus'],
+      source: 'remote'
+    });
+    const testSpy = vi.spyOn(host.apiClient, 'testAiConnection').mockResolvedValue({
+      ok: true,
+      provider: 'custom',
+      model: 'qwen-plus',
+      latencyMs: 42
+    });
+
+    const initialAuth = await host.apiClient.getAuthState();
+    render(
+      <ThemeProvider defaultTheme="xuanzhi">
+        <ToastProvider>
+          <SettingsStrategyView
+            host={host}
+            authState={initialAuth}
+            defaultTab="ai"
+            onAuthChange={() => {}}
+          />
+        </ToastProvider>
+      </ThemeProvider>
+    );
+
+    const activeRow = (await screen.findByText('主力本地模型')).closest('[data-ai-config-id]') as HTMLElement;
+    const inactiveRow = screen.getByText('备用 OpenAI').closest('[data-ai-config-id]') as HTMLElement;
+
+    // 1. 点击编辑回填全部字段，API Key 留空并提示保留加密密钥
+    await user.click(within(activeRow).getByRole('button', { name: '编辑' }));
+    expect(activeRow).toHaveAttribute('data-editing', 'true');
+    expect(screen.getByText('编辑私有 AI 渠道')).toBeInTheDocument();
+    expect(screen.getByLabelText('配置名称')).toHaveValue('主力本地模型');
+    expect(screen.getByLabelText('Base URL')).toHaveValue('http://127.0.0.1:3425/v1');
+    expect(screen.getByLabelText('模型名称')).toHaveValue('qwen-local');
+    expect(screen.getByLabelText('上下文窗口（Tokens）')).toHaveValue(65536);
+    expect(screen.getByLabelText('API Key')).toHaveValue('');
+    expect(screen.getByText('已保存加密密钥，留空则保持不变')).toBeInTheDocument();
+
+    // 2. 编辑态未保存前拉取模型与测速携带 editingId 与当前表单字段
+    const modelInput = screen.getByLabelText('模型名称');
+    await user.clear(modelInput);
+    await user.type(modelInput, 'qwen-plus');
+    await user.click(screen.getByRole('button', { name: '拉取模型列表' }));
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith({
+        id: activeCfg.id,
+        provider: 'custom',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiKey: undefined
+      });
+    });
+
+    await user.click(screen.getByRole('button', { name: '测试连通性' }));
+    await waitFor(() => {
+      expect(testSpy).toHaveBeenCalledWith({
+        id: activeCfg.id,
+        provider: 'custom',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiKey: undefined,
+        model: 'qwen-plus'
+      });
+    });
+
+    // 3. 留空 API Key 保存修改，携带 id 并保持原 isActive=true，随后退出编辑态
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => {
+      expect(upsertSpy).toHaveBeenCalledWith({
+        id: activeCfg.id,
+        name: '主力本地模型',
+        provider: 'custom',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiKey: undefined,
+        model: 'qwen-plus',
+        contextWindow: 65536,
+        reasoningEffort: 'medium',
+        isActive: true
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByText('新增私有 AI 渠道')).toBeInTheDocument();
+    });
+
+    // 4. 编辑非激活渠道并点击取消编辑
+    await user.click(within(inactiveRow).getByRole('button', { name: '编辑' }));
+    expect(screen.getByLabelText('配置名称')).toHaveValue('备用 OpenAI');
+    await user.click(screen.getByRole('button', { name: '取消编辑' }));
+    expect(screen.getByText('新增私有 AI 渠道')).toBeInTheDocument();
+    expect(screen.getByLabelText('配置名称')).toHaveValue('');
+
+    // 5. 编辑后直接删除正在编辑的渠道，自动退出编辑态并重置表单
+    const refreshedInactiveRow = screen
+      .getByText('备用 OpenAI')
+      .closest('[data-ai-config-id]') as HTMLElement;
+    await user.click(within(refreshedInactiveRow).getByRole('button', { name: '编辑' }));
+    expect(screen.getByLabelText('配置名称')).toHaveValue('备用 OpenAI');
+    await user.click(screen.getByRole('button', { name: '删除 AI 配置 备用 OpenAI' }));
+    await waitFor(() => {
+      expect(screen.getByText('新增私有 AI 渠道')).toBeInTheDocument();
+      expect(screen.getByLabelText('配置名称')).toHaveValue('');
+    });
+    expect(inactiveCfg.id).toBeGreaterThan(0);
   });
 });

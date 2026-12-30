@@ -665,7 +665,11 @@ function sanitizeTransportError(err: unknown, signal?: AbortSignal): unknown {
     return err;
   }
   const msg = err instanceof Error ? err.message : String(err);
-  return new Error(sanitizeSecretText(msg).slice(0, 500));
+  const sanitized = sanitizeSecretText(msg).slice(0, 500);
+  if (/failed to fetch|load failed|fetch failed|networkerror/i.test(sanitized)) {
+    return new Error(`${sanitized}（请确认本地服务存活、已配置 CORS 跨域许可，或改用同源服务端代理访问）`);
+  }
+  return new Error(sanitized);
 }
 
 /**
@@ -681,9 +685,6 @@ export async function callAiCompletion(
   options: AiCallOptions
 ): Promise<AiCompletionResult> {
   const runtimeConfig = normalizeAiRuntimeConfig(config);
-  if (runtimeConfig.protocol === 'local-rule') {
-    throw new Error('local-rule 为本地离线规则引擎，请通过本地规则推演通道调用');
-  }
   await assertEndpointSafe(runtimeConfig.baseUrl, options.validateUrl);
 
   const transport = options.transport ?? createFetchTransport();
@@ -768,9 +769,6 @@ export async function streamAiCompletion(
   options: AiStreamOptions
 ): Promise<AiCompletionResult> {
   const runtimeConfig = normalizeAiRuntimeConfig(config);
-  if (runtimeConfig.protocol === 'local-rule') {
-    throw new Error('local-rule 为本地离线规则引擎，请通过本地规则推演通道调用');
-  }
   await assertEndpointSafe(runtimeConfig.baseUrl, options.validateUrl);
 
   const transport = options.transport ?? createFetchTransport();
@@ -904,9 +902,6 @@ export async function fetchProviderModels(
   const preset = PROVIDER_PRESETS[runtimeConfig.provider];
   const fallbackModels = [...preset.recommendedModels];
 
-  if (runtimeConfig.protocol === 'local-rule') {
-    return { ok: true, provider: 'local-rule', models: ['classical-rule-engine'], source: 'preset' };
-  }
   if (!runtimeConfig.baseUrl) {
     return { ok: fallbackModels.length > 0, provider: runtimeConfig.provider, models: fallbackModels, source: 'preset', error: '缺少 Base URL，已返回预设推荐列表' };
   }
@@ -1014,16 +1009,6 @@ export async function testAiConnection(
     return { ok: false, provider: 'none', model: '', latencyMs: 0, reply: '', error: '未找到待测 AI 配置' };
   }
   const runtimeConfig = normalizeAiRuntimeConfig(config);
-  if (runtimeConfig.protocol === 'local-rule') {
-    return {
-      ok: true,
-      provider: 'local-rule',
-      model: runtimeConfig.model,
-      latencyMs: Date.now() - start,
-      reply: '本地正统规则引擎就绪（零网络离线运行）'
-    };
-  }
-
   try {
     const res = await callAiCompletion(runtimeConfig, {
       systemPrompt: '你是连接探测助手。',

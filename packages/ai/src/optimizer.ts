@@ -507,7 +507,6 @@ export async function buildDualEngineProposal(
   const preset = providerKey && PROVIDER_PRESETS[providerKey] ? PROVIDER_PRESETS[providerKey] : PROVIDER_PRESETS.custom;
   const canUseAi = Boolean(
     aiConfig
-    && aiConfig.provider !== 'local-rule'
     && (!preset.requiresApiKey || Boolean(aiConfig.apiKey))
   );
 

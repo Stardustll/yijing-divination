@@ -863,7 +863,7 @@ describe('@yijing/mobile security fixes (P1-36/37/38/39, P1-29, P0-01)', () => {
     });
 
     await host.apiClient.streamInterpret(
-      { chartId: currentChart.chartId, stream: true, allowLocalFallback: false },
+      { chartId: currentChart.chartId, stream: true },
       () => undefined
     );
     expect(capturedBodies).toHaveLength(1);
@@ -876,7 +876,7 @@ describe('@yijing/mobile security fixes (P1-36/37/38/39, P1-29, P0-01)', () => {
     sqlExecutor.close();
   });
 
-  it('未登录/无访问码时匿名 AI 调用不请求服务端并按 allowLocalFallback 本地回退或给出清晰错误', async () => {
+  it('未登录/无访问码时匿名 AI 调用不请求服务端并给出清晰登录引导错误', async () => {
     const fetchImpl = vi.fn(async () => {
       throw new Error('匿名状态不应请求服务端');
     });
@@ -892,39 +892,18 @@ describe('@yijing/mobile security fixes (P1-36/37/38/39, P1-29, P0-01)', () => {
       mode: 'liuyao',
       method: 'coins',
       seed: 'p0-01-anonymous',
-      question: '匿名本地回退'
+      question: '匿名禁止调用服务端 AI'
     });
     await host.storage.saveReading(chart);
 
-    const events: AiSseEvent[] = [];
-    await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true },
-      (event) => events.push(event)
-    );
-    expect(fetchImpl).not.toHaveBeenCalled();
-    expect(events.some((event) => event.type === 'done')).toBe(true);
-    expect(events.filter((event) => event.type === 'delta').map((event) => event.text).join('')).not.toBe('');
-
     await expect(
-      host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false },
-        () => undefined
-      )
+      host.apiClient.streamInterpret({ chartId: chart.chartId, stream: true }, () => undefined)
     ).rejects.toThrow(/登录|访问码/);
-    expect(fetchImpl).not.toHaveBeenCalled();
-
-    const probe = await host.apiClient.testAiConnection({
-      provider: 'local-rule',
-      baseUrl: '',
-      apiKey: '',
-      model: 'classical-rule-engine'
-    });
-    expect(probe.ok).toBe(true);
     expect(fetchImpl).not.toHaveBeenCalled();
     sqlExecutor.close();
   });
 
-  it('有凭据但服务端返回 401/ACCESS_REQUIRED 时按 allowLocalFallback 回退本地或抛清晰错误', async () => {
+  it('有凭据但服务端返回 401/ACCESS_REQUIRED 时抛出清晰认证错误且不再请求直连', async () => {
     const serverRequests: Record<string, string>[] = [];
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       serverRequests.push(headerRecord(init?.headers));
@@ -943,29 +922,21 @@ describe('@yijing/mobile security fixes (P1-36/37/38/39, P1-29, P0-01)', () => {
     const chart = divine({
       mode: 'liuyao',
       method: 'coins',
-      seed: 'p0-01-401-fallback',
-      question: '服务端 401 回退'
+      seed: 'p0-01-401-reject',
+      question: '服务端 401 透传'
     });
     await host.storage.saveReading(chart);
 
     const events: AiSseEvent[] = [];
-    await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true },
-      (event) => events.push(event)
-    );
-    expect(serverRequests).toHaveLength(1);
-    expect(serverRequests[0]['x-access-pass']).toBe('PASS_SERVER');
-    expect(events.some((event) => event.type === 'done')).toBe(true);
-    expect(events.filter((event) => event.type === 'delta').map((event) => event.text).join('')).not.toBe('');
-
     await expect(
       host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false },
-        () => undefined
+        { chartId: chart.chartId, stream: true },
+        (event) => events.push(event)
       )
     ).rejects.toThrow(/ACCESS_REQUIRED/);
-    expect(serverRequests).toHaveLength(2);
-    expect(serverRequests[1]['x-access-pass']).toBe('PASS_SERVER');
+    expect(serverRequests).toHaveLength(1);
+    expect(serverRequests[0]['x-access-pass']).toBe('PASS_SERVER');
+    expect(events.some((event) => event.type === 'delta' || event.type === 'done')).toBe(false);
     sqlExecutor.close();
   });
 });

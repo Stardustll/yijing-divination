@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_STRATEGY_CONFIG,
+  LEGACY_LOCAL_RULE_PROVIDER,
   type SyncAiConfigPayload,
   type SyncInterpretationPayload,
   type SyncReadingPayload,
@@ -454,6 +455,24 @@ async function runRepositoryContractSuite(createRepo: () => Promise<LocalReposit
   expect(resetState.cursor).toBe(0);
   expect(resetState.deviceId).toBe(initialState.deviceId);
 }
+
+describe('local legacy AI config export filtering', () => {
+  it('SqlLocalRepository exportSnapshot/exportDirtyChanges silently drop legacy local-rule rows', async () => {
+    const db = new DatabaseSync(':memory:');
+    const repo = new SqlLocalRepository(createNodeSqliteExecutor(db), { ownerId: 'legacy-owner', deviceId: 'dev-legacy' });
+    await repo.init();
+
+    await repo.upsertAiConfig(makeAiConfig('DeepSeek-Main'));
+    await repo.upsertAiConfig({ ...makeAiConfig('Legacy-Local'), provider: LEGACY_LOCAL_RULE_PROVIDER as SyncAiConfigPayload['provider'] });
+
+    const snapshot = await repo.exportSnapshot({ includeDeleted: false, includeAiKeys: true });
+    expect(snapshot.changes.aiConfigs.map((cfg) => cfg.name)).toEqual(['DeepSeek-Main']);
+
+    const dirty = await repo.exportDirtyChanges({ includeAiKeys: true });
+    expect(dirty.changes.aiConfigs.map((cfg) => cfg.name)).toEqual(['DeepSeek-Main']);
+    db.close();
+  });
+});
 
 describe('LocalRepository drivers', () => {
   it('passes full repository contract on MemoryLocalRepository', async () => {

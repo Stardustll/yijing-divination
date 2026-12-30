@@ -516,7 +516,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
     }),
     async (c) => {
       const body = c.req.valid('json');
-      if (body.provider !== 'local-rule' && body.baseUrl) {
+      if (body.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(body.baseUrl, false);
       }
       const config = deps.db.ai.upsertGlobalAiConfig(body);
@@ -545,7 +545,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
     async (c) => {
       const { id } = c.req.valid('param');
       const body = c.req.valid('json');
-      if (body.provider !== 'local-rule' && body.baseUrl) {
+      if (body.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(body.baseUrl, false);
       }
       const config = deps.db.ai.upsertGlobalAiConfig({ ...body, id });
@@ -601,7 +601,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const { id } = c.req.valid('param');
       const stored = deps.db.ai.getGlobalAiConfigById(id, true);
       if (!stored) throw new HttpStatusError(404, `未找到托管 AI 配置 ID: ${id}`);
-      if (stored.provider !== 'local-rule' && stored.baseUrl) {
+      if (stored.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(stored.baseUrl, true);
       }
       const result = withNonEmptyProbeResult(await testAiConnection(stored, { transport: resolveAiTransport(c, deps, true), signal: c.req.raw.signal }));
@@ -646,7 +646,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
             apiKey: maskedIncoming ? (sameEndpoint ? stored!.apiKey : '') : incomingKey
           }
         : null;
-      if (draft && draft.provider !== 'local-rule' && draft.baseUrl) {
+      if (draft && draft.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(draft.baseUrl, true);
       }
       const result = withNonEmptyProbeResult(await testAiConnection(draft, { transport: resolveAiTransport(c, deps, true), signal: c.req.raw.signal }));
@@ -679,7 +679,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const draft = stored || body.provider || body.baseUrl
         ? { ...(stored || {}), ...body, apiKey: maskedIncoming ? (sameEndpoint ? stored!.apiKey : '') : incomingKey }
         : null;
-      if (draft && draft.provider !== 'local-rule' && draft.baseUrl) {
+      if (draft && draft.baseUrl) {
         await assertAllowedManagedAiUpstreamUrl(draft.baseUrl, true);
       }
       return c.json(await fetchProviderModels(draft, { transport: resolveAiTransport(c, deps, true), signal: c.req.raw.signal }));
@@ -848,7 +848,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
         throw new HttpStatusError(400, '所选样本范围内尚无已验卦或反馈记录。', 'NO_ELIGIBLE_SAMPLES');
       }
       const aiConfig = body.preferAi ? deps.db.ai.resolveActiveRuntimeConfig(c.get('authUser')!.id, 'admin', body.aiConfigId) : null;
-      if (aiConfig && aiConfig.provider !== 'local-rule' && aiConfig.baseUrl) {
+      if (aiConfig && aiConfig.baseUrl) {
         await assertAllowedAiUpstreamUrl(c, deps, aiConfig.baseUrl, true);
       }
       const optimizeStartMs = Date.now();
@@ -872,7 +872,7 @@ export function createAdminRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv> {
       const { finalProposal, analyzerMode, aiFallbackReason } = proposalResult;
       const proposalUsage = (proposalResult as { usage?: { promptTokens?: number | null; completionTokens?: number | null; totalTokens?: number | null } | null }).usage;
       const safeFallbackReason = aiFallbackReason ? sanitizeSecretText(aiFallbackReason).slice(0, 500) : aiFallbackReason;
-      if (aiConfig && aiConfig.provider !== 'local-rule') {
+      if (aiConfig) {
         deps.db.ai.recordAiUsageLog({
           userId: c.get('authUser')!.id,
           configId: aiConfig.id,

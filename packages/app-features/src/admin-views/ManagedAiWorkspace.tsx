@@ -328,7 +328,7 @@ export function ManagedAiWorkspace({ adminApi }: ManagedAiWorkspaceProps) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {AI_PROVIDER_PRESETS.filter((p) => p.provider !== 'local-rule').map((p) => (
+                  {AI_PROVIDER_PRESETS.map((p) => (
                     <SelectItem key={p.provider} value={p.provider}>
                       {p.label}
                     </SelectItem>

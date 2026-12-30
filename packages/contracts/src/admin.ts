@@ -304,7 +304,7 @@ export const AdminAiProbeRequestSchema = z.object({
   apiKey: z.string().trim().max(512).optional(),
   model: z.string().trim().max(160).optional()
 }).superRefine((val, ctx) => {
-  if (val.baseUrl && val.provider !== 'local-rule' && !isSafeEndpointUrl(val.baseUrl)) {
+  if (val.baseUrl && !isSafeEndpointUrl(val.baseUrl)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['baseUrl'],

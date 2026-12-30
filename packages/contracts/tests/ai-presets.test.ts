@@ -27,7 +27,7 @@ describe('@yijing/contracts AI provider presets single source', () => {
     }
   });
 
-  it('pins the canonical modern defaults for all 10 providers', () => {
+  it('pins the canonical modern defaults for all 9 providers', () => {
     const expected: Record<string, Pick<AiProviderPresetDefinition, 'defaultModel' | 'defaultContextWindow' | 'baseUrl'>> = {
       deepseek: { defaultModel: 'deepseek-flash', defaultContextWindow: 1048576, baseUrl: 'https://api.deepseek.com/v1' },
       openai: { defaultModel: 'gpt-5', defaultContextWindow: 1048576, baseUrl: 'https://api.openai.com/v1' },
@@ -37,8 +37,7 @@ describe('@yijing/contracts AI provider presets single source', () => {
       zhipu: { defaultModel: 'glm-4.5', defaultContextWindow: 131072, baseUrl: 'https://open.bigmodel.cn/api/paas/v4' },
       kimi: { defaultModel: 'kimi-k2', defaultContextWindow: 262144, baseUrl: 'https://api.moonshot.cn/v1' },
       ollama: { defaultModel: 'qwen3:14b', defaultContextWindow: 65536, baseUrl: 'http://127.0.0.1:11434/v1' },
-      custom: { defaultModel: 'default', defaultContextWindow: 1048576, baseUrl: 'http://127.0.0.1:8000/v1' },
-      'local-rule': { defaultModel: 'classical-rule-engine', defaultContextWindow: 1048576, baseUrl: '' }
+      custom: { defaultModel: 'default', defaultContextWindow: 1048576, baseUrl: 'http://127.0.0.1:8000/v1' }
     };
 
     for (const [id, canonical] of Object.entries(expected)) {

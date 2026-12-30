@@ -5,7 +5,6 @@ import {
   buildCompactChartFacts,
   buildDirectReadingMessages,
   buildDualEngineProposal,
-  buildLocalRuleInterpretation,
   buildProtocolRequest,
   callAiCompletion,
   computeContextBudget,
@@ -100,7 +99,7 @@ function createLazyUpstreamStream(chunk: string): {
 describe('@yijing/ai presets, protocol adapters & HttpTransport', () => {
   it('defines modern presets without sending deprecated temperature by default', () => {
     expect(Object.keys(PROVIDER_PRESETS)).toEqual(
-      expect.arrayContaining(['deepseek', 'openai', 'gemini', 'anthropic', 'qwen', 'zhipu', 'kimi', 'ollama', 'custom', 'local-rule'])
+      expect.arrayContaining(['deepseek', 'openai', 'gemini', 'anthropic', 'qwen', 'zhipu', 'kimi', 'ollama', 'custom'])
     );
 
     const dsCfg = normalizeAiRuntimeConfig({ provider: 'deepseek', apiKey: 'sk-test1234567890', reasoningEffort: 'medium' });
@@ -770,12 +769,6 @@ describe('@yijing/ai zero-hallucination prompt builder & strict school isolation
     }
     expect(prompt.messages[0]?.content).toContain(chart.chartId);
 
-    const offlineReading = buildLocalRuleInterpretation(chart, { version: 1, name: 'v1', config: DEFAULT_STRATEGY_CONFIG });
-    expect(offlineReading).toContain(chart.chartId);
-    expect(offlineReading).toContain('体用');
-    for (const term of LIUYAO_FORBIDDEN_TERMS) {
-      expect(offlineReading).not.toContain(term);
-    }
   });
 
   it('keeps meihua static-chart / follow-up prompts and zhouyi prompt free of forbidden terms', () => {
@@ -804,13 +797,6 @@ describe('@yijing/ai zero-hallucination prompt builder & strict school isolation
         expect(msg.content).not.toContain(term);
       }
     }
-    const offlineReading = buildLocalRuleInterpretation(staticChart, { version: 1, name: 'v1', config: DEFAULT_STRATEGY_CONFIG });
-    expect(offlineReading).toContain('（静卦）');
-    expect(offlineReading).not.toContain('六爻静卦');
-    for (const term of LIUYAO_FORBIDDEN_TERMS) {
-      expect(offlineReading).not.toContain(term);
-    }
-
     const zhouyiChart = divine({
       mode: 'zhouyi',
       method: 'coins',
@@ -1247,15 +1233,6 @@ describe('@yijing/ai cross-school strategy guardrails (P1-28)', () => {
     expect(meihuaPrompt.appliedGuidelines.map((g) => g.id)).toEqual(['clean-all']);
     expect(meihuaPrompt.systemPrompt).not.toContain('主用神');
     expect(meihuaPrompt.systemPrompt).not.toContain('伏神');
-
-    const localReading = buildLocalRuleInterpretation(
-      meihuaChart,
-      { version: 2, name: '存量污染策略', config: contaminatedConfig },
-      { appliedGuidelines: contaminatedConfig.aiReadingStyle.customGuidelines }
-    );
-    for (const term of LIUYAO_FORBIDDEN_TERMS) expect(localReading).not.toContain(term);
-    expect(localReading).toContain('首段给出明确结论与边界条件');
-    expect(localReading).not.toContain('主用神');
 
     const zhouyiChart = divine({
       mode: 'zhouyi',

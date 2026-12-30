@@ -268,8 +268,8 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
       }
 
       const aiConfig = body.preferAi ? deps.db.ai.resolveActiveRuntimeConfig(ownerId, role, body.aiConfigId) : null;
-      const isManagedCall = Boolean(aiConfig && aiConfig.isManaged && aiConfig.provider !== 'local-rule');
-      if (aiConfig && aiConfig.provider !== 'local-rule' && aiConfig.baseUrl) {
+      const isManagedCall = Boolean(aiConfig && aiConfig.isManaged);
+      if (aiConfig && aiConfig.baseUrl) {
         if (aiConfig.isManaged) {
           await assertAllowedManagedAiUpstreamUrl(aiConfig.baseUrl, true);
         } else {
@@ -308,7 +308,7 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
         aiFallbackReason = proposalResult.aiFallbackReason;
         proposalUsage = (proposalResult as { usage?: typeof proposalUsage }).usage;
         if (c.req.raw.signal.aborted) {
-          if (aiConfig && aiConfig.provider !== 'local-rule') {
+          if (aiConfig) {
             recordUsageOnce({
               userId: ownerId,
               configId: aiConfig.id,
@@ -324,7 +324,7 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
           }
           throw new HttpStatusError(499, '请求已取消', 'REQUEST_ABORTED');
         }
-        if (aiConfig && aiConfig.provider !== 'local-rule') {
+        if (aiConfig) {
           if (analyzerMode === 'ai') {
             recordUsageOnce({
               userId: ownerId,
@@ -356,7 +356,7 @@ export function createStrategiesRoutes(deps: AppRuntimeDeps): OpenAPIHono<AppEnv
           }
         }
       } finally {
-        if (aiConfig && aiConfig.provider !== 'local-rule' && !usageLogged && isManagedCall) {
+        if (aiConfig && !usageLogged && isManagedCall) {
           recordUsageOnce({
             userId: ownerId,
             configId: aiConfig.id,

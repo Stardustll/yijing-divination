@@ -344,7 +344,7 @@ export function createAdminRepo(
         verifiedCount: Number(row.verified_count || 0),
         activeSessionsCount: Number(row.active_sessions_count || 0),
         aiAccessMode: 'none',
-        aiEffectiveLabel: '未配置（离线规则）'
+        aiEffectiveLabel: '未配置'
       };
     });
     const accessMap = aiRepo.computeUsersAiAccessBatch(baseItems.map((item) => ({ id: item.id, role: item.role })));

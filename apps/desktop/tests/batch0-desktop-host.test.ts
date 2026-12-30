@@ -340,7 +340,7 @@ describe('desktop host batch0 fixes (P1-40 / P1-17 / P1-29 / P1-12 / P0-01)', ()
     });
     await host.storage.saveReading(mainChart);
     await host.apiClient.streamInterpret(
-      { chartId: mainChart.chartId, stream: true, allowLocalFallback: false },
+      { chartId: mainChart.chartId, stream: true },
       () => {}
     );
 
@@ -348,7 +348,7 @@ describe('desktop host batch0 fixes (P1-40 / P1-17 / P1-29 / P1-12 / P0-01)', ()
     expect(capturedBody).not.toContain('CROSS_SCHOOL_LEAK_999');
   });
 
-  it('P0-01 skips server AI without credentials, falls back locally when allowed, and errors clearly when fallback is forbidden', async () => {
+  it('P0-01 rejects server AI without credentials with login guidance and never calls server AI endpoints', async () => {
     const serverCalls: string[] = [];
     const mock = createMockTauriBackend({
       httpHandler(req) {
@@ -367,30 +367,19 @@ describe('desktop host batch0 fixes (P1-40 / P1-17 / P1-29 / P1-12 / P0-01)', ()
       mode: 'liuyao',
       method: 'coins',
       seed: 'p0-unauth-local',
-      question: '未登录本地回退'
+      question: '未登录不调用服务端 AI'
     });
     await host.storage.saveReading(chart);
 
     const events: AiSseEvent[] = [];
-    await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true },
-      (ev) => events.push(ev)
-    );
-    expect(serverCalls.filter((url) => url.includes('/api/v1/ai/'))).toEqual([]);
-    expect(events.some((e) => e.type === 'delta')).toBe(true);
-    const done = events.find((e) => e.type === 'done');
-    expect(done?.type === 'done' && done.usedFallback).toBe(true);
-
     await expect(
-      host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false },
-        () => {}
-      )
-    ).rejects.toThrow(/登录|访问码/);
-    expect(serverCalls).toEqual([]);
+      host.apiClient.streamInterpret({ chartId: chart.chartId, stream: true }, (ev) => events.push(ev))
+    ).rejects.toThrow(/尚未登录自建服务器|登录|访问码/);
+    expect(serverCalls.filter((url) => url.includes('/api/v1/ai/'))).toEqual([]);
+    expect(events).toEqual([]);
   });
 
-  it('P0-01/P1-12 falls back locally on 401 ACCESS_REQUIRED when allowed and sanitizes non-JSON HTTP errors', async () => {
+  it('P0-01/P1-12 propagates 401 ACCESS_REQUIRED and sanitizes non-JSON HTTP errors', async () => {
     const leakedSecret = 'sk-desktop-401-leak-555555';
     let mode: 'auth' | 'bad-gateway' = 'auth';
     const streamCalls: string[] = [];
@@ -447,42 +436,31 @@ describe('desktop host batch0 fixes (P1-40 / P1-17 / P1-29 / P1-12 / P0-01)', ()
     await host.storage.saveReading(chart);
 
     const events: AiSseEvent[] = [];
-    await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true },
-      (ev) => events.push(ev)
-    );
-    expect(streamCalls).toHaveLength(1);
-    expect(events.some((e) => e.type === 'delta')).toBe(true);
-    const done = events.find((e) => e.type === 'done');
-    expect(done?.type === 'done' && done.usedFallback).toBe(true);
-
-    let authError: Error | null = null;
+    let authError: (Error & { status?: number; code?: string }) | null = null;
     try {
-      await host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false },
-        () => {}
-      );
+      await host.apiClient.streamInterpret({ chartId: chart.chartId, stream: true }, (ev) => events.push(ev));
     } catch (err) {
-      authError = err as Error;
+      authError = err as Error & { status?: number; code?: string };
     }
+    expect(streamCalls).toHaveLength(1);
     expect(authError?.message).toContain('请先登录账号');
     expect(authError?.message).not.toContain(leakedSecret);
-    expect((authError as Error & { status?: number })?.status).toBe(401);
+    expect(authError?.status).toBe(401);
+    expect(authError?.code).toBe('ACCESS_REQUIRED');
+    expect(events.some((e) => e.type === 'delta' || e.type === 'done')).toBe(false);
 
     mode = 'bad-gateway';
-    let gatewayError: Error | null = null;
+    let gatewayError: (Error & { status?: number }) | null = null;
     try {
-      await host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false },
-        () => {}
-      );
+      await host.apiClient.streamInterpret({ chartId: chart.chartId, stream: true }, () => undefined);
     } catch (err) {
-      gatewayError = err as Error;
+      gatewayError = err as (Error & { status?: number }) | null;
     }
+    expect(streamCalls).toHaveLength(2);
     expect(gatewayError?.message).toContain('HTTP 502');
     expect(gatewayError?.message).toContain('Bad Gateway');
     expect(gatewayError?.message).not.toContain(leakedSecret);
-    expect((gatewayError as Error & { status?: number })?.status).toBe(502);
+    expect(gatewayError?.status).toBe(502);
   });
 
   it('P1-12 keeps API keys out of direct stream errors/events while preserving context and AbortError semantics', async () => {
@@ -540,7 +518,7 @@ describe('desktop host batch0 fixes (P1-40 / P1-17 / P1-29 / P1-12 / P0-01)', ()
     let streamError: Error | null = null;
     try {
       await host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+        { chartId: chart.chartId, stream: true },
         (ev) => events.push(ev)
       );
     } catch (err) {
@@ -554,7 +532,7 @@ describe('desktop host batch0 fixes (P1-40 / P1-17 / P1-29 / P1-12 / P0-01)', ()
     holdOpen = true;
     const controller = new AbortController();
     const aborted = host.apiClient.streamFollowUp(
-      { chartId: chart.chartId, question: '中止追问', stream: true, allowLocalFallback: false },
+      { chartId: chart.chartId, question: '中止追问', stream: true },
       (ev) => {
         if (ev.type === 'delta') controller.abort();
       },
@@ -564,13 +542,23 @@ describe('desktop host batch0 fixes (P1-40 / P1-17 / P1-29 / P1-12 / P0-01)', ()
     await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
   });
 
-  it('COND-1 rethrows 403 CUSTOM_AI_DISABLED without local fallback and only falls back AI probes on 401', async () => {
+  it('COND-1 rethrows 403 CUSTOM_AI_DISABLED without fallback and only retries AI probes directly on 401', async () => {
     let probeMode: '403' | '401' = '403';
     const calledPaths: string[] = [];
     const mock = createMockTauriBackend({
       httpHandler(req) {
-        const path = new URL(req.url).pathname;
+        const url = new URL(req.url);
+        const path = url.pathname;
         calledPaths.push(path);
+        if (url.hostname === 'api.deepseek.com') {
+          if (path.endsWith('/models')) {
+            return makeJsonResponse(200, { data: [{ id: 'deepseek-chat' }] });
+          }
+          return makeJsonResponse(200, {
+            choices: [{ message: { content: '连接正常' } }],
+            usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 }
+          });
+        }
         if (path === '/api/v1/ai/test' || path === '/api/v1/ai/models') {
           return probeMode === '403'
             ? makeJsonResponse(403, {
@@ -623,7 +611,7 @@ describe('desktop host batch0 fixes (P1-40 / P1-17 / P1-29 / P1-12 / P0-01)', ()
     let streamError: (Error & { status?: number; code?: string }) | null = null;
     try {
       await host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: true },
+        { chartId: chart.chartId, stream: true },
         (ev) => events.push(ev)
       );
     } catch (err) {
@@ -635,30 +623,23 @@ describe('desktop host batch0 fixes (P1-40 / P1-17 / P1-29 / P1-12 / P0-01)', ()
     expect(events.some((e) => e.type === 'delta' || e.type === 'done')).toBe(false);
     expect(calledPaths.filter((p) => p === '/api/v1/ai/interpret')).toHaveLength(1);
 
-    await expect(
-      host.apiClient.testAiConnection({
-        provider: 'local-rule',
-        baseUrl: '',
-        apiKey: '',
-        model: 'classical-rule-engine'
-      })
-    ).rejects.toThrow('管理员已禁用自定义 AI');
-    await expect(
-      host.apiClient.fetchAiModels({ provider: 'local-rule', baseUrl: '', apiKey: '' })
-    ).rejects.toThrow('管理员已禁用自定义 AI');
+    const probeConfig = {
+      provider: 'deepseek' as const,
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-web-probe',
+      model: 'deepseek-chat'
+    };
+    await expect(host.apiClient.testAiConnection(probeConfig)).rejects.toThrow('管理员已禁用自定义 AI');
+    await expect(host.apiClient.fetchAiModels(probeConfig)).rejects.toThrow('管理员已禁用自定义 AI');
 
     probeMode = '401';
-    const probe = await host.apiClient.testAiConnection({
-      provider: 'local-rule',
-      baseUrl: '',
-      apiKey: '',
-      model: 'classical-rule-engine'
-    });
+    const probe = await host.apiClient.testAiConnection(probeConfig);
     expect(probe.ok).toBe(true);
-    expect(probe.provider).toBe('local-rule');
-    const models = await host.apiClient.fetchAiModels({ provider: 'local-rule', baseUrl: '', apiKey: '' });
+    expect(probe.provider).toBe('deepseek');
+    const models = await host.apiClient.fetchAiModels(probeConfig);
     expect(models.ok).toBe(true);
-    expect(models.provider).toBe('local-rule');
-    expect(models.models).toContain('classical-rule-engine');
+    expect(models.provider).toBe('deepseek');
+    expect(models.source).toBe('remote');
+    expect(models.models).toContain('deepseek-chat');
   });
 });

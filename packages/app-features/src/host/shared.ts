@@ -51,7 +51,7 @@ export function resolveUpdatedApiKey(
 }
 
 /**
- * 判断服务端 HTTP 状态码或错误码是否属于认证失效，可按 `allowLocalFallback` 回退本地。
+ * 判断服务端 HTTP 状态码或错误码是否属于认证失效，可切换至直连外部 AI 的离线通道。
  * 403 等策略拒绝不得回退。
  *
  * @param status HTTP 状态码（可选）
@@ -558,93 +558,46 @@ export interface RunOfflineAiStreamParams {
   strategy: { id: number; version: number; name: string };
   runtime: OfflineAiRuntime;
   followUpQuestion?: string;
-  /** 外部模型失败时是否允许回退本地规则；缺省视为 false（显式开关）。 */
-  allowLocalFallback?: boolean;
-  /** 此前已配置服务器但因凭据问题回退到离线时，done.usedFallback 需要标记为 true。 */
-  serverFallback?: boolean;
   signal?: AbortSignal;
   startedMs?: number;
   clientUidPrefix: string;
   nowIso?: () => string;
   onEvent: (event: AiSseEvent) => void;
   storage: Pick<HostLocalStorage, 'appendInterpretation'>;
-  /** 外部直连流式执行器；缺省表示当前配置无法直连（如 local-rule 或缺少 Key/Base URL）。 */
-  streamExternal?: (onEvent: (event: AiSseEvent) => void) => Promise<OfflineAiExternalResult>;
-  /** 本地规则解读文案生成器（复用各端既有策略感知实现）。 */
-  buildLocalRuleText: () => string;
-  /** 本地规则文案的增量分片大小；缺省整段单帧输出。 */
-  localDeltaChunkSize?: number;
+  /** 外部直连流式执行器；无可用外部 AI 渠道时调用方需先行报错并引导前往设置配置 AI 模型。 */
+  streamExternal: (onEvent: (event: AiSseEvent) => void) => Promise<OfflineAiExternalResult>;
 }
 
 /**
- * 离线 AI 回合统一状态机：发出 meta → 尝试外部直连（仅在尚未输出任何 delta 且允许回退时回退本地规则）→
- * 发出 delta → 落库 user/assistant 轮次（失败时不留下孤儿 user）→ 发出带准确 provider/usedFallback 的 done。
+ * 离线 AI 回合统一状态机：发出 meta → 外部直连流式推演 → 落库 user/assistant 轮次（失败时不留下孤儿 user）→ 发出 done。
+ * 无可用外部渠道时直接抛出错误引导配置，不再提供本地模板兜底输出。
  *
- * @param params 回合上下文、AI 能力回调与本地存储
+ * @param params 回合上下文、外部直连执行器与本地存储
  */
 export async function runOfflineAiStream(params: RunOfflineAiStreamParams): Promise<void> {
   const { chartId, strategy, runtime, onEvent, storage } = params;
   const startedMs = params.startedMs ?? Date.now();
   const nowIso = params.nowIso ?? (() => new Date().toISOString());
-  const allowFallback = params.allowLocalFallback === true;
-  const canCallExternal = typeof params.streamExternal === 'function';
-
-  if (!canCallExternal && runtime.protocol !== 'local-rule' && !allowFallback) {
-    throw new Error(`当前激活 AI 渠道（${runtime.name}）缺少 API Key 或 Base URL`);
-  }
 
   onEvent({
     type: 'meta',
     chartId,
     strategy: { id: strategy.id, version: strategy.version, name: strategy.name },
     isManaged: false,
-    provider: canCallExternal ? runtime.provider : 'local-rule',
-    model: canCallExternal ? runtime.model : 'classical-rule-engine',
+    provider: runtime.provider,
+    model: runtime.model,
     contextWindow: runtime.contextWindow,
-    reasoningEffort: canCallExternal ? runtime.reasoningEffort : 'off'
+    reasoningEffort: runtime.reasoningEffort
   });
 
-  let finalText = '';
-  let finalUsage: AiInterpretationRecord['usage'] = null;
-  let finalProvider: string = runtime.provider;
-  let finalModel = runtime.model;
-  let usedFallback = false;
-
-  if (canCallExternal && params.streamExternal) {
-    let emittedDelta = false;
-    try {
-      const result = await params.streamExternal((ev) => {
-        if (ev.type === 'delta') emittedDelta = true;
-        onEvent(ev);
-      });
-      finalText = result.text;
-      finalUsage = result.usage;
-      finalProvider = result.provider;
-      finalModel = result.model;
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError' || !allowFallback || emittedDelta) throw err;
-      usedFallback = true;
-    }
-  } else {
-    usedFallback = true;
+  const result = await params.streamExternal(onEvent);
+  const finalText = result.text;
+  if (!String(finalText || '').trim()) {
+    throw new Error('AI 服务返回空内容');
   }
-
-  if (usedFallback || !finalText) {
-    usedFallback = true;
-    finalText = params.buildLocalRuleText();
-    finalProvider = 'local-rule';
-    finalModel = 'classical-rule-engine';
-    const chunkSize = params.localDeltaChunkSize && params.localDeltaChunkSize > 0 ? params.localDeltaChunkSize : 0;
-    if (params.signal?.aborted) throw new DOMException('AI 流式生成已中止', 'AbortError');
-    if (chunkSize > 0) {
-      for (let i = 0; i < finalText.length; i += chunkSize) {
-        if (params.signal?.aborted) throw new DOMException('AI 流式生成已中止', 'AbortError');
-        onEvent({ type: 'delta', text: finalText.slice(i, i + chunkSize) });
-      }
-    } else {
-      onEvent({ type: 'delta', text: finalText });
-    }
-  }
+  const finalProvider = result.provider;
+  const finalModel = result.model;
+  const finalUsage = result.usage;
 
   const trimmedFollowUp = String(params.followUpQuestion ?? '').trim();
   if (trimmedFollowUp) {
@@ -668,7 +621,7 @@ export async function runOfflineAiStream(params: RunOfflineAiStreamParams): Prom
     chartId,
     role: 'assistant',
     content: finalText,
-    providerName: usedFallback ? 'local-rule' : runtime.name,
+    providerName: runtime.name,
     model: finalModel,
     strategyVersionId: strategy.id,
     strategyVersion: strategy.version,
@@ -685,7 +638,6 @@ export async function runOfflineAiStream(params: RunOfflineAiStreamParams): Prom
     provider: finalProvider,
     model: finalModel,
     latencyMs: Date.now() - startedMs,
-    usedFallback: usedFallback || Boolean(params.serverFallback),
     isManaged: false,
     usage: finalUsage
   });

@@ -39,15 +39,17 @@ describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShe
     expect(analytics.verifiedCount).toBe(1);
     expect(analytics.accuracyRate).toBe(1);
 
-    // Offline AI streaming (real @yijing/ai buildLocalRuleInterpretation)
-    const events: AiSseEvent[] = [];
-    await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true },
-      (ev) => events.push(ev)
-    );
-    expect(events.some((e) => e.type === 'meta')).toBe(true);
-    expect(events.some((e) => e.type === 'delta')).toBe(true);
-    expect(events.some((e) => e.type === 'done')).toBe(true);
+    // 未配置外部 AI 渠道时离线解卦必须报错并引导前往设置，不再产生模板兜底输出
+    expect(await host.storage.listAiConfigs()).toEqual([]);
+    expect(await host.storage.getAiStatus()).toMatchObject({
+      configured: false,
+      provider: null,
+      model: '',
+      source: 'none'
+    });
+    await expect(
+      host.apiClient.streamInterpret({ chartId: chart.chartId, stream: true }, () => undefined)
+    ).rejects.toThrow('尚未配置并激活外部 AI 服务');
 
     // Strategy save & rollback + custom AI config before archive export
     const v2 = await host.storage.saveStrategy({
@@ -80,7 +82,7 @@ describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShe
     expect(imported.readings).toBe(1);
     expect(imported.verifications).toBe(1);
     expect(imported.strategies).toBe(2);
-    expect(imported.aiConfigs).toBe(2);
+    expect(imported.aiConfigs).toBe(1);
 
     const restoredStrategies = await host2.storage.listStrategies();
     expect(
@@ -109,7 +111,7 @@ describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShe
     const host3 = createWebHost({ dbName: `test-db-enc-${Date.now()}` });
     const importedEnc = await host3.syncBridge.importArchive(encArchive, 'Web-Archive-Secret-2026!');
     expect(importedEnc.readings).toBe(1);
-    expect(importedEnc.aiConfigs).toBe(2);
+    expect(importedEnc.aiConfigs).toBe(1);
 
     // Soft Delete
     await host.storage.deleteReading(chart.chartId);
@@ -166,7 +168,7 @@ describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShe
 
     const events: AiSseEvent[] = [];
     await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+      { chartId: chart.chartId, stream: true },
       (ev) => events.push(ev)
     );
 
@@ -176,7 +178,12 @@ describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShe
 
     expect(reasoning).toBe('先观世应与月建');
     expect(content).toBe('乾卦刚健中正，宜守正笃行。');
-    expect(doneEvent?.type === 'done' && doneEvent.usedFallback).toBe(false);
+    expect(doneEvent).toMatchObject({
+      type: 'done',
+      interpretation: '乾卦刚健中正，宜守正笃行。',
+      provider: 'deepseek',
+      model: 'deepseek-v4-pro'
+    });
 
     const detail = await host.storage.getReadingDetail(chart.chartId);
     expect(detail?.interpretations).toHaveLength(1);

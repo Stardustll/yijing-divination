@@ -1,7 +1,6 @@
 import {
   buildDirectReadingMessages,
   buildDualEngineProposal,
-  buildLocalRuleInterpretation,
   consumeSseStream,
   createFetchTransport,
   fetchProviderModels,
@@ -33,6 +32,7 @@ import {
   CloudSyncTargetConfigSchema,
   DEFAULT_STRATEGY_CONFIG,
   SYNC_PROTOCOL_VERSION,
+  isLegacyLocalRuleProvider,
   isSafeEndpointUrl,
   type AiConfigRecord,
   type AiConfigUpsertRequest,
@@ -110,7 +110,7 @@ function stripCloudTargetSecrets(target: CloudSyncTargetConfig): CloudSyncTarget
  * @returns 目标标识字符串
  */
 /**
- * 判断服务端错误是否属于认证失效（仅 401 或 ACCESS_REQUIRED/UNAUTHORIZED），可按 allowLocalFallback 回退本地；403 等策略拒绝不得回退。
+ * 判断服务端错误是否属于认证失效（仅 401 或 ACCESS_REQUIRED/UNAUTHORIZED），可切换至直连外部 AI 的离线通道；403 等策略拒绝不得切换。
  *
  * @param err 服务端错误
  * @returns 是否允许本地回退
@@ -138,22 +138,6 @@ function buildDefaultBaselineStrategy(ts: string): StrategyProfileRecord {
   };
 }
 
-function buildDefaultLocalRuleAiConfig(ts: string): SyncAiConfigPayload {
-  return {
-    name: '本地古典理法引擎',
-    provider: 'local-rule',
-    baseUrl: '',
-    hasApiKey: false,
-    model: 'classical-rule-engine',
-    contextWindow: 1048576,
-    reasoningEffort: 'off',
-    isActive: true,
-    createdAt: ts,
-    updatedAt: ts,
-    deletedAt: null
-  };
-}
-
 /**
  * 逐帧解析服务端 SSE 响应并异步回调事件，等待每次回调完成后再继续读取。
  *
@@ -173,7 +157,7 @@ async function consumeServerSseStream(
 /**
  * 构建浏览器端 `AppHostAdapter` 实现：
  * - 本地持久化与同步：基于 `@yijing/sync`（`IndexedDbLocalRepository` / `ServerSyncEngine` / `CloudSyncEngine` / `.yijing` v2 与 v1.4.3 档案编解码）；
- * - AI 推演与策略优化：离线直连与本地规则均接入真实 `@yijing/ai`（`buildDirectReadingMessages` / `streamAiCompletion` / `testAiConnection` / `buildDualEngineProposal` + `createFetchTransport`）；
+ * - AI 推演与策略优化：离线直连接入真实 `@yijing/ai`（`buildDirectReadingMessages` / `streamAiCompletion` / `testAiConnection` / `buildDualEngineProposal` + `createFetchTransport`）；
  * - 在线服务端模式：100% 对齐 `apps/server` 全量 `/api/v1/{system,auth,readings,ai,strategies,sync,admin/*}` 路由与响应封包。
  *
  * @param options 可选数据库名、初始服务器地址、自定义 fetch 与注入仓库
@@ -197,6 +181,10 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
           deviceId: options.deviceId
         }));
 
+  /** 读取本地 AI 渠道列表并静默忽略历史遗留的本地模板解卦记录。 */
+  const listUsableAiConfigs = async (): Promise<SyncAiConfigPayload[]> =>
+    (await repo.listAiConfigs({ includeDeleted: false })).filter((cfg) => !isLegacyLocalRuleProvider(cfg.provider));
+
   let initPromise: Promise<void> | null = null;
   let serverUrl: string | null = options.initialServerUrl
     ? options.initialServerUrl.trim().replace(/\/+$/, '')
@@ -208,6 +196,60 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
   /** 判断是否持有服务端有效凭据（含仅 HttpOnly Cookie 的登录/访问码会话）。 */
   const hasServerCredentials = (): boolean =>
     Boolean(authenticated || cookieSessionActive || bearerToken || accessPassToken);
+  /** 服务端健康探测结果（来自 `/api/v1/system/health` 与 `/api/v1/system/info`）。 */
+  let serverRuntimeMode: string | null = null;
+  let serverAuthPolicy: { requireLoginToAccess: boolean } | null = null;
+  /** 判断地址是否本机回环（`127.0.0.1` / `localhost` / `[::1]`）。 */
+  const isLoopbackUrl = (value: string): boolean => {
+    try {
+      const hostname = new URL(value).hostname;
+      return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
+    } catch {
+      return false;
+    }
+  };
+  /**
+   * 判断当前服务端是否允许本机回环免登访问（与服务端 `context.ts` 回环放行保持一致）：
+   * 仅当服务端地址为回环地址、运行模式非 `cloud-server` 且未开启全站登录访问控制时成立。
+   */
+  const canUseLocalLoopbackServer = (): boolean =>
+    Boolean(
+      serverUrl
+      && isLoopbackUrl(serverUrl)
+      && serverRuntimeMode !== null
+      && serverRuntimeMode !== 'cloud-server'
+      && !serverAuthPolicy?.requireLoginToAccess
+    );
+  /** 是否可通过同源服务端代理调用 `/api/v1/*`（已登录/凭据，或本机回环免登）。 */
+  const canUseServerPersonalApi = (): boolean => hasServerCredentials() || canUseLocalLoopbackServer();
+  /** 是否以本机回环免登访客身份直连服务端 `/api/v1/ai/configs`（未登录且回环放行时）。 */
+  const shouldUseServerAiConfigsDirect = (): boolean => Boolean(serverUrl && canUseLocalLoopbackServer() && !hasServerCredentials());
+  /**
+   * 在 `ensureReady` 阶段尽量拉取服务端运行模式与访问策略，供回环免登判定使用；
+   * 仅在尚未明确回环可用时才发起探测，避免每次初始化重复请求。
+   */
+  const primeServerPolicy = async (): Promise<void> => {
+    if (!serverUrl || !isLoopbackUrl(serverUrl) || canUseLocalLoopbackServer()) return;
+    try {
+      const res = await fetchFn(`${serverUrl}/api/v1/system/health`, { credentials: 'include', cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { runtimeMode?: string };
+        if (typeof data?.runtimeMode === 'string') serverRuntimeMode = data.runtimeMode;
+      }
+    } catch {
+      // 服务端暂不可达时保持凭据模式判定。
+    }
+    try {
+      const res = await fetchFn(`${serverUrl}/api/v1/system/info`, { credentials: 'include', cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { runtimeMode?: string; authPolicy?: { requireLoginToAccess?: boolean } | null };
+        if (typeof data?.runtimeMode === 'string') serverRuntimeMode = data.runtimeMode;
+        serverAuthPolicy = { requireLoginToAccess: Boolean(data?.authPolicy?.requireLoginToAccess) };
+      }
+    } catch {
+      // 同上。
+    }
+  };
   let runtimeCloudTarget: CloudSyncTargetConfig | null = null;
   let runtimeCloudPassphrase: string | null = null;
   let autoSyncEnabled = (() => {
@@ -276,15 +318,17 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
               signal
             });
             if (res.ok) {
-              const data = (await res.json()) as { ok?: boolean; service?: string };
+              const data = (await res.json()) as { ok?: boolean; service?: string; runtimeMode?: string };
               if (data?.ok === true && data?.service === 'yijing-divination') {
                 serverUrl = origin;
+                if (typeof data.runtimeMode === 'string') serverRuntimeMode = data.runtimeMode;
               }
             }
           } catch {
             // Static CDN / offline hosting without backend silently stays in offline mode.
           }
         }
+        await primeServerPolicy();
       })().catch((err) => {
         initPromise = null;
         throw err;
@@ -860,7 +904,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         storage.getAnalytics(),
         repo.listReadings({ includeDeleted: false }),
         repo.listVerifications({ includeDeleted: false }),
-        repo.listAiConfigs({ includeDeleted: false })
+        listUsableAiConfigs()
       ]);
       const verMap = new Map(rawVerifications.map((v) => [v.chartId, v]));
       const verifiedCases: VerifiedCaseSummary[] = [];
@@ -887,7 +931,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       }
 
       const activeAi = input.preferAi
-        ? (rawAiConfigs.find((c) => c.isActive && c.provider !== 'local-rule') ?? null)
+        ? (rawAiConfigs.find((c) => c.isActive) ?? null)
         : null;
       const { finalProposal, analyzerMode } = await buildDualEngineProposal(
         activeAi ? normalizeAiRuntimeConfig(activeAi) : null,
@@ -1018,28 +1062,31 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async listAiConfigs(): Promise<AiConfigRecord[]> {
       await ensureReady();
-      const stored = await repo.listAiConfigs({ includeDeleted: false });
-      if (stored.length === 0) {
-        return [toAiConfigRecord(buildDefaultLocalRuleAiConfig(nowIso()))];
+      if (shouldUseServerAiConfigsDirect()) {
+        // 回环免登：直接读写服务端共享 SQLite 密库，保证渠道 id 与测速/解卦链路一致
+        const res = await apiRequest<{ items: AiConfigRecord[] }>('/api/v1/ai/configs');
+        return res.items;
       }
+      const stored = await listUsableAiConfigs();
       return stored.map(toAiConfigRecord).sort((a, b) => a.id - b.id);
     },
 
     async upsertAiConfig(input: AiConfigUpsertRequest): Promise<AiConfigRecord> {
       await ensureReady();
-      const ts = nowIso();
-      let existing = await repo.listAiConfigs({ includeDeleted: false });
-
-      // 离线模式下若尚无任何配置且新建非激活渠道，则先保留本地古典理法引擎为激活项
-      if (existing.length === 0 && !input.isActive) {
-        await repo.upsertAiConfig(buildDefaultLocalRuleAiConfig(ts), { markDirty: false });
-        existing = await repo.listAiConfigs({ includeDeleted: false });
+      if (shouldUseServerAiConfigsDirect()) {
+        const res = await apiRequest<{ config: AiConfigRecord }>('/api/v1/ai/configs', {
+          method: 'POST',
+          body: JSON.stringify(input)
+        });
+        return res.config;
       }
+      const ts = nowIso();
+      const existing = await listUsableAiConfigs();
 
       if (input.isActive) {
         for (const item of existing) {
           if (item.isActive && item.name !== input.name) {
-            await repo.upsertAiConfig({ ...item, isActive: false }, { markDirty: item.provider !== 'local-rule' });
+            await repo.upsertAiConfig({ ...item, isActive: false }, { markDirty: true });
           }
         }
       }
@@ -1076,10 +1123,14 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async deleteAiConfig(id: number): Promise<void> {
       await ensureReady();
+      if (shouldUseServerAiConfigsDirect()) {
+        await apiRequest(`/api/v1/ai/configs/${id}`, { method: 'DELETE' });
+        return;
+      }
       const targetName = findAiNameById(id);
       if (!targetName) return;
       await repo.deleteAiConfig(targetName, nowIso(), { markDirty: true });
-      const remaining = await repo.listAiConfigs({ includeDeleted: false });
+      const remaining = await listUsableAiConfigs();
       if (remaining.length > 0 && !remaining.some((c) => c.isActive)) {
         await repo.upsertAiConfig({ ...remaining[0]!, isActive: true }, { markDirty: true });
       }
@@ -1088,8 +1139,14 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async activateAiConfig(id: number): Promise<AiConfigRecord> {
       await ensureReady();
+      if (shouldUseServerAiConfigsDirect()) {
+        const res = await apiRequest<{ config: AiConfigRecord }>(`/api/v1/ai/configs/${id}/activate`, {
+          method: 'POST'
+        });
+        return res.config;
+      }
       const targetName = findAiNameById(id);
-      const all = await repo.listAiConfigs({ includeDeleted: false });
+      const all = await listUsableAiConfigs();
       const target = targetName ? all.find((c) => c.name === targetName) : null;
       if (!target) throw new Error('未找到指定 AI 渠道');
       const ts = nowIso();
@@ -1108,19 +1165,39 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     },
 
     async getAiStatus(): Promise<AiStatus> {
+      await ensureReady();
+      if (shouldUseServerAiConfigsDirect()) {
+        const res = await apiRequest<{ aiStatus: AiStatus }>('/api/v1/ai/configs');
+        return res.aiStatus;
+      }
       const all = await storage.listAiConfigs();
       const active = all.find((c) => c.isActive) ?? all[0] ?? null;
+      if (!active) {
+        return {
+          configured: false,
+          provider: null,
+          model: '',
+          name: '',
+          id: null,
+          contextWindow: 1048576,
+          reasoningEffort: 'auto',
+          source: 'none',
+          isManaged: false,
+          allowUserCustomAi: true,
+          managedQuota: { dailyLimit: 0, usedToday: 0, remaining: null }
+        };
+      }
+      const preset = PROVIDER_PRESETS[active.provider] ?? PROVIDER_PRESETS.custom;
       return {
-        configured: Boolean(active),
-        provider: active?.provider ?? 'local-rule',
-        model: active?.model ?? 'classical-rule-engine',
-        name: active?.name ?? '本地古典理法引擎',
-        id: active?.id ?? null,
-        isLocalRule: !active || active.provider === 'local-rule',
-        contextWindow: active?.contextWindow ?? 1048576,
-        reasoningEffort: active?.reasoningEffort ?? 'off',
-        source: active?.isManaged ? 'managed' : 'personal',
-        isManaged: Boolean(active?.isManaged),
+        configured: !preset.requiresApiKey || active.hasApiKey,
+        provider: active.provider,
+        model: active.model,
+        name: active.name,
+        id: active.id,
+        contextWindow: active.contextWindow,
+        reasoningEffort: active.reasoningEffort,
+        source: active.isManaged ? 'managed' : 'personal',
+        isManaged: Boolean(active.isManaged),
         allowUserCustomAi: true,
         managedQuota: { dailyLimit: 0, usedToday: 0, remaining: null }
       };
@@ -1132,8 +1209,6 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     onEvent: (event: AiSseEvent) => void,
     optionsStream: {
       followUpQuestion?: string;
-      allowLocalFallback?: boolean;
-      serverFallback?: boolean;
       signal?: AbortSignal;
     }
   ): Promise<void> => {
@@ -1141,18 +1216,24 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     const startedMs = Date.now();
     const [activeStrategy, rawAiConfigs, detail, rawReadings, rawVerifications] = await Promise.all([
       storage.getActiveStrategy(),
-      repo.listAiConfigs({ includeDeleted: false }),
+      listUsableAiConfigs(),
       storage.getReadingDetail(chart.chartId),
       repo.listReadings({ includeDeleted: false }),
       repo.listVerifications({ includeDeleted: false })
     ]);
 
-    const activeCfg =
-      rawAiConfigs.find((c) => c.isActive) ??
-      rawAiConfigs[0] ??
-      buildDefaultLocalRuleAiConfig(nowIso());
+    const activeCfg = rawAiConfigs.find((c) => c.isActive) ?? rawAiConfigs[0] ?? null;
+    if (!activeCfg) {
+      throw new Error('尚未配置并激活外部 AI 服务；请先前往设置配置 AI 模型或选择管理员托管渠道');
+    }
     const runtimeConfig = normalizeAiRuntimeConfig(activeCfg);
     const preset = PROVIDER_PRESETS[runtimeConfig.provider] ?? PROVIDER_PRESETS.custom;
+    const canCallExternal =
+      Boolean(runtimeConfig.baseUrl) &&
+      (!preset.requiresApiKey || Boolean(runtimeConfig.apiKey));
+    if (!canCallExternal) {
+      throw new Error(`当前激活的 AI 服务（${runtimeConfig.name}）缺少 API Key 或 Base URL，请先前往设置补全配置`);
+    }
 
     const verMap = new Map(rawVerifications.map((v) => [v.chartId, v]));
     const relatedCases: RelatedVerifiedCase[] = [];
@@ -1185,11 +1266,6 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       contextWindow: runtimeConfig.contextWindow
     });
 
-    const canCallExternal =
-      runtimeConfig.protocol !== 'local-rule' &&
-      Boolean(runtimeConfig.baseUrl) &&
-      (!preset.requiresApiKey || Boolean(runtimeConfig.apiKey));
-
     await runSharedOfflineAiStream({
       chartId: chart.chartId,
       strategy: { id: activeStrategy.id, version: activeStrategy.version, name: activeStrategy.name },
@@ -1202,37 +1278,28 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         reasoningEffort: runtimeConfig.reasoningEffort
       },
       followUpQuestion: optionsStream.followUpQuestion,
-      allowLocalFallback: optionsStream.allowLocalFallback,
-      serverFallback: optionsStream.serverFallback,
       signal: optionsStream.signal,
       startedMs,
       clientUidPrefix: 'web',
       nowIso,
       onEvent,
       storage,
-      streamExternal: canCallExternal
-        ? async (emit) => {
-            const res = await streamAiCompletion(runtimeConfig, {
-              systemPrompt: prompt.systemPrompt,
-              messages: prompt.messages,
-              reasoningEffort: runtimeConfig.reasoningEffort,
-              signal: optionsStream.signal,
-              transport: createFetchTransport(fetchFn),
-              onEvent: emit
-            });
-            return {
-              text: res.text,
-              usage: res.usage,
-              provider: runtimeConfig.provider,
-              model: res.model || runtimeConfig.model
-            };
-          }
-        : undefined,
-      buildLocalRuleText: () =>
-        buildLocalRuleInterpretation(chart, activeStrategy, {
-          followUpQuestion: optionsStream.followUpQuestion,
-          appliedGuidelines: prompt.appliedGuidelines
-        })
+      streamExternal: async (emit) => {
+        const res = await streamAiCompletion(runtimeConfig, {
+          systemPrompt: prompt.systemPrompt,
+          messages: prompt.messages,
+          reasoningEffort: runtimeConfig.reasoningEffort,
+          signal: optionsStream.signal,
+          transport: createFetchTransport(fetchFn),
+          onEvent: emit
+        });
+        return {
+          text: res.text,
+          usage: res.usage,
+          provider: runtimeConfig.provider,
+          model: res.model || runtimeConfig.model
+        };
+      }
     });
   };
 
@@ -1248,6 +1315,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
     async getAuthState(): Promise<HostAuthState> {
       await ensureReady();
       const state = await fetchAuthStateFromServer(serverUrl, apiRequest);
+      if (state.policy) serverAuthPolicy = { requireLoginToAccess: Boolean(state.policy.requireLoginToAccess) };
       authenticated = Boolean(state.user);
       if (!authenticated) remoteOptimizationIds.clear();
       cookieSessionActive = Boolean(state.user || state.accessSession);
@@ -1333,49 +1401,47 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async streamInterpret(req, onEvent, signal) {
       await ensureReady();
-      const fallbackAllowed = req.allowLocalFallback === true;
-      const credentialsReady = hasServerCredentials();
-      if (serverUrl && credentialsReady) {
-        let emittedDelta = false;
+      if (serverUrl && canUseServerPersonalApi()) {
         let onlineStrategyVersion: number | null = null;
-        try {
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-          else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+        else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
 
-          const onlineQuestion = req.followUpQuestion;
-          const res = await fetchFn(`${serverUrl}/api/v1/ai/interpret`, {
-            method: 'POST',
-            headers,
-            credentials: 'include',
-            signal,
-            body: JSON.stringify(req)
-          });
-          if (!res.ok) {
-            const errBody = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
-            const error = new Error(errBody?.error || `流式解卦请求失败（HTTP ${res.status}）`) as Error & {
-              status?: number;
-              code?: string;
-            };
-            error.status = res.status;
-            error.code = errBody?.code;
-            throw error;
-          }
-          await consumeServerSseStream(res, async (ev) => {
-            if (ev.type === 'meta' && ev.strategy) onlineStrategyVersion = ev.strategy.version;
-            if (ev.type === 'delta') emittedDelta = true;
-            if (ev.type === 'done') {
-              onEvent(await persistOnlineDone(ev, req.chartId, onlineQuestion, onlineStrategyVersion));
-              return;
-            }
-            onEvent(ev);
-          });
-          return;
-        } catch (err) {
-          if ((err as Error)?.name === 'AbortError') throw err;
-          if (!fallbackAllowed || emittedDelta || !isServerFallbackError(err)) throw err;
+        const onlineQuestion = req.followUpQuestion;
+        let payload: typeof req & { chart?: unknown } = req;
+        if (!payload.chart && payload.chartId) {
+          // 回环免登下本地卦盘未在服务端落盘：自动补齐 chart 触发服务端自动落盘，保证后续追问命中 chartId
+          const detail = await storage.getReadingDetail(payload.chartId).catch(() => null);
+          if (detail?.chart) payload = { ...payload, chart: detail.chart };
         }
-      } else if (serverUrl && !fallbackAllowed) {
+        const res = await fetchFn(`${serverUrl}/api/v1/ai/interpret`, {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          signal,
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+          const error = new Error(errBody?.error || `流式解卦请求失败（HTTP ${res.status}）`) as Error & {
+            status?: number;
+            code?: string;
+          };
+          error.status = res.status;
+          error.code = errBody?.code;
+          throw error;
+        }
+        await consumeServerSseStream(res, async (ev) => {
+          if (ev.type === 'meta' && ev.strategy) onlineStrategyVersion = ev.strategy.version;
+          if (ev.type === 'done') {
+            onEvent(await persistOnlineDone(ev, req.chartId, onlineQuestion, onlineStrategyVersion));
+            return;
+          }
+          onEvent(ev);
+        });
+        return;
+      }
+      if (serverUrl) {
         throw new Error('尚未登录自建服务器或缺少有效访问凭据，无法使用服务端 AI 解卦；请先登录或使用有效访问码');
       }
 
@@ -1387,57 +1453,47 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       }
       await runOfflineAiStream(chart, onEvent, {
         followUpQuestion: req.followUpQuestion,
-        allowLocalFallback: req.allowLocalFallback,
-        serverFallback: Boolean(serverUrl),
         signal
       });
     },
 
     async streamFollowUp(req, onEvent, signal) {
       await ensureReady();
-      const fallbackAllowed = req.allowLocalFallback === true;
-      const credentialsReady = hasServerCredentials();
-      if (serverUrl && credentialsReady) {
-        let emittedDelta = false;
+      if (serverUrl && canUseServerPersonalApi()) {
         let onlineStrategyVersion: number | null = null;
-        try {
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
-          else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+        else if (accessPassToken) headers['X-Access-Pass'] = accessPassToken;
 
-          const onlineQuestion = req.question;
-          const res = await fetchFn(`${serverUrl}/api/v1/ai/followup`, {
-            method: 'POST',
-            headers,
-            credentials: 'include',
-            signal,
-            body: JSON.stringify(req)
-          });
-          if (!res.ok) {
-            const errBody = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
-            const error = new Error(errBody?.error || `同盘追问请求失败（HTTP ${res.status}）`) as Error & {
-              status?: number;
-              code?: string;
-            };
-            error.status = res.status;
-            error.code = errBody?.code;
-            throw error;
-          }
-          await consumeServerSseStream(res, async (ev) => {
-            if (ev.type === 'meta' && ev.strategy) onlineStrategyVersion = ev.strategy.version;
-            if (ev.type === 'delta') emittedDelta = true;
-            if (ev.type === 'done') {
-              onEvent(await persistOnlineDone(ev, req.chartId, onlineQuestion, onlineStrategyVersion));
-              return;
-            }
-            onEvent(ev);
-          });
-          return;
-        } catch (err) {
-          if ((err as Error)?.name === 'AbortError') throw err;
-          if (!fallbackAllowed || emittedDelta || !isServerFallbackError(err)) throw err;
+        const onlineQuestion = req.question;
+        const res = await fetchFn(`${serverUrl}/api/v1/ai/followup`, {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          signal,
+          body: JSON.stringify(req)
+        });
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+          const error = new Error(errBody?.error || `同盘追问请求失败（HTTP ${res.status}）`) as Error & {
+            status?: number;
+            code?: string;
+          };
+          error.status = res.status;
+          error.code = errBody?.code;
+          throw error;
         }
-      } else if (serverUrl && !fallbackAllowed) {
+        await consumeServerSseStream(res, async (ev) => {
+          if (ev.type === 'meta' && ev.strategy) onlineStrategyVersion = ev.strategy.version;
+          if (ev.type === 'done') {
+            onEvent(await persistOnlineDone(ev, req.chartId, onlineQuestion, onlineStrategyVersion));
+            return;
+          }
+          onEvent(ev);
+        });
+        return;
+      }
+      if (serverUrl) {
         throw new Error('尚未登录自建服务器或缺少有效访问凭据，无法使用服务端 AI 追问；请先登录或使用有效访问码');
       }
 
@@ -1448,15 +1504,13 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
       }
       await runOfflineAiStream(detail.chart as unknown as ChartResult, onEvent, {
         followUpQuestion: req.question,
-        allowLocalFallback: req.allowLocalFallback,
-        serverFallback: Boolean(serverUrl),
         signal
       });
     },
 
     async testAiConnection(config) {
       await ensureReady();
-      if (serverUrl && hasServerCredentials()) {
+      if (serverUrl && canUseServerPersonalApi()) {
         try {
           return await apiRequest('/api/v1/ai/test', { method: 'POST', body: JSON.stringify(config) });
         } catch (err) {
@@ -1477,7 +1531,7 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
 
     async fetchAiModels(config) {
       await ensureReady();
-      if (serverUrl && hasServerCredentials()) {
+      if (serverUrl && canUseServerPersonalApi()) {
         try {
           return await apiRequest('/api/v1/ai/models', { method: 'POST', body: JSON.stringify(config) });
         } catch (err) {
@@ -1583,12 +1637,15 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         accessPassToken = null;
         authenticated = false;
         cookieSessionActive = false;
+        serverRuntimeMode = null;
+        serverAuthPolicy = null;
         remoteOptimizationIds.clear();
         clearAutoSyncTimer();
         runtimeSyncState = null;
         runtimeSyncError = null;
       }
       serverUrl = normalized;
+      await primeServerPolicy();
       await repo.updateSyncState({
         ...(changed ? { cursor: 0 } : {}),
         targetConfig: normalized

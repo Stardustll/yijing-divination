@@ -1,7 +1,6 @@
 import {
   buildDirectReadingMessages,
   buildDualEngineProposal,
-  buildLocalRuleInterpretation,
   consumeSseStream,
   fetchProviderModels,
   maskApiKey,
@@ -35,6 +34,7 @@ import {
 import {
   APP_VERSION,
   DEFAULT_STRATEGY_CONFIG,
+  isLegacyLocalRuleProvider,
   isSafeEndpointUrl,
   type AiConfigRecord,
   type AiConfigUpsertRequest,
@@ -157,7 +157,7 @@ function sanitizeHostError(err: unknown): Error {
 }
 
 /**
- * 判断服务端错误是否属于认证失效（仅 401 或 ACCESS_REQUIRED/UNAUTHORIZED），可按 allowLocalFallback 回退本地；403 等策略拒绝不得回退。
+ * 判断服务端错误是否属于认证失效（仅 401 或 ACCESS_REQUIRED/UNAUTHORIZED），可切换至直连外部 AI 的离线通道；403 等策略拒绝不得切换。
  *
  * @param err 服务端错误
  * @returns 是否允许本地回退
@@ -195,10 +195,42 @@ function getChartRuleSummary(chart: ChartResult): string {
 export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHostAdapter {
   const bridge = options.bridge ?? createTauriBridge();
   const executor = createTauriSqlExecutor(bridge);
-  const repo = new SqlLocalRepository(executor, {
+  const rawRepo = new SqlLocalRepository(executor, {
     ownerId: options.ownerId ?? 'local',
     deviceId: options.deviceId
   });
+
+  /**
+   * 包装本地仓储：读取 AI 配置时静默忽略历史遗留的本地模板解卦渠道记录。
+   *
+   * @param inner 底层 SQLite 本地仓储
+   * @returns 过滤历史渠道后的仓储代理
+   */
+  const hideLegacyAiConfigs = (inner: SqlLocalRepository): SqlLocalRepository =>
+    new Proxy(inner, {
+      get(target, prop, receiver) {
+        if (prop === 'listAiConfigs') {
+          return async (opts?: Parameters<SqlLocalRepository['listAiConfigs']>[0]) =>
+            (await target.listAiConfigs(opts)).filter((cfg) => !isLegacyLocalRuleProvider(cfg.provider));
+        }
+        if (prop === 'getAiConfig') {
+          return async (name: string) => {
+            const cfg = await target.getAiConfig(name);
+            return cfg && !isLegacyLocalRuleProvider(cfg.provider) ? cfg : null;
+          };
+        }
+        if (prop === 'transaction') {
+          return <T>(fn: (txRepo: SqlLocalRepository) => Promise<T>) =>
+            target.transaction((txRepo) => fn(hideLegacyAiConfigs(txRepo as SqlLocalRepository)));
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+
+  const repo: SqlLocalRepository = hideLegacyAiConfigs(rawRepo);
+  /** AI 配置读取已静默过滤历史 local-rule 渠道；密钥迁移沿用统一视图。 */
+  const aiConfigRepo = repo;
   const tauriFetch = createTauriFetch(bridge);
   const appVersion = options.appVersion ?? APP_VERSION;
   const nowIso = () => new Date().toISOString();
@@ -268,7 +300,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
    * 启动时把旧版截断键迁移到无碰撞的 SHA-256 键；同前缀冲突时仅保留最近更新的渠道并清理旧槽。
    */
   const migrateLegacyAiVaultKeys = async (): Promise<void> => {
-    const configs = await repo.listAiConfigs({ includeDeleted: false });
+    const configs = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
     const groups = new Map<string, SyncAiConfigPayload[]>();
     for (const cfg of configs) {
       const legacyKey = legacyAiVaultKey(cfg.name);
@@ -332,26 +364,6 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
           );
         }
 
-        const aiConfigs = await repo.listAiConfigs();
-        if (aiConfigs.length === 0) {
-          const ts = nowIso();
-          await repo.upsertAiConfig(
-            {
-              name: '本地古典理法引擎',
-              provider: 'local-rule',
-              baseUrl: '',
-              hasApiKey: false,
-              model: 'classical-rule-engine',
-              contextWindow: 1048576,
-              reasoningEffort: 'off',
-              isActive: true,
-              createdAt: ts,
-              updatedAt: ts,
-              deletedAt: null
-            },
-            { markDirty: false }
-          );
-        }
         await migrateLegacyAiVaultKeys();
       })().catch((err) => {
         initPromise = null;
@@ -376,7 +388,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
   };
 
   const absorbPulledAiKeysIntoVault = async (): Promise<void> => {
-    const all = await repo.listAiConfigs({ includeDeleted: true });
+    const all = await aiConfigRepo.listAiConfigs({ includeDeleted: true });
     for (const cfg of all) {
       if (cfg.apiKey) {
         await bridge.vaultSet(await aiVaultKey(cfg.name), cfg.apiKey);
@@ -1064,12 +1076,12 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
 
       let optAiConfig: AiRuntimeConfigInput | null = null;
       if (input.preferAi) {
-        const allCfgs = await repo.listAiConfigs({ includeDeleted: false });
+        const allCfgs = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
         const idMap = await loadAiIdMap();
         const chosen = input.aiConfigId
           ? allCfgs.find((c) => idMap[c.name] === input.aiConfigId)
           : allCfgs.find((c) => c.isActive);
-        if (chosen && chosen.provider !== 'local-rule') {
+        if (chosen) {
           const secret = (await readAiVaultSecret(chosen.name)) ?? '';
           optAiConfig = {
             name: chosen.name,
@@ -1227,14 +1239,14 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
 
     async listAiConfigs(): Promise<AiConfigRecord[]> {
       await ensureInitialized();
-      const raw = await repo.listAiConfigs({ includeDeleted: false });
+      const raw = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       const mapped = await Promise.all(raw.map(toAiConfigRecord));
       return mapped.sort((a, b) => a.id - b.id);
     },
 
     async upsertAiConfig(input: AiConfigUpsertRequest): Promise<AiConfigRecord> {
       await ensureInitialized();
-      const all = await repo.listAiConfigs({ includeDeleted: false });
+      const all = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       const idMap = await loadAiIdMap();
       const existing = input.id
         ? all.find((c) => idMap[c.name] === input.id)
@@ -1288,14 +1300,14 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
 
     async deleteAiConfig(id: number): Promise<void> {
       await ensureInitialized();
-      const all = await repo.listAiConfigs({ includeDeleted: false });
+      const all = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       const idMap = await loadAiIdMap();
       const target = all.find((c) => idMap[c.name] === id);
       if (!target) return;
       await repo.deleteAiConfig(target.name);
       await bridge.vaultDelete(await aiVaultKey(target.name));
       await bridge.vaultDelete(legacyAiVaultKey(target.name));
-      const remaining = await repo.listAiConfigs({ includeDeleted: false });
+      const remaining = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       if (remaining.length > 0 && !remaining.some((c) => c.isActive)) {
         await repo.upsertAiConfig({ ...remaining[0]!, isActive: true, updatedAt: nowIso() });
       }
@@ -1304,7 +1316,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
 
     async activateAiConfig(id: number): Promise<AiConfigRecord> {
       await ensureInitialized();
-      const all = await repo.listAiConfigs({ includeDeleted: false });
+      const all = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       const idMap = await loadAiIdMap();
       const target = all.find((c) => idMap[c.name] === id);
       if (!target) throw new Error('未找到指定 AI 渠道');
@@ -1322,17 +1334,32 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     async getAiStatus(): Promise<AiStatus> {
       const all = await storage.listAiConfigs();
       const active = all.find((c) => c.isActive) ?? all[0] ?? null;
+      if (!active) {
+        return {
+          configured: false,
+          provider: null,
+          model: '',
+          name: '',
+          id: null,
+          contextWindow: 1048576,
+          reasoningEffort: 'auto',
+          source: 'none',
+          isManaged: false,
+          allowUserCustomAi: true,
+          managedQuota: { dailyLimit: 0, usedToday: 0, remaining: null }
+        };
+      }
+      const preset = PROVIDER_PRESETS[active.provider] ?? PROVIDER_PRESETS.custom;
       return {
-        configured: Boolean(active),
-        provider: active?.provider ?? 'local-rule',
-        model: active?.model ?? 'classical-rule-engine',
-        name: active?.name ?? '本地古典理法引擎',
-        id: active?.id ?? null,
-        isLocalRule: !active || active.provider === 'local-rule',
-        contextWindow: active?.contextWindow ?? 1048576,
-        reasoningEffort: active?.reasoningEffort ?? 'off',
-        source: active?.isManaged ? 'managed' : 'personal',
-        isManaged: Boolean(active?.isManaged),
+        configured: !preset.requiresApiKey || active.hasApiKey,
+        provider: active.provider,
+        model: active.model,
+        name: active.name,
+        id: active.id,
+        contextWindow: active.contextWindow,
+        reasoningEffort: active.reasoningEffort,
+        source: active.isManaged ? 'managed' : 'personal',
+        isManaged: Boolean(active.isManaged),
         allowUserCustomAi: true,
         managedQuota: { dailyLimit: 0, usedToday: 0, remaining: null }
       };
@@ -1445,8 +1472,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     chart: ChartResult,
     onEvent: (event: AiSseEvent) => void,
     followUpQuestion?: string,
-    signal?: AbortSignal,
-    optionsStream: { allowLocalFallback?: boolean; serverFallback?: boolean } = {}
+    signal?: AbortSignal
   ): Promise<void> => {
     const start = Date.now();
     await ensureInitialized();
@@ -1456,7 +1482,10 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       storage.getReadingDetail(chart.chartId),
       storage.getAnalytics()
     ]);
-    const activeCfg = allConfigs.find((c) => c.isActive) ?? allConfigs[0]!;
+    const activeCfg = allConfigs.find((c) => c.isActive) ?? allConfigs[0] ?? null;
+    if (!activeCfg) {
+      throw new Error('尚未配置并激活外部 AI 服务；请先前往设置配置 AI 模型或选择管理员托管渠道');
+    }
 
     const relatedCases: RelatedVerifiedCase[] = (await storage.listReadings({ limit: 40, offset: 0 })).items
       .filter(
@@ -1488,9 +1517,11 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     const normalized = normalizeAiRuntimeConfig(runtimeInput);
     const preset = PROVIDER_PRESETS[normalized.provider] ?? PROVIDER_PRESETS.custom;
     const canCallRemote =
-      normalized.protocol !== 'local-rule' &&
       Boolean(normalized.baseUrl) &&
       (!preset.requiresApiKey || Boolean(normalized.apiKey) || Boolean(runtimeInput.vaultKey));
+    if (!canCallRemote) {
+      throw new Error(`当前激活的 AI 服务（${normalized.name}）缺少 API Key 或 Base URL，请先前往设置补全配置`);
+    }
     const prompt = buildDirectReadingMessages(chart, activeStrategy, {
       history: detail?.interpretations ?? [],
       followUpQuestion: followUpQuestion ?? '',
@@ -1510,41 +1541,32 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         reasoningEffort: normalized.reasoningEffort
       },
       followUpQuestion,
-      allowLocalFallback: optionsStream.allowLocalFallback,
-      serverFallback: optionsStream.serverFallback,
       signal,
       startedMs: start,
       clientUidPrefix: 'desktop',
       nowIso,
       onEvent,
       storage,
-      streamExternal: canCallRemote
-        ? async (emit) => {
-            try {
-              const res = await streamAiCompletion(normalized, {
-                systemPrompt: prompt.systemPrompt,
-                messages: prompt.messages,
-                reasoningEffort: normalized.reasoningEffort,
-                transport,
-                signal,
-                onEvent: emit
-              });
-              return {
-                text: res.text,
-                provider: res.provider,
-                model: res.model,
-                usage: res.usage
-              };
-            } catch (err) {
-              throw sanitizeHostError(err);
-            }
-          }
-        : undefined,
-      buildLocalRuleText: () =>
-        buildLocalRuleInterpretation(chart, activeStrategy, {
-          followUpQuestion,
-          appliedGuidelines: prompt.appliedGuidelines
-        })
+      streamExternal: async (emit) => {
+        try {
+          const res = await streamAiCompletion(normalized, {
+            systemPrompt: prompt.systemPrompt,
+            messages: prompt.messages,
+            reasoningEffort: normalized.reasoningEffort,
+            transport,
+            signal,
+            onEvent: emit
+          });
+          return {
+            text: res.text,
+            provider: res.provider,
+            model: res.model,
+            usage: res.usage
+          };
+        } catch (err) {
+          throw sanitizeHostError(err);
+        }
+      }
     });
   };
 
@@ -1644,29 +1666,20 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
     },
     async streamInterpret(req, onEvent, signal) {
       await ensureInitialized();
-      const fallbackAllowed = req.allowLocalFallback === true;
       const credentialsReady = await hasServerCredentials();
       if (cachedServerUrl && credentialsReady) {
-        let emittedDelta = false;
         try {
-          await runServerSseCall(
-            '/api/v1/ai/interpret',
-            req,
-            (ev) => {
-              if (ev.type === 'delta') emittedDelta = true;
-              onEvent(ev);
-            },
-            signal,
-            { followUpQuestion: req.followUpQuestion, chartId: req.chartId }
-          );
+          await runServerSseCall('/api/v1/ai/interpret', req, onEvent, signal, {
+            followUpQuestion: req.followUpQuestion,
+            chartId: req.chartId
+          });
           return;
         } catch (err) {
           if ((err as Error)?.name === 'AbortError') throw err;
-          if (!fallbackAllowed || emittedDelta || !isServerFallbackError(err)) {
-            throw sanitizeHostError(err);
-          }
+          throw sanitizeHostError(err);
         }
-      } else if (cachedServerUrl && !fallbackAllowed) {
+      }
+      if (cachedServerUrl) {
         throw new Error('尚未登录自建服务器或缺少有效访问凭据，无法使用服务端 AI 解卦；请先登录或使用有效访问码');
       }
       const detail = req.chartId ? await storage.getReadingDetail(req.chartId) : null;
@@ -1675,36 +1688,24 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         onEvent({ type: 'error', error: '本地未找到指定卦盘数据' });
         return;
       }
-      await runDirectOfflineStream(chart, onEvent, req.followUpQuestion, signal, {
-        allowLocalFallback: req.allowLocalFallback,
-        serverFallback: Boolean(cachedServerUrl)
-      });
+      await runDirectOfflineStream(chart, onEvent, req.followUpQuestion, signal);
     },
     async streamFollowUp(req, onEvent, signal) {
       await ensureInitialized();
-      const fallbackAllowed = req.allowLocalFallback === true;
       const credentialsReady = await hasServerCredentials();
       if (cachedServerUrl && credentialsReady) {
-        let emittedDelta = false;
         try {
-          await runServerSseCall(
-            '/api/v1/ai/followup',
-            req,
-            (ev) => {
-              if (ev.type === 'delta') emittedDelta = true;
-              onEvent(ev);
-            },
-            signal,
-            { followUpQuestion: req.question, chartId: req.chartId }
-          );
+          await runServerSseCall('/api/v1/ai/followup', req, onEvent, signal, {
+            followUpQuestion: req.question,
+            chartId: req.chartId
+          });
           return;
         } catch (err) {
           if ((err as Error)?.name === 'AbortError') throw err;
-          if (!fallbackAllowed || emittedDelta || !isServerFallbackError(err)) {
-            throw sanitizeHostError(err);
-          }
+          throw sanitizeHostError(err);
         }
-      } else if (cachedServerUrl && !fallbackAllowed) {
+      }
+      if (cachedServerUrl) {
         throw new Error('尚未登录自建服务器或缺少有效访问凭据，无法使用服务端 AI 追问；请先登录或使用有效访问码');
       }
       const detail = await storage.getReadingDetail(req.chartId);
@@ -1712,13 +1713,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         onEvent({ type: 'error', error: '未找到锁定原盘，无法追问' });
         return;
       }
-      await runDirectOfflineStream(
-        detail.chart as unknown as ChartResult,
-        onEvent,
-        req.question,
-        signal,
-        { allowLocalFallback: req.allowLocalFallback, serverFallback: Boolean(cachedServerUrl) }
-      );
+      await runDirectOfflineStream(detail.chart as unknown as ChartResult, onEvent, req.question, signal);
     },
     async testAiConnection(config) {
       await ensureInitialized();
@@ -1730,7 +1725,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         }
       }
       if (config.id) {
-        const all = await repo.listAiConfigs({ includeDeleted: false });
+        const all = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
         const idMap = await loadAiIdMap();
         const found = all.find((c) => idMap[c.name] === config.id);
         if (found) {
@@ -1740,7 +1735,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       }
       return testAiConnection(
         {
-          provider: config.provider ?? 'local-rule',
+          provider: config.provider ?? 'custom',
           baseUrl: config.baseUrl ?? '',
           apiKey: config.apiKey ?? '',
           model: config.model ?? ''
@@ -1758,7 +1753,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
         }
       }
       if (config.id) {
-        const all = await repo.listAiConfigs({ includeDeleted: false });
+        const all = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
         const idMap = await loadAiIdMap();
         const found = all.find((c) => idMap[c.name] === config.id);
         if (found) {
@@ -1768,7 +1763,7 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       }
       return fetchProviderModels(
         {
-          provider: config.provider ?? 'local-rule',
+          provider: config.provider ?? 'custom',
           baseUrl: config.baseUrl ?? '',
           apiKey: config.apiKey ?? ''
         },

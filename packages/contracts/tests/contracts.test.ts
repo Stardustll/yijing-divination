@@ -402,7 +402,6 @@ describe('AI configuration, policy, usage & SSE contracts', () => {
         provider: 'deepseek',
         model: 'deepseek-flash',
         latencyMs: 2100,
-        usedFallback: false,
         isManaged: true
       },
       { type: 'error', error: '上游服务超时', code: 'UPSTREAM_TIMEOUT', retryable: true }
@@ -449,7 +448,6 @@ describe('AI configuration, policy, usage & SSE contracts', () => {
       provider: 'deepseek',
       model: 'deepseek-flash',
       latencyMs: 2100,
-      usedFallback: false,
       isManaged: true
     });
     expect(parsedDone.type).toBe('done');
@@ -467,7 +465,6 @@ describe('AI configuration, policy, usage & SSE contracts', () => {
       provider: 'deepseek',
       model: 'deepseek-flash',
       latencyMs: 2100,
-      usedFallback: false,
       isManaged: true
     });
     expect(parsedNullUser.type === 'done' ? parsedNullUser.userInterpretationRecord : 'unexpected').toBeNull();

@@ -1,7 +1,6 @@
 import {
   buildDirectReadingMessages,
   buildDualEngineProposal,
-  buildLocalRuleInterpretation,
   computeContextBudget,
   consumeSseStream,
   fetchProviderModels,
@@ -35,6 +34,7 @@ import {
   APP_VERSION,
   CloudSyncTargetConfigSchema,
   DEFAULT_STRATEGY_CONFIG,
+  isLegacyLocalRuleProvider,
   type AiConfigRecord,
   type AiConfigUpsertRequest,
   type AiInterpretationRecord,
@@ -148,12 +148,11 @@ export interface InterpretChartStreamParams {
   requestBody: InterpretRequest | FollowUpRequest;
   chart?: ChartResult;
   followUpQuestion?: string;
-  allowLocalFallback: boolean;
   storage: HostLocalStorage;
   resolveOfflineAiConfig: () => Promise<{
     record: AiConfigRecord;
     rawApiKey: string;
-  }>;
+  } | null>;
   fetchFn: typeof globalThis.fetch;
   useTransportStream?: boolean;
   aiTransport: HttpTransport;
@@ -202,8 +201,43 @@ function isAuthRequiredError(err: unknown): boolean {
 }
 
 /**
+ * Wrap a repository so legacy `local-rule` AI configs are silently hidden on read/list/export,
+ * without touching Vault keys.
+ *
+ * @param repository Underlying local repository.
+ * @returns Repository proxy filtering legacy AI configs.
+ */
+function hideLegacyAiConfigs(repository: LocalRepository): LocalRepository {
+  const wrap = (inner: LocalRepository): LocalRepository =>
+    new Proxy(inner, {
+      get(target, prop) {
+        if (prop === 'listAiConfigs') {
+          return async (options?: Parameters<LocalRepository['listAiConfigs']>[0]) =>
+            (await target.listAiConfigs(options)).filter(
+              (cfg) => !isLegacyLocalRuleProvider(cfg.provider)
+            );
+        }
+        if (prop === 'getAiConfig') {
+          return async (name: string) => {
+            const cfg = await target.getAiConfig(name);
+            return cfg && !isLegacyLocalRuleProvider(cfg.provider) ? cfg : null;
+          };
+        }
+        if (prop === 'transaction') {
+          return <T>(fn: (txRepo: LocalRepository) => Promise<T>) =>
+            inner.transaction((txRepo) => fn(wrap(txRepo)));
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+  return wrap(repository);
+}
+
+/**
  * Wrap a repository so AI API keys are always persisted in the secure vault, never in SQLite,
  * while read/export calls still expose vault keys to preserve `includeAiKeys` semantics.
+ * Assumes the inner repository already hides legacy `local-rule` configs.
  *
  * @param repository Underlying local repository.
  * @param vault Mobile secure vault holding per-channel API keys.
@@ -288,7 +322,7 @@ function withVaultAiKeys(repository: LocalRepository, vault: MobileSecureVault):
  * Stream a chart interpretation or locked-chartId follow-up via `@yijing/ai`:
  * - When connected to a self-hosted server, consumes `/api/v1/ai/interpret` or `/api/v1/ai/followup` SSE
  *   through the shared frame parser and persists user/assistant turns before forwarding `done`;
- * - When offline, runs the shared offline AI state machine (external stream with explicit local-rule fallback).
+ * - When offline, runs the shared offline AI state machine against the configured external AI channel only.
  *
  * @param params Online/offline AI execution parameters, storage callbacks, and SSE event handler.
  */
@@ -299,12 +333,12 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
   const requestChartId = (params.requestBody as { chartId?: string }).chartId;
 
   if (serverUrl) {
-    if (!hasServerAuth && !params.allowLocalFallback) {
+    if (!hasServerAuth) {
       throw new Error(
-        '尚未登录自建服务器或提供有效访问码，无法调用服务端 AI 解卦；请先登录/兑换访问码或开启本地回退'
+        '尚未登录自建服务器或提供有效访问码，无法调用服务端 AI 解卦；请先登录/兑换访问码'
       );
     }
-    if (hasServerAuth) {
+    {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream'
@@ -383,14 +417,12 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
       }
       const errBody = await readErrorBody();
       const requiresAuth = isServerFallbackStatus(resStatus, errBody?.code);
-      if (!requiresAuth || !params.allowLocalFallback) {
-        if (requiresAuth) {
-          throw new Error(
-            `服务端需要登录或有效访问码（ACCESS_REQUIRED）：${errBody?.error || '请重新登录或兑换访问码'}`
-          );
-        }
-        throw new Error(errBody?.error || `服务端流式解卦失败（HTTP ${resStatus}）`);
+      if (requiresAuth) {
+        throw new Error(
+          `服务端需要登录或有效访问码（ACCESS_REQUIRED）：${errBody?.error || '请重新登录或兑换访问码'}`
+        );
       }
+      throw new Error(errBody?.error || `服务端流式解卦失败（HTTP ${resStatus}）`);
     }
   }
 
@@ -406,6 +438,9 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
     params.storage.getReadingDetail(chart.chartId),
     params.resolveOfflineAiConfig()
   ]);
+  if (!resolvedAi) {
+    throw new Error('尚未配置并激活外部 AI 服务；请先前往设置配置 AI 模型或选择管理员托管渠道');
+  }
 
   const runtimeCfg = normalizeAiRuntimeConfig({
     id: resolvedAi.record.id,
@@ -420,10 +455,9 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
   });
 
   const preset = PROVIDER_PRESETS[runtimeCfg.provider];
-  const useLocalRule =
-    runtimeCfg.protocol === 'local-rule' ||
-    !runtimeCfg.baseUrl ||
-    (preset.requiresApiKey && !runtimeCfg.apiKey);
+  if (!runtimeCfg.baseUrl || (preset.requiresApiKey && !runtimeCfg.apiKey)) {
+    throw new Error(`当前激活的 AI 服务（${runtimeCfg.name}）缺少 API Key 或 Base URL，请先前往设置补全配置`);
+  }
 
   const budget = computeContextBudget(runtimeCfg.contextWindow);
   const allReadings = await params.storage.listReadings({ limit: 100, sort: 'verified_desc' });
@@ -469,37 +503,27 @@ export async function interpretChartStream(params: InterpretChartStreamParams): 
       reasoningEffort: runtimeCfg.reasoningEffort
     },
     followUpQuestion: trimmedFollowUp,
-    allowLocalFallback: params.allowLocalFallback,
-    serverFallback: Boolean(serverUrl),
     signal,
     startedMs: startedAt,
     clientUidPrefix: 'mob',
     onEvent,
     storage: params.storage,
-    localDeltaChunkSize: 96,
-    streamExternal: useLocalRule
-      ? undefined
-      : async (emit) => {
-          const result = await streamAiCompletion(runtimeCfg, {
-            systemPrompt: prompt.systemPrompt,
-            messages: prompt.messages,
-            reasoningEffort: runtimeCfg.reasoningEffort,
-            signal,
-            transport: params.aiTransport,
-            onEvent: emit
-          });
-          return {
-            text: result.text,
-            usage: result.usage,
-            provider: result.provider,
-            model: result.model
-          };
-        },
-    buildLocalRuleText: () =>
-      buildLocalRuleInterpretation(chart, activeStrategy, {
-        followUpQuestion: trimmedFollowUp,
-        appliedGuidelines: prompt.appliedGuidelines
-      })
+    streamExternal: async (emit) => {
+      const result = await streamAiCompletion(runtimeCfg, {
+        systemPrompt: prompt.systemPrompt,
+        messages: prompt.messages,
+        reasoningEffort: runtimeCfg.reasoningEffort,
+        signal,
+        transport: params.aiTransport,
+        onEvent: emit
+      });
+      return {
+        text: result.text,
+        usage: result.usage,
+        provider: result.provider,
+        model: result.model
+      };
+    }
   });
 }
 
@@ -536,7 +560,9 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         sqlExecutor: options.sqlExecutor
       });
   const repo = repoSelection.repository;
-  const syncRepository = withVaultAiKeys(repo, vault);
+  /** 供宿主存储使用的过滤视图：仅静默过滤历史 local-rule，不注入 Vault 明文 Key。 */
+  const aiConfigRepo = hideLegacyAiConfigs(repo);
+  const syncRepository = withVaultAiKeys(aiConfigRepo, vault);
   const appVersion = options.appVersion ?? APP_VERSION;
 
   const mobileFetch = createMobileFetch({
@@ -594,7 +620,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
   };
 
   const migrateAiKeysFromDatabase = async (): Promise<void> => {
-    const configs = await repo.listAiConfigs({ includeDeleted: true });
+    const configs = await aiConfigRepo.listAiConfigs({ includeDeleted: true });
     for (const cfg of configs) {
       ensureAiId(cfg.name);
       if (!cfg.apiKey) continue;
@@ -635,26 +661,6 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       );
     }
 
-    const aiConfigs = await repo.listAiConfigs({ includeDeleted: false });
-    if (aiConfigs.length === 0) {
-      const ts = new Date().toISOString();
-      await repo.upsertAiConfig(
-        {
-          name: '本地古典理法引擎',
-          provider: 'local-rule',
-          baseUrl: '',
-          hasApiKey: false,
-          model: 'classical-rule-engine',
-          contextWindow: 1048576,
-          reasoningEffort: 'off',
-          isActive: true,
-          createdAt: ts,
-          updatedAt: ts,
-          deletedAt: null
-        },
-        { markDirty: false }
-      );
-    }
     await migrateAiKeysFromDatabase();
   };
 
@@ -1278,7 +1284,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       let aiInput = null;
       if (input.preferAi) {
         const resolved = await resolveActiveOfflineAiConfig();
-        if (resolved.record.provider !== 'local-rule') {
+        if (resolved) {
           aiInput = {
             ...resolved.record,
             apiKey: resolved.rawApiKey
@@ -1400,14 +1406,14 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async listAiConfigs(): Promise<AiConfigRecord[]> {
       await ensureReady();
-      const raw = await repo.listAiConfigs({ includeDeleted: false });
+      const raw = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       const mapped = await Promise.all(raw.map(mapAiConfig));
       return mapped.sort((a, b) => a.id - b.id);
     },
 
     async upsertAiConfig(input: AiConfigUpsertRequest): Promise<AiConfigRecord> {
       await ensureReady();
-      const existingList = await repo.listAiConfigs({ includeDeleted: false });
+      const existingList = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       const byId = input.id
         ? existingList.find((c) => aiIdByName.get(c.name) === input.id)
         : undefined;
@@ -1457,13 +1463,13 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async deleteAiConfig(id: number): Promise<void> {
       await ensureReady();
-      const list = await repo.listAiConfigs({ includeDeleted: false });
+      const list = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       const target = list.find((c) => aiIdByName.get(c.name) === id);
       if (!target) return;
       await repo.deleteAiConfig(target.name);
       await vault.remove(`${VAULT_KEYS.aiKeyPrefix}${target.name}`);
 
-      const remaining = await repo.listAiConfigs({ includeDeleted: false });
+      const remaining = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       if (remaining.length > 0 && !remaining.some((c) => c.isActive)) {
         await repo.upsertAiConfig({
           ...remaining[0],
@@ -1476,7 +1482,7 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
 
     async activateAiConfig(id: number): Promise<AiConfigRecord> {
       await ensureReady();
-      const list = await repo.listAiConfigs({ includeDeleted: false });
+      const list = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       const target = list.find((c) => aiIdByName.get(c.name) === id);
       if (!target) throw new Error('未找到指定 AI 渠道');
       const ts = new Date().toISOString();
@@ -1495,17 +1501,32 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
     async getAiStatus(): Promise<AiStatus> {
       const list = await storage.listAiConfigs();
       const active = list.find((c) => c.isActive) ?? list[0] ?? null;
+      if (!active) {
+        return {
+          configured: false,
+          provider: null,
+          model: '',
+          name: '',
+          id: null,
+          contextWindow: 1048576,
+          reasoningEffort: 'auto',
+          source: 'none',
+          isManaged: false,
+          allowUserCustomAi: true,
+          managedQuota: { dailyLimit: 0, usedToday: 0, remaining: null }
+        };
+      }
+      const preset = PROVIDER_PRESETS[active.provider];
       return {
-        configured: Boolean(active),
-        provider: active?.provider ?? 'local-rule',
-        model: active?.model ?? 'classical-rule-engine',
-        name: active?.name ?? '本地古典理法引擎',
-        id: active?.id ?? null,
-        isLocalRule: !active || active.provider === 'local-rule',
-        contextWindow: active?.contextWindow ?? 1048576,
-        reasoningEffort: active?.reasoningEffort ?? 'off',
-        source: active?.isManaged ? 'managed' : 'personal',
-        isManaged: Boolean(active?.isManaged),
+        configured: !preset.requiresApiKey || active.hasApiKey,
+        provider: active.provider,
+        model: active.model,
+        name: active.name,
+        id: active.id,
+        contextWindow: active.contextWindow,
+        reasoningEffort: active.reasoningEffort,
+        source: active.isManaged ? 'managed' : 'personal',
+        isManaged: Boolean(active.isManaged),
         allowUserCustomAi: true,
         managedQuota: { dailyLimit: 0, usedToday: 0, remaining: null }
       };
@@ -1515,9 +1536,10 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
   const resolveActiveOfflineAiConfig = async (): Promise<{
     record: AiConfigRecord;
     rawApiKey: string;
-  }> => {
+  } | null> => {
     const configs = await storage.listAiConfigs();
     const active = configs.find((c) => c.isActive) ?? configs[0];
+    if (!active) return null;
     const rawApiKey = (await vault.get(`${VAULT_KEYS.aiKeyPrefix}${active.name}`)) ?? '';
     return { record: active, rawApiKey };
   };
@@ -1659,7 +1681,6 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         requestBody: req,
         chart,
         followUpQuestion: req.followUpQuestion,
-        allowLocalFallback: req.allowLocalFallback === true,
         storage,
         onlineTurnStore: repo,
         resolveOfflineAiConfig: resolveActiveOfflineAiConfig,
@@ -1683,7 +1704,6 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         requestBody: req,
         chart,
         followUpQuestion: req.question,
-        allowLocalFallback: req.allowLocalFallback === true,
         storage,
         onlineTurnStore: repo,
         resolveOfflineAiConfig: resolveActiveOfflineAiConfig,
@@ -1707,11 +1727,11 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           if (!isAuthRequiredError(err)) throw err;
         }
       }
-      const list = await repo.listAiConfigs({ includeDeleted: false });
+      const list = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       const stored = config.id ? list.find((c) => aiIdByName.get(c.name) === config.id) : undefined;
       const vaultKey = stored ? await vault.get(`${VAULT_KEYS.aiKeyPrefix}${stored.name}`) : null;
       const probeTarget = {
-        provider: config.provider ?? stored?.provider ?? 'local-rule',
+        provider: config.provider ?? stored?.provider ?? 'custom',
         baseUrl: config.baseUrl ?? stored?.baseUrl ?? '',
         apiKey: resolveUpdatedApiKey(config.apiKey, vaultKey ?? undefined),
         model: config.model ?? stored?.model ?? ''
@@ -1731,12 +1751,12 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           if (!isAuthRequiredError(err)) throw err;
         }
       }
-      const list = await repo.listAiConfigs({ includeDeleted: false });
+      const list = await aiConfigRepo.listAiConfigs({ includeDeleted: false });
       const stored = config.id ? list.find((c) => aiIdByName.get(c.name) === config.id) : undefined;
       const vaultKey = stored ? await vault.get(`${VAULT_KEYS.aiKeyPrefix}${stored.name}`) : null;
       return fetchProviderModels(
         {
-          provider: config.provider ?? stored?.provider ?? 'local-rule',
+          provider: config.provider ?? stored?.provider ?? 'custom',
           baseUrl: config.baseUrl ?? stored?.baseUrl ?? '',
           apiKey: resolveUpdatedApiKey(config.apiKey, vaultKey ?? undefined)
         },

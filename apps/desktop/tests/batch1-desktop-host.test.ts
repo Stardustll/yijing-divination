@@ -308,7 +308,6 @@ describe('desktop host batch1 fixes (P1-41 / P1-47)', () => {
         provider: 'deepseek',
         model: 'deepseek-chat',
         latencyMs: 100,
-        usedFallback: false,
         isManaged: false
       } as AiSseEvent;
       return [
@@ -388,7 +387,6 @@ describe('desktop host batch1 fixes (P1-41 / P1-47)', () => {
         chartId: chart.chartId,
         question: '追问：何时应验？',
         stream: true,
-        allowLocalFallback: true
       },
       (ev) => {
         events.push(ev);
@@ -432,7 +430,6 @@ describe('desktop host batch1 fixes (P1-41 / P1-47)', () => {
         chartId: chart.chartId,
         stream: true,
         followUpQuestion: '再问一次',
-        allowLocalFallback: true
       },
       (ev) => secondEvents.push(ev)
     );
@@ -493,8 +490,7 @@ describe('desktop host batch1 fixes (P1-41 / P1-47)', () => {
           provider: 'deepseek',
           model: 'deepseek-chat',
           latencyMs: 10,
-          usedFallback: false,
-          isManaged: false
+            isManaged: false
         } as AiSseEvent;
         const frames: RustStreamChunk[] = [
           { type: 'meta', streamId, status: 200, ok: true, headers: { 'content-type': 'text/event-stream' } },
@@ -523,7 +519,7 @@ describe('desktop host batch1 fixes (P1-41 / P1-47)', () => {
     await host.apiClient.getAuthState();
     const activeBefore = await host.storage.getActiveStrategy();
     await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true },
+      { chartId: chart.chartId, stream: true },
       () => {}
     );
     const detail = await host.storage.getReadingDetail(chart.chartId);

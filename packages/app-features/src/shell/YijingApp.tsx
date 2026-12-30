@@ -851,6 +851,10 @@ function YijingAppInner({
                 onGoCast={() => setActiveSpace('cast')}
                 onOpenReading={handleOpenReading}
                 onVerificationSaved={() => void refreshRecentReadings()}
+                onGoSettings={() => {
+                  setSettingsTab('ai');
+                  setActiveSpace('settings');
+                }}
               />
             )}
             {activeSpace === 'ledger' && (

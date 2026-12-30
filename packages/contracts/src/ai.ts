@@ -17,8 +17,7 @@ export const AiProviderSchema = z.enum([
   'zhipu',
   'kimi',
   'ollama',
-  'custom',
-  'local-rule'
+  'custom'
 ]);
 export type AiProvider = z.infer<typeof AiProviderSchema>;
 
@@ -115,7 +114,7 @@ export const AiConfigUpsertRequestSchema = z.object({
   targetUserIds: z.array(z.string().trim().min(1).max(128)).max(500).optional(),
   description: z.string().trim().max(240).optional()
 }).superRefine((val, ctx) => {
-  if (val.provider !== 'local-rule' && val.baseUrl && !isSafeEndpointUrl(val.baseUrl)) {
+  if (val.baseUrl && !isSafeEndpointUrl(val.baseUrl)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['baseUrl'],
@@ -167,7 +166,6 @@ export const AiStatusSchema = z.object({
   model: z.string().max(160),
   name: z.string().max(120),
   id: z.number().int().positive().nullable(),
-  isLocalRule: z.boolean(),
   contextWindow: z.number().int().min(AI_CONTEXT_WINDOW_MIN).max(AI_CONTEXT_WINDOW_MAX),
   reasoningEffort: ReasoningEffortSchema,
   source: AiSourceSchema,
@@ -219,7 +217,6 @@ export const InterpretRequestSchema = z.object({
   chart: z.record(z.unknown()).optional(),
   aiConfigId: z.number().int().positive().optional(),
   stream: z.boolean().default(true),
-  allowLocalFallback: z.boolean().default(false),
   followUpQuestion: z.string().trim().max(2000).optional()
 }).refine((val) => Boolean(val.chartId || val.chart), {
   message: '解卦请求必须提供 chartId 或 chart 盘面对象'
@@ -233,8 +230,7 @@ export const FollowUpRequestSchema = z.object({
   chartId: z.string().trim().min(1).max(64),
   question: z.string().trim().min(1).max(2000),
   aiConfigId: z.number().int().positive().optional(),
-  stream: z.boolean().default(true),
-  allowLocalFallback: z.boolean().default(false)
+  stream: z.boolean().default(true)
 });
 export type FollowUpRequest = z.infer<typeof FollowUpRequestSchema>;
 
@@ -274,7 +270,6 @@ export const AiSseEventSchema = z.discriminatedUnion('type', [
     provider: z.string().max(64),
     model: z.string().max(160),
     latencyMs: z.number().int().nonnegative(),
-    usedFallback: z.boolean().default(false),
     isManaged: z.boolean().default(false),
     usage: AiUsageTokensSchema.nullable().optional(),
     managedQuota: ManagedAiQuotaSchema.optional()
@@ -309,3 +304,18 @@ export const ProviderModelsResponseSchema = z.object({
   models: z.array(z.string().min(1).max(160))
 });
 export type ProviderModelsResponse = z.infer<typeof ProviderModelsResponseSchema>;
+
+/**
+ * 已下线的本地模板解卦渠道标识：仅用于读取历史 `ai_configs` 行时静默过滤，禁止用于任何新建、展示或调用路径。
+ */
+export const LEGACY_LOCAL_RULE_PROVIDER = 'local-rule';
+
+/**
+ * 判断历史 AI 配置记录是否属于已下线的本地模板解卦渠道。
+ *
+ * @param provider 历史记录中的 provider 字段
+ * @returns 是否为需静默过滤的历史渠道
+ */
+export function isLegacyLocalRuleProvider(provider: unknown): boolean {
+  return String(provider ?? '') === LEGACY_LOCAL_RULE_PROVIDER;
+}

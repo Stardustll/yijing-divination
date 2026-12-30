@@ -162,7 +162,6 @@ describe('desktop host batch3 shared host layer contract', () => {
       provider: 'deepseek',
       model: 'deepseek-chat',
       latencyMs: 20,
-      usedFallback: false,
       isManaged: false
     } as AiSseEvent)}\r\n\r\n`;
     const mock = createMockTauriBackend({
@@ -210,7 +209,7 @@ describe('desktop host batch3 shared host layer contract', () => {
 
     const events: AiSseEvent[] = [];
     await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+      { chartId: chart.chartId, stream: true },
       (ev) => events.push(ev)
     );
     expect(events.map((e) => e.type)).toEqual(['meta', 'delta', 'done']);
@@ -248,7 +247,7 @@ describe('desktop host batch3 shared host layer contract', () => {
     const seen: string[] = [];
     await expect(
       host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+        { chartId: chart.chartId, stream: true },
         (ev) => {
           if (ev.type === 'delta') {
             seen.push(ev.text);
@@ -295,8 +294,8 @@ describe('desktop host batch3 shared host layer contract', () => {
     expect(calls.some((c) => c.method === 'GET' && c.url.endsWith('/api/v1/system/health'))).toBe(true);
   });
 
-  it('offline fallback appends local-rule text only when explicitly allowed and marks local provider', async () => {
-    const chart = divine({ mode: 'liuyao', method: 'coins', seed: 'desktop-b3-fallback', question: '离线回退' });
+  it('offline external stream failure rejects without persisting orphan turns', async () => {
+    const chart = divine({ mode: 'liuyao', method: 'coins', seed: 'desktop-b3-unreachable', question: '外部模型不可达' });
     const mock = createMockTauriBackend({
       streamHandler: (req, emit) => {
         const streamId = req.streamId!;
@@ -317,30 +316,32 @@ describe('desktop host batch3 shared host layer contract', () => {
       isActive: true
     });
 
-    const allowEvents: AiSseEvent[] = [];
-    await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true, followUpQuestion: '追问一句' },
-      (ev) => allowEvents.push(ev)
-    );
-    const allowDone = allowEvents.at(-1);
-    expect(allowDone).toMatchObject({
-      type: 'done',
-      provider: 'local-rule',
-      model: 'classical-rule-engine',
-      usedFallback: true
-    });
-    const detail = await host.storage.getReadingDetail(chart.chartId);
-    expect(detail?.interpretations.map((x) => x.role).sort()).toEqual(['assistant', 'user']);
-    expect(detail?.interpretations.find((x) => x.role === 'assistant')?.providerName).toBe('local-rule');
-
-    const rejectEvents: AiSseEvent[] = [];
+    const events: AiSseEvent[] = [];
     await expect(
       host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false, followUpQuestion: '不允许回退' },
-        (ev) => rejectEvents.push(ev)
+        { chartId: chart.chartId, stream: true, followUpQuestion: '追问一句' },
+        (ev) => events.push(ev)
       )
-    ).rejects.toThrow();
-    expect(rejectEvents.some((e) => e.type === 'delta')).toBe(false);
-    expect((await host.storage.getReadingDetail(chart.chartId))?.interpretations).toHaveLength(2);
+    ).rejects.toThrow('外部模型不可达');
+    expect(events.some((e) => e.type === 'delta')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    expect((await host.storage.getReadingDetail(chart.chartId))?.interpretations).toHaveLength(0);
+  });
+
+  it('offline streaming guides to settings when no external AI channel is configured', async () => {
+    const chart = divine({ mode: 'liuyao', method: 'coins', seed: 'desktop-b3-unconfigured', question: '未配置渠道' });
+    const mock = createMockTauriBackend();
+    const host = createDesktopHost({ bridge: mock.bridge });
+    await host.storage.saveReading(chart);
+    expect(await host.storage.listAiConfigs()).toEqual([]);
+    await expect(host.storage.getAiStatus()).resolves.toMatchObject({
+      configured: false,
+      provider: null,
+      model: '',
+      source: 'none'
+    });
+    await expect(
+      host.apiClient.streamInterpret({ chartId: chart.chartId, stream: true }, () => undefined)
+    ).rejects.toThrow('尚未配置并激活外部 AI 服务');
   });
 });

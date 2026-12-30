@@ -296,7 +296,6 @@ describe('@yijing/mobile batch1 host consistency (P1-41 XP-07/08/09)', () => {
             provider: 'deepseek',
             model: 'deepseek-flash',
             latencyMs: 12,
-            usedFallback: false,
             isManaged: true,
             usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30 }
           })}\n\n`
@@ -320,7 +319,6 @@ describe('@yijing/mobile batch1 host consistency (P1-41 XP-07/08/09)', () => {
         chartId: chart.chartId,
         question: '追问：本月应期如何？',
         stream: true,
-        allowLocalFallback: true
       },
       (event) => {
         order.push(`event:${event.type}`);
@@ -438,7 +436,6 @@ describe('@yijing/mobile batch1 host consistency (P1-41 XP-07/08/09)', () => {
             provider: 'deepseek',
             model: 'deepseek-flash',
             latencyMs: 8,
-            usedFallback: false,
             isManaged: true,
             usage: null
           })}\n\n`
@@ -458,7 +455,7 @@ describe('@yijing/mobile batch1 host consistency (P1-41 XP-07/08/09)', () => {
 
     const doneEvents: Array<Extract<AiSseEvent, { type: 'done' }>> = [];
     await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true },
+      { chartId: chart.chartId, stream: true },
       (event) => {
         order.push(`event:${event.type}`);
         if (event.type === 'done') doneEvents.push(event);

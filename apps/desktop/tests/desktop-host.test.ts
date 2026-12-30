@@ -303,7 +303,7 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
     const summary = await dstHost.syncBridge.importArchive(encrypted, 'archive-strong-passphrase');
     expect(summary.readings).toBe(1);
     expect(summary.verifications).toBe(1);
-    expect(summary.aiConfigs).toBeGreaterThanOrEqual(2);
+    expect(summary.aiConfigs).toBeGreaterThanOrEqual(1);
 
     const restoredDetail = await dstHost.storage.getReadingDetail(chart.chartId);
     expect(restoredDetail?.reading.question).toBe('便携加密归档往返验证');
@@ -649,7 +649,7 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
     // Server SSE stream also injects X-Access-Pass via Rust vaultHeaders
     const sseEvents: AiSseEvent[] = [];
     await host.apiClient.streamInterpret(
-      { chartId: 'YJ-GUEST-1', stream: true, allowLocalFallback: true },
+      { chartId: 'YJ-GUEST-1', stream: true },
       (ev) => sseEvents.push(ev)
     );
     expect(sseEvents.some((e) => e.type === 'delta' && e.text === '访客流式解卦')).toBe(true);
@@ -853,20 +853,20 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
 
     const events: AiSseEvent[] = [];
     await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+      { chartId: chart.chartId, stream: true },
       (ev) => events.push(ev)
     );
 
     expect(events.filter((e) => e.type === 'reasoning').map((e) => e.text).join('')).toBe('审察月建与世应');
     expect(events.filter((e) => e.type === 'delta').map((e) => e.text).join('')).toBe('用神旺相，事可徐图。');
     const done = events.find((e) => e.type === 'done');
-    expect(done?.type === 'done' && done.usedFallback).toBe(false);
+    expect(done?.type).toBe('done');
 
     // Abort mid-stream test
     const controller = new AbortController();
     const abortedDeltas: string[] = [];
     const streamPromise = host.apiClient.streamFollowUp(
-      { chartId: chart.chartId, question: '追问应期', stream: true, allowLocalFallback: false },
+      { chartId: chart.chartId, question: '追问应期', stream: true },
       (ev) => {
         if (ev.type === 'delta') {
           abortedDeltas.push(ev.text);

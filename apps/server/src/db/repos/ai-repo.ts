@@ -18,7 +18,7 @@ import type {
 } from '@yijing/contracts';
 import { HttpStatusError } from '../../security/ssrf.js';
 import { DEFAULT_OWNER, GLOBAL_AI_OWNER, type DatabaseClient } from '../client.js';
-import { formatAiConfigRow, getBeijingDayStartIso, getDefaultAiPolicy } from './formatters.js';
+import { formatAiConfigRow, getBeijingDayStartIso, getDefaultAiPolicy, isLegacyLocalRuleRow } from './formatters.js';
 
 export interface AiRepo {
   getAiPolicy(): AiPolicy;
@@ -134,7 +134,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
       WHERE owner_id = ? AND deleted_at IS NULL AND enabled = 1
       ORDER BY is_active DESC, id ASC
     `).all(GLOBAL_AI_OWNER) as Array<Record<string, unknown>>;
-    return rows.filter((r) => isRowEligibleForUser(r, ownerId, role));
+    return rows.filter((r) => !isLegacyLocalRuleRow(r) && isRowEligibleForUser(r, ownerId, role));
   };
 
   const getPreferredManagedId = (ownerId: string): number | null => {
@@ -173,7 +173,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
       ORDER BY is_active DESC, id ASC
     `).all(owner) as Array<Record<string, unknown>>;
 
-    const personalConfigs = personalRows.map((r) => ({
+    const personalConfigs = personalRows.filter((r) => !isLegacyLocalRuleRow(r)).map((r) => ({
       ...formatAiConfigRow(r, false, masterKey)!,
       isGlobal: false,
       isManaged: false,
@@ -200,13 +200,13 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     const ownRow = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(id, owner) as
       | Record<string, unknown>
       | undefined;
-    if (ownRow) {
+    if (ownRow && !isLegacyLocalRuleRow(ownRow)) {
       return { ...formatAiConfigRow(ownRow, includeSecret, masterKey)!, isGlobal: false, isManaged: false, readOnly: false };
     }
     const globalRow = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(id, GLOBAL_AI_OWNER) as
       | Record<string, unknown>
       | undefined;
-    if (globalRow && getAiPolicy().enabled && isRowEligibleForUser(globalRow, owner, role)) {
+    if (globalRow && !isLegacyLocalRuleRow(globalRow) && getAiPolicy().enabled && isRowEligibleForUser(globalRow, owner, role)) {
       const formatted = formatAiConfigRow(globalRow, includeSecret, masterKey)!;
       if (!includeSecret) {
         return { ...formatManagedForUser(globalRow, false), apiKey: '' };
@@ -306,7 +306,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
       const ownRow = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(id, owner) as
         | Record<string, unknown>
         | undefined;
-      if (ownRow) {
+      if (ownRow && !isLegacyLocalRuleRow(ownRow)) {
         if (isForceManaged(owner, role)) {
           throw new HttpStatusError(403, '管理员当前已启用统一托管模式，暂不允许切换个人 AI 配置', 'CUSTOM_AI_DISABLED');
         }
@@ -319,7 +319,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
       const globalRow = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(id, GLOBAL_AI_OWNER) as
         | Record<string, unknown>
         | undefined;
-      if (globalRow && getAiPolicy().enabled && isRowEligibleForUser(globalRow, owner, role)) {
+      if (globalRow && !isLegacyLocalRuleRow(globalRow) && getAiPolicy().enabled && isRowEligibleForUser(globalRow, owner, role)) {
         sqlite.prepare('UPDATE ai_configs SET is_active = 0 WHERE owner_id = ?').run(owner);
         sqlite.prepare(`
           INSERT INTO user_ai_preferences (owner_id, preferred_managed_config_id, updated_at)
@@ -364,7 +364,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
       const ownActive = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL AND is_active = 1 LIMIT 1').get(owner) as
         | Record<string, unknown>
         | undefined;
-      if (ownActive) {
+      if (ownActive && !isLegacyLocalRuleRow(ownActive)) {
         const formatted = formatAiConfigRow(ownActive, true, masterKey)!;
         return normalizeAiRuntimeConfig({ ...formatted, isGlobal: false, isManaged: false, source: 'personal' });
       }
@@ -430,7 +430,6 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
         model: '',
         name: '',
         id: null,
-        isLocalRule: false,
         contextWindow: 1048576,
         reasoningEffort: 'auto',
         source: 'none',
@@ -440,14 +439,12 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
       };
     }
     const preset = PROVIDER_PRESETS[active.provider] || PROVIDER_PRESETS.custom;
-    const isLocalRule = active.provider === 'local-rule';
     return {
-      configured: !isLocalRule && (!preset.requiresApiKey || Boolean(active.apiKey)),
+      configured: !preset.requiresApiKey || Boolean(active.apiKey),
       provider: active.provider,
       model: active.model,
       name: active.name,
       id: active.id,
-      isLocalRule,
       contextWindow: active.contextWindow,
       reasoningEffort: active.reasoningEffort,
       source: active.source,
@@ -509,8 +506,9 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
   };
 
   const buildManagedRecords = (rows: Array<Record<string, unknown>>): AdminManagedAiConfigRecord[] => {
-    if (rows.length === 0) return [];
-    const baseList = rows.map((row) => formatAiConfigRow(row, false, masterKey)!);
+    const validRows = rows.filter((row) => !isLegacyLocalRuleRow(row));
+    if (validRows.length === 0) return [];
+    const baseList = validRows.map((row) => formatAiConfigRow(row, false, masterKey)!);
     const ids = baseList.map((base) => base.id);
     const placeholders = ids.map(() => '?').join(',');
     const dayStart = getBeijingDayStartIso();
@@ -559,6 +557,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     const row = sqlite.prepare('SELECT * FROM ai_configs WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(id, GLOBAL_AI_OWNER) as
       | Record<string, unknown>
       | undefined;
+    if (!row || isLegacyLocalRuleRow(row)) return null;
     return formatAiConfigRow(row, includeSecret, masterKey);
   };
 
@@ -730,9 +729,11 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     const policy = getAiPolicy();
     const personalOwners = new Set<string>();
     if (policy.allowUserCustomAi || users.some((u) => u.role === 'admin')) {
-      const rows = sqlite.prepare('SELECT DISTINCT owner_id FROM ai_configs WHERE deleted_at IS NULL AND is_active = 1')
-        .all() as Array<{ owner_id: string }>;
-      for (const row of rows) personalOwners.add(row.owner_id);
+      const rows = sqlite.prepare('SELECT DISTINCT owner_id, provider FROM ai_configs WHERE deleted_at IS NULL AND is_active = 1')
+        .all() as Array<{ owner_id: string; provider: string }>;
+      for (const row of rows) {
+        if (!isLegacyLocalRuleRow(row)) personalOwners.add(row.owner_id);
+      }
     }
     const globalRows = policy.enabled
       ? sqlite.prepare(`
@@ -741,7 +742,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
           ORDER BY is_active DESC, id ASC
         `).all(GLOBAL_AI_OWNER) as Array<Record<string, unknown>>
       : [];
-    const parsedGlobals = globalRows.map((row) => {
+    const parsedGlobals = globalRows.filter((row) => !isLegacyLocalRuleRow(row)).map((row) => {
       const scope = String(row.distribution_scope || 'all_users');
       const targets = scope === 'selected_users' && row.target_user_ids_json
         ? (JSON.parse(String(row.target_user_ids_json)) as string[])
@@ -766,7 +767,7 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
           aiEffectiveLabel: `托管：${String(chosen.row.name)}`
         });
       } else {
-        result.set(user.id, { aiAccessMode: 'none', aiEffectiveLabel: '未配置（离线规则）' });
+        result.set(user.id, { aiAccessMode: 'none', aiEffectiveLabel: '未配置' });
       }
     }
     return result;
@@ -776,7 +777,8 @@ export function createAiRepo(client: DatabaseClient): AiRepo {
     computeUsersAiAccessBatch([{ id: userId, role }]).get(userId)!;
 
   const getManagedAiStats = (): AdminManagedAiStats => {
-    const globalRows = sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL').all(GLOBAL_AI_OWNER) as Array<Record<string, unknown>>;
+    const globalRows = (sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? AND deleted_at IS NULL').all(GLOBAL_AI_OWNER) as Array<Record<string, unknown>>)
+      .filter((row) => !isLegacyLocalRuleRow(row));
     const enabledRows = globalRows.filter((r) => Boolean(r.enabled));
     const healthyRows = enabledRows.filter((r) => r.last_test_ok !== 0);
 

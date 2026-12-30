@@ -16,7 +16,7 @@ import {
   TabsContent,
   useToast
 } from '@yijing/ui';
-import { RefreshCw, Trash2 } from 'lucide-react';
+import { Pencil, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { AppHostAdapter } from '../../host/types';
 import { AI_PROVIDER_PRESETS } from '../../lib/aiPresets';
@@ -42,6 +42,7 @@ export interface AiConfigTabProps {
  */
 export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTabProps) {
   const { toast } = useToast();
+  const [editingId, setEditingId] = useState<number | null>(null);
   const [aiName, setAiName] = useState('');
   const [aiProvider, setAiProvider] = useState<AiProvider>(DEFAULT_AI_PROVIDER);
   const [aiBaseUrl, setAiBaseUrl] = useState(DEFAULT_AI_PRESET.defaultBaseUrl);
@@ -55,7 +56,34 @@ export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTab
   const [fetchedModelsSource, setFetchedModelsSource] = useState<'remote' | 'preset' | null>(null);
   const [fetchingModels, setFetchingModels] = useState(false);
 
+  const editingConfig = editingId !== null ? aiConfigs.find((c) => c.id === editingId) ?? null : null;
   const currentAiPreset = AI_PROVIDER_PRESETS.find((preset) => preset.provider === aiProvider)!;
+
+  const resetForm = () => {
+    setEditingId(null);
+    setAiName('');
+    setAiProvider(DEFAULT_AI_PROVIDER);
+    setAiBaseUrl(DEFAULT_AI_PRESET.defaultBaseUrl);
+    setAiModel(DEFAULT_AI_PRESET.defaultModel);
+    setAiApiKey('');
+    setAiReasoning('auto');
+    setAiContextWindow(String(DEFAULT_AI_PRESET.defaultContextWindow));
+    setFetchedModels([]);
+    setFetchedModelsSource(null);
+  };
+
+  const handleStartEdit = (cfg: AiConfigRecord) => {
+    setEditingId(cfg.id);
+    setAiName(cfg.name);
+    setAiProvider(cfg.provider);
+    setAiBaseUrl(cfg.baseUrl);
+    setAiModel(cfg.model);
+    setAiApiKey('');
+    setAiReasoning(cfg.reasoningEffort);
+    setAiContextWindow(String(cfg.contextWindow));
+    setFetchedModels([]);
+    setFetchedModelsSource(null);
+  };
 
   const handleSelectProviderPreset = (provider: AiProvider) => {
     setAiProvider(provider);
@@ -71,10 +99,10 @@ export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTab
   };
 
   const handleFetchModels = async () => {
-    if (aiProvider === 'local-rule') return;
     setFetchingModels(true);
     try {
       const res = await host.apiClient.fetchAiModels({
+        ...(editingConfig ? { id: editingConfig.id } : {}),
         provider: aiProvider,
         baseUrl: aiBaseUrl.trim(),
         apiKey: aiApiKey.trim() || undefined
@@ -110,6 +138,7 @@ export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTab
     }
     try {
       await host.storage.upsertAiConfig({
+        ...(editingConfig ? { id: editingConfig.id } : {}),
         name: aiName.trim(),
         provider: aiProvider,
         baseUrl: aiBaseUrl.trim(),
@@ -117,10 +146,13 @@ export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTab
         model: aiModel.trim(),
         contextWindow: Number(aiContextWindow) || currentAiPreset.defaultContextWindow,
         reasoningEffort: aiReasoning,
-        isActive: true
+        isActive: editingConfig ? editingConfig.isActive : true
       });
-      setAiApiKey('');
-      toast({ title: 'AI 渠道配置已保存并设为当前激活', tone: 'good' });
+      toast({
+        title: editingConfig ? 'AI 渠道修改已保存' : 'AI 渠道配置已保存并设为当前激活',
+        tone: 'good'
+      });
+      resetForm();
       await onReload();
     } catch (err) {
       toast({
@@ -136,7 +168,13 @@ export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTab
       const res = await host.apiClient.testAiConnection(
         cfg
           ? { id: cfg.id, provider: cfg.provider, baseUrl: cfg.baseUrl, model: cfg.model }
-          : { provider: aiProvider, baseUrl: aiBaseUrl, apiKey: aiApiKey || undefined, model: aiModel }
+          : {
+              ...(editingConfig ? { id: editingConfig.id } : {}),
+              provider: aiProvider,
+              baseUrl: aiBaseUrl.trim(),
+              apiKey: aiApiKey.trim() || undefined,
+              model: aiModel.trim()
+            }
       );
       toast({
         title: res.ok ? `连通正常（${res.latencyMs}ms）` : '连通探测失败',
@@ -169,6 +207,9 @@ export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTab
   const handleDeleteAi = async (cfg: AiConfigRecord) => {
     try {
       await host.storage.deleteAiConfig(cfg.id);
+      if (editingId === cfg.id) {
+        resetForm();
+      }
       toast({ title: `已删除 AI 渠道 ${cfg.name}`, tone: 'neutral' });
       await onReload();
     } catch (err) {
@@ -182,63 +223,90 @@ export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTab
 
   return (
     <TabsContent value="ai" className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>已配置的 AI 渠道（含托管与私有）</CardTitle>
           <CardDescription>
-            当前激活：{aiStatus?.name ?? '本地古典理法引擎'}（{aiStatus?.model ?? 'local-rule'}）
+            {aiStatus?.provider ? `当前激活：${aiStatus.name}（${aiStatus.model}）` : '尚未配置 AI 渠道'}
             {aiStatus?.managedQuota?.dailyLimit
               ? ` · 托管日配额剩余 ${aiStatus.managedQuota.remaining ?? 0}/${aiStatus.managedQuota.dailyLimit}`
               : ''}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2.5">
-          {aiConfigs.map((cfg) => (
-            <div
-              key={cfg.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3 text-xs"
-            >
-              <div className="min-w-0 flex-1 basis-40">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-ink-primary">{cfg.name}</span>
-                  <Badge tone="neutral">{cfg.provider}</Badge>
-                  {cfg.isManaged && <Badge tone="info">站点托管</Badge>}
-                  {cfg.isActive && <Badge tone="good">使用中</Badge>}
-                </div>
-                <div className="mt-0.5 break-words font-mono text-[11px] text-ink-muted">
-                  {cfg.model || '默认模型'} · 推理强度：{cfg.reasoningEffort}
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-1">
-                {!cfg.isActive && (
-                  <Button size="sm" variant="outline" onClick={() => void handleActivateAi(cfg)}>
-                    启用
-                  </Button>
-                )}
-                <Button size="sm" variant="ghost" onClick={() => void handleTestAi(cfg)}>
-                  测速
-                </Button>
-                {!cfg.readOnly && cfg.provider !== 'local-rule' && (
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    aria-label={`删除 AI 配置 ${cfg.name}`}
-                    onClick={() => void handleDeleteAi(cfg)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-              </div>
+          {aiConfigs.length === 0 && (
+            <div className="rounded-[var(--radius-control)] border border-dashed border-border-subtle bg-surface-elevated p-3 text-xs leading-relaxed text-ink-muted">
+              尚未配置 AI 渠道。请在右侧选择服务商预设并填写 API Key 后保存，或联系管理员启用托管渠道。
             </div>
-          ))}
+          )}
+          {aiConfigs.map((cfg) => {
+            const isEditing = editingId === cfg.id;
+            return (
+              <div
+                key={cfg.id}
+                data-ai-config-id={cfg.id}
+                data-editing={isEditing ? 'true' : undefined}
+                className={
+                  isEditing
+                    ? 'flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-accent-secondary-border bg-accent-secondary-soft p-3 text-xs ring-1 ring-accent-secondary-border transition-colors'
+                    : 'flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3 text-xs transition-colors'
+                }
+              >
+                <div className="min-w-0 flex-1 basis-40">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-ink-primary">{cfg.name}</span>
+                    <Badge tone="neutral">{cfg.provider}</Badge>
+                    {cfg.isManaged && <Badge tone="info">站点托管</Badge>}
+                    {cfg.isActive && <Badge tone="good">使用中</Badge>}
+                    {isEditing && <Badge tone="info">编辑中</Badge>}
+                  </div>
+                  <div className="mt-0.5 break-words font-mono text-[11px] text-ink-muted">
+                    {cfg.model || '默认模型'} · 推理强度：{cfg.reasoningEffort}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {!cfg.isActive && (
+                    <Button size="sm" variant="outline" onClick={() => void handleActivateAi(cfg)}>
+                      启用
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" onClick={() => void handleTestAi(cfg)}>
+                    测速
+                  </Button>
+                  {!cfg.readOnly && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant={isEditing ? 'secondary' : 'ghost'}
+                        onClick={() => handleStartEdit(cfg)}
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>编辑</span>
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`删除 AI 配置 ${cfg.name}`}
+                        onClick={() => void handleDeleteAi(cfg)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
-          <CardTitle>新增私有 AI 渠道</CardTitle>
+          <CardTitle>{editingConfig ? '编辑私有 AI 渠道' : '新增私有 AI 渠道'}</CardTitle>
           <CardDescription>
-            密钥仅在本地或经服务器 AES-256-GCM 密库保护，前端绝不回显明文
+            {editingConfig
+              ? `正在编辑：${editingConfig.name}（变更服务商或 Base URL 时需重新填写 API Key；修改后点击保存即可更新）`
+              : '密钥仅在本地或经服务器 AES-256-GCM 密库保护，前端绝不回显明文'}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3 text-xs">
@@ -297,7 +365,7 @@ export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTab
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={fetchingModels || aiProvider === 'local-rule'}
+                  disabled={fetchingModels}
                   onClick={() => void handleFetchModels()}
                   className="h-6 shrink-0 px-2 text-[11px]"
                 >
@@ -371,8 +439,13 @@ export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTab
                 type="password"
                 value={aiApiKey}
                 onChange={(e) => setAiApiKey(e.target.value)}
-                placeholder="sk-..."
+                placeholder={
+                  editingConfig?.hasApiKey ? '已保存加密密钥，留空则保持不变' : 'sk-...'
+                }
               />
+              {editingConfig?.hasApiKey && (
+                <span className="text-[11px] text-ink-muted">已保存加密密钥，留空则保持不变</span>
+              )}
             </div>
             <div className="flex flex-col gap-1">
               <label htmlFor="ai-ctx" className="text-ink-secondary">
@@ -389,8 +462,13 @@ export function AiConfigTab({ host, aiConfigs, aiStatus, onReload }: AiConfigTab
 
           <div className="flex flex-wrap gap-2 pt-1">
             <Button size="sm" onClick={() => void handleSaveAiConfig()}>
-              保存并激活
+              {editingConfig ? '保存修改' : '保存并激活'}
             </Button>
+            {editingConfig && (
+              <Button size="sm" variant="ghost" onClick={resetForm}>
+                取消编辑
+              </Button>
+            )}
             <Button size="sm" variant="outline" onClick={() => void handleTestAi()}>
               测试连通性
             </Button>

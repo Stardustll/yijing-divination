@@ -226,7 +226,12 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     expect(await vault.get('ai.apiKey.DeepSeek 移动主力')).toBe('sk-mobile-secret-key-987654');
 
     const status = await host.storage.getAiStatus();
-    expect(status.provider).toBe('local-rule');
+    expect(status).toMatchObject({
+      configured: true,
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      name: 'DeepSeek 移动主力'
+    });
 
     await host.storage.deleteAiConfig(aiCfg.id);
     expect(await vault.get('ai.apiKey.DeepSeek 移动主力')).toBeNull();
@@ -778,7 +783,7 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
           const sse =
             'event: meta\ndata: {"type":"meta","chartId":"YJ-NAT","strategy":{"id":1,"version":1,"name":"v1"},"isManaged":true,"provider":"deepseek","model":"deepseek-flash","contextWindow":1048576,"reasoningEffort":"auto"}\n\n' +
             'event: delta\ndata: {"type":"delta","text":"原生传输通道成功"}\n\n' +
-            'event: done\ndata: {"type":"done","chartId":"YJ-NAT","interpretation":"原生传输通道成功","provider":"deepseek","model":"deepseek-flash","latencyMs":8,"usedFallback":false,"isManaged":true,"usage":null}\n\n';
+            'event: done\ndata: {"type":"done","chartId":"YJ-NAT","interpretation":"原生传输通道成功","provider":"deepseek","model":"deepseek-flash","latencyMs":8,"isManaged":true,"usage":null}\n\n';
           return { url: opts.url, status: 200, headers: { 'content-type': 'text/event-stream' }, data: sse };
         }
         return {
@@ -838,7 +843,7 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
 
     const events: string[] = [];
     await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+      { chartId: chart.chartId, stream: true },
       (ev) => {
         if (ev.type === 'delta') events.push(ev.text);
       }
@@ -866,7 +871,7 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     sqlExecutor.close();
   });
 
-  it('streams AI interpretations offline (local-rule & split-chunk OpenAI SSE) and online (connected server SSE)', async () => {
+  it('streams AI interpretations offline via split-chunk OpenAI SSE and online via connected server SSE', async () => {
     const sqlExecutor = createNodeSqliteExecutor();
     const vault = createMobileSecureVault({ useMemoryOnly: true });
 
@@ -942,7 +947,7 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
         const sse = [
           'event: meta\ndata: {"type":"meta","chartId":"YJ-SRV","strategy":{"id":1,"version":1,"name":"v1"},"isManaged":true,"provider":"deepseek","model":"deepseek-flash","contextWindow":1048576,"reasoningEffort":"auto"}\n\n',
           'event: delta\ndata: {"type":"delta","text":"服务端流式解卦成功"}\n\n',
-          'event: done\ndata: {"type":"done","chartId":"YJ-SRV","interpretation":"服务端流式解卦成功","provider":"deepseek","model":"deepseek-flash","latencyMs":12,"usedFallback":false,"isManaged":true,"usage":null}\n\n'
+          'event: done\ndata: {"type":"done","chartId":"YJ-SRV","interpretation":"服务端流式解卦成功","provider":"deepseek","model":"deepseek-flash","latencyMs":12,"isManaged":true,"usage":null}\n\n'
         ];
         return new Response(
           new ReadableStream({
@@ -980,17 +985,7 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     });
     await host.storage.saveReading(chart);
 
-    // 1. Offline local classical rule engine
-    const localEvents: AiSseEvent[] = [];
-    await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true },
-      (ev) => localEvents.push(ev)
-    );
-    expect(localEvents.some((e) => e.type === 'meta')).toBe(true);
-    expect(localEvents.some((e) => e.type === 'delta')).toBe(true);
-    expect(localEvents.some((e) => e.type === 'done')).toBe(true);
-
-    // 2. Offline direct OpenAI-compatible SSE with split UTF-8 chunks
+    // 1. Offline direct OpenAI-compatible SSE with split UTF-8 chunks
     await host.storage.upsertAiConfig({
       name: '直连 DeepSeek',
       provider: 'deepseek',
@@ -1001,7 +996,7 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     });
     const directEvents: AiSseEvent[] = [];
     await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+      { chartId: chart.chartId, stream: true },
       (ev) => directEvents.push(ev)
     );
     expect(directEvents.filter((e) => e.type === 'reasoning').map((e) => e.text).join('')).toBe(
@@ -1011,12 +1006,12 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
       '乾卦刚健，中正笃行。'
     );
 
-    // 3. Online connected server SSE (authenticated session required)
+    // 2. Online connected server SSE (authenticated session required)
     await host.syncBridge.setServerUrl('https://ai.yijing.example');
     await host.apiClient.login({ account: 'online-ai', password: 'test-pass' });
     const serverEvents: AiSseEvent[] = [];
     await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true },
+      { chartId: chart.chartId, stream: true },
       (ev) => serverEvents.push(ev)
     );
     expect(serverEvents.filter((e) => e.type === 'delta').map((e) => e.text).join('')).toBe(

@@ -221,8 +221,8 @@ describe('batch1 app-ui regressions', () => {
       chartId: chartB.chartId,
       role: 'assistant',
       content: '卦B专属解卦结论',
-      providerName: '本地规则',
-      model: 'engine',
+      providerName: 'DeepSeek 渠道',
+      model: 'deepseek-chat',
       strategyVersionId: 1,
       strategyVersion: 1,
       promptSnapshot: null,
@@ -266,7 +266,6 @@ describe('batch1 app-ui regressions', () => {
         provider: 'external',
         model: 'model-a',
         latencyMs: 20,
-        usedFallback: false,
         isManaged: false,
         usage: null
       });
@@ -281,7 +280,7 @@ describe('batch1 app-ui regressions', () => {
     });
   });
 
-  it('P1-41/UV-38：在线流 done 优先使用 interpretationRecord 并显式控制回退开关', async () => {
+  it('P1-41/UV-38：在线流 done 优先使用 interpretationRecord 并落库展示', async () => {
     const chart = divine({
       mode: 'liuyao',
       method: 'manual',
@@ -309,7 +308,6 @@ describe('batch1 app-ui regressions', () => {
     const user = userEvent.setup({ delay: null });
     await user.click(screen.getByRole('button', { name: '开始 AI 解卦' }));
     await waitFor(() => expect(requests).toHaveLength(1));
-    expect(requests[0].allowLocalFallback).toBe(false);
 
     act(() => {
       onEventRef!({ type: 'delta', text: '外部模型已输出半句' });
@@ -323,9 +321,9 @@ describe('batch1 app-ui regressions', () => {
       clientUid: 'a-done-record',
       chartId: chart.chartId,
       role: 'assistant',
-      content: '本地规则完整答案',
-      providerName: '本地理法引擎',
-      model: 'engine',
+      content: '外部模型完整答案',
+      providerName: 'DeepSeek 渠道',
+      model: 'deepseek-chat',
       strategyVersionId: 1,
       strategyVersion: 1,
       promptSnapshot: null,
@@ -336,12 +334,11 @@ describe('batch1 app-ui regressions', () => {
       onEventRef!({
         type: 'done',
         chartId: chart.chartId,
-        interpretation: '本地规则完整答案',
+        interpretation: '外部模型完整答案',
         interpretationRecord: record,
-        provider: 'local-rule',
-        model: 'engine',
+        provider: 'deepseek',
+        model: 'deepseek-chat',
         latencyMs: 15,
-        usedFallback: true,
         isManaged: false,
         usage: null
       });
@@ -349,18 +346,27 @@ describe('batch1 app-ui regressions', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('ai-messages')).toHaveTextContent('本地规则完整答案');
+      expect(screen.getByTestId('ai-messages')).toHaveTextContent('外部模型完整答案');
       expect(screen.queryByText('外部模型已输出半句')).not.toBeInTheDocument();
-      expect(screen.getByTestId('ai-fallback-notice')).toHaveTextContent('已回退为本地规则解读');
     });
+  });
 
-    const toggle = screen.getByRole('switch', { name: '允许外部模型失败时回退本地规则解读' });
-    expect(toggle).toHaveAttribute('data-state', 'unchecked');
-    await user.click(toggle);
-    expect(toggle).toHaveAttribute('data-state', 'checked');
-    await user.click(screen.getByRole('button', { name: '重新深度解卦' }));
-    await waitFor(() => expect(requests).toHaveLength(2));
-    expect(requests[1].allowLocalFallback).toBe(true);
+  it('WorkbenchView 未配置 AI 渠道时展示引导提示并可跳转 AI 设置', async () => {
+    const chart = divine({
+      mode: 'liuyao',
+      method: 'manual',
+      lines: [7, 8, 9, 8, 7, 8],
+      question: '未配置渠道引导测试',
+      datetime: '2025-06-02T10:00:00+08:00'
+    });
+    const host = createMemoryHost({ initialCharts: [chart] });
+    const onGoSettings = vi.fn();
+    renderWithProviders(<WorkbenchView host={host} chart={chart} onGoCast={() => {}} onGoSettings={onGoSettings} />);
+    const user = userEvent.setup({ delay: null });
+    const guide = await screen.findByTestId('ai-unconfigured-guide');
+    expect(guide).toHaveTextContent('尚未配置 AI 解卦渠道');
+    await user.click(screen.getByRole('button', { name: /前往 AI 设置/ }));
+    expect(onGoSettings).toHaveBeenCalledTimes(1);
   });
 
   it('P1-45：用户治理搜索清空隐藏勾选、250ms 防抖且批量操作确认仅传可见用户', async () => {

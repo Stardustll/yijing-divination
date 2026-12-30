@@ -1,5 +1,5 @@
 import { divine } from '@yijing/core';
-import type { AiSseEvent } from '@yijing/contracts';
+import { LEGACY_LOCAL_RULE_PROVIDER, type AiSseEvent, type SyncAiConfigPayload } from '@yijing/contracts';
 import { MemoryLocalRepository } from '@yijing/sync';
 import { describe, expect, it } from 'vitest';
 import { createWebHost } from '../src/host/webHost';
@@ -74,7 +74,6 @@ describe('web host batch3 shared host layer contract', () => {
       provider: 'deepseek',
       model: 'deepseek-chat',
       latencyMs: 20,
-      usedFallback: false,
       isManaged: false
     } as AiSseEvent;
     const mockFetch: typeof fetch = async (input) => {
@@ -114,7 +113,7 @@ describe('web host batch3 shared host layer contract', () => {
 
     const events: AiSseEvent[] = [];
     await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+      { chartId: chart.chartId, stream: true },
       (ev) => events.push(ev)
     );
     expect(events.map((e) => e.type)).toEqual(['meta', 'delta', 'done']);
@@ -142,8 +141,7 @@ describe('web host batch3 shared host layer contract', () => {
             provider: 'deepseek',
             model: 'deepseek-chat',
             latencyMs: 1,
-            usedFallback: false,
-            isManaged: false
+                  isManaged: false
           })}\n\n`
         ]);
       }
@@ -156,7 +154,7 @@ describe('web host batch3 shared host layer contract', () => {
     const seen: string[] = [];
     await expect(
       host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false },
+        { chartId: chart.chartId, stream: true },
         (ev) => {
           if (ev.type === 'delta') {
             seen.push(ev.text);
@@ -206,8 +204,8 @@ describe('web host batch3 shared host layer contract', () => {
     expect(calls.some((c) => c.method === 'GET' && c.url.endsWith('/api/v1/system/health'))).toBe(true);
   });
 
-  it('offline fallback appends local-rule text only when explicitly allowed and marks local provider', async () => {
-    const chart = divine({ mode: 'liuyao', method: 'coins', seed: 'web-b3-fallback', question: '离线回退' });
+  it('offline external stream failure rejects without persisting orphan turns', async () => {
+    const chart = divine({ mode: 'liuyao', method: 'coins', seed: 'web-b3-unreachable', question: '外部模型不可达' });
     const externalFetch: typeof fetch = async () => {
       throw new Error('外部模型不可达');
     };
@@ -225,35 +223,61 @@ describe('web host batch3 shared host layer contract', () => {
       isActive: true
     });
 
-    const allowEvents: AiSseEvent[] = [];
-    await host.apiClient.streamInterpret(
-      { chartId: chart.chartId, stream: true, allowLocalFallback: true, followUpQuestion: '追问一句' },
-      (ev) => allowEvents.push(ev)
-    );
-    const allowDeltas = allowEvents.filter(
-      (ev): ev is Extract<AiSseEvent, { type: 'delta' }> => ev.type === 'delta'
-    );
-    expect(allowDeltas.length).toBeGreaterThan(0);
-    const allowDone = allowEvents.at(-1);
-    expect(allowDone).toMatchObject({
-      type: 'done',
-      provider: 'local-rule',
-      model: 'classical-rule-engine',
-      usedFallback: true
-    });
-    const detail = await host.storage.getReadingDetail(chart.chartId);
-    expect(detail?.interpretations.map((x) => x.role).sort()).toEqual(['assistant', 'user']);
-    expect(detail?.interpretations.find((x) => x.role === 'assistant')?.providerName).toBe('local-rule');
-
-    const rejectEvents: AiSseEvent[] = [];
+    const events: AiSseEvent[] = [];
     await expect(
       host.apiClient.streamInterpret(
-        { chartId: chart.chartId, stream: true, allowLocalFallback: false, followUpQuestion: '不允许回退' },
-        (ev) => rejectEvents.push(ev)
+        { chartId: chart.chartId, stream: true, followUpQuestion: '追问一句' },
+        (ev) => events.push(ev)
       )
     ).rejects.toThrow('外部模型不可达');
-    expect(rejectEvents.some((e) => e.type === 'delta')).toBe(false);
-    const detailAfter = await host.storage.getReadingDetail(chart.chartId);
-    expect(detailAfter?.interpretations).toHaveLength(2);
+    expect(events.some((e) => e.type === 'delta')).toBe(false);
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+    const detail = await host.storage.getReadingDetail(chart.chartId);
+    expect(detail?.interpretations).toHaveLength(0);
+  });
+
+  it('offline streaming guides to settings when no external AI channel is configured', async () => {
+    const chart = divine({ mode: 'liuyao', method: 'coins', seed: 'web-b3-unconfigured', question: '未配置渠道' });
+    const host = createWebHost({ repository: new MemoryLocalRepository({ ownerId: 'local' }) });
+    await host.storage.saveReading(chart);
+    await expect(
+      host.apiClient.streamInterpret({ chartId: chart.chartId, stream: true }, () => undefined)
+    ).rejects.toThrow('尚未配置并激活外部 AI 服务');
+    await expect(host.storage.getAiStatus()).resolves.toMatchObject({
+      configured: false,
+      provider: null,
+      model: '',
+      source: 'none'
+    });
+  });
+
+  it('silently filters legacy local template AI config rows when reading local configs', async () => {
+    const chart = divine({ mode: 'liuyao', method: 'coins', seed: 'web-b3-legacy-row', question: '历史渠道过滤' });
+    const repo = new MemoryLocalRepository({ ownerId: 'local' });
+    const ts = '2025-01-01T00:00:00.000Z';
+    await repo.upsertAiConfig({
+      name: '旧本地引擎',
+      provider: LEGACY_LOCAL_RULE_PROVIDER as SyncAiConfigPayload['provider'],
+      baseUrl: '',
+      hasApiKey: false,
+      model: 'legacy-engine',
+      contextWindow: 1048576,
+      reasoningEffort: 'off',
+      isActive: true,
+      createdAt: ts,
+      updatedAt: ts,
+      deletedAt: null
+    });
+    const host = createWebHost({ repository: repo });
+    await host.storage.saveReading(chart);
+    expect(await host.storage.listAiConfigs()).toEqual([]);
+    await expect(host.storage.getAiStatus()).resolves.toMatchObject({
+      configured: false,
+      provider: null,
+      source: 'none'
+    });
+    await expect(
+      host.apiClient.streamInterpret({ chartId: chart.chartId, stream: true }, () => undefined)
+    ).rejects.toThrow('尚未配置并激活外部 AI 服务');
   });
 });

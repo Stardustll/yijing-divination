@@ -36,7 +36,7 @@ import {
   type SyncVerificationPayload
 } from '@yijing/contracts';
 import type { DatabaseClient } from '../client.js';
-import { formatAiConfigRow, formatStrategyRow, formatVerificationRow } from './formatters.js';
+import { formatAiConfigRow, formatStrategyRow, formatVerificationRow, isLegacyLocalRuleRow } from './formatters.js';
 import type { StrategyRepo } from './strategy-repo.js';
 
 export interface SyncRepo {
@@ -223,7 +223,7 @@ function buildCloudConflictPreview(
     const row = sqlite.prepare(`
       SELECT name, provider, model, is_active, deleted_at FROM ai_configs WHERE owner_id = ? AND name = ?
     `).get(ownerId, key) as Record<string, unknown> | undefined;
-    if (!row) return undefined;
+    if (!row || isLegacyLocalRuleRow(row)) return undefined;
     if (row.deleted_at) return { 状态: '已删除' };
     return {
       通道名: truncatePreviewValue(row.name),
@@ -239,7 +239,7 @@ function buildCloudConflictPreview(
     if (!row) return undefined;
     return {
       角色: truncatePreviewValue(row.role),
-      模型: truncatePreviewValue(row.model || '本地规则'),
+      模型: truncatePreviewValue(row.model || '未标注'),
       内容摘要: truncatePreviewValue(row.content)
     };
   }
@@ -445,7 +445,7 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
     const aiRows = remainingAi > 0
       ? sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ? ORDER BY name ASC LIMIT ?').all(ownerId, remainingAi) as Array<Record<string, unknown>>
       : [];
-    for (const row of aiRows) {
+    for (const row of aiRows.filter((r) => !isLegacyLocalRuleRow(r))) {
       const payload = buildAiConfigPayload(row, false);
       out.push({
         entity: 'aiConfigs',
@@ -583,7 +583,7 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
       WHERE owner_id = ? AND (sync_seq > ? ${extraPullKeys?.aiConfigs.size ? `OR name IN (${[...extraPullKeys.aiConfigs].map(() => '?').join(',')})` : ''})
       ORDER BY sync_seq ASC
     `).all(ownerId, cursor, ...(extraPullKeys?.aiConfigs ? [...extraPullKeys.aiConfigs] : [])) as Array<Record<string, unknown>>;
-    const aiConfigs: SyncAiConfigPayload[] = aiRows.map((row) => {
+    const aiConfigs: SyncAiConfigPayload[] = aiRows.filter((row) => !isLegacyLocalRuleRow(row)).map((row) => {
       const payload = buildAiConfigPayload(row, includeAiKeys);
       if (payload.deletedAt) {
         tombstones.push({ entity: 'aiConfigs', key: payload.name, deletedAt: payload.deletedAt, syncSeq: payload.syncSeq });
@@ -862,7 +862,7 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
       let activeConfigCount = 0;
       for (const row of sqlite.prepare('SELECT * FROM ai_configs WHERE owner_id = ?').all(ownerId) as Array<Record<string, unknown>>) {
         aiConfigByName.set(String(row.name), row);
-        if (!row.deleted_at && Number(row.is_active) === 1) activeConfigCount += 1;
+        if (!isLegacyLocalRuleRow(row) && !row.deleted_at && Number(row.is_active) === 1) activeConfigCount += 1;
       }
 
       const insertReadingStmt = sqlite.prepare(`
@@ -1222,6 +1222,10 @@ export function createSyncRepo(client: DatabaseClient, strategyRepo: StrategyRep
       for (const cfg of aiConfigItems) {
         const key = cfg.name;
         const decision = getDecision('aiConfigs', key);
+        if (isLegacyLocalRuleRow({ provider: cfg.provider })) {
+          serverWins.aiConfigs.add(key);
+          continue;
+        }
         const existing = aiConfigByName.get(key);
         if (decision === 'cloud' && existing) {
           serverWins.aiConfigs.add(key);

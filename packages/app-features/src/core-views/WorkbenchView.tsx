@@ -3,6 +3,7 @@ import type {
   AiConfigRecord,
   AiInterpretationRecord,
   AiSseEvent,
+  AiStatus,
   ReadingRecord,
   TimingMatch,
   VerificationOutcome,
@@ -29,7 +30,6 @@ import {
   SheetFooter,
   SheetHeader,
   SheetTitle,
-  Switch,
   Tabs,
   TabsList,
   TabsTrigger,
@@ -48,6 +48,7 @@ import {
   Image as ImageIcon,
   Lock,
   Send,
+  Settings,
   Sparkles,
   Square,
   Star
@@ -72,6 +73,8 @@ export interface WorkbenchViewProps {
   onGoCast: () => void;
   onOpenReading?: (chart: ChartResult) => void;
   onVerificationSaved?: (record: VerificationRecord) => void;
+  /** 跳转到设置页 AI 配置面板的回调（未配置 AI 渠道时展示引导入口）。 */
+  onGoSettings?: () => void;
 }
 
 const META = getMeta();
@@ -90,7 +93,8 @@ export function WorkbenchView({
   chart,
   onGoCast,
   onOpenReading,
-  onVerificationSaved
+  onVerificationSaved,
+  onGoSettings
 }: WorkbenchViewProps) {
   const { toast } = useToast();
   const [selectedLine, setSelectedLine] = useState<LinePosition | null>(null);
@@ -102,8 +106,7 @@ export function WorkbenchView({
   const [streamingText, setStreamingText] = useState('');
   const [streamingReasoning, setStreamingReasoning] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
-  const [allowLocalFallback, setAllowLocalFallback] = useState(false);
-  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [followUpInput, setFollowUpInput] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const streamEpochRef = useRef(0);
@@ -179,7 +182,6 @@ export function WorkbenchView({
     setIsStreaming(false);
     setStreamingText('');
     setStreamingReasoning('');
-    setFallbackNotice(null);
     setFollowUpInput('');
     setClassicTab('ben');
     if (!activeChartId) {
@@ -223,6 +225,12 @@ export function WorkbenchView({
       .listAiConfigs()
       .then((list) => {
         if (!cancelled) setAiConfigs(list);
+      })
+      .catch(() => {});
+    void host.storage
+      .getAiStatus()
+      .then((status) => {
+        if (!cancelled) setAiStatus(status);
       })
       .catch(() => {});
     return () => {
@@ -332,11 +340,6 @@ export function WorkbenchView({
       setIsStreaming(false);
       setStreamingText('');
       setStreamingReasoning('');
-      setFallbackNotice(
-        event.usedFallback
-          ? `已回退为本地规则解读（${event.provider}${event.model ? ` · ${event.model}` : ''}），非外部模型输出`
-          : null
-      );
       const record = event.interpretationRecord ?? null;
       if (record) {
         setInterpretations((prev) => {
@@ -381,7 +384,6 @@ export function WorkbenchView({
     const targetChartId = chart.chartId;
     cancelStreamBuffer();
     setIsStreaming(true);
-    setFallbackNotice(null);
     setStreamingText('');
     setStreamingReasoning('');
     try {
@@ -394,8 +396,7 @@ export function WorkbenchView({
           ...(explicitConfigId && Number.isFinite(explicitConfigId)
             ? { aiConfigId: explicitConfigId }
             : {}),
-          stream: true,
-          allowLocalFallback
+          stream: true
         },
         (event) => handleSseEvent(event, epoch, targetChartId),
         controller.signal
@@ -424,7 +425,6 @@ export function WorkbenchView({
     setFollowUpInput('');
     cancelStreamBuffer();
     setIsStreaming(true);
-    setFallbackNotice(null);
     setStreamingText('');
     setStreamingReasoning('');
     try {
@@ -432,8 +432,7 @@ export function WorkbenchView({
         {
           chartId: targetChartId,
           question: q,
-          stream: true,
-          allowLocalFallback
+          stream: true
         },
         (event) => handleSseEvent(event, epoch, targetChartId),
         controller.signal
@@ -927,6 +926,15 @@ export function WorkbenchView({
     </div>
   );
 
+  const selectedAiChannelLabel =
+    selectedAiConfigId === '__default__'
+      ? '当前默认激活渠道'
+      : (() => {
+          const cfg = aiConfigs.find((c) => String(c.id) === selectedAiConfigId);
+          return cfg ? `${cfg.name}（${cfg.model}）` : '当前默认激活渠道';
+        })();
+  const aiUnconfigured = aiStatus?.configured === false;
+
   const aiPane = (
     <div className="flex h-full min-h-0 flex-col gap-2" data-testid="ai-pane">
       {/* 原盘锁定指示栏：小屏单行保持高度，长编号省略并提供长按/标题提示 */}
@@ -952,22 +960,14 @@ export function WorkbenchView({
         )}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[11px] text-ink-muted">
-          <Switch
-            id="wb-allow-fallback"
-            checked={allowLocalFallback}
-            onCheckedChange={setAllowLocalFallback}
-            disabled={isStreaming}
-            aria-label="允许外部模型失败时回退本地规则解读"
-          />
-          <label htmlFor="wb-allow-fallback" className="cursor-pointer">
-            外部模型失败回退本地规则
-          </label>
-        </div>
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
         {aiConfigs.length > 0 && (
           <Select value={selectedAiConfigId} onValueChange={setSelectedAiConfigId}>
-            <SelectTrigger aria-label="选择解卦 AI 渠道" className="h-7 w-44 text-[11px]">
+            <SelectTrigger
+              aria-label="选择解卦 AI 渠道"
+              title={selectedAiChannelLabel}
+              className="h-8 w-full min-w-0 px-2.5 text-xs sm:w-56"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -987,20 +987,29 @@ export function WorkbenchView({
         data-testid="ai-messages"
         className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1"
       >
-        {fallbackNotice && (
+        {aiUnconfigured && (
           <div
-            data-testid="ai-fallback-notice"
+            data-testid="ai-unconfigured-guide"
             role="status"
-            className="rounded-[var(--radius-control)] border border-accent-ochre-border bg-accent-ochre-soft px-2.5 py-1.5 text-[11px] text-accent-ochre"
+            className="rounded-[var(--radius-control)] border border-accent-ochre-border bg-accent-ochre-soft p-3 text-xs leading-relaxed text-accent-ochre"
           >
-            {fallbackNotice}
+            <div className="font-medium">尚未配置 AI 解卦渠道</div>
+            <div className="mt-1 text-ink-secondary">
+              当前没有可用的大模型服务，无法进行 AI 解卦。请前往「设置 → AI 配置」添加并激活外部 AI 渠道，或选择管理员托管渠道。
+            </div>
+            {onGoSettings && (
+              <Button size="sm" variant="secondary" className="mt-2" onClick={onGoSettings}>
+                <Settings className="h-3.5 w-3.5" />
+                <span>前往 AI 设置</span>
+              </Button>
+            )}
           </div>
         )}
 
         {interpretations.length === 0 && !isStreaming && (
           <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-4 text-xs leading-relaxed text-ink-secondary">
             点击上方「开始 AI 解卦」启动流式解卦。所有推演严格基于当前确定性排盘证据与策略版本{' '}
-            <span className="font-mono">v{chart.strategy.version}</span>，离线时自动使用本地古典理法引擎。
+            <span className="font-mono">v{chart.strategy.version}</span>，需先在设置中配置并激活外部大模型渠道。
           </div>
         )}
 
