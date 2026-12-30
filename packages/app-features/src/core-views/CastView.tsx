@@ -371,10 +371,15 @@ export function CastView({ host, onCastComplete, presetLines, onClearPresetLines
         </section>
       )}
 
-      {/* 1. 三派流派选择：手机端三列紧凑选项，md+ 保留完整描述与典籍徽章 */}
+      {/* 1. 三派流派选择：手机端三列紧凑分段卡片，md+ 保留完整描述与典籍徽章 */}
       <section aria-label="选择易学流派" data-testid="school-selector" className="grid grid-cols-3 gap-2 md:gap-3">
         {META.modes.map((modeMeta) => {
           const active = school === modeMeta.id;
+          const SCHOOL_TAGLINES: Record<string, string> = {
+            liuyao: '纳甲 · 世应',
+            meihua: '体用 · 外应',
+            zhouyi: '大衍 · 经传'
+          };
           return (
             <button
               key={modeMeta.id}
@@ -382,14 +387,14 @@ export function CastView({ host, onCastComplete, presetLines, onClearPresetLines
               data-school-option={modeMeta.id}
               aria-pressed={active}
               onClick={() => handleSchoolChange(modeMeta.id)}
-              className={`flex w-full min-w-0 flex-col gap-1 rounded-[var(--radius-panel)] border p-2.5 text-left transition-colors pointer-coarse:min-h-11 cursor-pointer md:gap-1.5 md:p-4 ${
+              className={`relative flex w-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-[var(--radius-panel)] border px-2 py-2 text-center transition-colors pointer-coarse:min-h-11 min-h-[54px] cursor-pointer md:min-h-0 md:items-stretch md:justify-start md:gap-1.5 md:p-4 md:text-left ${
                 active
-                  ? 'border-accent-primary-border bg-accent-primary-soft shadow-subtle'
+                  ? 'border-accent-primary-border bg-accent-primary-soft shadow-subtle ring-1 ring-accent-primary-border'
                   : 'border-border-subtle bg-surface-panel hover:border-border-strong hover:bg-surface-elevated'
               }`}
             >
-              <div className="flex min-w-0 items-center justify-between gap-1 md:gap-2">
-                <span className="min-w-0 font-serif text-xs font-bold leading-snug text-ink-primary md:text-sm">
+              <div className="flex min-w-0 w-full items-center justify-center gap-1 md:justify-between md:gap-2">
+                <span className={`min-w-0 font-serif font-bold leading-snug whitespace-nowrap text-xs sm:text-[13px] md:text-sm ${active ? 'text-accent-primary md:text-ink-primary' : 'text-ink-primary'}`}>
                   {SCHOOL_LABELS[modeMeta.id]}
                 </span>
                 {active && (
@@ -398,6 +403,9 @@ export function CastView({ host, onCastComplete, presetLines, onClearPresetLines
                   </Badge>
                 )}
               </div>
+              <span className={`md:hidden text-[10px] leading-tight whitespace-nowrap ${active ? 'text-accent-primary' : 'text-ink-muted'}`}>
+                {SCHOOL_TAGLINES[modeMeta.id]}
+              </span>
               <p className="hidden text-xs leading-relaxed text-ink-secondary md:block">
                 {modeMeta.description}
               </p>

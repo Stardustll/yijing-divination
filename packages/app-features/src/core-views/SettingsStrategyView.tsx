@@ -122,7 +122,7 @@ export function SettingsStrategyView({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3 sm:gap-4 sm:p-4 md:p-6">
+    <div className="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-3 p-3 sm:gap-4 sm:p-4 md:p-6">
       <header>
         <h1 className="font-serif text-2xl font-bold tracking-wide text-ink-primary">设置与策略中心</h1>
         <p className="mt-0.5 text-xs text-ink-muted">
@@ -130,7 +130,11 @@ export function SettingsStrategyView({
         </p>
       </header>
 
-      <Tabs value={currentTab} onValueChange={(v) => setTab(v as SettingsTabValue)}>
+      <Tabs
+        value={currentTab}
+        onValueChange={(v) => setTab(v as SettingsTabValue)}
+        className="min-w-0"
+      >
         <TabsList
           data-testid="settings-main-tabs"
           className="w-full justify-start overflow-x-auto"

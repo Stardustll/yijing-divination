@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -20,6 +20,8 @@ import {
   MobileBottomNav,
   RangeSlider,
   Select,
+  SelectContent,
+  SelectItem,
   SelectTrigger,
   SelectValue,
   Sheet,
@@ -142,6 +144,53 @@ describe('Mobile UI hardening', () => {
     expect(gridList.className).toContain('grid-cols-2');
     expect(gridList.className).toContain('w-full');
     expect(gridList.className).not.toContain('inline-flex');
+  });
+
+  it('TabsList converts vertical wheel to horizontal scroll and shows pagination buttons on overflow', () => {
+    render(
+      <Tabs defaultValue="a">
+        <TabsList data-testid="overflow-tabs" className="w-full justify-start">
+          <TabsTrigger value="a">策略与准确度</TabsTrigger>
+          <TabsTrigger value="b">主题外观</TabsTrigger>
+          <TabsTrigger value="c">AI 服务配置</TabsTrigger>
+          <TabsTrigger value="d">账号与头像</TabsTrigger>
+          <TabsTrigger value="e">多通道同步</TabsTrigger>
+          <TabsTrigger value="f">关于与典籍</TabsTrigger>
+        </TabsList>
+      </Tabs>
+    );
+
+    const list = screen.getByTestId('overflow-tabs');
+    Object.defineProperty(list, 'clientWidth', { value: 300, configurable: true });
+    Object.defineProperty(list, 'scrollWidth', { value: 640, configurable: true });
+    Object.defineProperty(list, 'scrollLeft', { value: 0, writable: true, configurable: true });
+
+    // 触发 resize 使 overflow 状态生效，初始仅显示向右翻页按钮
+    fireEvent(window, new Event('resize'));
+    expect(screen.queryByRole('button', { name: '向左滚动标签栏' })).not.toBeInTheDocument();
+    const nextBtn = screen.getByRole('button', { name: '向右滚动标签栏' });
+
+    // 鼠标纵向滚轮转换为横向滚动
+    fireEvent.wheel(list, { deltaY: 120, deltaX: 0 });
+    expect(list.scrollLeft).toBe(120);
+
+    // 滚动离开起点后左右按钮均可见
+    const prevBtn = screen.getByRole('button', { name: '向左滚动标签栏' });
+    expect(prevBtn).toBeInTheDocument();
+
+    // 点击向右翻页按钮平滑滚动（jsdom 无 scrollTo，走 scrollLeft 兜底）
+    fireEvent.click(nextBtn);
+    expect(list.scrollLeft).toBe(315);
+
+    // 点击向左翻页按钮回退
+    fireEvent.click(prevBtn);
+    expect(list.scrollLeft).toBe(120);
+
+    // 滚到最右侧时隐藏向右按钮
+    list.scrollLeft = 340;
+    fireEvent.scroll(list);
+    expect(screen.queryByRole('button', { name: '向右滚动标签栏' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '向左滚动标签栏' })).toBeInTheDocument();
   });
 
   it('DialogContent constrains height with dvh fallback, scrolls with overscroll containment, and enlarges close target', () => {
@@ -281,6 +330,8 @@ describe('Mobile UI hardening', () => {
     const selectTrigger = screen.getByRole('combobox', { name: '选择' });
     expect(selectTrigger.className).toContain('pointer-coarse:h-11');
     expect(selectTrigger.className).toContain('active:bg-surface-elevated');
+    expect(selectTrigger.className).toContain('overflow-hidden');
+    expect(selectTrigger.className).toContain('[&>span]:truncate');
 
     const toggle = screen.getByRole('switch', { name: '开关' });
     expect(toggle.className).toContain('h-5');
@@ -292,6 +343,32 @@ describe('Mobile UI hardening', () => {
     expect(reset.className).toContain('before:-inset-3');
     expect(reset.className).toContain('pointer-coarse:before:-inset-4');
     expect(reset.className).toContain('active:scale-90');
+  });
+
+  it('SelectTrigger truncates long values and SelectContent caps viewport width', () => {
+    render(
+      <Select defaultValue="long">
+        <SelectTrigger aria-label="长文本渠道">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="long">DeepSeek 超长渠道名称示例（deepseek-chat-long-context）</SelectItem>
+        </SelectContent>
+      </Select>
+    );
+
+    const trigger = screen.getByRole('combobox', { name: '长文本渠道' });
+    expect(trigger.className).toContain('overflow-hidden');
+    expect(trigger.className).toContain('[&>span]:min-w-0');
+    expect(trigger.className).toContain('[&>span]:flex-1');
+    expect(trigger.className).toContain('[&>span]:truncate');
+    expect(trigger.className).toContain('[&>span]:text-left');
+
+    // 打开下拉（fireEvent 规避 jsdom 缺失 pointer capture API），SelectContent 经 Portal 渲染
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    const content = document.querySelector('[role="listbox"]')?.closest('div');
+    expect(content).not.toBeNull();
+    expect(content!.className).toContain('max-w-[calc(100vw-1.5rem)]');
   });
 
   it('Toast viewport sits above mobile bottom nav with safe area, restores desktop placement, and enlarges close target', async () => {

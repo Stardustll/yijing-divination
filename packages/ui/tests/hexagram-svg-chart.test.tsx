@@ -367,7 +367,7 @@ describe('HexagramSvgChart', () => {
     expect(legendMeihua.textContent).not.toMatch(/世应|三合|伏神|纳甲|六亲|六神/);
   });
 
-  it('compacts mobile chart rows to one line and hides duplicated chrome panels', () => {
+  it('uses lightweight hu panel, aligned primary spine, and dedicated strength slot across breakpoints', () => {
     const compactLines = SAMPLE_LIUYAO_LINES.map((line) =>
       line.position === 3
         ? { ...line, isMoving: false, value: 7 as const, isYuepo: false }
@@ -385,25 +385,121 @@ describe('HexagramSvgChart', () => {
     const huPanel = screen.getByTestId('hexagram-hu-panel');
     expect(huPanel.className).toContain('hidden');
     expect(huPanel.className).toContain('@[540px]:flex');
+    const huSvg = huPanel.querySelector('svg');
+    expect(huSvg?.getAttribute('width')).toBe('32');
+    expect(huSvg?.getAttribute('height')).toBe('34');
 
     const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-line-row]'));
     expect(rows).toHaveLength(6);
     for (const row of rows) {
+      expect(row.className).toContain('grid');
       expect(row.className).toContain('py-1.5');
       expect(row.className).toContain('gap-x-1.5');
-      expect(row.querySelector('.basis-full')).toBeNull();
+      expect(row.querySelector('[data-line-track="primary"]')).not.toBeNull();
     }
 
     const row3 = container.querySelector<HTMLElement>('[data-line-row="3"]')!;
     expect(row3.className).toContain('bg-accent-primary-soft');
     expect(row3.textContent).toContain('九三');
     expect(row3.textContent).not.toContain('三爻');
-    expect(row3.querySelector('svg')?.getAttribute('class')).toContain('w-[64px]');
+    expect(row3.querySelector('svg')?.getAttribute('class')).toContain('w-[72px]');
 
+    // 旺衰独占独立固定印章槽，不在窄屏消失也不混入长规则徽章区
     const row2 = container.querySelector<HTMLElement>('[data-line-row="2"]')!;
     const strength = within(row2).getByText('相');
-    expect(strength.className).toContain('hidden');
-    expect(strength.className).toContain('@[540px]:inline-flex');
+    expect(strength).toHaveAttribute('data-month-strength', '相');
+    expect(strength.closest('[data-line-track="annotations"]')).toBeNull();
+  });
+
+  it('keeps fushen out of primary alignment spine, deduplicates fushen badges, and prevents mid-width collisions', async () => {
+    const user = userEvent.setup({ delay: null });
+    const onTextRefSelect = vi.fn();
+    const linesWithDupFushenAndLongBadges: LineAnnotation[] = SAMPLE_LIUYAO_LINES.map((line) => {
+      if (line.position === 1) {
+        return {
+          ...line,
+          badges: [
+            { code: 'huitousheng', label: '回头生', tone: 'good' },
+            { code: 'huajue', label: '土化巳(论生不绝)', tone: 'info' }
+          ]
+        };
+      }
+      if (line.position === 2) {
+        return {
+          ...line,
+          badges: [
+            { code: 'fushen', label: '伏妻财午', tone: 'info' },
+            { code: 'xunkong_fake', label: '旬空', tone: 'warn' }
+          ]
+        };
+      }
+      return line;
+    });
+
+    const { container } = render(
+      <HexagramSvgChart
+        school="liuyao"
+        ben={{ fullName: '雷水解', unicode: '䷧', binary: '010100' }}
+        bian={{ fullName: '火水未济', unicode: '䷿', binary: '010101' }}
+        hu={{ fullName: '水火既济', unicode: '䷾', binary: '101010' }}
+        lines={linesWithDupFushenAndLongBadges}
+        sanhe={SAMPLE_SANHE}
+        onTextRefSelect={onTextRefSelect}
+      />
+    );
+
+    // 1. 伏神绝不插入主干对齐轨：六行主干轨子元素结构完全一致
+    const primaryTracks = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-line-track="primary"]')
+    );
+    expect(primaryTracks).toHaveLength(6);
+    for (const track of primaryTracks) {
+      expect(track.children).toHaveLength(5);
+      expect(track.querySelector('[data-fushen-for]')).toBeNull();
+    }
+
+    const fushenBtn = container.querySelector<HTMLElement>('[data-fushen-for="2"]')!;
+    expect(fushenBtn).not.toBeNull();
+    expect(fushenBtn.closest('[data-line-track="annotations"]')).not.toBeNull();
+
+    // 2. 伏神去重：存在 line.fushen 时过滤重复的 code==='fushen' 徽章，保留其他规则徽章与点击交互
+    const row2 = container.querySelector<HTMLElement>('[data-line-row="2"]')!;
+    expect(within(row2).getByText('伏妻财午火')).toBeInTheDocument();
+    expect(within(row2).queryByText('伏妻财午')).not.toBeInTheDocument();
+    expect(within(row2).getByText('旬空')).toBeInTheDocument();
+    await user.click(fushenBtn);
+    expect(onTextRefSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'fushen', position: 2 })
+    );
+
+    // 3. 窄屏头部补充紧凑互卦信息；静爻隐藏变卦区，动爻可见且无双重红框
+    expect(screen.getByText(/互卦：水火既济/)).toBeInTheDocument();
+    expect(screen.getByText(/互卦：水火既济/).className).toContain('@[540px]:hidden');
+
+    const staticChanged = container.querySelector<HTMLElement>('[data-changed-line="2"]')!;
+    expect(staticChanged.className).toContain('hidden');
+    expect(staticChanged.className).toContain('@[540px]:flex');
+    expect(staticChanged.className).toContain('shrink-0');
+
+    const movingChanged = container.querySelector<HTMLElement>('[data-changed-line="1"]')!;
+    expect(movingChanged.className).toContain('flex');
+    expect(movingChanged.className).not.toContain('hidden @[540px]');
+    expect(movingChanged.className).toContain('shrink-0');
+    expect(movingChanged.className).not.toContain('border-accent-primary-border');
+
+    // 4. 中宽与超宽防碰撞：标注轨允许折行（flex-wrap + min-w-0），540px 换入第 2 行，740px 落入独立弹性第 4 列
+    const row1Annotations = container.querySelector<HTMLElement>(
+      '[data-line-row="1"] [data-line-track="annotations"]'
+    )!;
+    expect(row1Annotations.className).toContain('flex-wrap');
+    expect(row1Annotations.className).toContain('min-w-0');
+    expect(row1Annotations.className).not.toContain('flex-nowrap');
+    expect(row1Annotations.className).toContain('@[540px]:row-start-2');
+    expect(row1Annotations.className).toContain('@[740px]:col-start-4');
+    expect(row1Annotations.className).toContain('@[740px]:col-end-5');
+    expect(row1Annotations.className).toContain('@[740px]:row-start-1');
+    expect(within(row1Annotations).getByText('回头生')).toBeInTheDocument();
+    expect(within(row1Annotations).getByText('土化巳(论生不绝)')).toBeInTheDocument();
   });
 
   it('skips re-render when memo props are unchanged', () => {

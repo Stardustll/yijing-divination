@@ -32,6 +32,7 @@ export function SelectTrigger({
         'data-[placeholder]:text-ink-muted transition-[background-color,border-color,box-shadow] active:bg-surface-elevated',
         'focus-visible:outline-none focus-visible:border-accent-secondary focus-visible:ring-2 focus-visible:ring-accent-secondary-soft',
         'disabled:cursor-not-allowed disabled:opacity-50',
+        'min-w-0 overflow-hidden [&>span]:min-w-0 [&>span]:flex-1 [&>span]:truncate [&>span]:text-left',
         className
       )}
       {...props}
@@ -63,7 +64,7 @@ export function SelectContent({
         ref={ref}
         position={position}
         className={cn(
-          'relative z-[60] max-h-72 min-w-[8rem] overflow-hidden rounded-[var(--radius-control)] border border-border-strong bg-surface-panel text-ink-primary shadow-popover',
+          'relative z-[60] max-h-72 min-w-[8rem] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-[var(--radius-control)] border border-border-strong bg-surface-panel text-ink-primary shadow-popover',
           position === 'popper' && 'translate-y-1',
           className
         )}

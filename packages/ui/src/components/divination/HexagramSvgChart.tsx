@@ -153,10 +153,16 @@ function computeHighlightState(
 }
 
 /**
- * 汇总六爻单爻的规则徽章列表，自动补齐旬空、月破、暗动、日破布尔标记而不重复叠加。
+ * 汇总六爻单爻的规则徽章列表：当已存在独立伏神槽位时自动过滤重复伏神徽章，并补齐旬空、月破、暗动、日破标记。
  */
 function resolveLiuyaoBadges(line: LineAnnotation): LineBadge[] {
-  const result: LineBadge[] = [...(line.badges ?? [])];
+  const fushenPrefix = line.fushen ? `伏${line.fushen.liuqin}${line.fushen.branch}` : null;
+  const result: LineBadge[] = (line.badges ?? []).filter((badge) => {
+    if (!line.fushen) return true;
+    if (badge.code === 'fushen' || badge.code.startsWith('fushen_')) return false;
+    if (fushenPrefix && badge.label.startsWith(fushenPrefix)) return false;
+    return true;
+  });
   const existingLabels = new Set(result.map((badge) => badge.label));
 
   const appendIfMissing = (code: string, label: string, tone: BadgeTone) => {
@@ -187,43 +193,76 @@ function YaoSvgBar({
   bit,
   value,
   isMoving,
-  isHighlighted
+  isHighlighted,
+  showMoveSlot = true,
+  muted = false
 }: {
   bit: '0' | '1';
   value?: 6 | 7 | 8 | 9;
   isMoving: boolean;
   isHighlighted: boolean;
+  showMoveSlot?: boolean;
+  muted?: boolean;
 }) {
   const isYang = bit === '1';
   const fill = isMoving
     ? 'var(--accent-primary)'
     : isHighlighted
       ? 'var(--accent-secondary)'
-      : 'var(--ink-primary)';
-  const moveSymbol = isMoving ? (value === 9 || isYang ? '○' : '✕') : '';
+      : muted
+        ? 'var(--border-strong)'
+        : 'var(--ink-primary)';
+  const moveSymbol = showMoveSlot && isMoving ? (value === 9 || isYang ? '○' : '✕') : '';
 
   return (
     <svg
-      width="116"
-      height="20"
-      viewBox="0 0 116 20"
+      width={showMoveSlot ? 80 : 62}
+      height={18}
+      viewBox={showMoveSlot ? '0 0 80 18' : '0 0 62 18'}
       aria-hidden="true"
-className="h-[18px] w-[64px] shrink-0 overflow-visible @[540px]:h-[20px] @[540px]:w-[116px]"
+      className={cn(
+        'h-[18px] shrink-0 overflow-visible',
+        showMoveSlot ? 'w-[72px] @[540px]:w-[80px]' : 'w-[56px] @[540px]:w-[62px]'
+      )}
     >
       {isYang ? (
-        <rect x="2" y="5" width="90" height="10" rx="1.8" fill={fill} className="transition-colors duration-150" />
+        <rect
+          x="0"
+          y="5"
+          width="62"
+          height="8"
+          rx="1.5"
+          fill={fill}
+          className="transition-colors duration-150"
+        />
       ) : (
         <>
-          <rect x="2" y="5" width="38" height="10" rx="1.8" fill={fill} className="transition-colors duration-150" />
-          <rect x="54" y="5" width="38" height="10" rx="1.8" fill={fill} className="transition-colors duration-150" />
+          <rect
+            x="0"
+            y="5"
+            width="26"
+            height="8"
+            rx="1.5"
+            fill={fill}
+            className="transition-colors duration-150"
+          />
+          <rect
+            x="36"
+            y="5"
+            width="26"
+            height="8"
+            rx="1.5"
+            fill={fill}
+            className="transition-colors duration-150"
+          />
         </>
       )}
       {moveSymbol && (
         <text
-          x="104"
-          y="14.5"
+          x="72"
+          y="13.5"
           textAnchor="middle"
-          fontSize="13"
+          fontSize="12"
           fontWeight="700"
           fill="var(--accent-primary)"
           className="transition-colors duration-150"
@@ -316,20 +355,33 @@ export const HexagramSvgChart = memo(function HexagramSvgChart({
     onTextRefSelect?.(ref);
   };
 
+  const rowGridClass =
+    school === 'liuyao'
+      ? bian
+        ? 'grid-cols-[minmax(0,1fr)_auto] @[540px]:grid-cols-[auto_auto_auto_minmax(0,1fr)]'
+        : 'grid-cols-[minmax(0,1fr)_auto] @[540px]:grid-cols-[auto_auto_minmax(0,1fr)]'
+      : school === 'zhouyi'
+        ? bian
+          ? 'grid-cols-1 @[540px]:grid-cols-[auto_auto_minmax(0,1fr)]'
+          : 'grid-cols-1 @[540px]:grid-cols-[auto_minmax(0,1fr)]'
+        : bian
+          ? 'grid-cols-1 @[540px]:grid-cols-[auto_auto_minmax(0,1fr)]'
+          : 'grid-cols-1';
+
   return (
     <section
       data-school={school}
       aria-label={`${SCHOOL_TITLES[school]}排盘视图`}
       className={cn(
-'@container flex flex-col gap-2.5 overflow-hidden rounded-[var(--radius-panel)] border border-border-subtle bg-surface-panel p-3 text-ink-primary shadow-panel @[540px]:gap-4 @[540px]:p-4',
+        '@container flex flex-col gap-2.5 overflow-hidden rounded-[var(--radius-panel)] border border-border-subtle bg-surface-panel p-2.5 text-ink-primary shadow-panel @[540px]:gap-3.5 @[540px]:p-4',
         className
       )}
     >
       {/* 顶部卦名与派别头部 */}
-<header className="flex flex-wrap items-start justify-between gap-2 border-b border-border-subtle pb-2.5 @[540px]:gap-3 @[540px]:pb-3">
-        <div className="flex flex-col gap-1.5">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2.5 @[540px]:gap-3 @[540px]:pb-3">
+        <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
-<Badge tone="accent" className="hidden @[540px]:inline-flex">
+            <Badge tone="accent" className="hidden @[540px]:inline-flex">
               {SCHOOL_TITLES[school]}
             </Badge>
             <button
@@ -343,7 +395,7 @@ export const HexagramSvgChart = memo(function HexagramSvgChart({
                 })
               }
               className={cn(
-'font-serif text-base font-bold tracking-wide text-ink-primary hover:text-accent-primary transition-colors cursor-pointer text-left @[540px]:text-lg',
+                'font-serif text-base font-bold tracking-wide text-ink-primary hover:text-accent-primary transition-colors cursor-pointer text-left @[540px]:text-lg',
                 activeTextRefId === `guaci-ben-${ben.binary}` && 'text-accent-primary underline underline-offset-4'
               )}
             >
@@ -353,7 +405,7 @@ export const HexagramSvgChart = memo(function HexagramSvgChart({
 
             {bian ? (
               <>
-                <span className="text-xs font-medium text-ink-muted">之</span>
+                <span className="font-serif text-xs font-medium text-ink-muted">之</span>
                 <button
                   type="button"
                   onClick={() =>
@@ -392,6 +444,11 @@ export const HexagramSvgChart = memo(function HexagramSvgChart({
               {ben.isLiuhe && <Badge tone="good">六合卦</Badge>}
               {bian?.isLiuchong && <Badge tone="outline">变六冲</Badge>}
               {bian?.isLiuhe && <Badge tone="outline">变六合</Badge>}
+              {hu && (
+                <span className="@[540px]:hidden text-[11px] text-ink-muted">
+                  互卦：{hu.fullName}
+                </span>
+              )}
             </div>
           )}
 
@@ -406,6 +463,11 @@ export const HexagramSvgChart = memo(function HexagramSvgChart({
                 {meihua.tiTrigram.strength ? `·${meihua.tiTrigram.strength}` : ''}）
               </span>
               {meihua.huFromChanged && <Badge tone="warn">乾坤无互·互其变卦</Badge>}
+              {hu && (
+                <span className="@[540px]:hidden text-[11px] text-ink-muted">
+                  {meihua?.huFromChanged ? `互卦(变)：${hu.fullName}` : `互卦：${hu.fullName}`}
+                </span>
+              )}
             </div>
           )}
 
@@ -424,49 +486,54 @@ export const HexagramSvgChart = memo(function HexagramSvgChart({
               >
                 {zhouyi.ruleName}
               </button>
+              {hu && (
+                <span className="@[540px]:hidden text-[11px] text-ink-muted">
+                  互卦：{hu.fullName}
+                </span>
+              )}
             </div>
           )}
         </div>
 
-        {/* 互卦缩略 SVG 卡片（若存在） */}
+        {/* 轻量化互卦缩略卡片（不抢本卦视觉主体） */}
         {hu && (
           <div
             data-testid="hexagram-hu-panel"
-className="hidden shrink-0 items-center gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-2.5 py-1.5 @[540px]:flex @[540px]:gap-2.5 @[540px]:px-3 @[540px]:py-2"
+            className="hidden shrink-0 items-center gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated/70 px-2.5 py-1.5 @[540px]:flex"
           >
             <svg
-              width="74"
-              height="66"
-              viewBox="0 0 74 66"
+              width="32"
+              height="34"
+              viewBox="0 0 32 34"
               role="img"
               aria-label={`互卦${hu.fullName}卦画`}
-              className="h-[46px] w-[52px] shrink-0 @[540px]:h-[66px] @[540px]:w-[74px]"
+              className="h-[34px] w-[32px] shrink-0"
             >
               {[5, 4, 3, 2, 1, 0].map((idx, visualRow) => {
                 const pos = (idx + 1) as LinePosition;
                 const isYang = hu.binary[idx] === '1';
-                const y = 3 + visualRow * 10.2;
-                const fill = activePos === pos ? 'var(--accent-secondary)' : 'var(--ink-primary)';
+                const y = 2 + visualRow * 5.2;
+                const fill = activePos === pos ? 'var(--accent-secondary)' : 'var(--ink-secondary)';
                 return isYang ? (
-                  <rect key={pos} x="4" y={y} width="66" height="6" rx="1.2" fill={fill} />
+                  <rect key={pos} x="2" y={y} width="28" height="2.8" rx="0.9" fill={fill} />
                 ) : (
                   <g key={pos}>
-                    <rect x="4" y={y} width="28" height="6" rx="1.2" fill={fill} />
-                    <rect x="42" y={y} width="28" height="6" rx="1.2" fill={fill} />
+                    <rect x="2" y={y} width="12" height="2.8" rx="0.9" fill={fill} />
+                    <rect x="18" y={y} width="12" height="2.8" rx="0.9" fill={fill} />
                   </g>
                 );
               })}
             </svg>
-            <div className="flex flex-col gap-0.5 text-xs">
-              <span className="text-[11px] text-ink-muted">
+            <div className="flex flex-col gap-0.5 text-xs leading-tight">
+              <span className="text-[10px] text-ink-muted">
                 {school === 'meihua' && meihua?.huFromChanged ? '互卦（取变卦）' : '互卦'}
               </span>
-              <span className="font-serif font-semibold text-ink-primary">
+              <span className="font-serif text-xs font-semibold text-ink-primary">
                 {hu.unicode ? `${hu.unicode} ` : ''}
                 {hu.fullName}
               </span>
               {school === 'meihua' && meihua?.huUpperTrigram && meihua?.huLowerTrigram && (
-                <span className="text-[11px] text-ink-secondary">
+                <span className="text-[10px] text-ink-secondary">
                   {meihua.huUpperTrigram.name}({meihua.huUpperTrigram.element}) /{' '}
                   {meihua.huLowerTrigram.name}({meihua.huLowerTrigram.element})
                 </span>
@@ -475,6 +542,60 @@ className="hidden shrink-0 items-center gap-2 rounded-[var(--radius-control)] bo
           </div>
         )}
       </header>
+
+      {/* 宽屏分轨列标尺（严格三派隔离，与下方六爻固定轨道像素对齐） */}
+      <div
+        aria-hidden="true"
+        className={cn(
+          'hidden @[540px]:grid items-center gap-x-2 @[740px]:gap-x-2.5 border-x border-transparent border-b border-b-border-subtle/70 px-2 pb-1 text-[10px] font-medium text-ink-muted',
+          rowGridClass
+        )}
+      >
+        <div className="col-start-1 col-end-2 flex shrink-0 items-center gap-x-1.5 @[540px]:gap-x-2">
+          <span className="w-[30px] shrink-0">爻位</span>
+          {school === 'liuyao' && (
+            <>
+              <span className="w-8 shrink-0">六神</span>
+              <span className="w-[74px] shrink-0">六亲纳甲</span>
+              <span className="w-[22px] shrink-0 text-center">世应</span>
+            </>
+          )}
+          {school === 'meihua' && <span className="w-12 shrink-0 text-center">体用</span>}
+          <span className="w-[80px] shrink-0">本卦</span>
+        </div>
+        {bian && (
+          <div className="col-start-2 col-end-3 flex shrink-0 items-center gap-x-1.5">
+            <span className="w-4 shrink-0" />
+            <span className="w-[62px] shrink-0">变卦</span>
+            {school === 'liuyao' && <span className="w-[74px] shrink-0">变爻</span>}
+          </div>
+        )}
+        {school === 'liuyao' && (
+          <span
+            className={cn(
+              'w-[22px] shrink-0 text-center',
+              bian ? 'col-start-3 col-end-4 justify-self-center' : 'col-start-2 col-end-3 justify-self-center'
+            )}
+          >
+            旺衰
+          </span>
+        )}
+        {school === 'liuyao' && (
+          <span
+            className={cn(
+              'text-right',
+              bian ? 'hidden @[740px]:block col-start-4 col-end-5' : 'col-start-3 col-end-4'
+            )}
+          >
+            标注
+          </span>
+        )}
+        {school === 'zhouyi' && (
+          <span className={cn('text-right', bian ? 'col-start-3 col-end-4' : 'col-start-2 col-end-3')}>
+            爻象与辞
+          </span>
+        )}
+      </div>
 
       {/* 六爻主盘面交互列表（自上而下：上爻 6 → 初爻 1） */}
       <div className="flex flex-col gap-1" role="list" aria-label="六爻爻位列表">
@@ -497,8 +618,16 @@ className="hidden shrink-0 items-center gap-2 rounded-[var(--radius-control)] bo
               : null;
 
           const liuyaoBadges = school === 'liuyao' ? resolveLiuyaoBadges(line) : [];
+          const hasLiuyaoMeta = school === 'liuyao' && (Boolean(line.fushen) || liuyaoBadges.length > 0);
           const isZhouyiFocus =
             school === 'zhouyi' && (line.isPrimaryFocus || zhouyiFocusSet.has(line.position));
+          const hasZhouyiMeta =
+            school === 'zhouyi' &&
+            (isZhouyiFocus ||
+              Boolean(line.dangwei) ||
+              Boolean(line.dezhong) ||
+              Boolean(line.zhengying) ||
+              Boolean(line.yaoci));
 
           return (
             <div
@@ -516,39 +645,43 @@ className="hidden shrink-0 items-center gap-2 rounded-[var(--radius-control)] bo
               onClick={() => triggerLineSelect(line.position)}
               onKeyDown={handleRowKeyDown(line.position)}
               className={cn(
-'group flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded-[var(--radius-control)] border px-1.5 py-1.5 transition-colors cursor-pointer outline-none',
-                '@[540px]:flex-nowrap @[540px]:gap-x-3 @[540px]:px-3 @[540px]:py-2',
+                'group grid items-center gap-x-1.5 gap-y-1.5 rounded-[var(--radius-control)] border px-1.5 py-1.5 transition-colors cursor-pointer outline-none',
+                '@[540px]:gap-x-2 @[540px]:gap-y-1.5 @[540px]:px-2 @[540px]:py-2 @[740px]:gap-x-2.5',
                 'focus-visible:ring-2 focus-visible:ring-accent-secondary',
+                rowGridClass,
                 isActive
                   ? 'border-highlight-ring bg-highlight-bg'
                   : isLinked
                     ? 'border-accent-secondary-border bg-accent-secondary-soft'
-					: isMoving
-						? 'border-accent-primary-border bg-moving-row-bg'
-						: line.isShi
-							? 'border-transparent bg-accent-primary-soft'
-							: 'border-transparent hover:border-border-subtle hover:bg-surface-elevated'
+                    : isMoving
+                      ? 'border-accent-primary-border bg-moving-row-bg shadow-[inset_3px_0_0_var(--accent-primary)]'
+                      : line.isShi
+                        ? 'border-transparent bg-accent-primary-soft'
+                        : 'border-transparent hover:border-border-subtle hover:bg-surface-elevated/70'
               )}
             >
-              {/* 位序 / 爻题列 */}
-				<span className="order-1 w-6 shrink-0 font-serif text-xs font-semibold text-ink-muted @[540px]:w-8">
-					{school === 'meihua' ? `${POS_SHORT_NAMES[line.position]}爻` : line.label}
-				</span>
+              {/* 主干对齐轨：位序 → 六神/体用 → 六亲纳甲 → 世应 → 本卦爻画（全宽严格垂直对齐） */}
+              <div
+                data-line-track="primary"
+                className="col-start-1 col-end-2 row-start-1 flex min-w-0 shrink-0 items-center gap-x-1 @[360px]:gap-x-1.5 @[540px]:gap-x-2"
+              >
+                <span className="w-7 shrink-0 font-serif text-xs font-semibold text-ink-muted @[540px]:w-[30px]">
+                  {school === 'meihua' ? `${POS_SHORT_NAMES[line.position]}爻` : line.label}
+                </span>
 
-              {/* 六爻专属：六神 + 伏神 + 六亲纳甲 + 世应 */}
-              {school === 'liuyao' && (
-                <>
-					<span className="order-2 w-6 shrink-0 whitespace-nowrap text-xs font-medium text-ink-secondary @[540px]:w-10">
-						{line.liushen ?? '—'}
-					</span>
+                {school === 'liuyao' && (
+                  <>
+                    <span className="w-7 shrink-0 whitespace-nowrap text-xs font-medium text-ink-secondary @[540px]:w-8">
+                      {line.liushen ?? '—'}
+                    </span>
 
-					<span className="order-3 w-[78px] shrink-0 whitespace-nowrap font-serif text-xs font-semibold text-ink-primary @[540px]:order-4 @[540px]:w-24">
-                    {line.liuqin ?? ''}
-                    {line.ganzhi ?? ''}
-                    {line.element ?? ''}
-                  </span>
+                    <span className="w-[70px] shrink-0 whitespace-nowrap font-serif text-xs font-semibold text-ink-primary @[540px]:w-[74px]">
+                      {line.liuqin ?? ''}
+                      {line.ganzhi ?? ''}
+                      {line.element ?? ''}
+                    </span>
 
-					<div className="order-4 flex w-5 shrink-0 justify-center @[540px]:order-5 @[540px]:w-8">
+                    <div className="flex w-5 shrink-0 justify-center @[540px]:w-[22px]">
                       {line.isShi && (
                         <span
                           data-shi-ying="shi"
@@ -556,7 +689,7 @@ className="hidden shrink-0 items-center gap-2 rounded-[var(--radius-control)] bo
                             'inline-flex h-5 w-5 items-center justify-center rounded-md font-serif text-[11px] font-bold',
                             role === 'shi-ying-pair' || isActive
                               ? 'bg-accent-primary-solid text-accent-primary-fg'
-                              : 'bg-accent-primary-soft text-accent-primary border border-accent-primary-border'
+                              : 'border border-accent-primary-border bg-accent-primary-soft text-accent-primary'
                           )}
                         >
                           世
@@ -569,123 +702,148 @@ className="hidden shrink-0 items-center gap-2 rounded-[var(--radius-control)] bo
                             'inline-flex h-5 w-5 items-center justify-center rounded-md font-serif text-[11px] font-bold',
                             role === 'shi-ying-pair' || isActive
                               ? 'bg-accent-secondary text-accent-secondary-fg'
-                              : 'bg-accent-secondary-soft text-accent-secondary border border-accent-secondary-border'
+                              : 'border border-accent-secondary-border bg-accent-secondary-soft text-accent-secondary'
                           )}
                         >
                           应
                         </span>
                       )}
-                  </div>
-
-                  {line.fushen && (
-                    <div className="order-5 shrink-0 @[540px]:order-3">
-                      <button
-                        type="button"
-                        data-fushen-for={line.position}
-                        data-fushen-highlighted={isFushenHighlighted ? 'true' : 'false'}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          emitTextRef({
-                            kind: 'fushen',
-                            id: `fushen-${line.position}`,
-                            label: `伏神·${line.fushen!.liuqin}${line.fushen!.ganzhi}${line.fushen!.element}`,
-                            position: line.position
-                          });
-                        }}
-                        className={cn(
-                          'inline-flex items-center rounded px-1.5 py-0.5 text-[10px] @[540px]:text-[11px] font-medium border transition-colors cursor-pointer',
-                          isFushenHighlighted
-                            ? 'border-accent-secondary bg-accent-secondary-soft text-accent-secondary'
-                            : 'border-border-subtle bg-surface-elevated text-ink-muted hover:text-ink-primary'
-                        )}
-                      >
-                        伏{line.fushen.liuqin}
-                        {line.fushen.branch}
-                        {line.fushen.element}
-                      </button>
                     </div>
-                  )}
-                </>
-              )}
+                  </>
+                )}
 
-              {/* 梅花专属：体卦 / 用卦经卦标 */}
-              {school === 'meihua' && meihuaTrigramRole && (
-                <Badge
-                  tone={meihuaTrigramRole === 'ti' ? 'info' : 'accent'}
-                  className="order-2 w-12 justify-center shrink-0"
-                >
-                  {meihuaTrigramRole === 'ti' ? '体卦' : '用卦'}
-                </Badge>
-              )}
+                {school === 'meihua' && meihuaTrigramRole && (
+                  <Badge
+                    tone={meihuaTrigramRole === 'ti' ? 'info' : 'accent'}
+                    className="w-12 shrink-0 justify-center"
+                  >
+                    {meihuaTrigramRole === 'ti' ? '体卦' : '用卦'}
+                  </Badge>
+                )}
 
-			{/* 本卦 SVG 爻画 */}
-			<div className="order-10 flex shrink-0 items-center @[540px]:order-6">
                 <YaoSvgBar
                   bit={line.bit}
                   value={line.value}
                   isMoving={isMoving}
                   isHighlighted={isActive || isLinked}
+                  showMoveSlot
                 />
               </div>
 
-              {/* 动变流向箭头与变卦 SVG 爻画 */}
+              {/* 变卦轨：窄屏仅动爻缩进展示，宽屏固定第 2 列对齐；静爻降噪、动爻突出，去双重红框 */}
               {bian && (
                 <div
                   data-changed-line={line.position}
                   data-changed-highlighted={isChangedHighlighted ? 'true' : 'false'}
                   className={cn(
-'order-11 flex min-w-0 flex-wrap items-center gap-1.5 rounded-[var(--radius-control)] px-1 py-0.5 transition-colors @[540px]:order-7 @[540px]:flex-nowrap @[540px]:gap-2 @[540px]:px-1.5',
-                    isChangedHighlighted && 'bg-accent-primary-soft ring-1 ring-accent-primary-border'
+                    'shrink-0 items-center gap-1.5 rounded-[var(--radius-control)] py-0.5 transition-colors',
+                    isMoving
+                      ? cn(
+                          'flex ml-7 justify-self-start @[540px]:col-start-2 @[540px]:col-end-3 @[540px]:row-start-1 @[540px]:ml-0',
+                          school === 'liuyao' ? 'col-start-1 col-end-3' : 'col-start-1 col-end-2'
+                        )
+                      : 'hidden @[540px]:flex @[540px]:col-start-2 @[540px]:col-end-3 @[540px]:row-start-1',
+                    isChangedHighlighted && 'bg-accent-primary-soft ring-1 ring-accent-primary-border px-1.5 -mx-1.5 @[540px]:px-1 @[540px]:-mx-1'
                   )}
                 >
-                  <svg width="18" height="14" viewBox="0 0 20 14" aria-hidden="true" className="shrink-0">
+                  <svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true" className="w-4 shrink-0">
                     {isMoving ? (
                       <path
-                        d="M2 7 H16 M12 3 L16.5 7 L12 11"
+                        d="M1.5 7 H13.5 M10 3.5 L14 7 L10 10.5"
                         fill="none"
                         stroke="var(--accent-primary)"
-                        strokeWidth="1.6"
+                        strokeWidth="1.5"
                         strokeLinecap="round"
                         strokeLinejoin="round"
                       />
                     ) : (
-                      <line
-                        x1="4"
-                        y1="7"
-                        x2="14"
-                        y2="7"
-                        stroke="var(--border-strong)"
-                        strokeDasharray="2 2"
-                        strokeWidth="1.2"
-                      />
+                      <circle cx="8" cy="7" r="1.3" fill="var(--border-strong)" />
                     )}
                   </svg>
                   <YaoSvgBar
                     bit={changedBit}
                     isMoving={false}
                     isHighlighted={isChangedHighlighted}
+                    showMoveSlot={false}
+                    muted={!isMoving}
                   />
-                  {school === 'liuyao' && line.changed && (
-                    <span className="font-serif text-[11px] font-medium text-ink-secondary whitespace-nowrap @[540px]:text-xs">
-                      {line.changed.liuqin ?? ''}
-                      {line.changed.ganzhi ?? ''}
-                      {line.changed.element ?? ''}
+                  {school === 'liuyao' && (
+                    <span
+                      className={cn(
+                        'w-[74px] shrink-0 whitespace-nowrap font-serif text-xs',
+                        isMoving ? 'font-semibold text-ink-primary' : 'text-ink-muted'
+                      )}
+                    >
+                      {line.changed
+                        ? `${line.changed.liuqin ?? ''}${line.changed.ganzhi ?? ''}${line.changed.element ?? ''}`
+                        : ''}
                     </span>
                   )}
                 </div>
               )}
 
-              {/* 单一 DOM 派别标注区：窄/中容器右对齐第 1 行，宽容器排最右 */}
+              {/* 六爻旺衰固定印章槽：全宽独立成列，避免挤压规则徽章 */}
               {school === 'liuyao' && (
-				<div className="order-12 ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-1 @[540px]:order-8">
-					{line.monthStrength && (
-						<Badge
-							tone="neutral"
-							className={liuyaoBadges.length > 0 ? 'hidden @[540px]:inline-flex' : undefined}
-						>
-							{line.monthStrength}
-						</Badge>
-					)}
+                <div
+                  className={cn(
+                    'col-start-2 col-end-3 row-start-1 flex w-5 shrink-0 justify-center justify-self-end @[540px]:w-[22px] @[540px]:justify-self-center',
+                    bian ? '@[540px]:col-start-3 @[540px]:col-end-4' : '@[540px]:col-start-2 @[540px]:col-end-3'
+                  )}
+                >
+                  {line.monthStrength && (
+                    <span
+                      data-month-strength={line.monthStrength}
+                      className={cn(
+                        'inline-flex h-5 w-5 items-center justify-center rounded border text-[11px] font-medium leading-none',
+                        line.monthStrength === '旺' || line.monthStrength === '相'
+                          ? 'border-accent-jade-border bg-accent-jade-soft text-accent-jade'
+                          : 'border-border-subtle bg-surface-elevated text-ink-muted'
+                      )}
+                    >
+                      {line.monthStrength}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* 六爻次级标注轨（伏神 + 去重规则徽章）：窄/中宽独立换行对齐，超宽自动落最右弹性列折行，绝不重叠 */}
+              {hasLiuyaoMeta && (
+                <div
+                  data-line-track="annotations"
+                  className={cn(
+                    'col-start-1 col-end-3 flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-7',
+                    bian
+                      ? '@[540px]:col-start-1 @[540px]:col-end-5 @[540px]:row-start-2 @[540px]:pl-[38px] @[740px]:col-start-4 @[740px]:col-end-5 @[740px]:row-start-1 @[740px]:pl-0 @[740px]:justify-end'
+                      : '@[540px]:col-start-3 @[540px]:col-end-4 @[540px]:row-start-1 @[540px]:pl-0 @[540px]:justify-end'
+                  )}
+                >
+                  {line.fushen && (
+                    <button
+                      type="button"
+                      data-fushen-for={line.position}
+                      data-fushen-highlighted={isFushenHighlighted ? 'true' : 'false'}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        emitTextRef({
+                          kind: 'fushen',
+                          id: `fushen-${line.position}`,
+                          label: `伏神·${line.fushen!.liuqin}${line.fushen!.ganzhi}${line.fushen!.element}`,
+                          position: line.position
+                        });
+                      }}
+                      className={cn(
+                        'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium leading-tight whitespace-nowrap transition-colors cursor-pointer @[540px]:text-[11px]',
+                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-secondary',
+                        isFushenHighlighted
+                          ? 'border-accent-secondary bg-accent-secondary-soft text-accent-secondary'
+                          : 'border-accent-ochre-border bg-accent-ochre-soft text-accent-ochre hover:border-accent-ochre'
+                      )}
+                    >
+                      伏{line.fushen.liuqin}
+                      {line.fushen.branch}
+                      {line.fushen.element}
+                    </button>
+                  )}
                   {liuyaoBadges.map((badge) => (
                     <button
                       key={`${line.position}-${badge.code}-${badge.label}`}
@@ -702,14 +860,26 @@ className="hidden shrink-0 items-center gap-2 rounded-[var(--radius-control)] bo
                       }}
                       className="cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-secondary"
                     >
-                      <Badge tone={badge.tone ?? 'neutral'}>{badge.label}</Badge>
+                      <Badge
+                        tone={badge.tone ?? 'neutral'}
+                        className="px-1.5 text-[10px] @[540px]:px-2 @[540px]:text-[11px]"
+                      >
+                        {badge.label}
+                      </Badge>
                     </button>
                   ))}
                 </div>
               )}
 
-              {school === 'zhouyi' && (
-				<div className="order-12 ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5 @[540px]:order-8">
+              {/* 周易次级标注轨：主占/当位/得中/正应 + 爻辞链接 */}
+              {hasZhouyiMeta && (
+                <div
+                  data-line-track="annotations"
+                  className={cn(
+                    'col-start-1 col-end-2 flex min-w-0 max-w-full flex-wrap items-center gap-1.5 pl-7 @[540px]:row-start-1 @[540px]:pl-0 @[540px]:justify-end',
+                    bian ? '@[540px]:col-start-3 @[540px]:col-end-4' : '@[540px]:col-start-2 @[540px]:col-end-3'
+                  )}
+                >
                   {isZhouyiFocus && <Badge tone="accent">主占</Badge>}
                   {line.dangwei && <Badge tone="good">当位</Badge>}
                   {line.dezhong && <Badge tone="info">得中</Badge>}
@@ -727,7 +897,7 @@ className="hidden shrink-0 items-center gap-2 rounded-[var(--radius-control)] bo
                           hexagramName: ben.fullName
                         });
                       }}
-                      className="max-w-52 truncate font-serif text-xs text-ink-secondary hover:text-accent-primary cursor-pointer"
+                      className="min-w-0 max-w-full truncate font-serif text-xs text-ink-secondary hover:text-accent-primary cursor-pointer @[540px]:max-w-52"
                     >
                       {line.yaoci}
                     </button>
