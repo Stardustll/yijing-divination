@@ -7,7 +7,6 @@ import {
   Skeleton,
   ThemeProvider,
   ToastProvider,
-  useTheme,
   useToast,
   type HexagramLineTuple,
   type MobileNavItem,
@@ -20,7 +19,6 @@ import {
   LogIn,
   Maximize2,
   Minus,
-  Palette,
   Pin,
   PinOff,
   Search,
@@ -36,6 +34,7 @@ import type { AppHostAdapter, HostAuthState, HostSyncStatus } from '../host/type
 import { ANNOUNCEMENT_LEVEL_TONE } from '../lib/labels';
 import { AppSidebar, type AppSpaceId } from './AppSidebar';
 import { SiteAccessGate } from './SiteAccessGate';
+import { ThemePickerMenu } from './ThemePickerMenu';
 
 // 严格按需动态加载管理后台：Rollup / Vite 将其拆分为独立异步 chunk，普通用户或离线用户永不下载！
 const LazyAdminShell = lazy(() => import('../admin-views/AdminShell'));
@@ -151,7 +150,6 @@ function YijingAppInner({
   initialSpace: AppSpaceId;
 }) {
   const { toast } = useToast();
-  const { cycleTheme, theme, themes } = useTheme();
   const initialHash = useMemo(
     () => (typeof window !== 'undefined' ? parseHashRoute(window.location.hash) : null),
     []
@@ -620,7 +618,6 @@ function YijingAppInner({
   const visibleAnnouncements = (authState.announcements ?? []).filter(
     (ann) => ann.effectiveStatus === 'active' && !dismissedAnnIds.has(ann.id)
   );
-  const currentThemeMeta = themes.find((t) => t.id === theme);
   const mobileSyncDotClass =
     syncStatus?.state === 'conflict'
       ? 'bg-status-warn'
@@ -762,15 +759,11 @@ function YijingAppInner({
             >
               <Search className="h-5 w-5" />
             </Button>
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={`切换主题（当前：${currentThemeMeta?.name ?? theme}）`}
-              onClick={cycleTheme}
+            <ThemePickerMenu
+              placement="header"
               className="h-10 w-10"
-            >
-              <Palette className="h-5 w-5" />
-            </Button>
+              iconClassName="h-5 w-5"
+            />
             {authState.user ? (
               <button
                 type="button"

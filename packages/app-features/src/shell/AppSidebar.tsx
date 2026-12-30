@@ -1,4 +1,4 @@
-import { Badge, Button, useTheme } from '@yijing/ui';
+import { Badge, Button } from '@yijing/ui';
 import {
   BookOpen,
   Cloud,
@@ -8,7 +8,6 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
-  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
@@ -20,6 +19,7 @@ import {
 import { useState, type ReactNode } from 'react';
 import type { HostAuthState, HostSyncStatus } from '../host/types';
 import { resolveAvatarPreset } from '../lib/avatars';
+import { ThemePickerMenu } from './ThemePickerMenu';
 
 /** 主导航空间标识。 */
 export type AppSpaceId = 'cast' | 'workbench' | 'ledger' | 'library' | 'settings' | 'admin';
@@ -46,7 +46,7 @@ const CORE_NAV_ITEMS: readonly { id: AppSpaceId; label: string; icon: ReactNode 
 
 /**
  * 可折叠桌面侧边栏：含朱砂印章品牌区、五大核心空间导航、仅 `admin` 可见的管理入口、
- * 命令面板唤起钮、主题一键轮换、同步状态指示及用户资料弹出层。
+ * 命令面板唤起钮、主题直选浮窗、同步状态指示及用户资料弹出层。
  *
  * @param props 当前激活空间、鉴权与同步状态、窗口控制回调
  * @returns 桌面端侧边导航栏
@@ -61,12 +61,10 @@ export function AppSidebar({
   onOpenAuth,
   dueReminderCount = 0
 }: AppSidebarProps) {
-  const { theme, cycleTheme, themes } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
   const isAdmin = authState.user?.role === 'admin';
-  const currentThemeMeta = themes.find((t) => t.id === theme);
   const avatarPreset = resolveAvatarPreset(authState.user?.avatarUrl);
 
   const syncTone =
@@ -217,16 +215,11 @@ export function AppSidebar({
             {!collapsed && <Badge tone={syncTone}>{syncLabel}</Badge>}
           </button>
 
-          <Button
-            size="icon"
-            variant="ghost"
-            aria-label={`快速切换主题（当前：${currentThemeMeta?.name ?? theme}）`}
-            title={`切换主题：${currentThemeMeta?.name ?? theme}`}
-            onClick={cycleTheme}
-            className="h-7 w-7"
-          >
-            <Palette className="h-3.5 w-3.5" />
-          </Button>
+          <ThemePickerMenu
+            placement="sidebar"
+            className="h-7 w-7 shrink-0"
+            iconClassName="h-3.5 w-3.5"
+          />
         </div>
 
         <button

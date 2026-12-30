@@ -7,7 +7,7 @@ import { LedgerView } from '../src/core-views/LedgerView';
 import { LibraryView } from '../src/core-views/LibraryView';
 import { WorkbenchView } from '../src/core-views/WorkbenchView';
 import { createMemoryHost } from '../src/host/memoryHost';
-import { buildChartShareCardSvg } from '../src/lib/chartCardExport';
+import { buildChartShareCardSvg, renderChartCardPngBlob } from '../src/lib/chartCardExport';
 
 describe('Feature Batch 2 UI & Host enhancements', () => {
   it('LibraryView shows matching personal readings and triggers onCastFromHexagram with 6 lines', async () => {
@@ -122,6 +122,86 @@ describe('Feature Batch 2 UI & Host enhancements', () => {
     expect(svg).toContain('<svg');
     expect(svg).toContain(current.chartId);
     expect(svg).toContain('乾为天');
+    expect(svg).toContain('Noto Serif SC');
+    expect(svg).toContain('PingFang SC');
+  });
+
+  it('renderChartCardPngBlob rasterizes at >=3x high resolution and scales root SVG dimensions', async () => {
+    const chart = divine({
+      mode: 'liuyao',
+      method: 'manual',
+      lines: [7, 7, 7, 7, 7, 7],
+      question: '高清导出测试'
+    });
+    const svg = buildChartShareCardSvg(chart, null);
+    expect(svg).toContain('width="760" height="460" viewBox="0 0 760 460"');
+
+    const capturedSvgBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    const origImage = globalThis.Image;
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    const origToBlob = HTMLCanvasElement.prototype.toBlob;
+
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      if (blob instanceof Blob) capturedSvgBlobs.push(blob);
+      return 'blob:mock-svg';
+    });
+    URL.revokeObjectURL = vi.fn();
+
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    globalThis.Image = MockImage as unknown as typeof Image;
+
+    const mockCtx = {
+      imageSmoothingEnabled: false,
+      imageSmoothingQuality: 'low',
+      drawImage: vi.fn()
+    };
+    const canvasDims: { width: number; height: number }[] = [];
+    HTMLCanvasElement.prototype.getContext = vi.fn(function (this: HTMLCanvasElement) {
+      canvasDims.push({ width: this.width, height: this.height });
+      return mockCtx as unknown as CanvasRenderingContext2D;
+    }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.toBlob = vi.fn(function (this: HTMLCanvasElement, cb: BlobCallback) {
+      cb(new Blob(['png'], { type: 'image/png' }));
+    });
+
+    try {
+      const blob = await renderChartCardPngBlob(svg);
+      expect(blob?.type).toBe('image/png');
+      expect(canvasDims[0]).toEqual({ width: 2280, height: 1380 });
+      expect(mockCtx.imageSmoothingEnabled).toBe(true);
+      expect(mockCtx.imageSmoothingQuality).toBe('high');
+      expect(mockCtx.drawImage).toHaveBeenCalledWith(expect.any(MockImage), 0, 0, 2280, 1380);
+
+      const scaledSvg = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+        reader.readAsText(capturedSvgBlobs[0]!);
+      });
+      expect(scaledSvg).toContain('width="2280"');
+      expect(scaledSvg).toContain('height="1380"');
+      expect(scaledSvg).toContain('viewBox="0 0 760 460"');
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-svg');
+
+      // 支持显式 scale 参数覆盖
+      canvasDims.length = 0;
+      await renderChartCardPngBlob(svg, 4);
+      expect(canvasDims[0]).toEqual({ width: 3040, height: 1840 });
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      globalThis.Image = origImage;
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      HTMLCanvasElement.prototype.toBlob = origToBlob;
+    }
   });
 
   it('LedgerView supports star/tag/due-reminder filters and batch delete', async () => {
