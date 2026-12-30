@@ -1,6 +1,6 @@
 import { divine } from '@yijing/core';
 import { ThemeProvider, ToastProvider } from '@yijing/ui';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { LedgerView } from '../src/core-views/LedgerView';
@@ -343,7 +343,7 @@ describe('Feature Batch 2 UI & Host enhancements', () => {
       remindAt: '2020-01-01'
     });
 
-    render(
+    const { container } = render(
       <ThemeProvider>
         <ToastProvider>
           <LedgerView host={host} onOpenReading={() => {}} />
@@ -352,22 +352,26 @@ describe('Feature Batch 2 UI & Host enhancements', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/收藏测试卦/)).toBeInTheDocument();
-      expect(screen.getByText(/普通待验卦/)).toBeInTheDocument();
-      expect(screen.getByText('#事业重点')).toBeInTheDocument();
+      const list = container.querySelector('[data-ledger-view]') as HTMLElement;
+      expect(list).not.toBeNull();
+      expect(within(list).getByText(/收藏测试卦/)).toBeInTheDocument();
+      expect(within(list).getByText(/普通待验卦/)).toBeInTheDocument();
+      expect(within(list).getByText('#事业重点')).toBeInTheDocument();
     });
 
     await user.click(screen.getByRole('button', { name: '仅看收藏' }));
     await waitFor(() => {
-      expect(screen.getByText(/收藏测试卦/)).toBeInTheDocument();
-      expect(screen.queryByText(/普通待验卦/)).not.toBeInTheDocument();
+      const list = container.querySelector('[data-ledger-view]') as HTMLElement;
+      expect(within(list).getByText(/收藏测试卦/)).toBeInTheDocument();
+      expect(within(list).queryByText(/普通待验卦/)).not.toBeInTheDocument();
     });
 
     await user.click(screen.getByRole('button', { name: '仅看收藏' }));
     await user.click(screen.getByRole('button', { name: /到期复盘/ }));
     await waitFor(() => {
-      expect(screen.getByText(/收藏测试卦/)).toBeInTheDocument();
-      expect(screen.queryByText(/普通待验卦/)).not.toBeInTheDocument();
+      const list = container.querySelector('[data-ledger-view]') as HTMLElement;
+      expect(within(list).getByText(/收藏测试卦/)).toBeInTheDocument();
+      expect(within(list).queryByText(/普通待验卦/)).not.toBeInTheDocument();
     });
 
     await user.click(screen.getByRole('button', { name: /到期复盘/ }));

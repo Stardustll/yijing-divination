@@ -31,7 +31,11 @@ import {
   useToast
 } from '@yijing/ui';
 import {
+  BellRing,
   CheckCircle,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Download,
   ExternalLink,
   FileDown,
@@ -60,19 +64,53 @@ export interface LedgerViewProps {
   host: AppHostAdapter;
   onOpenReading: (chart: ChartResult) => void;
   refreshKey?: number;
+  /** 待验提醒变更（顺延、清除、验卦、删除、导入）后通知外层壳同步角标。 */
+  onRemindersChanged?: () => void;
 }
 
 const META = getMeta();
 const PAGE_SIZE = 30;
+const DUE_PREVIEW_LIMIT = 20;
+
+function formatLocalIsoDate(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function addDaysToToday(days: number): string {
+  const next = new Date();
+  next.setHours(12, 0, 0, 0);
+  next.setDate(next.getDate() + days);
+  return formatLocalIsoDate(next);
+}
+
+function describeDueStatus(
+  remindAt: string | null | undefined,
+  todayIso: string
+): { label: string; tone: 'warn' | 'danger' } {
+  if (!remindAt) return { label: '今日到期', tone: 'warn' };
+  const [ry, rm, rd] = remindAt.slice(0, 10).split('-').map(Number);
+  const [ty, tm, td] = todayIso.split('-').map(Number);
+  if (!ry || !rm || !rd || !ty || !tm || !td) return { label: '今日到期', tone: 'warn' };
+  const diffDays = Math.round(
+    (Date.UTC(ty, tm - 1, td) - Date.UTC(ry, rm - 1, rd)) / 86_400_000
+  );
+  if (diffDays <= 0) return { label: '今日到期', tone: 'warn' };
+  return { label: `已逾期 ${diffDays} 天`, tone: 'danger' };
+}
 
 /**
  * 卦录卷宗管理视图：多条件筛选排序（流派/门类/验卦结果/AI 追问态/关键词）、
- * 卡片/时间线双视图切换、快捷验卦标记、`.yijing` 档案导入导出及古典卷宗 HTML 打印导出。
+ * 到期待验提醒条、卡片/时间线双视图切换、快捷验卦标记、`.yijing` 档案导入导出及古典卷宗 HTML 打印导出。
  *
- * @param props 宿主适配器、打开盘面回调与外部刷新键
+ * @param props 宿主适配器、打开盘面回调、外部刷新键与提醒变更回调
  * @returns 卦录卷宗视图
  */
-export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewProps) {
+export function LedgerView({
+  host,
+  onOpenReading,
+  refreshKey = 0,
+  onRemindersChanged
+}: LedgerViewProps) {
   const { toast } = useToast();
   const [items, setItems] = useState<ReadingRecord[]>([]);
   const [total, setTotal] = useState(0);
@@ -104,6 +142,8 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [dueCount, setDueCount] = useState(0);
+  const [dueItems, setDueItems] = useState<ReadingRecord[]>([]);
+  const [dueExpanded, setDueExpanded] = useState(true);
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
@@ -150,12 +190,22 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
     [category, dateFrom, dateTo, debouncedSearch, dueRemindOnly, followUp, host.storage, mode, outcome, sort, starredOnly, tagFilter]
   );
 
+  const loadDueReminders = useCallback(async () => {
+    try {
+      const res = await host.storage.listReadings({
+        dueRemindOnly: true,
+        limit: DUE_PREVIEW_LIMIT
+      });
+      setDueItems(res.items);
+      setDueCount(res.total);
+    } catch {
+      // 提醒列表查询失败不阻断主卦录渲染
+    }
+  }, [host.storage]);
+
   useEffect(() => {
-    void host.storage
-      .listReadings({ dueRemindOnly: true, limit: 1 })
-      .then((res) => setDueCount(res.total))
-      .catch(() => {});
-  }, [host.storage, refreshKey, total]);
+    void loadDueReminders();
+  }, [loadDueReminders, refreshKey]);
 
   useEffect(() => {
     void loadReadings(false, 0);
@@ -247,7 +297,8 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
       });
       toast({ title: `已保存验卦结论「${OUTCOME_META[draftOutcome].label}」`, tone: 'good' });
       setVerifyTarget(null);
-      await loadReadings(false, 0);
+      await Promise.all([loadReadings(false, 0), loadDueReminders()]);
+      onRemindersChanged?.();
     } finally {
       setSavingVerify(false);
     }
@@ -267,9 +318,41 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
       });
       toast({ title: '已退回待验状态（原有备注已保留）', tone: 'neutral' });
       setVerifyTarget(null);
-      await loadReadings(false, 0);
+      await Promise.all([loadReadings(false, 0), loadDueReminders()]);
+      onRemindersChanged?.();
     } finally {
       setSavingVerify(false);
+    }
+  };
+
+  const handleSnoozeReminder = async (chartId: string, days: number) => {
+    const nextDate = addDaysToToday(days);
+    try {
+      await host.storage.updateReadingMeta(chartId, { remindAt: nextDate });
+      toast({ title: `已顺延 ${days} 天至 ${nextDate}`, tone: 'good' });
+      await Promise.all([loadReadings(false, 0), loadDueReminders()]);
+      onRemindersChanged?.();
+    } catch (err) {
+      toast({
+        title: '顺延提醒失败',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'danger'
+      });
+    }
+  };
+
+  const handleClearReminder = async (chartId: string) => {
+    try {
+      await host.storage.updateReadingMeta(chartId, { remindAt: null });
+      toast({ title: '已清除复盘提醒', tone: 'neutral' });
+      await Promise.all([loadReadings(false, 0), loadDueReminders()]);
+      onRemindersChanged?.();
+    } catch (err) {
+      toast({
+        title: '清除提醒失败',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'danger'
+      });
     }
   };
 
@@ -310,8 +393,11 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
     setDeleteTarget(null);
     await host.storage.deleteReading(chartId);
     toast({ title: `已归档删除 ${chartId}`, tone: 'neutral' });
-    await loadReadings(false, 0);
+    await Promise.all([loadReadings(false, 0), loadDueReminders()]);
+    onRemindersChanged?.();
   };
+
+  const todayIso = formatLocalIsoDate(new Date());
 
   return (
      <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3 sm:gap-4 sm:p-4 md:p-6">
@@ -340,7 +426,10 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
             exportOpen={exportDialogOpen}
             onExportOpenChange={setExportDialogOpen}
             chartIds={selectedIds.length > 0 ? selectedIds : undefined}
-            onImported={() => loadReadings(false, 0)}
+            onImported={() => {
+              void Promise.all([loadReadings(false, 0), loadDueReminders()]);
+              onRemindersChanged?.();
+            }}
             renderImportTrigger={(openImport) => (
               <Button size="sm" variant="outline" onClick={openImport}>
                 <FileUp className="h-3.5 w-3.5" />
@@ -368,6 +457,118 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
           </div>
         </div>
       </header>
+
+      {/* 可折叠到期待验提醒条（纯应用内非侵入，不申请系统通知权限） */}
+      {dueItems.length > 0 && (
+        <Card
+          data-testid="due-reminders-card"
+          className="border-accent-ochre-border bg-accent-ochre-soft"
+        >
+          <CardContent className="flex flex-col gap-2.5 p-3">
+            <button
+              type="button"
+              data-testid="due-reminders-toggle"
+              aria-expanded={dueExpanded}
+              onClick={() => setDueExpanded((prev) => !prev)}
+              className="flex w-full min-w-0 items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-accent-ochre">
+                <BellRing className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">到期待验提醒</span>
+                <Badge tone="warn" className="tabular-nums">
+                  {dueCount}
+                </Badge>
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-ink-secondary">
+                <span>{dueExpanded ? '收起' : '展开'}</span>
+                {dueExpanded ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </span>
+            </button>
+
+            {dueExpanded && (
+              <div data-testid="due-reminders-list" className="flex flex-col gap-2">
+                {dueItems.map((item) => {
+                  const dueMeta = describeDueStatus(item.remindAt, todayIso);
+                  return (
+                    <div
+                      key={item.chartId}
+                      data-due-reminder-id={item.chartId}
+                      className="flex flex-col gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge tone="accent">{SCHOOL_SHORT_LABELS[item.mode]}</Badge>
+                          <span className="font-serif font-semibold text-ink-primary">
+                            {item.benName}
+                          </span>
+                          <Badge tone={dueMeta.tone} className="tabular-nums">
+                            {dueMeta.label}
+                          </Badge>
+                          {item.remindAt && (
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums text-ink-muted">
+                              <Clock className="h-3 w-3" aria-hidden="true" />
+                              {item.remindAt.slice(0, 10)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 min-w-0 truncate text-ink-secondary">
+                          {item.question || '（无具体占问）'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1 shrink-0">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void handleOpen(item.chartId)}
+                        >
+                          打开原盘
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => void openVerifyDialog(item)}
+                        >
+                          快捷验卦
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void handleSnoozeReminder(item.chartId, 3)}
+                        >
+                          顺延 3 天
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void handleSnoozeReminder(item.chartId, 7)}
+                        >
+                          顺延 7 天
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void handleClearReminder(item.chartId)}
+                        >
+                          清除提醒
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {dueCount > dueItems.length && (
+                  <p className="text-[11px] text-ink-muted">
+                    另 <span className="font-mono tabular-nums">{dueCount - dueItems.length}</span> 项可通过下方「到期复盘」筛选查看全部
+                  </p>
+                )}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {analytics && (
         <div
@@ -1023,7 +1224,8 @@ export function LedgerView({ host, onOpenReading, refreshKey = 0 }: LedgerViewPr
                   await host.storage.deleteReading(chartId);
                 }
                 toast({ title: `已批量删除 ${targets.length} 份卦录`, tone: 'neutral' });
-                await loadReadings(false, 0);
+                await Promise.all([loadReadings(false, 0), loadDueReminders()]);
+                onRemindersChanged?.();
               }}
             >
               确认批量删除

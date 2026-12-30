@@ -7,6 +7,7 @@ export interface MobileNavItem {
   label: string;
   icon: ReactNode;
   badge?: string | number;
+  badgeCount?: number;
 }
 
 /** MobileBottomNav 组件属性。 */
@@ -40,11 +41,22 @@ export function MobileBottomNav({
     >
       {items.map((item) => {
         const isActive = item.id === activeId;
+        const badgeDisplay =
+          item.badge !== undefined
+            ? item.badge
+            : typeof item.badgeCount === 'number' && item.badgeCount > 0
+              ? item.badgeCount > 99
+                ? '99+'
+                : item.badgeCount
+              : undefined;
         return (
           <button
             key={item.id}
             type="button"
             aria-current={isActive ? 'page' : undefined}
+            aria-label={
+              badgeDisplay !== undefined ? `${item.label}（${badgeDisplay}）` : undefined
+            }
             title={item.label}
             onClick={() => onSelect(item.id)}
             className={cn(
@@ -56,9 +68,9 @@ export function MobileBottomNav({
           >
             <span className="relative flex h-[18px] w-[18px] shrink-0 items-center justify-center">
               {item.icon}
-              {item.badge !== undefined && (
-                <span className="pointer-events-none absolute -right-2 -top-1 flex h-4 min-w-4 max-w-9 items-center justify-center overflow-hidden whitespace-nowrap rounded-full bg-accent-primary-solid px-1 font-mono text-[9px] leading-none text-accent-primary-fg">
-                  {item.badge}
+              {badgeDisplay !== undefined && (
+                <span className="pointer-events-none absolute -right-2 -top-1 flex h-4 min-w-4 max-w-9 items-center justify-center overflow-hidden whitespace-nowrap rounded-full bg-accent-primary-solid px-1 font-mono text-[9px] leading-none tabular-nums text-accent-primary-fg">
+                  {badgeDisplay}
                 </span>
               )}
             </span>

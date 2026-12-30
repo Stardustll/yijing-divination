@@ -155,12 +155,16 @@ export function AppSidebar({
       <nav aria-label="核心功能空间" className="flex flex-1 flex-col gap-1 px-2.5 py-3">
         {CORE_NAV_ITEMS.map((item) => {
           const active = activeSpace === item.id;
+          const showDueBadge = item.id === 'ledger' && dueReminderCount > 0;
+          const collapsedBadgeText = dueReminderCount > 9 ? '9+' : String(dueReminderCount);
           return (
             <button
               key={item.id}
               type="button"
               data-nav-space={item.id}
               aria-current={active ? 'page' : undefined}
+              aria-label={showDueBadge ? `卦录（${dueReminderCount} 项到期待验）` : undefined}
+              title={showDueBadge ? `卦录（${dueReminderCount} 项到期待验）` : undefined}
               onClick={() => onSelectSpace(item.id)}
               className={`flex items-center gap-2.5 rounded-[var(--radius-control)] px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer ${
                 active
@@ -168,9 +172,19 @@ export function AppSidebar({
                   : 'text-ink-secondary hover:bg-surface-hover hover:text-ink-primary'
               }`}
             >
-              <span className="shrink-0">{item.icon}</span>
+              <span className="relative shrink-0">
+                {item.icon}
+                {collapsed && showDueBadge && (
+                  <span
+                    data-testid="sidebar-ledger-collapsed-badge"
+                    className="pointer-events-none absolute -right-2 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-ochre px-1 font-mono text-[9px] font-semibold leading-none tabular-nums text-surface-panel"
+                  >
+                    {collapsedBadgeText}
+                  </span>
+                )}
+              </span>
               {!collapsed && <span className="truncate">{item.label}</span>}
-              {!collapsed && item.id === 'ledger' && dueReminderCount > 0 && (
+              {!collapsed && showDueBadge && (
                 <Badge tone="warn" className="ml-auto tabular-nums">
                   {dueReminderCount}
                 </Badge>

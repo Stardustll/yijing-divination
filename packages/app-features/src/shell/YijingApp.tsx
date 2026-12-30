@@ -265,12 +265,14 @@ function YijingAppInner({
     void Promise.all([
       host.apiClient.getAuthState(),
       host.syncBridge.getStatus(),
-      host.storage.listReadings({ limit: 30, sort: 'created_desc' })
-    ]).then(([auth, sync, readings]) => {
+      host.storage.listReadings({ limit: 30, sort: 'created_desc' }),
+      host.storage.listReadings({ dueRemindOnly: true, limit: 1 })
+    ]).then(([auth, sync, readings, due]) => {
       if (cancelled) return;
       setAuthState(auth);
       setSyncStatus(sync);
       setRecentReadings(readings.items);
+      setDueReminderCount(due.total);
       setAuthLoaded(true);
       if (initialHash?.space === 'workbench' && initialHash.chartId) {
         const requestedId = initialHash.chartId;
@@ -586,7 +588,12 @@ function YijingAppInner({
     const items: MobileNavItem[] = [
       { id: 'cast', label: '起卦', icon: <Sparkles className="h-4 w-4" /> },
       { id: 'workbench', label: '工作台', icon: <LayoutDashboard className="h-4 w-4" /> },
-      { id: 'ledger', label: '卦录', icon: <History className="h-4 w-4" /> },
+      {
+        id: 'ledger',
+        label: '卦录',
+        icon: <History className="h-4 w-4" />,
+        badgeCount: dueReminderCount > 0 ? dueReminderCount : undefined
+      },
       { id: 'library', label: '典籍', icon: <BookOpen className="h-4 w-4" /> },
       { id: 'settings', label: '设置', icon: <Settings className="h-4 w-4" /> }
     ];
@@ -594,7 +601,7 @@ function YijingAppInner({
       items.push({ id: 'admin', label: '管理', icon: <ShieldAlert className="h-4 w-4" /> });
     }
     return items;
-  }, [isAdmin]);
+  }, [dueReminderCount, isAdmin]);
 
   if (gated && authState.policy) {
     return (
@@ -855,6 +862,7 @@ function YijingAppInner({
                 host={host}
                 onOpenReading={handleOpenReading}
                 refreshKey={syncRevision}
+                onRemindersChanged={() => void refreshRecentReadings()}
               />
             )}
             {activeSpace === 'library' && (

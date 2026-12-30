@@ -107,6 +107,27 @@ describe('Mobile UI hardening', () => {
     expect(onSelect).toHaveBeenCalledWith('c');
   });
 
+  it('MobileBottomNav renders optional badgeCount with 99+ cap and omits zero count', () => {
+    render(
+      <MobileBottomNav
+        items={[
+          { id: 'cast', label: '起卦', icon: <span aria-hidden="true">一</span>, badgeCount: 0 },
+          { id: 'ledger', label: '卦录', icon: <span aria-hidden="true">二</span>, badgeCount: 4 },
+          { id: 'settings', label: '设置', icon: <span aria-hidden="true">三</span>, badgeCount: 120 }
+        ]}
+        activeId="cast"
+        onSelect={() => {}}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: '起卦' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '卦录（4）' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '设置（99+）' })).toBeInTheDocument();
+    expect(screen.queryByText('0')).not.toBeInTheDocument();
+    expect(screen.getByText('4').className).toContain('tabular-nums');
+    expect(screen.getByText('99+')).toBeInTheDocument();
+  });
+
   it('TabsList scrolls horizontally by default while keeping caller grid overrides', () => {
     const { rerender } = render(
       <Tabs defaultValue="a">
