@@ -7,7 +7,6 @@ import type {
   SyncTombstone,
   SyncVerificationPayload
 } from '@yijing/contracts';
-import { isLegacyLocalRuleProvider } from '@yijing/contracts';
 import {
   createDefaultSyncState,
   sanitizeAiConfigsForExport,
@@ -1248,10 +1247,7 @@ export class SqlLocalRepository implements LocalRepository {
         verifications,
         interpretations,
         strategies,
-        aiConfigs: sanitizeAiConfigsForExport(
-          rawAiConfigs.filter((cfg) => !isLegacyLocalRuleProvider(cfg.provider)),
-          includeAiKeys
-        )
+        aiConfigs: sanitizeAiConfigsForExport(rawAiConfigs, includeAiKeys)
       },
       tombstones
     };
@@ -1283,10 +1279,7 @@ export class SqlLocalRepository implements LocalRepository {
     const interpretationByKey = new Map(interpretationRows.map((row) => [row.client_uid, this.mapInterpretation(row)]));
     const strategyByKey = new Map(strategyRows.map((row) => [String(row.version), this.mapStrategy(row)]));
     const aiConfigByKey = new Map(
-      aiConfigRows
-        .map((row) => this.mapAiConfig(row))
-        .filter((cfg) => !isLegacyLocalRuleProvider(cfg.provider))
-        .map((cfg) => [cfg.name, cfg] as const)
+      aiConfigRows.map((row) => this.mapAiConfig(row)).map((cfg) => [cfg.name, cfg] as const)
     );
 
     // Tombstones are only exported for dirty entries that are themselves deletions.

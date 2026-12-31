@@ -472,6 +472,36 @@ describe('local legacy AI config export filtering', () => {
     expect(dirty.changes.aiConfigs.map((cfg) => cfg.name)).toEqual(['DeepSeek-Main']);
     db.close();
   });
+
+  it('MemoryLocalRepository exportSnapshot/exportDirtyChanges silently drop legacy local-rule rows', async () => {
+    const repo = new MemoryLocalRepository({ ownerId: 'legacy-mem', deviceId: 'dev-legacy-mem' });
+    await repo.init();
+
+    await repo.upsertAiConfig(makeAiConfig('DeepSeek-Main'));
+    await repo.upsertAiConfig({ ...makeAiConfig('Legacy-Local'), provider: LEGACY_LOCAL_RULE_PROVIDER as SyncAiConfigPayload['provider'] });
+
+    const snapshot = await repo.exportSnapshot({ includeDeleted: false, includeAiKeys: true });
+    expect(snapshot.changes.aiConfigs.map((cfg) => cfg.name)).toEqual(['DeepSeek-Main']);
+
+    const dirty = await repo.exportDirtyChanges({ includeAiKeys: true });
+    expect(dirty.changes.aiConfigs.map((cfg) => cfg.name)).toEqual(['DeepSeek-Main']);
+  });
+
+  it('IndexedDbLocalRepository exportSnapshot/exportDirtyChanges silently drop legacy local-rule rows', async () => {
+    const { indexedDB: fakeIdb } = createFakeIdbFactory();
+    const repo = new IndexedDbLocalRepository({ ownerId: 'legacy-idb', deviceId: 'dev-legacy-idb', indexedDB: fakeIdb });
+    await repo.init();
+
+    await repo.upsertAiConfig(makeAiConfig('DeepSeek-Main'));
+    await repo.upsertAiConfig({ ...makeAiConfig('Legacy-Local'), provider: LEGACY_LOCAL_RULE_PROVIDER as SyncAiConfigPayload['provider'] });
+
+    const snapshot = await repo.exportSnapshot({ includeDeleted: false, includeAiKeys: true });
+    expect(snapshot.changes.aiConfigs.map((cfg) => cfg.name)).toEqual(['DeepSeek-Main']);
+
+    const dirty = await repo.exportDirtyChanges({ includeAiKeys: true });
+    expect(dirty.changes.aiConfigs.map((cfg) => cfg.name)).toEqual(['DeepSeek-Main']);
+    await repo.close();
+  });
 });
 
 describe('LocalRepository drivers', () => {

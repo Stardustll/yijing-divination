@@ -1,3 +1,4 @@
+import { isLegacyLocalRuleProvider } from '@yijing/contracts';
 import type {
   CloudSyncTargetConfig,
   DivinationMode,
@@ -195,6 +196,8 @@ export function createDefaultSyncState(deviceId?: string): LocalSyncState {
 
 /**
  * Strip apiKey from AI config payloads when includeAiKeys is false while retaining hasApiKey.
+ * Also silently drops legacy `local-rule` rows (已下线的本地模板解卦渠道): only used to filter
+ * historical records on export, never re-emit them to sync archives or server pushes.
  *
  * @param configs AI config payload list.
  * @param includeAiKeys Whether raw API keys should be preserved.
@@ -204,11 +207,13 @@ export function sanitizeAiConfigsForExport(
   configs: readonly SyncAiConfigPayload[],
   includeAiKeys: boolean
 ): SyncAiConfigPayload[] {
-  return configs.map((cfg) => {
-    const copy = structuredClone(cfg);
-    if (!includeAiKeys || copy.deletedAt) {
-      delete copy.apiKey;
-    }
-    return copy;
-  });
+  return configs
+    .filter((cfg) => !isLegacyLocalRuleProvider(cfg.provider))
+    .map((cfg) => {
+      const copy = structuredClone(cfg);
+      if (!includeAiKeys || copy.deletedAt) {
+        delete copy.apiKey;
+      }
+      return copy;
+    });
 }
