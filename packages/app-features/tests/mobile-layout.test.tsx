@@ -343,10 +343,12 @@ describe('mobile layout (320-430dp)', () => {
     expect(copyLabel).toHaveClass('hidden');
     expect(copyLabel).toHaveClass('sm:inline');
 
-    const exportButton = screen.getByRole('button', { name: '卷宗 HTML' });
-    expect(exportButton).toHaveAttribute('aria-label', '卷宗 HTML');
+    const exportButton = screen.getByRole('button', { name: '导出文件' });
+    expect(exportButton).toHaveAttribute('aria-label', '导出文件');
     expect(exportButton).toHaveClass('sm:w-auto');
-    expect(within(exportButton).getByText('卷宗 HTML')).toHaveClass('hidden');
+    expect(within(exportButton).getByText('导出文件')).toHaveClass('hidden');
+    expect(screen.queryByRole('button', { name: '导出 MD' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '卷宗 HTML' })).not.toBeInTheDocument();
 
     const aiPane = screen.getByTestId('ai-pane');
     expect(aiPane).toHaveClass('h-full');

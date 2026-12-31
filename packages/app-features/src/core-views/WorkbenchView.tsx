@@ -68,6 +68,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { AppHostAdapter } from '../host/types';
 import { ChartExportDialog } from '../components/ChartExportDialog';
 import { DualModelComparePanel } from '../components/DualModelComparePanel';
+import { FileExportDialog } from '../components/FileExportDialog';
 import {
   MAX_CUSTOM_CHIP_LENGTH,
   MAX_CUSTOM_CHIPS_PER_SCHOOL,
@@ -185,6 +186,7 @@ export function WorkbenchView({
   // 3 步验卦抽屉状态
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [fileExportDialogOpen, setFileExportDialogOpen] = useState(false);
   const [verifyStep, setVerifyStep] = useState<1 | 2 | 3>(1);
   const [outcome, setOutcome] = useState<VerificationOutcome>('accurate');
   const [accuracyScore, setAccuracyScore] = useState<number>(4);
@@ -815,24 +817,13 @@ export function WorkbenchView({
         <Button
           size="icon"
           variant="ghost"
-          aria-label="导出 MD"
-          title="导出「排盘 + AI 解卦」完整 Markdown 报告"
+          aria-label="导出文件"
+          title="导出 Markdown 报告或古典卷宗 HTML"
           className="h-9 w-9 shrink-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-3"
-          onClick={() => void handleExportReportMd()}
+          onClick={() => setFileExportDialogOpen(true)}
         >
           <Download className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">导出 MD</span>
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          aria-label="卷宗 HTML"
-          title="导出卷宗 HTML"
-          className="h-9 w-9 shrink-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-3"
-          onClick={handleExportHtml}
-        >
-          <Download className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">卷宗 HTML</span>
+          <span className="hidden sm:inline">导出文件</span>
         </Button>
       </div>
     </div>
@@ -1642,6 +1633,16 @@ export function WorkbenchView({
         verification={verification}
         latestAiSummary={latestAiSummary}
         host={host}
+      />
+
+      <FileExportDialog
+        open={fileExportDialogOpen}
+        onOpenChange={setFileExportDialogOpen}
+        markdownFilename={`${chart.chartId}-report.md`}
+        htmlFilename={`${chart.chartId}-${chart.hexagrams.ben.fullName}.html`}
+        onExportMarkdown={handleExportReportMd}
+        onExportHtml={handleExportHtml}
+        onCopyMarkdown={handleCopyReport}
       />
 
       <Dialog open={chipDialogOpen} onOpenChange={setChipDialogOpen}>
