@@ -1018,4 +1018,83 @@ describe('@yijing/desktop Tauri 2 host & zero-sidecar suite', () => {
       }
     }
   });
+  it('falls back to defaultServerUrl only when no persisted server_url, no initialServerUrl, and no manual disconnect exists', async () => {
+    const mockA = createMockTauriBackend();
+    // ① 有持久化 server_url 时忽略 defaultServerUrl（先让 host 初始化建表，再直接写库验证读取路径）
+    const hostA = createDesktopHost({ bridge: mockA.bridge, defaultServerUrl: 'https://default.example.com' });
+    await hostA.syncBridge.getStatus(); // 触发 ensureInitialized 建表并写入 defaultServerUrl
+    mockA.db.prepare('UPDATE desktop_meta SET value = ? WHERE key = ?').run('https://persisted.example.com', 'server_url');
+    const hostA2 = createDesktopHost({ bridge: mockA.bridge, defaultServerUrl: 'https://default.example.com' });
+    expect((await hostA2.syncBridge.getStatus()).serverUrl).toBe('https://persisted.example.com');
+
+    // ② 有 initialServerUrl 时忽略 defaultServerUrl
+    const mockB = createMockTauriBackend();
+    const hostB = createDesktopHost({
+      bridge: mockB.bridge,
+      initialServerUrl: 'https://initial.example.com',
+      defaultServerUrl: 'https://default.example.com'
+    });
+    expect((await hostB.syncBridge.getStatus()).serverUrl).toBe('https://initial.example.com');
+
+    // ③ 无持久化、无 initialServerUrl 时使用 defaultServerUrl
+    const mockC = createMockTauriBackend();
+    const hostC = createDesktopHost({ bridge: mockC.bridge, defaultServerUrl: 'https://default.example.com' });
+    expect((await hostC.syncBridge.getStatus()).serverUrl).toBe('https://default.example.com');
+    const rowC = mockC.db.prepare('SELECT value FROM desktop_meta WHERE key = ?').get('server_url') as { value: string } | undefined;
+    expect(rowC?.value).toBe('https://default.example.com');
+
+    // ④ 主动断开后防回弹（stub window.localStorage 模拟 Tauri webview 环境）
+    const memLocalStorage = new Map<string, string>();
+    const origWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      localStorage: {
+        getItem: (k: string) => memLocalStorage.get(k) ?? null,
+        setItem: (k: string, v: string) => void memLocalStorage.set(k, v),
+        removeItem: (k: string) => void memLocalStorage.delete(k)
+      }
+    };
+    try {
+      await hostC.syncBridge.setServerUrl(null);
+      expect((await hostC.syncBridge.getStatus()).serverUrl).toBeNull();
+      expect(memLocalStorage.get('yijing:default_server_disabled')).toBe('1');
+      // 防回弹标记存在，重开后 defaultServerUrl 不再生效
+      const hostC2 = createDesktopHost({ bridge: mockC.bridge, defaultServerUrl: 'https://default.example.com' });
+      expect((await hostC2.syncBridge.getStatus()).serverUrl).toBeNull();
+
+      // ⑤ 再次配置后清除防回弹标记，defaultServerUrl 恢复生效
+      await hostC2.syncBridge.setServerUrl('https://custom.example.com');
+      expect((await hostC2.syncBridge.getStatus()).serverUrl).toBe('https://custom.example.com');
+      expect(memLocalStorage.get('yijing:default_server_disabled')).toBeUndefined();
+      const hostC3 = createDesktopHost({ bridge: mockC.bridge, defaultServerUrl: 'https://default.example.com' });
+      expect((await hostC3.syncBridge.getStatus()).serverUrl).toBe('https://custom.example.com');
+    } finally {
+      (globalThis as Record<string, unknown>).window = origWindow;
+    }
+  });
+
+  it('preserves existing WebDAV/S3 targetConfig and silently ignores invalid defaultServerUrl', async () => {
+    // ① 已有 WebDAV targetConfig 时不被 defaultServerUrl 覆盖
+    const mockW = createMockTauriBackend();
+    const hostW = createDesktopHost({ bridge: mockW.bridge, defaultServerUrl: 'https://default.example.com' });
+    await hostW.syncBridge.getStatus(); // 触发初始化建表
+    // 模拟已有 WebDAV 云同步目标（通过 saveCloudTarget 写入 targetConfig）
+    await hostW.syncBridge.saveCloudTarget(
+      { provider: 'webdav', endpointUrl: 'https://dav.example.com', basePath: '/sync', username: 'u', password: 'p' },
+      'test-pass'
+    );
+    // 清除 defaultServerUrl 写入的 server_url，模拟老用户升级后首次打开
+    mockW.db.prepare('DELETE FROM desktop_meta WHERE key = ?').run('server_url');
+    const hostW2 = createDesktopHost({ bridge: mockW.bridge, defaultServerUrl: 'https://default.example.com' });
+    expect((await hostW2.syncBridge.getStatus()).serverUrl).toBeNull();
+
+    // ② 非法 defaultServerUrl 静默忽略不抛错
+    const mockBad1 = createMockTauriBackend();
+    const hostBad1 = createDesktopHost({ bridge: mockBad1.bridge, defaultServerUrl: 'not-a-url' });
+    expect((await hostBad1.syncBridge.getStatus()).serverUrl).toBeNull();
+
+    const mockBad2 = createMockTauriBackend();
+    const hostBad2 = createDesktopHost({ bridge: mockBad2.bridge, defaultServerUrl: 'http://public.example.com' });
+    expect((await hostBad2.syncBridge.getStatus()).serverUrl).toBeNull();
+  });
 });
+

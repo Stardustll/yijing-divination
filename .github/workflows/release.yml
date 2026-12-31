@@ -146,6 +146,7 @@ jobs:
           NO_STRIP: 'true'
           RUST_TARGET: ${{ matrix.rust_target }}
           BUNDLES: ${{ matrix.bundles }}
+          VITE_DEFAULT_SERVER_URL: ${{ vars.RELEASE_CLOUD_URL }}
         run: |
           set -euo pipefail
           pnpm --filter @yijing/desktop exec tauri build \
@@ -275,6 +276,8 @@ jobs:
         run: pnpm install --frozen-lockfile --filter @yijing/web...
 
       - name: Build Web SPA/PWA bundle
+        env:
+          VITE_DEFAULT_SERVER_URL: ${{ vars.RELEASE_CLOUD_URL }}
         run: pnpm --filter @yijing/web... build
 
       - name: Archive apps/web/dist
@@ -331,6 +334,8 @@ jobs:
         run: pnpm install --frozen-lockfile --filter @yijing/mobile...
 
       - name: Build mobile web bundle & prepare Capacitor 7 Android project
+        env:
+          VITE_DEFAULT_SERVER_URL: ${{ vars.RELEASE_CLOUD_URL }}
         run: |
           pnpm --filter @yijing/mobile... build
           pnpm --filter @yijing/mobile run android:prepare

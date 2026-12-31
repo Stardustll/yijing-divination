@@ -92,7 +92,36 @@ export interface CreateDesktopHostOptions {
   ownerId?: string;
   deviceId?: string;
   initialServerUrl?: string | null;
+  /** 构建期注入的默认服务器地址（Release 自动填充），仅在无持久化配置且未主动断开时生效。 */
+  defaultServerUrl?: string | null;
   appVersion?: string;
+}
+
+/** 标记用户已主动断开默认服务器，避免重载后回弹。 */
+const DEFAULT_SERVER_DISABLED_KEY = 'yijing:default_server_disabled';
+
+/** 读取是否已主动断开默认服务器（localStorage 标记）。 */
+function readDefaultServerDisabled(): boolean {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(DEFAULT_SERVER_DISABLED_KEY) === '1';
+    }
+  } catch {
+    // Ignore storage access errors in sandboxed iframes.
+  }
+  return false;
+}
+
+/** 写入/清除主动断开标记。 */
+function writeDefaultServerDisabled(disabled: boolean): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (disabled) window.localStorage.setItem(DEFAULT_SERVER_DISABLED_KEY, '1');
+      else window.localStorage.removeItem(DEFAULT_SERVER_DISABLED_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in sandboxed iframes.
+  }
 }
 
 const VAULT_AUTH_TOKEN_KEY = 'auth:bearer_token';
@@ -340,6 +369,16 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
           cachedServerUrl = savedUrl;
         } else if (options.initialServerUrl) {
           const clean = assertSafeSyncUrl(options.initialServerUrl);
+          cachedServerUrl = clean;
+          await setMetaValue('server_url', clean);
+        } else if (
+          options.defaultServerUrl &&
+          !readDefaultServerDisabled() &&
+          !(await repo.getSyncState()).targetConfig &&
+          isSafeEndpointUrl(options.defaultServerUrl, true)
+        ) {
+          // ③ 仅在无持久化配置、无云同步目标、未主动断开且地址合法时回退默认服务器
+          const clean = options.defaultServerUrl.trim().replace(/\/+$/, '');
           cachedServerUrl = clean;
           await setMetaValue('server_url', clean);
         }
@@ -1854,6 +1893,8 @@ export function createDesktopHost(options: CreateDesktopHostOptions = {}): AppHo
       const changed = normalized !== cachedServerUrl;
       cachedServerUrl = normalized;
       await setMetaValue('server_url', normalized);
+      // 主动断开写入防回弹标记，再次配置则清除
+      writeDefaultServerDisabled(normalized === null);
       if (changed) {
         authenticated = false;
         remoteOptimizationIds.clear();

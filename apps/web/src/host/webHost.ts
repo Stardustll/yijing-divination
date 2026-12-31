@@ -81,10 +81,39 @@ export interface CreateWebHostOptions {
   ownerId?: string;
   deviceId?: string;
   initialServerUrl?: string | null;
+  /** 构建期注入的默认服务器地址（Release 自动填充），仅在无持久化配置且未主动断开时生效。 */
+  defaultServerUrl?: string | null;
   autoDetectSameOrigin?: boolean;
   fetchImpl?: typeof fetch;
   appVersion?: string;
   repository?: LocalRepository;
+}
+
+/** 标记用户已主动断开默认服务器，避免重载后回弹。 */
+const DEFAULT_SERVER_DISABLED_KEY = 'yijing:default_server_disabled';
+
+/** 读取是否已主动断开默认服务器（localStorage 标记）。 */
+function readDefaultServerDisabled(): boolean {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(DEFAULT_SERVER_DISABLED_KEY) === '1';
+    }
+  } catch {
+    // Ignore storage access errors in sandboxed iframes.
+  }
+  return false;
+}
+
+/** 写入/清除主动断开标记。 */
+function writeDefaultServerDisabled(disabled: boolean): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (disabled) window.localStorage.setItem(DEFAULT_SERVER_DISABLED_KEY, '1');
+      else window.localStorage.removeItem(DEFAULT_SERVER_DISABLED_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in sandboxed iframes.
+  }
 }
 
 function getSummary(chart: ChartResult): string {
@@ -327,6 +356,16 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
           } catch {
             // Static CDN / offline hosting without backend silently stays in offline mode.
           }
+        }
+        // ④ 仅在纯静态离线托管（无同源后端）、无持久化配置且未主动断开时回退默认服务器
+        if (
+          serverUrl === null &&
+          !state.targetConfig &&
+          !readDefaultServerDisabled() &&
+          options.defaultServerUrl &&
+          isSafeEndpointUrl(options.defaultServerUrl, true)
+        ) {
+          serverUrl = options.defaultServerUrl.trim().replace(/\/+$/, '');
         }
         await primeServerPolicy();
       })().catch((err) => {
@@ -1632,6 +1671,8 @@ export function createWebHost(options: CreateWebHostOptions = {}): AppHostAdapte
         throw new Error('服务器地址在公网须使用 HTTPS（本机/局域网允许 HTTP），且不能含内嵌凭据');
       }
       const changed = normalized !== serverUrl;
+      // 主动断开写入防回弹标记，再次配置则清除
+      writeDefaultServerDisabled(normalized === null);
       if (changed) {
         bearerToken = null;
         accessPassToken = null;

@@ -34,6 +34,7 @@ versionCode = major * 10000 + minor * 100 + patch   （例：2.2.0 → 20200）
 | 平台与运行时 | Windows x64（NSIS/MSI）、macOS arm64 与 Intel x64（DMG）、Linux x64（AppImage/DEB）、Android（签名 APK）和 Web/PWA 静态包。桌面端为 Tauri 2 零 Node Sidecar；Android 使用 JDK 21 与 Capacitor 7 工程。 |
 | 依赖 | 使用固定提交的 Action、`pnpm-lock.yaml` 与 `Cargo.lock`。升级依赖需同步更新锁文件并验证所有目标；runner 镜像、系统软件包仍可能变化。 |
 | 签名 | Android 密钥通过 Secrets 提供，信任的证书指纹通过仓库变量独立配置。缺失或不匹配时阻断发布，详见[签名与放行](acceptance.md)。 |
+| 默认服务器 | 仓库变量 `RELEASE_CLOUD_URL`（可选）在 Release 构建时注入为 `VITE_DEFAULT_SERVER_URL`，作为桌面 / Web / 移动端首次启动且未配置持久化服务器时的默认自建服务器地址；未配置时为空字符串，客户端回退无默认服务器行为。 |
 
 ## 构建与发布产物
 

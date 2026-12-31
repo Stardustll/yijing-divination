@@ -1250,4 +1250,86 @@ describe('@yijing/mobile host, sync, native bridges, and build verification', ()
     scanDir(resolve(process.cwd(), 'src'));
     scanDir(distDir);
   });
+  it('falls back to defaultServerUrl only when no persisted vault serverUrl, no initialServerUrl, and no manual disconnect exists', async () => {
+    // ① 有持久化 vault serverUrl 时忽略 defaultServerUrl
+    const sqlA = createNodeSqliteExecutor();
+    const vaultA = createMobileSecureVault({ useMemoryOnly: true });
+    await vaultA.set('sync.serverUrl', 'https://persisted.example.com');
+    const hostA = createMobileHost({ sqlExecutor: sqlA, vault: vaultA, nativeHttp: false, defaultServerUrl: 'https://default.example.com' });
+    expect((await hostA.syncBridge.getStatus()).serverUrl).toBe('https://persisted.example.com');
+
+    // ② 有 initialServerUrl 时忽略 defaultServerUrl
+    const sqlB = createNodeSqliteExecutor();
+    const vaultB = createMobileSecureVault({ useMemoryOnly: true });
+    const hostB = createMobileHost({
+      sqlExecutor: sqlB,
+      vault: vaultB,
+      nativeHttp: false,
+      initialServerUrl: 'https://initial.example.com',
+      defaultServerUrl: 'https://default.example.com'
+    });
+    expect((await hostB.syncBridge.getStatus()).serverUrl).toBe('https://initial.example.com');
+
+    // ③ 无持久化、无 initialServerUrl 时使用 defaultServerUrl
+    const sqlC = createNodeSqliteExecutor();
+    const vaultC = createMobileSecureVault({ useMemoryOnly: true });
+    const hostC = createMobileHost({ sqlExecutor: sqlC, vault: vaultC, nativeHttp: false, defaultServerUrl: 'https://default.example.com' });
+    expect((await hostC.syncBridge.getStatus()).serverUrl).toBe('https://default.example.com');
+    expect(await vaultC.get('sync.serverUrl')).toBe('https://default.example.com');
+
+    // ④ 主动断开后防回弹
+    await hostC.syncBridge.setServerUrl(null);
+    expect((await hostC.syncBridge.getStatus()).serverUrl).toBeNull();
+    const sqlD = createNodeSqliteExecutor();
+    const vaultD = createMobileSecureVault({ useMemoryOnly: true });
+    const hostD = createMobileHost({ sqlExecutor: sqlD, vault: vaultD, nativeHttp: false, defaultServerUrl: 'https://default.example.com' });
+    expect((await hostD.syncBridge.getStatus()).serverUrl).toBeNull();
+
+    // ⑤ 再次配置后清除防回弹标记，defaultServerUrl 恢复生效
+    await hostD.syncBridge.setServerUrl('https://custom.example.com');
+    expect((await hostD.syncBridge.getStatus()).serverUrl).toBe('https://custom.example.com');
+    const sqlE = createNodeSqliteExecutor();
+    const vaultE = createMobileSecureVault({ useMemoryOnly: true });
+    const hostE = createMobileHost({ sqlExecutor: sqlE, vault: vaultE, nativeHttp: false, defaultServerUrl: 'https://default.example.com' });
+    expect((await hostE.syncBridge.getStatus()).serverUrl).toBe('https://default.example.com');
+
+    sqlA.close();
+    sqlB.close();
+    sqlC.close();
+    sqlD.close();
+    sqlE.close();
+  });
+
+  it('preserves existing WebDAV/S3 targetConfig and silently ignores invalid defaultServerUrl', async () => {
+    // ① 已有 WebDAV targetConfig 时不被 defaultServerUrl 覆盖
+    const sqlW = createNodeSqliteExecutor();
+    const vaultW = createMobileSecureVault({ useMemoryOnly: true });
+    const hostW = createMobileHost({ sqlExecutor: sqlW, vault: vaultW, nativeHttp: false, defaultServerUrl: 'https://default.example.com' });
+    await hostW.syncBridge.getStatus(); // 触发初始化建表
+    // 模拟已有 WebDAV 云同步目标
+    await hostW.syncBridge.saveCloudTarget(
+      { provider: 'webdav', endpointUrl: 'https://dav.example.com', basePath: '/sync', username: 'u', password: 'p' },
+      'test-pass'
+    );
+    // 清除 defaultServerUrl 写入的 serverUrl，模拟老用户升级后首次打开
+    await vaultW.set('sync.serverUrl', null as unknown as string);
+    const hostW2 = createMobileHost({ sqlExecutor: sqlW, vault: vaultW, nativeHttp: false, defaultServerUrl: 'https://default.example.com' });
+    expect((await hostW2.syncBridge.getStatus()).serverUrl).toBeNull();
+
+    // ② 非法 defaultServerUrl 静默忽略不抛错
+    const sqlBad1 = createNodeSqliteExecutor();
+    const vaultBad1 = createMobileSecureVault({ useMemoryOnly: true });
+    const hostBad1 = createMobileHost({ sqlExecutor: sqlBad1, vault: vaultBad1, nativeHttp: false, defaultServerUrl: 'not-a-url' });
+    expect((await hostBad1.syncBridge.getStatus()).serverUrl).toBeNull();
+
+    const sqlBad2 = createNodeSqliteExecutor();
+    const vaultBad2 = createMobileSecureVault({ useMemoryOnly: true });
+    const hostBad2 = createMobileHost({ sqlExecutor: sqlBad2, vault: vaultBad2, nativeHttp: false, defaultServerUrl: 'http://public.example.com' });
+    expect((await hostBad2.syncBridge.getStatus()).serverUrl).toBeNull();
+
+    sqlW.close();
+    sqlBad1.close();
+    sqlBad2.close();
+  });
 });
+

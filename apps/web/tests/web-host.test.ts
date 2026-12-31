@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { divine } from '@yijing/core';
 import type { AiSseEvent } from '@yijing/contracts';
 import { describe, expect, it } from 'vitest';
+import { MemoryLocalRepository } from '@yijing/sync';
 import { createWebHost } from '../src/host/webHost';
 
 describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShell build)', () => {
@@ -380,4 +381,76 @@ describe('webHost (@yijing/sync + @yijing/ai + /api/v1/* parity + async AdminShe
     expect(offlineStatus.serverUrl).toBeNull();
     expect((await offlineHost.apiClient.getAuthState()).connected).toBe(false);
   });
+  it('falls back to defaultServerUrl only when no persisted target, same-origin backend, or manual disconnect exists', async () => {
+    const expectedOrigin = window.location.origin.replace(/\/+$/, '');
+
+    // ① 有持久化 targetConfig 时忽略 defaultServerUrl
+    const persistedRepo = new MemoryLocalRepository({ ownerId: 'local' });
+    await persistedRepo.init();
+    await persistedRepo.updateSyncState({
+      targetConfig: { provider: 'server', serverUrl: 'https://persisted.example.com', includeAiKeys: true }
+    });
+    const persistedHost = createWebHost({
+      repository: persistedRepo,
+      defaultServerUrl: 'https://default.example.com',
+      fetchImpl: async () => new Response('{}', { status: 200 })
+    });
+    expect((await persistedHost.syncBridge.getStatus()).serverUrl).toBe('https://persisted.example.com');
+
+    // ② 同源后端可达时忽略 defaultServerUrl（须开启 autoDetectSameOrigin）
+    const originHost = createWebHost({
+      dbName: `test-default-origin-${Date.now()}`,
+      autoDetectSameOrigin: true,
+      defaultServerUrl: 'https://default.example.com',
+      fetchImpl: async () => new Response(JSON.stringify({ ok: true, service: 'yijing-divination', runtimeMode: 'web-server' }), { status: 200 })
+    });
+    expect((await originHost.syncBridge.getStatus()).serverUrl).toBe(expectedOrigin);
+
+    // ③ 无持久化、同源不可达时使用 defaultServerUrl
+    const fallbackHost = createWebHost({
+      dbName: `test-default-fallback-${Date.now()}`,
+      defaultServerUrl: 'https://default.example.com',
+      fetchImpl: async () => new Response('Not Found', { status: 404 })
+    });
+    expect((await fallbackHost.syncBridge.getStatus()).serverUrl).toBe('https://default.example.com');
+
+    // ④ 主动断开后防回弹
+    await fallbackHost.syncBridge.setServerUrl(null);
+    expect((await fallbackHost.syncBridge.getStatus()).serverUrl).toBeNull();
+    const reboundHost = createWebHost({
+      dbName: `test-default-rebound-${Date.now()}`,
+      defaultServerUrl: 'https://default.example.com',
+      fetchImpl: async () => new Response('Not Found', { status: 404 })
+    });
+    expect((await reboundHost.syncBridge.getStatus()).serverUrl).toBeNull();
+
+    // ⑤ 再次配置后清除防回弹标记，defaultServerUrl 恢复生效
+    await reboundHost.syncBridge.setServerUrl('https://custom.example.com');
+    expect((await reboundHost.syncBridge.getStatus()).serverUrl).toBe('https://custom.example.com');
+    const reboundHost2 = createWebHost({
+      dbName: `test-default-rebound2-${Date.now()}`,
+      defaultServerUrl: 'https://default.example.com',
+      fetchImpl: async () => new Response('Not Found', { status: 404 })
+    });
+    expect((await reboundHost2.syncBridge.getStatus()).serverUrl).toBe('https://default.example.com');
+  });
+
+  it('silently ignores invalid defaultServerUrl without throwing', async () => {
+    // 非 URL 字符串
+    const hostBad1 = createWebHost({
+      dbName: `test-bad-url-${Date.now()}`,
+      defaultServerUrl: 'not-a-url',
+      fetchImpl: async () => new Response('Not Found', { status: 404 })
+    });
+    expect((await hostBad1.syncBridge.getStatus()).serverUrl).toBeNull();
+
+    // 公网 HTTP（非 HTTPS）
+    const hostBad2 = createWebHost({
+      dbName: `test-bad-http-${Date.now()}`,
+      defaultServerUrl: 'http://public.example.com',
+      fetchImpl: async () => new Response('Not Found', { status: 404 })
+    });
+    expect((await hostBad2.syncBridge.getStatus()).serverUrl).toBeNull();
+  });
 });
+

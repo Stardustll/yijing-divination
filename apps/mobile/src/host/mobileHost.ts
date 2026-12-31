@@ -62,7 +62,8 @@ import {
   type UpsertVerificationRequest,
   type VerificationRecord,
   type YijingArchiveEncryptedV2,
-  type YijingArchivePlainV2
+  type YijingArchivePlainV2,
+  isSafeEndpointUrl
 } from '@yijing/contracts';
 import { validateAndClampStrategyPatch, type ChartResult } from '@yijing/core';
 import {
@@ -113,6 +114,8 @@ export interface CreateMobileHostOptions {
   encryptedDb?: boolean;
   appVersion?: string;
   initialServerUrl?: string | null;
+  /** 构建期注入的默认服务器地址（Release 自动填充），仅在无持久化配置且未主动断开时生效。 */
+  defaultServerUrl?: string | null;
   sqlExecutor?: SqlExecutor;
   repository?: LocalRepository;
   vault?: MobileSecureVault;
@@ -137,6 +140,33 @@ export interface MobileHostAdapter extends AppHostAdapter {
     source?: File | { path: string },
     passphrase?: string
   ): Promise<ArchiveImportSummary>;
+}
+
+/** 标记用户已主动断开默认服务器，避免重载后回弹。 */
+const DEFAULT_SERVER_DISABLED_KEY = 'yijing:default_server_disabled';
+
+/** 读取是否已主动断开默认服务器（localStorage 标记）。 */
+function readDefaultServerDisabled(): boolean {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(DEFAULT_SERVER_DISABLED_KEY) === '1';
+    }
+  } catch {
+    // Ignore storage access errors in sandboxed iframes.
+  }
+  return false;
+}
+
+/** 写入/清除主动断开标记。 */
+function writeDefaultServerDisabled(disabled: boolean): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (disabled) window.localStorage.setItem(DEFAULT_SERVER_DISABLED_KEY, '1');
+      else window.localStorage.removeItem(DEFAULT_SERVER_DISABLED_KEY);
+    }
+  } catch {
+    // Ignore storage access errors in sandboxed iframes.
+  }
 }
 
 /** Parameters for `interpretChartStream` handling both online server SSE and offline direct AI. */
@@ -688,6 +718,15 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
           await vault.set(VAULT_KEYS.serverUrl, cachedServerUrl);
         } else if (savedUrl) {
           cachedServerUrl = assertSafeSyncUrl(savedUrl);
+        } else if (
+          options.defaultServerUrl &&
+          !readDefaultServerDisabled() &&
+          !(await repo.getSyncState()).targetConfig &&
+          isSafeEndpointUrl(options.defaultServerUrl, true)
+        ) {
+          // ③ 仅在无持久化配置、无云同步目标、未主动断开且地址合法时回退默认服务器
+          cachedServerUrl = options.defaultServerUrl.trim().replace(/\/+$/, '');
+          await vault.set(VAULT_KEYS.serverUrl, cachedServerUrl);
         }
         cachedBearerToken = savedToken;
         cachedAccessPassToken = savedPass;
@@ -1853,6 +1892,8 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
         clearAutoSyncTimer();
         runtimeSyncState = null;
         runtimeSyncError = null;
+        // 主动断开写入防回弹标记
+        writeDefaultServerDisabled(true);
         await Promise.all([
           vault.remove(VAULT_KEYS.serverUrl),
           vault.remove(VAULT_KEYS.bearerToken),
@@ -1882,6 +1923,8 @@ export function createMobileHost(options: CreateMobileHostOptions = {}): MobileH
       }
       cachedServerUrl = normalized;
       await vault.set(VAULT_KEYS.serverUrl, normalized);
+      // 再次配置则清除防回弹标记
+      writeDefaultServerDisabled(false);
       await repo.updateSyncState({
         targetConfig: { provider: 'server', serverUrl: normalized, includeAiKeys: true },
         ...(changed ? { cursor: 0 } : {})

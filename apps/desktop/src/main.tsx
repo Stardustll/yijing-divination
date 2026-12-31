@@ -10,7 +10,8 @@ declare global {
   }
 }
 
-const desktopHost = createDesktopHost();
+const defaultServerUrl = (import.meta.env.VITE_DEFAULT_SERVER_URL ?? '').trim() || null;
+const desktopHost = createDesktopHost({ defaultServerUrl });
 
 // 接收来自系统托盘 / macOS 原生菜单的空间切换指令（仅限 5 大核心空间，不含任何 Skill 菜单）
 window.__yijingDesktopAction = (space: string) => {
