@@ -13,9 +13,9 @@ export interface MarkdownReportParams {
 }
 
 /**
- * 校验程序生成的排盘结构文本（盘名/理法主线/排盘明细）是否符合三派术语隔离红线：
+ * 校验程序生成的排盘结构文本（卦名/门类/理法主线/排盘明细）是否符合三派术语隔离红线：
  * 梅花、周易流派内容严禁混入六爻禁用术语（纳甲/世应/六亲/六神/用神/忌神/三合/伏神/旬空/月破）。
- * AI 自由对话、推理过程与验卦笔记为用户/模型生成内容，不在此校验范围内。
+ * 用户输入的占问、AI 自由对话、推理过程与验卦笔记不在此校验范围内。
  * @param mode 流派标识
  * @param source 文本来源说明（用于报错定位）
  * @param text 待校验文本
@@ -42,7 +42,7 @@ export function buildMarkdownReport(params: MarkdownReportParams): string {
   assertSchoolIsolatedText(
     chart.mode,
     '报告头部',
-    `${chart.hexagrams.ben.fullName}\n${chart.question}\n${chart.category.customName || chart.category.name}`
+    `${chart.hexagrams.ben.fullName}\n${chart.category.customName || chart.category.name}`
   );
   sections.push(
     [
@@ -65,7 +65,10 @@ export function buildMarkdownReport(params: MarkdownReportParams): string {
   assertSchoolIsolatedText(chart.mode, '理法主线', `${diagnosis.trend}\n${diagnosis.summary}`);
   sections.push(['## 理法主线', diagnosis.trend, diagnosis.summary].join('\n\n'));
 
-  assertSchoolIsolatedText(chart.mode, '排盘明细', chart.textChart);
+  const structuralTextChart = chart.question
+    ? chart.textChart.replaceAll(chart.question, '')
+    : chart.textChart;
+  assertSchoolIsolatedText(chart.mode, '排盘明细', structuralTextChart);
   sections.push(['## 排盘明细', '```', chart.textChart, '```'].join('\n'));
 
   // AI 自由对话、推理过程与验卦笔记为用户/模型生成内容，不参与程序隔离校验（避免正常导出被意外阻断）

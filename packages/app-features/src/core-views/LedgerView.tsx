@@ -31,6 +31,7 @@ import {
   useToast
 } from '@yijing/ui';
 import {
+  BarChart3,
   BellRing,
   CheckCircle,
   ChevronDown,
@@ -39,13 +40,16 @@ import {
   Download,
   ExternalLink,
   FileDown,
+  FileText,
   FileUp,
   LayoutGrid,
   List,
   Search,
   SlidersHorizontal,
   Star,
-  Trash2
+  Tag,
+  Trash2,
+  X
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArchiveTransferDialog } from '../components/ArchiveTransferDialog';
@@ -58,6 +62,7 @@ import {
   SCHOOL_SHORT_LABELS,
   TIMING_MATCH_LABELS
 } from '../lib/labels';
+import { buildMarkdownReport } from '../lib/markdownReport';
 
 /** LedgerView 卦录卷宗页属性。 */
 export interface LedgerViewProps {
@@ -98,9 +103,27 @@ function describeDueStatus(
   return { label: `已逾期 ${diffDays} 天`, tone: 'danger' };
 }
 
+function accuracyBarToneClass(rate: number, verified: number): string {
+  if (verified === 0) return 'bg-border-strong';
+  if (rate >= 0.7) return 'bg-accent-jade';
+  if (rate >= 0.4) return 'bg-accent-ochre';
+  return 'bg-accent-primary';
+}
+
+function parseBatchTags(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(/[\s,，]+/)
+        .map((item) => item.trim().slice(0, 32))
+        .filter(Boolean)
+    )
+  );
+}
+
 /**
  * 卦录卷宗管理视图：多条件筛选排序（流派/门类/验卦结果/AI 追问态/关键词）、
- * 到期待验提醒条、卡片/时间线双视图切换、快捷验卦标记、`.yijing` 档案导入导出及古典卷宗 HTML 打印导出。
+ * 到期待验提醒条、准确率洞察、批量管理（打标/星标/导出 MD/删除）、卡片/时间线双视图切换与 `.yijing` 档案导入导出。
  *
  * @param props 宿主适配器、打开盘面回调、外部刷新键与提醒变更回调
  * @returns 卦录卷宗视图
@@ -147,6 +170,10 @@ export function LedgerView({
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [batchTagOpen, setBatchTagOpen] = useState(false);
+  const [batchTagDraft, setBatchTagDraft] = useState('');
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [insightsExpanded, setInsightsExpanded] = useState(false);
   const [viewMode, setViewMode] = useState<'cards' | 'timeline'>('cards');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const reqIdRef = useRef(0);
@@ -211,18 +238,18 @@ export function LedgerView({
     void loadReadings(false, 0);
   }, [loadReadings, refreshKey]);
 
+  const loadAnalytics = useCallback(async () => {
+    try {
+      const res = await host.storage.getAnalytics();
+      setAnalytics(res);
+    } catch {
+      // 统计刷新失败不阻断主卦录渲染
+    }
+  }, [host.storage]);
+
   useEffect(() => {
-    let cancelled = false;
-    void host.storage
-      .getAnalytics()
-      .then((res) => {
-        if (!cancelled) setAnalytics(res);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [host.storage, refreshKey, total]);
+    void loadAnalytics();
+  }, [loadAnalytics, refreshKey, total]);
 
   const handleOpen = async (chartId: string) => {
     const detail = await host.storage.getReadingDetail(chartId);
@@ -239,12 +266,37 @@ export function LedgerView({
     (outcome ? 1 : 0) +
     (sort !== 'created_desc' || followUp !== 'all' ? 1 : 0);
 
+  const hasAnyFilter = Boolean(
+    mode ||
+      category ||
+      outcome ||
+      followUp !== 'all' ||
+      sort !== 'created_desc' ||
+      search.trim() ||
+      starredOnly ||
+      dueRemindOnly ||
+      tagFilter.trim() ||
+      dateFrom ||
+      dateTo
+  );
+
   const resetFilters = () => {
     setMode('');
     setCategory('');
     setOutcome('');
     setFollowUp('all');
     setSort('created_desc');
+  };
+
+  const clearAllFilters = () => {
+    resetFilters();
+    setSearch('');
+    setDebouncedSearch('');
+    setStarredOnly(false);
+    setDueRemindOnly(false);
+    setTagFilter('');
+    setDateFrom('');
+    setDateTo('');
   };
 
   const openVerifyDialog = async (reading: ReadingRecord) => {
@@ -297,7 +349,7 @@ export function LedgerView({
       });
       toast({ title: `已保存验卦结论「${OUTCOME_META[draftOutcome].label}」`, tone: 'good' });
       setVerifyTarget(null);
-      await Promise.all([loadReadings(false, 0), loadDueReminders()]);
+      await Promise.all([loadReadings(false, 0), loadDueReminders(), loadAnalytics()]);
       onRemindersChanged?.();
     } finally {
       setSavingVerify(false);
@@ -318,7 +370,7 @@ export function LedgerView({
       });
       toast({ title: '已退回待验状态（原有备注已保留）', tone: 'neutral' });
       setVerifyTarget(null);
-      await Promise.all([loadReadings(false, 0), loadDueReminders()]);
+      await Promise.all([loadReadings(false, 0), loadDueReminders(), loadAnalytics()]);
       onRemindersChanged?.();
     } finally {
       setSavingVerify(false);
@@ -393,11 +445,93 @@ export function LedgerView({
     setDeleteTarget(null);
     await host.storage.deleteReading(chartId);
     toast({ title: `已归档删除 ${chartId}`, tone: 'neutral' });
-    await Promise.all([loadReadings(false, 0), loadDueReminders()]);
+    await Promise.all([loadReadings(false, 0), loadDueReminders(), loadAnalytics()]);
     onRemindersChanged?.();
   };
 
   const todayIso = formatLocalIsoDate(new Date());
+  const parsedBatchTags = parseBatchTags(batchTagDraft);
+
+  const handleBatchApplyTags = async () => {
+    const targets = [...selectedIds];
+    if (targets.length === 0 || parsedBatchTags.length === 0) return;
+    setBatchBusy(true);
+    try {
+      for (const chartId of targets) {
+        const cached = items.find((item) => item.chartId === chartId);
+        const existingTags =
+          cached?.tags ?? (await host.storage.getReadingDetail(chartId))?.reading.tags ?? [];
+        const merged = Array.from(new Set([...existingTags, ...parsedBatchTags])).slice(0, 12);
+        await host.storage.updateReadingMeta(chartId, { tags: merged });
+      }
+      setBatchTagOpen(false);
+      setBatchTagDraft('');
+      toast({ title: `已为 ${targets.length} 份卦录批量添加标签`, tone: 'good' });
+      await loadReadings(false, 0);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchSetStarred = async (starred: boolean) => {
+    const targets = [...selectedIds];
+    if (targets.length === 0) return;
+    setBatchBusy(true);
+    try {
+      for (const chartId of targets) {
+        await host.storage.updateReadingMeta(chartId, { starred });
+      }
+      toast({
+        title: starred
+          ? `已为 ${targets.length} 份卦录设为星标`
+          : `已取消 ${targets.length} 份卦录星标`,
+        tone: 'good'
+      });
+      await loadReadings(false, 0);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchExportMarkdown = async () => {
+    const targets = [...selectedIds];
+    if (targets.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const reportBlocks: string[] = [];
+      for (const chartId of targets) {
+        const detail = await host.storage.getReadingDetail(chartId);
+        if (!detail) continue;
+        reportBlocks.push(
+          buildMarkdownReport({
+            chart: detail.chart as unknown as ChartResult,
+            interpretations: detail.interpretations,
+            verification: detail.verification
+          })
+        );
+      }
+      const exported = reportBlocks.length;
+      if (exported === 0) {
+        toast({ title: '未找到可导出的卦录详情', tone: 'warn' });
+        return;
+      }
+      const blocks: string[] = [
+        '# 易道卷宗 · 卦录批量复盘合集',
+        `- 导出日期：${todayIso}\n- 收录卦数：${exported}`,
+        ...reportBlocks
+      ];
+      const markdown = blocks.join('\n\n---\n\n');
+      const filename = `yijing-ledger-batch-${todayIso.replaceAll('-', '')}.md`;
+      const mimeType = 'text/markdown;charset=utf-8';
+      const handled = host.exportFile ? await host.exportFile(filename, markdown, mimeType) : false;
+      if (!handled) {
+        triggerBrowserDownload(filename, markdown, mimeType);
+      }
+      toast({ title: `已导出 ${exported} 份卦录 Markdown 合集`, tone: 'good' });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   return (
      <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3 sm:gap-4 sm:p-4 md:p-6">
@@ -427,7 +561,7 @@ export function LedgerView({
             onExportOpenChange={setExportDialogOpen}
             chartIds={selectedIds.length > 0 ? selectedIds : undefined}
             onImported={() => {
-              void Promise.all([loadReadings(false, 0), loadDueReminders()]);
+              void Promise.all([loadReadings(false, 0), loadDueReminders(), loadAnalytics()]);
               onRemindersChanged?.();
             }}
             renderImportTrigger={(openImport) => (
@@ -620,6 +754,145 @@ export function LedgerView({
         </div>
       )}
 
+      {analytics && analytics.totalReadings > 0 && (
+        <Card data-testid="ledger-insights-panel">
+          <CardContent className="flex flex-col gap-3 p-3">
+            <button
+              type="button"
+              data-testid="ledger-insights-toggle"
+              aria-expanded={insightsExpanded}
+              onClick={() => setInsightsExpanded((prev) => !prev)}
+              className="flex w-full min-w-0 items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-ink-primary">
+                <BarChart3 className="h-4 w-4 shrink-0 text-accent-secondary" aria-hidden="true" />
+                <span className="truncate">准确率洞察（按流派 / 按门类）</span>
+                <Badge tone="info" className="tabular-nums">
+                  已验 {analytics.verifiedCount}
+                </Badge>
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-ink-secondary">
+                <span>{insightsExpanded ? '收起' : '展开'}</span>
+                {insightsExpanded ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </span>
+            </button>
+
+            {insightsExpanded && (
+              <div className="grid min-w-0 grid-cols-1 gap-4 border-t border-border-subtle pt-3 md:grid-cols-2">
+                <div className="flex min-w-0 flex-col gap-2">
+                  <div className="text-[11px] font-semibold text-ink-secondary">按流派（点击联动筛选）</div>
+                  {analytics.byMode.filter((bucket) => bucket.total > 0).length === 0 ? (
+                    <div className="text-xs text-ink-muted">暂无流派记录</div>
+                  ) : (
+                    analytics.byMode
+                      .filter((bucket) => bucket.total > 0)
+                      .map((bucket) => {
+                        const pct = bucket.verified > 0 ? Math.round(bucket.accuracyRate * 100) : 0;
+                        const active = mode === bucket.mode;
+                        return (
+                          <button
+                            key={bucket.mode}
+                            type="button"
+                            data-insight-mode={bucket.mode}
+                            aria-pressed={active}
+                            onClick={() =>
+                              setMode((prev) => (prev === bucket.mode ? '' : bucket.mode))
+                            }
+                            className={`flex flex-col gap-1.5 rounded-[var(--radius-control)] border p-2 text-left text-xs transition-colors cursor-pointer ${
+                              active
+                                ? 'border-accent-primary-border bg-accent-primary-soft'
+                                : 'border-border-subtle bg-surface-elevated hover:border-border-strong'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="min-w-0 truncate font-medium text-ink-primary">
+                                {SCHOOL_LABELS[bucket.mode]}
+                              </span>
+                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-secondary">
+                                {bucket.total} 卦 · 已验 {bucket.verified} ·{' '}
+                                <span className="font-semibold text-ink-primary">
+                                  {bucket.verified > 0 ? `${(bucket.accuracyRate * 100).toFixed(1)}%` : '—'}
+                                </span>
+                              </span>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-surface-panel">
+                              <div
+                                className={`h-full rounded-full transition-all ${accuracyBarToneClass(
+                                  bucket.accuracyRate,
+                                  bucket.verified
+                                )}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </button>
+                        );
+                      })
+                  )}
+                </div>
+
+                <div className="flex min-w-0 flex-col gap-2">
+                  <div className="text-[11px] font-semibold text-ink-secondary">按门类（点击联动筛选）</div>
+                  {analytics.byCategory.filter((bucket) => bucket.total > 0).length === 0 ? (
+                    <div className="text-xs text-ink-muted">暂无门类记录</div>
+                  ) : (
+                    [...analytics.byCategory]
+                      .filter((bucket) => bucket.total > 0)
+                      .sort((a, b) => b.total - a.total)
+                      .map((bucket) => {
+                        const pct = bucket.verified > 0 ? Math.round(bucket.accuracyRate * 100) : 0;
+                        const active = category === bucket.categoryId;
+                        return (
+                          <button
+                            key={bucket.categoryId}
+                            type="button"
+                            data-insight-category={bucket.categoryId}
+                            aria-pressed={active}
+                            onClick={() =>
+                              setCategory((prev) =>
+                                prev === bucket.categoryId ? '' : bucket.categoryId
+                              )
+                            }
+                            className={`flex flex-col gap-1.5 rounded-[var(--radius-control)] border p-2 text-left text-xs transition-colors cursor-pointer ${
+                              active
+                                ? 'border-accent-primary-border bg-accent-primary-soft'
+                                : 'border-border-subtle bg-surface-elevated hover:border-border-strong'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="min-w-0 truncate font-medium text-ink-primary">
+                                {bucket.categoryName}
+                              </span>
+                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-secondary">
+                                {bucket.total} 卦 · 已验 {bucket.verified} ·{' '}
+                                <span className="font-semibold text-ink-primary">
+                                  {bucket.verified > 0 ? `${(bucket.accuracyRate * 100).toFixed(1)}%` : '—'}
+                                </span>
+                              </span>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-surface-panel">
+                              <div
+                                className={`h-full rounded-full transition-all ${accuracyBarToneClass(
+                                  bucket.accuracyRate,
+                                  bucket.verified
+                                )}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </button>
+                        );
+                      })
+                  )}
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* 多维筛选工具栏：搜索始终展示，其余筛选在手机端折叠到可展开面板 */}
       <Card>
         <CardContent className="flex flex-col gap-2.5 p-3">
@@ -787,6 +1060,18 @@ export function LedgerView({
               onChange={(e) => setDateTo(e.target.value)}
               className="h-8 w-36 text-xs"
             />
+            {hasAnyFilter && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={clearAllFilters}
+                className="ml-auto text-accent-primary hover:text-accent-primary-hover"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>清空筛选</span>
+              </Button>
+            )}
           </div>
 
           {batchMode && (
@@ -807,11 +1092,49 @@ export function LedgerView({
                   已选 {selectedIds.length} 项
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={selectedIds.length === 0}
+                  disabled={selectedIds.length === 0 || batchBusy}
+                  onClick={() => {
+                    setBatchTagDraft('');
+                    setBatchTagOpen(true);
+                  }}
+                >
+                  <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>批量打标</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={selectedIds.length === 0 || batchBusy}
+                  onClick={() => void handleBatchSetStarred(true)}
+                >
+                  <Star className="h-3.5 w-3.5 fill-accent-ochre text-accent-ochre" aria-hidden="true" />
+                  <span>批量星标</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={selectedIds.length === 0 || batchBusy}
+                  onClick={() => void handleBatchSetStarred(false)}
+                >
+                  <span>取消星标</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={selectedIds.length === 0 || batchBusy}
+                  onClick={() => void handleBatchExportMarkdown()}
+                >
+                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>批量导出 MD</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={selectedIds.length === 0 || batchBusy}
                   onClick={() => setExportDialogOpen(true)}
                 >
                   批量导出选中 .yijing
@@ -819,7 +1142,7 @@ export function LedgerView({
                 <Button
                   size="sm"
                   variant="danger"
-                  disabled={selectedIds.length === 0}
+                  disabled={selectedIds.length === 0 || batchBusy}
                   onClick={() => setBatchDeleteOpen(true)}
                 >
                   批量删除
@@ -1202,6 +1525,49 @@ export function LedgerView({
         </DialogContent>
       </Dialog>
 
+      <Dialog open={batchTagOpen} onOpenChange={setBatchTagOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>批量添加标签（已选 {selectedIds.length} 份）</DialogTitle>
+            <DialogDescription>
+              支持逗号或空格分隔多个标签，将自动合并去重并保留原有标签（单条最多 12 个）。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-2 text-xs">
+            <label htmlFor="ledger-batch-tag-input" className="font-medium text-ink-secondary">
+              新增标签
+            </label>
+            <Input
+              id="ledger-batch-tag-input"
+              value={batchTagDraft}
+              onChange={(e) => setBatchTagDraft(e.target.value)}
+              placeholder="如：事业重点，复盘精选"
+            />
+            {parsedBatchTags.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[11px] text-ink-muted">待添加：</span>
+                {parsedBatchTags.map((tag) => (
+                  <Badge key={tag} tone="info">
+                    #{tag}
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setBatchTagOpen(false)}>
+              取消
+            </Button>
+            <Button
+              disabled={parsedBatchTags.length === 0 || batchBusy}
+              onClick={() => void handleBatchApplyTags()}
+            >
+              确认添加标签
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={batchDeleteOpen} onOpenChange={setBatchDeleteOpen}>
         <DialogContent>
           <DialogHeader>
@@ -1224,7 +1590,7 @@ export function LedgerView({
                   await host.storage.deleteReading(chartId);
                 }
                 toast({ title: `已批量删除 ${targets.length} 份卦录`, tone: 'neutral' });
-                await Promise.all([loadReadings(false, 0), loadDueReminders()]);
+                await Promise.all([loadReadings(false, 0), loadDueReminders(), loadAnalytics()]);
                 onRemindersChanged?.();
               }}
             >
