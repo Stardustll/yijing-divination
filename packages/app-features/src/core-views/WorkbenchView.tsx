@@ -16,6 +16,12 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   HexagramSvgChart,
   Input,
   MarkdownProse,
@@ -48,17 +54,29 @@ import {
   History,
   Image as ImageIcon,
   Lock,
+  Plus,
   RotateCcw,
   Send,
   Settings,
   Sparkles,
   Square,
   Star,
+  Trash2,
   X
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
 import { ChartExportDialog } from '../components/ChartExportDialog';
+import { DualModelComparePanel } from '../components/DualModelComparePanel';
+import {
+  MAX_CUSTOM_CHIP_LENGTH,
+  MAX_CUSTOM_CHIPS_PER_SCHOOL,
+  addCustomFollowUpChip,
+  clearCustomFollowUpChips,
+  loadCustomFollowUpChips,
+  removeCustomFollowUpChip,
+  type CustomFollowUpChipsBySchool
+} from '../lib/customFollowUpChips';
 import { coreChartToSvgProps } from '../lib/chartMapper';
 import { buildMarkdownReport } from '../lib/markdownReport';
 import { triggerBrowserDownload } from '../lib/archive';
@@ -182,6 +200,14 @@ export function WorkbenchView({
   const [aiConfigs, setAiConfigs] = useState<AiConfigRecord[]>([]);
   const [selectedAiConfigId, setSelectedAiConfigId] = useState<string>('__default__');
   const [similarCases, setSimilarCases] = useState<ReadingRecord[]>([]);
+  const [compareMode, setCompareMode] = useState(false);
+  const [customChipsMap, setCustomChipsMap] = useState<CustomFollowUpChipsBySchool>(() =>
+    loadCustomFollowUpChips()
+  );
+  const [chipDialogOpen, setChipDialogOpen] = useState(false);
+  const [chipDraft, setChipDraft] = useState('');
+  const [chipError, setChipError] = useState<string | null>(null);
+  const customChipInputId = useId();
   // 流式失败待重试请求（保留上下文一键重试）与会话级深度推理留档（切盘清空）
   const [lastFailedRequest, setLastFailedRequest] = useState<
     { kind: 'interpret' | 'followup'; question: string; error: string } | null
@@ -874,12 +900,36 @@ export function WorkbenchView({
       }
     : chart.hexagrams.ben;
 
-  const quickFollowUpChips =
+  const baseFollowUpChips =
     chart.mode === 'liuyao'
       ? ['细推应期与关键月日', '深析用神旺衰与忌神制约', '给出具体趋避与行动建议']
       : chart.mode === 'meihua'
         ? ['深析体用生克与互卦演变', '结合卦象推演近期关键节点', '给出具体应对与决策建议']
         : ['结合卦辞爻辞解析当下处境', '推演事态后续转折趋势', '给出立身处事与行动建议'];
+  const schoolCustomChips = customChipsMap[chart.mode] ?? [];
+  const quickFollowUpChips = Array.from(new Set([...baseFollowUpChips, ...schoolCustomChips]));
+  const canCompare = aiConfigs.length >= 2;
+
+  const refreshInterpretations = async () => {
+    const targetId = activeChartIdRef.current;
+    if (!targetId) return;
+    const detail = await host.storage.getReadingDetail(targetId);
+    if (detail && activeChartIdRef.current === targetId) {
+      setInterpretations(detail.interpretations);
+    }
+  };
+
+  const handleAddCustomChip = () => {
+    const res = addCustomFollowUpChip(customChipsMap, chart.mode, chipDraft);
+    if (!res.ok) {
+      setChipError(res.error);
+      return;
+    }
+    setCustomChipsMap(res.next);
+    setChipDraft('');
+    setChipError(null);
+    toast({ title: '已添加自定义快捷追问词', tone: 'good' });
+  };
 
   const handleCopyMarkdown = (text: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -1093,7 +1143,23 @@ export function WorkbenchView({
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-        {aiConfigs.length > 0 && (
+        {canCompare && (
+          <Button
+            size="sm"
+            variant={compareMode ? 'primary' : 'outline'}
+            aria-pressed={compareMode}
+            data-testid="ai-compare-toggle"
+            onClick={() => {
+              const next = !compareMode;
+              if (next && isStreaming) handleStopStreaming();
+              setCompareMode(next);
+            }}
+            className="h-8 shrink-0 text-xs"
+          >
+            <span>双模型对比</span>
+          </Button>
+        )}
+        {aiConfigs.length > 0 && !compareMode && (
           <Select value={selectedAiConfigId} onValueChange={setSelectedAiConfigId}>
             <SelectTrigger
               aria-label="选择解卦 AI 渠道"
@@ -1113,6 +1179,17 @@ export function WorkbenchView({
           </Select>
         )}
       </div>
+
+      {compareMode && canCompare && (
+        <DualModelComparePanel
+          key={chart.chartId}
+          host={host}
+          chart={chart}
+          aiConfigs={aiConfigs}
+          onCompleted={refreshInterpretations}
+          onCopyText={handleCopyMarkdown}
+        />
+      )}
 
       {/* 对话与解卦流区域 */}
       <div
@@ -1278,6 +1355,19 @@ export function WorkbenchView({
             {chip}
           </button>
         ))}
+        <button
+          type="button"
+          data-testid="custom-chips-open"
+          onClick={() => {
+            setChipError(null);
+            setChipDraft('');
+            setChipDialogOpen(true);
+          }}
+          className="inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-dashed border-border-strong bg-surface-panel px-2.5 py-1 text-[11px] font-medium text-accent-secondary transition-colors hover:border-accent-secondary hover:bg-accent-secondary-soft pointer-coarse:min-h-11 cursor-pointer"
+        >
+          <Plus className="h-3 w-3" aria-hidden="true" />
+          <span>自定义</span>
+        </button>
       </div>
 
       {/* 锁定原盘多轮追问输入框 */}
@@ -1553,6 +1643,110 @@ export function WorkbenchView({
         latestAiSummary={latestAiSummary}
         host={host}
       />
+
+      <Dialog open={chipDialogOpen} onOpenChange={setChipDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>管理自定义快捷追问词（{SCHOOL_SHORT_LABELS[chart.mode]}）</DialogTitle>
+            <DialogDescription>
+              按流派独立保存在本地，每派最多 {MAX_CUSTOM_CHIPS_PER_SCHOOL} 条、单条不超过{' '}
+              {MAX_CUSTOM_CHIP_LENGTH} 字。
+              {chart.mode !== 'liuyao' ? '梅花与周易模式严格拦截六爻专属术语。' : ''}
+            </DialogDescription>
+          </DialogHeader>
+
+          <form
+            className="flex flex-col gap-2 text-xs"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAddCustomChip();
+            }}
+          >
+            <label htmlFor={customChipInputId} className="font-medium text-ink-secondary">
+              新增快捷追问词
+            </label>
+            <div className="flex items-center gap-2">
+              <Input
+                id={customChipInputId}
+                value={chipDraft}
+                onChange={(e) => {
+                  setChipDraft(e.target.value);
+                  if (chipError) setChipError(null);
+                }}
+                maxLength={MAX_CUSTOM_CHIP_LENGTH}
+                placeholder="例如：帮我整理三个关键观察节点"
+                className="min-w-0 flex-1"
+              />
+              <Button type="submit" size="sm" className="shrink-0">
+                添加
+              </Button>
+            </div>
+            {chipError && (
+              <p
+                role="alert"
+                className="rounded border border-accent-primary-border bg-accent-primary-soft px-2 py-1 text-[11px] text-accent-primary"
+              >
+                {chipError}
+              </p>
+            )}
+          </form>
+
+          <div className="flex flex-col gap-1.5 text-xs">
+            <div className="text-[11px] text-ink-muted">
+              当前已保存（{schoolCustomChips.length} / {MAX_CUSTOM_CHIPS_PER_SCHOOL}）
+            </div>
+            {schoolCustomChips.length === 0 ? (
+              <div className="rounded-[var(--radius-control)] border border-dashed border-border-subtle bg-surface-elevated p-3 text-center text-ink-muted">
+                暂无自定义追问词
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {schoolCustomChips.map((chip) => (
+                  <div
+                    key={chip}
+                    className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated px-2.5 py-1.5"
+                  >
+                    <span className="min-w-0 truncate text-ink-primary">{chip}</span>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      aria-label={`删除追问词 ${chip}`}
+                      className="h-7 w-7 shrink-0"
+                      onClick={() =>
+                        setCustomChipsMap((prev) =>
+                          removeCustomFollowUpChip(prev, chart.mode, chip)
+                        )
+                      }
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="flex-wrap items-center justify-between gap-2 sm:justify-between">
+            <div>
+              {schoolCustomChips.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setCustomChipsMap((prev) => clearCustomFollowUpChips(prev, chart.mode));
+                    toast({ title: '已清空本派自定义追问词', tone: 'neutral' });
+                  }}
+                >
+                  清空本派自定义
+                </Button>
+              )}
+            </div>
+            <Button variant="outline" onClick={() => setChipDialogOpen(false)}>
+              关闭
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
