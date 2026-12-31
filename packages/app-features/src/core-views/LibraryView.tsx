@@ -18,9 +18,27 @@ import {
   SheetTitle,
   type HexagramLineTuple
 } from '@yijing/ui';
-import { BookOpen, History, Search, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { ArrowLeft, BookOpen, History, Search, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
+import { getJiaoHexNumber, searchLibrary, type LibrarySearchMatch } from '../lib/libraryIndex';
+import { OUTCOME_META } from '../lib/labels';
+
+/** 错 / 综 / 互 / 交关联键。 */
+type RelationKey = 'hu' | 'cuo' | 'zong' | 'jiao';
+
+const RELATION_LABELS: Record<RelationKey, string> = {
+  hu: '互卦',
+  cuo: '错卦',
+  zong: '综卦',
+  jiao: '交卦'
+};
+
+/** 解析四关联卦序（交卦由 binary 上下经卦互易计算）。 */
+function resolveRelationNumber(detail: HexagramDetail, key: RelationKey): number {
+  if (key === 'jiao') return getJiaoHexNumber(detail.binary);
+  return detail.relations[key].number;
+}
 
 /** LibraryView 64 卦典籍库属性。 */
 export interface LibraryViewProps {
@@ -56,29 +74,48 @@ export function LibraryView({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [selectedNumber, setSelectedNumber] = useState<number | null>(initialHexagramNumber);
   const [matchedReadings, setMatchedReadings] = useState<ReadingRecord[]>([]);
+  /** 抽屉内浏览历史栈（跳转到关联卦前的卦序）。 */
+  const [historyStack, setHistoryStack] = useState<number[]>([]);
+  /** 经文对照面板当前展开的关联键。 */
+  const [relationKey, setRelationKey] = useState<RelationKey | null>(null);
 
   useEffect(() => {
     setSelectedNumber(initialHexagramNumber);
   }, [initialHexagramNumber]);
 
-  const selectHex = (num: number | null) => {
+  const selectHex = (num: number | null, pushHistory = false) => {
+    if (pushHistory && selectedNumber !== null && num !== null) {
+      setHistoryStack((prev) => [...prev, selectedNumber]);
+    }
+    if (num === null) {
+      setHistoryStack([]);
+      setRelationKey(null);
+    }
     setSelectedNumber(num);
     onSelectHexagram?.(num);
   };
 
+  const goBack = () => {
+    const prev = historyStack[historyStack.length - 1];
+    if (prev === undefined) return;
+    setHistoryStack((stack) => stack.slice(0, -1));
+    setSelectedNumber(prev);
+    onSelectHexagram?.(prev);
+  };
+
+  /** 全经传全文检索命中摘录（卦序 → 命中列表）。 */
+  const searchMatches = useMemo(() => searchLibrary(search), [search]);
+
   const filtered = useMemo(() => {
-    const kw = search.trim().toLowerCase();
+    const kw = search.trim();
     return META.hexagramsSummary.filter((hex) => {
       if (palaceFilter && hex.palace !== palaceFilter) return false;
       if (upperFilter && hex.upperTrigram !== upperFilter) return false;
       if (lowerFilter && hex.lowerTrigram !== lowerFilter) return false;
-      if (kw) {
-        const hay = `${hex.number} ${hex.name} ${hex.fullName} ${hex.pinyin} ${hex.palace} ${hex.guaci}`.toLowerCase();
-        if (!hay.includes(kw)) return false;
-      }
+      if (kw && !searchMatches.has(hex.number)) return false;
       return true;
     });
-  }, [lowerFilter, palaceFilter, search, upperFilter]);
+  }, [lowerFilter, palaceFilter, search, searchMatches, upperFilter]);
 
   const groupedByPalace = useMemo(() => {
     return PALACES.map((palace) => ({
@@ -123,28 +160,43 @@ export function LibraryView({
     };
   }, [detail, host]);
 
-  const renderCard = (hex: (typeof META.hexagramsSummary)[number]) => (
-    <button
-      key={hex.number}
-      type="button"
-      data-hex-number={hex.number}
-      onClick={() => selectHex(hex.number)}
-      className="flex w-full min-w-0 flex-col gap-1.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-2.5 text-left transition-colors hover:border-accent-primary-border hover:bg-surface-elevated sm:p-3 cursor-pointer"
-    >
-      <div className="flex min-w-0 items-center justify-between gap-2">
-        <span className="shrink-0 font-serif text-xl leading-none text-ink-primary">{hex.unicode}</span>
-        <span className="shrink-0 font-mono text-[11px] text-ink-muted">#{hex.number}</span>
-      </div>
-      <div className="min-w-0 truncate font-serif text-sm font-bold text-ink-primary">{hex.fullName}</div>
-      <div className="flex min-w-0 flex-wrap items-center gap-1 text-[11px] text-ink-muted">
-        <span>
-          {hex.palace}宫·{hex.palaceRank}
-        </span>
-        {hex.isLiuchong && <Badge tone="warn">六冲</Badge>}
-        {hex.isLiuhe && <Badge tone="good">六合</Badge>}
-      </div>
-    </button>
-  );
+  const renderCard = (hex: (typeof META.hexagramsSummary)[number]) => {
+    const hits: LibrarySearchMatch[] = searchMatches.get(hex.number)?.snippets ?? [];
+    return (
+      <button
+        key={hex.number}
+        type="button"
+        data-hex-number={hex.number}
+        onClick={() => selectHex(hex.number)}
+        className="flex w-full min-w-0 flex-col gap-1.5 rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-2.5 text-left transition-colors hover:border-accent-primary-border hover:bg-surface-elevated sm:p-3 cursor-pointer"
+      >
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <span className="shrink-0 font-serif text-xl leading-none text-ink-primary">{hex.unicode}</span>
+          <span className="shrink-0 font-mono text-[11px] text-ink-muted">#{hex.number}</span>
+        </div>
+        <div className="min-w-0 truncate font-serif text-sm font-bold text-ink-primary">{hex.fullName}</div>
+        <div className="flex min-w-0 flex-wrap items-center gap-1 text-[11px] text-ink-muted">
+          <span>
+            {hex.palace}宫·{hex.palaceRank}
+          </span>
+          {hex.isLiuchong && <Badge tone="warn">六冲</Badge>}
+          {hex.isLiuhe && <Badge tone="good">六合</Badge>}
+        </div>
+        {hits.length > 0 && (
+          <div data-testid={`library-match-${hex.number}`} className="flex min-w-0 flex-col gap-0.5">
+            {hits.map((hit) => (
+              <span
+                key={`${hit.kind}-${hit.linePosition ?? 0}`}
+                className="truncate rounded bg-accent-primary-soft px-1.5 py-0.5 font-serif text-[11px] text-accent-primary"
+              >
+                {hit.linePosition !== null ? `${hit.kind}·${hit.snippet}` : hit.snippet}
+              </span>
+            ))}
+          </div>
+        )}
+      </button>
+    );
+  };
 
   return (
      <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 p-3 sm:gap-4 sm:p-4 md:p-6">
@@ -185,7 +237,7 @@ export function LibraryView({
                 aria-label="搜索六十四卦"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="输入卦名、拼音、序号或卦辞关键词…"
+                placeholder="输入卦名、拼音、序号、卦辞、爻辞或经传关键词…"
                 className="min-w-0 pl-8"
               />
             </div>
@@ -319,6 +371,18 @@ export function LibraryView({
           {detail && (
             <>
               <SheetHeader>
+                {historyStack.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    data-testid="library-back-button"
+                    onClick={goBack}
+                    className="mb-1 self-start"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>返回上一卦</span>
+                  </Button>
+                )}
                 <div className="flex min-w-0 flex-wrap items-start gap-2">
                   <span className="shrink-0 font-serif text-3xl text-ink-primary">{detail.unicode}</span>
                   <div className="min-w-0 flex-1">
@@ -335,29 +399,36 @@ export function LibraryView({
               </SheetHeader>
 
               <div className="flex flex-col gap-4 text-xs leading-relaxed">
-                {/* 互错综快速跳转 */}
+                {/* 互/错/综/交快速跳转 */}
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <BookOpen className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => selectHex(detail.relations.hu.number)}
+                    onClick={() => selectHex(detail.relations.hu.number, true)}
                   >
                     互卦：{detail.relations.hu.fullName}
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => selectHex(detail.relations.cuo.number)}
+                    onClick={() => selectHex(detail.relations.cuo.number, true)}
                   >
                     错卦：{detail.relations.cuo.fullName}
                   </Button>
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => selectHex(detail.relations.zong.number)}
+                    onClick={() => selectHex(detail.relations.zong.number, true)}
                   >
                     综卦：{detail.relations.zong.fullName}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => selectHex(getJiaoHexNumber(detail.binary), true)}
+                  >
+                    交卦：{getHexagramDetail(getJiaoHexNumber(detail.binary)).fullName}
                   </Button>
                   {onCastFromHexagram && (
                     <Button
@@ -375,6 +446,37 @@ export function LibraryView({
                       <Sparkles className="h-3.5 w-3.5" />
                       <span>以此卦进入古例排盘</span>
                     </Button>
+                  )}
+                </div>
+
+                {/* 错 / 综 / 互 / 交经文对照面板 */}
+                <div
+                  data-testid="library-relations-panel"
+                  className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-3"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="mr-1 font-serif text-xs font-semibold text-ink-primary">
+                      关联卦经文对照：
+                    </span>
+                    {(Object.keys(RELATION_LABELS) as RelationKey[]).map((key) => (
+                      <Button
+                        key={key}
+                        size="sm"
+                        variant={relationKey === key ? 'primary' : 'outline'}
+                        data-testid={`library-relation-tab-${key}`}
+                        onClick={() => setRelationKey((prev) => (prev === key ? null : key))}
+                      >
+                        {RELATION_LABELS[key]}：{getHexagramDetail(resolveRelationNumber(detail, key)).fullName}
+                      </Button>
+                    ))}
+                  </div>
+                  {relationKey !== null && (
+                    <RelationCompare
+                      base={detail}
+                      related={getHexagramDetail(resolveRelationNumber(detail, relationKey))}
+                      label={RELATION_LABELS[relationKey]}
+                      onEnter={(num) => selectHex(num, true)}
+                    />
                   )}
                 </div>
 
@@ -399,11 +501,25 @@ export function LibraryView({
                             }}
                             className="flex flex-wrap items-center justify-between gap-2 rounded border border-border-subtle bg-surface-elevated px-2.5 py-1.5 text-left transition-colors hover:border-border-strong cursor-pointer"
                           >
-                            <span className="truncate font-medium text-ink-primary">
-                              {rec.question || rec.chartId}
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {rec.benName === detail.fullName ? (
+                                <Badge tone="accent">本卦</Badge>
+                              ) : (
+                                <Badge tone="info">变卦</Badge>
+                              )}
+                              <span className="truncate font-medium text-ink-primary">
+                                {rec.question || rec.chartId}
+                              </span>
                             </span>
-                            <span className="shrink-0 font-mono text-[10px] text-ink-muted">
-                              {rec.createdAt.slice(0, 10)}
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              {rec.verification && (
+                                <Badge tone={OUTCOME_META[rec.verification.outcome].tone}>
+                                  {OUTCOME_META[rec.verification.outcome].label}
+                                </Badge>
+                              )}
+                              <span className="font-mono text-[10px] text-ink-muted">
+                                {rec.createdAt.slice(0, 10)}
+                              </span>
                             </span>
                           </button>
                         ))}
@@ -438,10 +554,18 @@ export function LibraryView({
                     静态京房纳甲与六爻经文
                   </h3>
                   <div className="flex flex-col gap-1.5">
-                    {[...detail.staticNajia].reverse().map((line) => (
+                    {[...detail.staticNajia].reverse().map((line) => {
+                      const matched =
+                        searchMatches.get(detail.number)?.matchedLines.includes(line.position) ?? false;
+                      return (
                       <div
                         key={line.position}
-                        className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-panel p-2.5"
+                        data-matched-line={matched ? 'true' : undefined}
+                        className={`rounded-[var(--radius-control)] border p-2.5 ${
+                          matched
+                            ? 'border-accent-primary-border bg-accent-primary-soft'
+                            : 'border-border-subtle bg-surface-panel'
+                        }`}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
@@ -462,7 +586,8 @@ export function LibraryView({
                         <p className="mt-1 font-serif text-ink-primary">{line.yaoci}</p>
                         <p className="mt-0.5 text-ink-muted">{line.xiaoxiang}</p>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -470,6 +595,69 @@ export function LibraryView({
           )}
         </SheetContent>
       </Sheet>
+    </div>
+  );
+}
+
+/** 关联卦经文双栏对照卡（本卦 vs 关联卦：卦画、上下经卦、宫位世应、卦辞、大象与白话古注）。 */
+function RelationCompare({
+  base,
+  related,
+  label,
+  onEnter
+}: {
+  base: HexagramDetail;
+  related: HexagramDetail;
+  label: string;
+  onEnter: (num: number) => void;
+}) {
+  return (
+    <div data-testid="library-relation-compare" className="mt-3 flex flex-col gap-2">
+      <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+        {[
+          { hex: base, title: '本卦' },
+          { hex: related, title: label }
+        ].map(({ hex, title }) => (
+          <div
+            key={`${title}-${hex.number}`}
+            className="min-w-0 rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-3"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 font-serif text-2xl text-ink-primary">{hex.unicode}</span>
+              <div className="min-w-0">
+                <p className="truncate font-serif text-sm font-bold text-ink-primary">
+                  {title} · 第 {hex.number} 卦 {hex.fullName}
+                </p>
+                <p className="text-[11px] text-ink-muted">
+                  上{hex.upperTrigram}下{hex.lowerTrigram} · {hex.palace}宫（{hex.palaceElement}）·{' '}
+                  {hex.palaceRank} · 世{hex.shiLine} / 应{hex.yingLine}
+                </p>
+              </div>
+            </div>
+            <p className="mt-2 font-serif text-ink-primary">
+              <strong>卦辞：</strong>
+              {hex.guaci}
+            </p>
+            <p className="mt-1 font-serif text-ink-secondary">
+              <strong>大象：</strong>
+              {hex.daxiang}
+            </p>
+            <p className="mt-1 text-ink-secondary">
+              <strong>白话古注：</strong>
+              {hex.guaciPlain}
+            </p>
+          </div>
+        ))}
+      </div>
+      <Button
+        size="sm"
+        variant="secondary"
+        data-testid="library-relation-enter"
+        onClick={() => onEnter(related.number)}
+        className="self-start"
+      >
+        进入该卦详情
+      </Button>
     </div>
   );
 }
