@@ -44,19 +44,23 @@ import {
   ClipboardCheck,
   Copy,
   Download,
+  FileText,
   History,
   Image as ImageIcon,
   Lock,
+  RotateCcw,
   Send,
   Settings,
   Sparkles,
   Square,
-  Star
+  Star,
+  X
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppHostAdapter } from '../host/types';
 import { ChartExportDialog } from '../components/ChartExportDialog';
 import { coreChartToSvgProps } from '../lib/chartMapper';
+import { buildMarkdownReport } from '../lib/markdownReport';
 import { triggerBrowserDownload } from '../lib/archive';
 import {
   METHOD_LABELS,
@@ -115,13 +119,23 @@ export function WorkbenchView({
   const pendingTextRef = useRef('');
   const pendingReasoningRef = useRef('');
   const rafRef = useRef<number | null>(null);
+  // 本轮已累积的完整推理文本（供 done 事件留档快照）
+  const streamingReasoningRef = useRef('');
+  // 当前在途请求种类（供 SSE error 事件构造重试上下文）
+  const pendingRequestKindRef = useRef<{ kind: 'interpret' | 'followup'; question: string }>({
+    kind: 'interpret',
+    question: ''
+  });
 
   const applyBufferedStream = () => {
     const text = pendingTextRef.current;
     const reasoning = pendingReasoningRef.current;
     pendingTextRef.current = '';
     pendingReasoningRef.current = '';
-    if (reasoning) setStreamingReasoning((prev) => prev + reasoning);
+    if (reasoning) {
+      streamingReasoningRef.current += reasoning;
+      setStreamingReasoning((prev) => prev + reasoning);
+    }
     if (text) setStreamingText((prev) => prev + text);
   };
 
@@ -168,6 +182,11 @@ export function WorkbenchView({
   const [aiConfigs, setAiConfigs] = useState<AiConfigRecord[]>([]);
   const [selectedAiConfigId, setSelectedAiConfigId] = useState<string>('__default__');
   const [similarCases, setSimilarCases] = useState<ReadingRecord[]>([]);
+  // 流式失败待重试请求（保留上下文一键重试）与会话级深度推理留档（切盘清空）
+  const [lastFailedRequest, setLastFailedRequest] = useState<
+    { kind: 'interpret' | 'followup'; question: string; error: string } | null
+  >(null);
+  const [reasoningByTurn, setReasoningByTurn] = useState<ReadonlyMap<string, string>>(new Map());
 
   const activeChartId = chart?.chartId ?? null;
   const activeChartIdRef = useRef<string | null>(activeChartId);
@@ -185,6 +204,8 @@ export function WorkbenchView({
     setStreamingReasoning('');
     setFollowUpInput('');
     setClassicTab('ben');
+    setLastFailedRequest(null);
+    setReasoningByTurn(new Map());
     if (!activeChartId) {
       setInterpretations([]);
       setVerification(null);
@@ -353,6 +374,16 @@ export function WorkbenchView({
       setStreamingReasoning('');
       const record = event.interpretationRecord ?? null;
       if (record) {
+        // 本轮非空深度推理随 done 留档至会话态，确保推理过程不再在流结束瞬间消失。
+        const finalReasoning = streamingReasoningRef.current;
+        if (finalReasoning.trim()) {
+          const turnKey = record.clientUid ?? String(record.id);
+          setReasoningByTurn((prev) => {
+            const next = new Map(prev);
+            next.set(turnKey, finalReasoning);
+            return next;
+          });
+        }
         setInterpretations((prev) => {
           const idx = prev.findIndex(
             (turn) =>
@@ -382,6 +413,11 @@ export function WorkbenchView({
     } else if (event.type === 'error') {
       flushStreamBuffer();
       setIsStreaming(false);
+      setLastFailedRequest({
+        kind: pendingRequestKindRef.current.kind,
+        question: pendingRequestKindRef.current.question,
+        error: event.error
+      });
       toast({ title: 'AI 解卦中断', description: event.error, tone: 'danger' });
     }
   };
@@ -397,6 +433,9 @@ export function WorkbenchView({
     setIsStreaming(true);
     setStreamingText('');
     setStreamingReasoning('');
+    streamingReasoningRef.current = '';
+    setLastFailedRequest(null);
+    pendingRequestKindRef.current = { kind: 'interpret', question: '' };
     try {
       const explicitConfigId =
         selectedAiConfigId !== '__default__' ? Number(selectedAiConfigId) : undefined;
@@ -415,6 +454,11 @@ export function WorkbenchView({
     } catch (err) {
       if (epoch !== streamEpochRef.current || activeChartIdRef.current !== targetChartId) return;
       if ((err as Error)?.name !== 'AbortError') {
+        setLastFailedRequest({
+          kind: 'interpret',
+          question: '',
+          error: err instanceof Error ? err.message : String(err)
+        });
         toast({
           title: '解卦请求失败',
           description: err instanceof Error ? err.message : String(err),
@@ -425,24 +469,32 @@ export function WorkbenchView({
     }
   };
 
-  const startFollowUp = async () => {
-    const q = followUpInput.trim();
+  const startFollowUp = async (question?: string) => {
+    const q = (question ?? followUpInput).trim();
     if (!q || isStreaming) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     const epoch = ++streamEpochRef.current;
     const targetChartId = chart.chartId;
-    setFollowUpInput('');
+    if (question === undefined) setFollowUpInput('');
     cancelStreamBuffer();
     setIsStreaming(true);
     setStreamingText('');
     setStreamingReasoning('');
+    streamingReasoningRef.current = '';
+    setLastFailedRequest(null);
+    pendingRequestKindRef.current = { kind: 'followup', question: q };
     try {
+      const explicitConfigId =
+        selectedAiConfigId !== '__default__' ? Number(selectedAiConfigId) : undefined;
       await host.apiClient.streamFollowUp(
         {
           chartId: targetChartId,
           question: q,
+          ...(explicitConfigId && Number.isFinite(explicitConfigId)
+            ? { aiConfigId: explicitConfigId }
+            : {}),
           stream: true
         },
         (event) => handleSseEvent(event, epoch, targetChartId),
@@ -451,7 +503,12 @@ export function WorkbenchView({
     } catch (err) {
       if (epoch !== streamEpochRef.current || activeChartIdRef.current !== targetChartId) return;
       if ((err as Error)?.name !== 'AbortError') {
-        setFollowUpInput(q);
+        if (question === undefined) setFollowUpInput(q);
+        setLastFailedRequest({
+          kind: 'followup',
+          question: q,
+          error: err instanceof Error ? err.message : String(err)
+        });
         toast({
           title: '同盘追问失败',
           description: err instanceof Error ? err.message : String(err),
@@ -459,6 +516,32 @@ export function WorkbenchView({
         });
       }
       setIsStreaming(false);
+    }
+  };
+
+  /** 按失败留档一键重试：保留原请求上下文（首轮解卦或原追问文本）。 */
+  const handleRetryFailedRequest = () => {
+    const failed = lastFailedRequest;
+    if (!failed) return;
+    setLastFailedRequest(null);
+    if (failed.kind === 'followup') {
+      void startFollowUp(failed.question);
+    } else {
+      void startInterpret();
+    }
+  };
+
+  /** 单轮重新生成：向上回溯最近 user 追问（该 assistant 为追问答复则以原追问重新发起，否则重新深度解卦，不清空草稿）。 */
+  const handleRegenerateTurn = (turnIndex: number) => {
+    if (isStreaming) return;
+    const prevUser = interpretations
+      .slice(0, turnIndex)
+      .reverse()
+      .find((t) => t.role === 'user');
+    if (prevUser && interpretations[turnIndex - 1]?.role === 'user') {
+      void startFollowUp(prevUser.content);
+    } else {
+      void startInterpret();
     }
   };
 
@@ -535,6 +618,43 @@ export function WorkbenchView({
     } catch (err) {
       toast({
         title: '更新元信息失败',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'danger'
+      });
+    }
+  };
+
+  /** 构建当前原盘的完整 Markdown 报告（排盘 + AI 解卦 + 验卦），三派术语隔离违规时抛错。 */
+  const buildReport = () =>
+    buildMarkdownReport({ chart, interpretations, verification, reasoningByTurn });
+
+  const handleCopyReport = async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(buildReport());
+      toast({ title: '已复制完整 Markdown 报告', tone: 'good' });
+    } catch (err) {
+      toast({
+        title: '复制报告失败',
+        description: err instanceof Error ? err.message : String(err),
+        tone: 'danger'
+      });
+    }
+  };
+
+  const handleExportReportMd = async () => {
+    try {
+      const md = buildReport();
+      const filename = `${chart.chartId}-report.md`;
+      const mimeType = 'text/markdown;charset=utf-8';
+      const handled = host.exportFile ? await host.exportFile(filename, md, mimeType) : false;
+      if (!handled) {
+        triggerBrowserDownload(filename, md, mimeType);
+      }
+      toast({ title: 'Markdown 报告已导出', tone: 'good' });
+    } catch (err) {
+      toast({
+        title: '导出报告失败',
         description: err instanceof Error ? err.message : String(err),
         tone: 'danger'
       });
@@ -654,6 +774,28 @@ export function WorkbenchView({
         >
           <ImageIcon className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">导出图片</span>
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="复制报告"
+          title="复制「排盘 + AI 解卦」完整 Markdown 报告"
+          className="h-9 w-9 shrink-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-3"
+          onClick={() => void handleCopyReport()}
+        >
+          <FileText className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">复制报告</span>
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="导出 MD"
+          title="导出「排盘 + AI 解卦」完整 Markdown 报告"
+          className="h-9 w-9 shrink-0 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-3"
+          onClick={() => void handleExportReportMd()}
+        >
+          <Download className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">导出 MD</span>
         </Button>
         <Button
           size="icon"
@@ -913,13 +1055,16 @@ export function WorkbenchView({
     </div>
   );
 
+  const selectedChannel =
+    selectedAiConfigId === '__default__'
+      ? (aiConfigs.find((c) => c.isActive) ?? null)
+      : (aiConfigs.find((c) => String(c.id) === selectedAiConfigId) ?? null);
   const selectedAiChannelLabel =
     selectedAiConfigId === '__default__'
       ? '当前默认激活渠道'
-      : (() => {
-          const cfg = aiConfigs.find((c) => String(c.id) === selectedAiConfigId);
-          return cfg ? `${cfg.name}（${cfg.model}）` : '当前默认激活渠道';
-        })();
+      : selectedChannel
+        ? `${selectedChannel.name}（${selectedChannel.model}）`
+        : '当前默认激活渠道';
   const aiUnconfigured = aiStatus?.configured === false;
 
   const aiPane = (
@@ -993,6 +1138,42 @@ export function WorkbenchView({
           </div>
         )}
 
+        {lastFailedRequest && !isStreaming && (
+          <div
+            data-testid="ai-retry-banner"
+            role="alert"
+            className="flex shrink-0 items-start justify-between gap-2 rounded-[var(--radius-control)] border border-accent-primary-border bg-accent-primary-soft p-2.5 text-xs text-accent-primary"
+          >
+            <div className="min-w-0 flex-1 leading-relaxed">
+              <div className="font-medium">
+                {lastFailedRequest.kind === 'followup' ? '同盘追问失败' : 'AI 解卦失败'}，可保留上下文一键重试
+              </div>
+              <div className="mt-0.5 truncate text-ink-secondary" title={lastFailedRequest.error}>
+                {lastFailedRequest.error}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button size="sm" variant="secondary" onClick={handleRetryFailedRequest}>
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>一键重试</span>
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label="关闭重试提示"
+                className="h-8 w-8"
+                onClick={() => setLastFailedRequest(null)}
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <p className="shrink-0 text-[11px] leading-relaxed text-ink-secondary opacity-80">
+          深度推理过程仅保留在本次会话中（切盘清空）；解卦记录与卦盘已自动持久化。
+        </p>
+
         {interpretations.length === 0 && !isStreaming && (
           <div className="rounded-[var(--radius-control)] border border-border-subtle bg-surface-elevated p-4 text-xs leading-relaxed text-ink-secondary">
             点击上方「开始 AI 解卦」启动流式解卦。所有推演严格基于当前确定性排盘证据与策略版本{' '}
@@ -1000,9 +1181,10 @@ export function WorkbenchView({
           </div>
         )}
 
-        {interpretations.map((turn) => (
+        {interpretations.map((turn, turnIndex) => (
           <article
             key={turn.id}
+            data-turn-index={turnIndex}
             data-turn-role={turn.role}
             className={`min-w-0 break-words rounded-[var(--radius-control)] border p-2.5 text-xs leading-relaxed ${
               turn.role === 'user'
@@ -1016,19 +1198,42 @@ export function WorkbenchView({
               </span>
               <div className="flex items-center gap-1.5">
                 {turn.role === 'assistant' && (
-                  <button
-                    type="button"
-                    aria-label="复制解卦内容"
-                    onClick={() => handleCopyMarkdown(turn.content)}
-                    className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] text-ink-muted hover:bg-surface-elevated hover:text-ink-primary cursor-pointer"
-                  >
-                    <Copy className="h-3 w-3" />
-                    <span>复制</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      aria-label="重新生成该轮解卦"
+                      data-testid={`ai-regenerate-${turnIndex}`}
+                      disabled={isStreaming}
+                      onClick={() => handleRegenerateTurn(turnIndex)}
+                      className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] text-ink-muted hover:bg-surface-elevated hover:text-ink-primary disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>重新生成</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="复制解卦内容"
+                      onClick={() => handleCopyMarkdown(turn.content)}
+                      className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] text-ink-muted hover:bg-surface-elevated hover:text-ink-primary cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>复制</span>
+                    </button>
+                  </>
                 )}
                 <span className="shrink-0 font-mono">{turn.createdAt.slice(11, 19)}</span>
               </div>
             </div>
+            {turn.role === 'assistant' &&
+              (() => {
+                const reasoning = reasoningByTurn.get(turn.clientUid ?? String(turn.id));
+                return reasoning ? (
+                  <details className="mb-2 rounded border border-border-subtle bg-surface-elevated p-2 text-[11px] text-ink-muted">
+                    <summary className="cursor-pointer font-medium">深度推理过程</summary>
+                    <div className="mt-1 whitespace-pre-wrap">{reasoning}</div>
+                  </details>
+                ) : null;
+              })()}
             {turn.role === 'assistant' ? (
               <MarkdownProse content={turn.content} />
             ) : (
